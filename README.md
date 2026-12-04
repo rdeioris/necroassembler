@@ -14,28 +14,31 @@ Assemblers for old CPUs and consoles, written in Rust, with bindings for Python 
 | `z80` | CPU | Zilog Z80, documented and undocumented instructions (IXH/IXL, SLL, DDCB copies) |
 | `lr35902` | CPU | Sharp LR35902 / SM83 (Game Boy) |
 | `68000` | CPU | Motorola 68000, every instruction and addressing mode, Motorola source format |
+| `arm` | CPU | ARM7TDMI (ARMv4T) in ARM state, GNU syntax, literal pools; `.thumb` switches to Thumb |
+| `thumb` | CPU | The same CPU starting in Thumb state |
 | `nes` | platform | 6502 + iNES header, CHR tiles from BMP/PNG |
 | `gameboy` | platform | LR35902 + cartridge header, logo, header and global checksums, 2bpp tiles |
 | `sms` | platform | Z80 + `TMR SEGA` header with checksum, 4bpp tiles |
 | `genesis` | platform | 68000 + Mega Drive / Genesis header, ROM end and checksum, 4bpp tiles |
-| `amiga` | platform | 68000 + AmigaOS executable (hunk format) with relocations, custom chip symbols |
+| `amiga` | platform | 68000 + AmigaOS executable (code, data and bss hunks) with relocations, custom chip symbols |
+| `gba` | platform | ARM7TDMI + Game Boy Advance header and complement check, 4bpp/8bpp tiles, I/O register symbols |
 
-ARM Thumb (GBA), MIPS (PSX), PowerPC and x86 from the legacy version are still to be ported.
+MIPS (PSX), PowerPC and x86 from the legacy version are still to be ported.
 
 ## How it is tested
 
 * **Unit tests** for the core and every CPU: `cargo test`.
 * **Conformance** against reference assemblers, over every instruction form and many invalid ones
-  ([tools/conformance](tools/conformance/conformance.py)): ca65 for the 6502, GNU as for the Z80 and
-  the 68000, rgbasm for the Game Boy. Every form the reference accepts encodes identically, apart from
+  ([tools/conformance](tools/conformance/conformance.py)): ca65 for the 6502, GNU as for the Z80, the
+  68000, ARM and Thumb, rgbasm for the Game Boy. Every form the reference accepts encodes identically, apart from
   the deliberate differences listed in the script (for example, the 68000 rejects `subq.b #1,a0`,
   which GNU as accepts although the CPU cannot execute it).
 * **Emulator tests** ([tests/emulator](tests/emulator)): small programs (CRC-16, multiplication,
   macros, block moves…) are assembled into real ROMs, run in MAME (NES, Game Boy, Master System,
-  Mega Drive, Amiga 500), and their results are read back from RAM. The Game Boy and Amiga need a
-  boot ROM: free stand-ins written for this assembler live in
+  Mega Drive, Amiga 500, Game Boy Advance), and their results are read back from RAM. The Game Boy,
+  Amiga and GBA need a boot ROM: free stand-ins written for this assembler live in
   [tests/emulator/support](tests/emulator/support) (the Amiga one loads and relocates the test's
-  AmigaOS executable, so the executable format is tested too).
+  AmigaOS executable, hunk by hunk, so the executable format is tested too).
 
 The tools run in a Docker image: `docker build -t necro-tools tools/docker`.
 
@@ -146,10 +149,14 @@ start   lea     CUSTOM,a6       a label in column 1 needs no colon
         end
 ```
 
-* Directives work with or without a dot (`org`, `include`, `incbin`, `even`, `cnop`, `rept`/`endr`,
-  `if`/`ifeq`/`ifne`/`ifgt`/`ifge`/`iflt`/`ifle`/`ifd`/`ifnd`/`else`/`endc`, `macro`/`endm`, `NARG`,
-  `rsreset`/`rsset`/`rs.b`/`rs.w`/`rs.l`, `dc`/`ds`/`dcb`, `end`). `section`, `xdef`, `xref` and
-  `opt` are accepted and ignored.
+* Directives work with or without a dot (`org`, `include`, `incbin`, `incdir`, `even`, `cnop`,
+  `rept`/`endr`, `if`/`ifeq`/`ifne`/`ifgt`/`ifge`/`iflt`/`ifle`/`ifd`/`ifnd`/`else`/`endc`,
+  `macro`/`endm`, `NARG`, `rsreset`/`rsset`/`rs.b`/`rs.w`/`rs.l`, `dc`/`ds`/`dcb`, `end`). `xdef`,
+  `xref` and `opt` are accepted and ignored; `section` makes separate hunks on the `amiga` target
+  and is ignored elsewhere.
+* `name equr d0` names a register and `name reg d0-d3/a0` a register list for `movem`.
+* `incdir "dir"` adds a directory where `include` and `incbin` look for files.
+* `*` starts a comment at the beginning of a line or after the operands.
 * Addressing modes: `d0`, `a0`, `(a0)`, `(a0)+`, `-(a0)`, `8(a0)` or `(8,a0)`, `8(a0,d1.w)` or
   `(8,a0,d1.l)`, `$1234.w`, `$12345678.l` (or plain, picked by value), `label(pc)`,
   `label(pc,d0.w)`, `#value`; `sp` is `a7`; a `%` before register names (`%d0`) is accepted.
@@ -162,11 +169,50 @@ start   lea     CUSTOM,a6       a label in column 1 needs no colon
 
 ### Amiga executables
 
-AmigaOS loads a program wherever it finds memory, so the `amiga` target writes one code hunk (in chip
-RAM) and a RELOC32 table. Every absolute address of a label must be a 32-bit value the loader can
-fix: labels are always assembled as long absolute addresses, `MOVEQ`/`ADDQ` are not used for label
-values, and the assembler reports anything else that depends on the load address (`dc.w label`,
-`label>>16`). `.org` cannot be used.
+AmigaOS loads a program wherever it finds memory, so the `amiga` target writes hunks with RELOC32
+tables. Without `section` the whole program is one code hunk in chip RAM. `section name,type[,mem]`
+starts (or resumes) a hunk: the type is `code`, `data` or `bss`, the memory `chip`, `fast` or
+omitted for any; `code_c`, `data_f`, `bss_c` and the bare `code`/`data`/`bss` lines are shorthands.
+A bss hunk can only reserve space (`ds`).
+
+Every absolute address of a label must be a 32-bit value the loader can fix: labels are always
+assembled as long absolute addresses, `MOVEQ`/`ADDQ` are not used for label values, and the
+assembler reports anything else that depends on the load address (`dc.w label`, `label>>16`, a
+PC-relative reference to another hunk). `.org` cannot be used.
+
+### ARM and the Game Boy Advance
+
+The `arm`, `thumb` and `gba` targets read GNU as syntax for the ARM7TDMI:
+
+```asm
+        .cartridge                      @ GBA header at the start of the ROM
+        .cartridge_title "DEMO"
+        .arm
+start:  ldr     r0, =REG_DISPCNT        @ literal pool, or mov/mvn when the value fits
+        mov     r1, #0x0403
+        strh    r1, [r0]
+        adr     r0, main + 1
+        bx      r0                      @ to Thumb
+        .ltorg
+
+        .thumb
+main:   push    {r4, lr}
+        ldr     r4, =VRAM
+        ...
+```
+
+* Conditions and the `s` suffix go in either order (`addeqs` or `addseq`); all ARMv4T instructions,
+  including `mrs`/`msr`, long multiplies, halfword and signed loads, `swp`, `ldm`/`stm` with every
+  addressing mode, and `push`/`pop`.
+* Immediates that need it use the GNU swaps (`mov r0, #-1` is `mvn r0, #0`, `add` of a negative
+  value is `sub`, and so on).
+* `ldr rd, =value` uses `mov`/`mvn` when it can, otherwise a literal pool, written at `.ltorg`/`.pool`
+  or at the end of the source.
+* `.arm`/`.thumb`/`.code 16|32`, `.word` (32-bit), `.hword`, `.align` (power of two), `.balign`;
+  `@` starts a comment.
+* The `gba` target starts at 0x08000000 and computes the header complement check;
+  `.cartridge_logo "file"` copies the 156-byte Nintendo logo from a file you supply (it is not
+  included). `.tiles` converts images to 4bpp tiles, `.tiles8` to 8bpp.
 
 ## A Game Boy example
 
@@ -284,7 +330,8 @@ checksums are filled in when assembly ends. `.tiles` converts the 4 colour image
 
 * `pip install necroassembler` will install the Rust-backed package once 0.9 is released. The old
   classes still exist in `necroassembler.legacy` (`AssemblerMOS6502`, `AssemblerZ80`,
-  `AssemblerLR35902`, `AssemblerGameboy`, `AssemblerNES`, `AssemblerSegaMasterSystem`), but source is
+  `AssemblerLR35902`, `AssemblerGameboy`, `AssemblerNES`, `AssemblerSegaMasterSystem`,
+  `AssemblerThumb`), along with new ones for the new targets, but source is
   assembled as a whole when `link()` is called.
 * A number given to a branch (`BNE 5`, `JR 3`) is now the **target address**, as in every other
   assembler, not a raw displacement.

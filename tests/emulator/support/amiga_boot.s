@@ -1,10 +1,12 @@
 ; Stand-in for the Amiga Kickstart ROM, for emulator tests (Kickstart itself is not free).
 ;
 ; Assemble with `necro -t 68000 -I <dir>`, where <dir> holds program.exe: an AmigaOS hunk
-; executable with one code hunk. The ROM copies the hunk to chip RAM at LOAD, applies its
-; RELOC32 entries and calls it. The test program then writes its results to RAM.
+; executable. The ROM puts its hunks one after the other in chip RAM from LOAD (copying code
+; and data, clearing bss), applies the RELOC32 entries and calls the first hunk. The test
+; program then writes its results to RAM.
 
 LOAD    = $20000
+HUNKS   = $1F000                        ; load address of each hunk
 STACK   = $40000
 
         .org    $FC0000, $FFFFFF        ; 256 KiB, mapped at $000000 at reset (overlay)
@@ -20,33 +22,59 @@ reset:
         move.w  #$7FFF,$96(a6)          ; DMACON: all off
 
         lea     program(pc),a0
-        lea     LOAD,a1
         cmp.l   #$3F3,(a0)+             ; HUNK_HEADER
-        bne.s   fail
+        bne     fail
         addq.l  #4,a0                   ; no resident library names
-        move.l  (a0)+,d0                ; number of hunks
+        move.l  (a0)+,d7                ; number of hunks
         addq.l  #8,a0                   ; first and last hunk
-        lsl.l   #2,d0
-        add.l   d0,a0                   ; hunk sizes
-        cmp.l   #$3E9,(a0)+             ; HUNK_CODE
-        bne.s   fail
-        move.l  (a0)+,d0                ; size in longs
+        lea     HUNKS,a3
+        move.l  #LOAD,d1
+        move.l  d7,d0
+        subq.l  #1,d0
+.sizes: move.l  d1,(a3)+                ; hunks follow each other
+        move.l  (a0)+,d2
+        and.l   #$3FFFFFFF,d2           ; size in longs, without the memory flags
+        lsl.l   #2,d2
+        add.l   d2,d1
+        dbra    d0,.sizes
+
+        lea     HUNKS,a3
+.hunk:  move.l  (a3)+,a1                ; a1 = where this hunk goes
+        move.l  (a0)+,d0                ; hunk type
+        move.l  (a0)+,d1                ; size in longs
         move.l  a1,a2
-        subq.l  #1,d0
-.copy:  move.l  (a0)+,(a2)+
-        dbra    d0,.copy
-        cmp.l   #$3EC,(a0)              ; HUNK_RELOC32?
-        bne.s   run
-        addq.l  #4,a0
+        cmp.l   #$3EB,d0                ; HUNK_BSS
+        beq.s   .clear
+        cmp.l   #$3E9,d0                ; HUNK_CODE
+        beq.s   .copy
+        cmp.l   #$3EA,d0                ; HUNK_DATA
+        bne.s   fail
+.copy:  bra.s   .cnext
+.cloop: move.l  (a0)+,(a2)+
+.cnext: dbra    d1,.cloop
+        bra.s   .tail
+.clear: bra.s   .znext
+.zloop: clr.l   (a2)+
+.znext: dbra    d1,.zloop
+.tail:  move.l  (a0)+,d0
+        cmp.l   #$3F2,d0                ; HUNK_END
+        beq.s   .next
+        cmp.l   #$3EC,d0                ; HUNK_RELOC32
+        bne.s   fail
 .block: move.l  (a0)+,d0                ; offsets in this block
-        beq.s   run
-        addq.l  #4,a0                   ; hunk number (always 0 here)
-        move.l  a1,d2
-        subq.l  #1,d0
+        beq.s   .tail
+        move.l  (a0)+,d2                ; the hunk they point into
+        lsl.l   #2,d2
+        lea     HUNKS,a4
+        move.l  0(a4,d2.l),d2
+        bra.s   .rnext
 .reloc: move.l  (a0)+,d1
         add.l   d2,0(a1,d1.l)
-        dbra    d0,.reloc
+.rnext: dbra    d0,.reloc
         bra.s   .block
+.next:  subq.l  #1,d7
+        bne.s   .hunk
+        move.l  HUNKS,a1
 
 run:    jsr     (a1)
 halt:   bra.s   halt

@@ -87,3 +87,19 @@ class AssemblerMC68000(_Legacy):
 
 class AssemblerGenesis(_Legacy):
     target = "genesis"
+
+
+class AssemblerAmiga(_Legacy):
+    target = "amiga"
+
+
+class AssemblerThumb(_Legacy):
+    target = "thumb"
+
+
+class AssemblerARM(_Legacy):
+    target = "arm"
+
+
+class AssemblerGBA(_Legacy):
+    target = "gba"

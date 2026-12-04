@@ -121,7 +121,7 @@ pub fn normalize(line: &[Token], mnemonics: &HashSet<String>) -> Vec<Token> {
     let mut ops = h + 1;
     if let Some(word) = t.get(h + 1).and_then(|x| x.ident()).map(|s| s.to_ascii_lowercase()) {
         match word.as_str() {
-            "equ" | ".equ" => ops = h + 2,
+            "equ" | ".equ" | "equr" | "reg" => ops = h + 2,
             "set" | ".set" => {
                 t[h + 1] = ident(".set", &t[h + 1]);
                 ops = h + 2;
@@ -164,9 +164,19 @@ pub fn normalize(line: &[Token], mnemonics: &HashSet<String>) -> Vec<Token> {
         "ifd" => Some("ifdef"),
         "ifnd" => Some("ifndef"),
         "fail" => Some("error"),
-        "code" | "data" | "bss" => Some("section"),
         _ => None,
     };
+    // code, data_c, bss_f...: a section named after its type
+    let (kind, mem) = lower.split_once('_').unwrap_or((lower.as_str(), ""));
+    if matches!(kind, "code" | "data" | "bss") && matches!(mem, "" | "c" | "f" | "p") {
+        let name = t[h].clone();
+        let mut out = t[..h].to_vec();
+        out.push(ident(".section", &name));
+        out.push(Token { space_before: true, ..ident(&lower, &name) });
+        out.push(punct(",", &name));
+        out.push(ident(&lower, &name));
+        return out;
+    }
     if let Some(c) = canonical {
         t[h] = ident(&format!(".{}", c), &t[h]);
     } else if let Some(cmp) = match lower.as_str() {

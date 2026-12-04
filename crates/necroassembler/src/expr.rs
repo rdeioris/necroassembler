@@ -212,6 +212,8 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         match &t.tok {
             Tok::Num(n) => Ok(Expr::Num(*n)),
+            // a lone `.` is the current address, as in GNU as
+            Tok::Ident(s) if s == "." => Ok(Expr::Pc),
             Tok::Ident(s) => Ok(Expr::Sym(s.clone(), t.span)),
             Tok::Punct("$") | Tok::Punct("*") => Ok(Expr::Pc),
             Tok::Punct("(") => {

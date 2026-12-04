@@ -7,6 +7,7 @@ use crate::parse::Operand;
 
 pub mod amiga;
 pub mod gameboy;
+pub mod gba;
 pub mod genesis;
 pub mod nes;
 pub mod sms;
@@ -42,14 +43,15 @@ pub trait Platform: Sync {
         false
     }
 
-    /// Wraps relocatable code into the executable format.
-    fn package(&self, code: Vec<u8>, _relocations: &[u32]) -> std::result::Result<Vec<u8>, String> {
-        Ok(code)
+    /// Wraps relocatable code into the executable format: one entry per section (just one
+    /// when the platform created none), with its relocations.
+    fn package(&self, sections: Vec<crate::asm::Section>) -> std::result::Result<Vec<u8>, String> {
+        Ok(sections.into_iter().flat_map(|s| s.bytes).collect())
     }
 }
 
 pub fn all() -> Vec<&'static dyn Platform> {
-    vec![&gameboy::GameBoy, &nes::Nes, &sms::MasterSystem, &genesis::Genesis, &amiga::Amiga]
+    vec![&gameboy::GameBoy, &nes::Nes, &sms::MasterSystem, &genesis::Genesis, &amiga::Amiga, &gba::Gba]
 }
 
 pub fn by_name(name: &str) -> Option<&'static dyn Platform> {
@@ -59,6 +61,7 @@ pub fn by_name(name: &str) -> Option<&'static dyn Platform> {
         "famicom" => "nes",
         "mastersystem" | "gg" | "gamegear" => "sms",
         "megadrive" | "md" | "megadriv" => "genesis",
+        "agb" | "gameboyadvance" => "gba",
         other => other,
     };
     all().into_iter().find(|p| p.name() == n)

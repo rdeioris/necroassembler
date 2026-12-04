@@ -21,6 +21,8 @@ pub struct Dialect {
     /// parameters, labels in column 1 without a colon, directives without a dot and comments
     /// after the operands without `;`.
     pub motorola: bool,
+    /// `@` starts a comment (GNU as for ARM).
+    pub at_comment: bool,
 }
 
 impl Default for Dialect {
@@ -33,6 +35,7 @@ impl Default for Dialect {
             suffixes: false,
             ident_quote_suffix: false,
             motorola: false,
+            at_comment: false,
         }
     }
 }
@@ -156,14 +159,18 @@ impl<'a> Lexer<'a> {
     }
 
     /// Motorola format: after the operand field, whatever follows whitespace is a comment
-    /// (`move.l d0,d1  don't touch`). The operand field ends when a value follows a complete
-    /// value with only whitespace between them; statements without operands end at once.
+    /// (`move.l d0,d1  don't touch`). The operand field ends when a value, a `*`, or an
+    /// operator glued to what follows it (`-1..1`, `(copy)`) comes after a complete value
+    /// with only whitespace between them; statements without operands end at once.
+    /// `1 + 2`, with spaces on both sides of the operator, stays an expression.
     fn motorola_comment_here(&self, c: char) -> bool {
         if !self.dialect.motorola || !self.space {
             return false;
         }
         let starts_value = c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '\'' | '"' | '$' | '@' | '\\' | '%' | '?' | '!');
-        if !starts_value {
+        let next = self.peek(1);
+        let glued_punct = !matches!(c, ',' | ';' | ' ' | '\t' | '\r' | '\n') && !matches!(next, ' ' | '\t' | '\r' | '\n' | '\0');
+        if !(starts_value || c == '*' || glued_punct) {
             return false;
         }
         let line_start = self.out.iter().rposition(|t| t.tok == Tok::Newline).map_or(0, |i| i + 1);
@@ -221,6 +228,7 @@ impl<'a> Lexer<'a> {
                     self.space = false;
                 }
                 ';' => self.skip_comment(),
+                '@' if self.dialect.at_comment => self.skip_comment(),
                 '*' if self.dialect.motorola && self.at_line_start() => self.skip_comment(),
                 '/' if self.peek(1) == '/' => self.skip_comment(),
                 '/' if self.peek(1) == '*' => self.skip_block_comment()?,

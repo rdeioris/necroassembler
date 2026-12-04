@@ -17,6 +17,23 @@ pub struct Value {
     pub known: bool,
 }
 
+/// A named part of the output with its own addresses (Amiga hunks). Sections exist only when
+/// the platform creates them; otherwise all code goes to one implicit output.
+#[derive(Clone, Debug, Default)]
+pub struct Section {
+    pub name: String,
+    /// "code", "data" or "bss"
+    pub kind: String,
+    /// Platform-specific memory attributes (e.g. Amiga chip or fast RAM).
+    pub mem: u32,
+    /// Address of the section's first byte in this pass.
+    pub base: i64,
+    pub pc: i64,
+    pub bytes: Vec<u8>,
+    /// Relocations: (offset of a 32-bit address, index of the section it points into).
+    pub relocs: Vec<(u32, usize)>,
+}
+
 /// One statement of the final pass, for listings and editor integration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListingEntry {
@@ -97,6 +114,13 @@ pub struct Ctx<'a> {
     pub big_endian: bool,
     /// Free-form per-pass state for platforms (e.g. "header emitted").
     pub flags: HashMap<&'static str, i64>,
+    /// Literals waiting for the next pool, as (symbol, value) (ARM `ldr rd, =value`).
+    pub pool: Vec<(String, i64)>,
+    /// Where the code starts in this pass (0, or the relocation probe address).
+    pub base: i64,
+    /// Sections created by the platform; `section` is the current one.
+    pub sections: Vec<Section>,
+    pub section: usize,
     current_stmt: Option<Stmt>,
 }
 
@@ -305,6 +329,7 @@ impl<'a> Ctx<'a> {
 
 struct Assembled {
     bytes: Vec<u8>,
+    sections: Vec<Section>,
     symbols: HashMap<String, i64>,
     listing: Vec<ListingEntry>,
     warnings: Vec<Diagnostic>,
@@ -314,9 +339,13 @@ struct Assembled {
 /// Load address used to find relocations (see [`Platform::relocatable`]).
 const RELOC_PROBE: i64 = 0x1234_5670;
 
-/// Offsets of the big-endian 32-bit values that differ by exactly `RELOC_PROBE` between the
-/// two images. Any other difference means an address was used in a way no loader can fix.
-fn find_relocations(a: &[u8], b: &[u8]) -> std::result::Result<Vec<u32>, String> {
+/// Distance between the probe addresses of consecutive sections.
+pub(crate) const SECTION_STRIDE: i64 = 0x0100_0000;
+
+/// Offsets of the big-endian 32-bit values that differ by exactly one of `deltas` (how far
+/// each section moved) between the two images, with the index of that section. Any other
+/// difference means an address was used in a way no loader can fix.
+fn find_relocations(a: &[u8], b: &[u8], deltas: &[u32]) -> std::result::Result<Vec<(u32, usize)>, String> {
     if a.len() != b.len() {
         return Err("the code size depends on the load address, so it cannot be relocated (avoid .if or sizes computed from label addresses)".into());
     }
@@ -327,16 +356,16 @@ fn find_relocations(a: &[u8], b: &[u8]) -> std::result::Result<Vec<u32>, String>
             i += 1;
             continue;
         }
-        let found = (i.saturating_sub(3)..=i).find(|&j| {
-            j + 4 <= a.len()
-                && out.last().map_or(true, |&l: &u32| j >= l as usize + 4)
-                && u32::from_be_bytes(b[j..j + 4].try_into().unwrap())
-                    .wrapping_sub(u32::from_be_bytes(a[j..j + 4].try_into().unwrap()))
-                    == RELOC_PROBE as u32
+        let found = (i.saturating_sub(3)..=i).find_map(|j| {
+            if j + 4 > a.len() || out.last().is_some_and(|&(l, _): &(u32, usize)| j < l as usize + 4) {
+                return None;
+            }
+            let d = u32::from_be_bytes(b[j..j + 4].try_into().unwrap()).wrapping_sub(u32::from_be_bytes(a[j..j + 4].try_into().unwrap()));
+            deltas.iter().position(|&x| x == d).map(|t| (j, t))
         });
         match found {
-            Some(j) => {
-                out.push(j as u32);
+            Some((j, t)) => {
+                out.push((j as u32, t));
                 i = j + 4;
             }
             None => {
@@ -412,8 +441,19 @@ impl<'a> Assembler<'a> {
                 }
                 fail(d)
             })?;
-            let relocs = find_relocations(&bytes, &moved.bytes).map_err(|m| fail(vec![Diagnostic::error(Span::default(), m)]))?;
-            bytes = p.package(bytes, &relocs).map_err(|m| fail(vec![Diagnostic::error(Span::default(), m)]))?;
+            let err = |m: String| fail(vec![Diagnostic::error(Span::default(), m)]);
+            let one = |bytes: Vec<u8>, base: i64| vec![Section { kind: "code".into(), base, bytes, ..Default::default() }];
+            let mut a = if done.sections.is_empty() { one(bytes, 0) } else { done.sections };
+            let b = if moved.sections.is_empty() { one(moved.bytes, RELOC_PROBE) } else { moved.sections };
+            if a.len() != b.len() {
+                return Err(err("the sections depend on the load address".into()));
+            }
+            let deltas: Vec<u32> = a.iter().zip(&b).map(|(x, y)| (y.base - x.base) as u32).collect();
+            for (x, y) in a.iter_mut().zip(&b) {
+                let name = if x.name.is_empty() { String::new() } else { format!(" in section '{}'", x.name) };
+                x.relocs = find_relocations(&x.bytes, &y.bytes, &deltas).map_err(|m| err(format!("{}{}", m, name)))?;
+            }
+            bytes = p.package(a).map_err(err)?;
         }
         let mut symbols: Vec<(String, i64)> = done.symbols.into_iter().collect();
         symbols.sort();
@@ -457,7 +497,7 @@ impl<'a> Assembler<'a> {
         if !errors.is_empty() {
             return Err(errors);
         }
-        Ok(Assembled { bytes: ctx.bytes, symbols: ctx.symbols, listing: ctx.listing, warnings: ctx.warnings, passes: pass + 1 })
+        Ok(Assembled { bytes: ctx.bytes, sections: ctx.sections, symbols: ctx.symbols, listing: ctx.listing, warnings: ctx.warnings, passes: pass + 1 })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -503,8 +543,13 @@ impl<'a> Assembler<'a> {
             file_cache,
             big_endian: self.cpu.big_endian(),
             flags: HashMap::new(),
+            pool: Vec::new(),
+            base,
+            sections: Vec::new(),
+            section: 0,
             current_stmt: None,
         };
+        self.cpu.begin(&mut ctx);
         if let Some(p) = self.platform {
             p.begin(&mut ctx);
         }
@@ -515,18 +560,22 @@ impl<'a> Assembler<'a> {
             ctx.stmt_pc = ctx.pc;
             ctx.current_stmt = Some(s.clone());
             let offset = ctx.bytes.len();
+            let section = ctx.section;
             let res = self.statement(s, &mut ctx);
             if let Err(e) = res {
                 ctx.errors.push(e);
             }
             if final_pass && ctx.active() && !matches!(s.kind, StmtKind::Label(_)) {
-                ctx.listing.push(ListingEntry { span: s.span, address: ctx.stmt_pc, offset, len: ctx.bytes.len() - offset });
+                ctx.listing.push(ListingEntry { span: s.span, address: ctx.stmt_pc, offset, len: if ctx.section == section { ctx.bytes.len() - offset } else { 0 } });
             }
         }
         ctx.current_stmt = None;
         let end_span = stmts.last().map(|s| s.span).unwrap_or_default();
         if !ctx.conds.is_empty() {
             let e = ctx.error(end_span, "'.if' without '.endif'");
+            ctx.errors.push(e);
+        }
+        if let Err(e) = self.cpu.finish(&mut ctx, end_span) {
             ctx.errors.push(e);
         }
         if let Err(e) = ctx.finish_region(end_span) {
@@ -536,6 +585,11 @@ impl<'a> Assembler<'a> {
             if let Err(e) = p.finish(&mut ctx) {
                 ctx.errors.push(e);
             }
+        }
+        if !ctx.sections.is_empty() {
+            let cur = ctx.section;
+            ctx.sections[cur].bytes = std::mem::take(&mut ctx.bytes);
+            ctx.sections[cur].pc = ctx.pc;
         }
         ctx
     }
@@ -651,5 +705,32 @@ impl Ctx<'_> {
 
     pub(crate) fn region_start(&self) -> i64 {
         self.region_start
+    }
+
+    /// Switches to the section called `name`, creating it with `kind` and `mem` if needed.
+    /// The code before the first switch forms an implicit section described by `first`.
+    /// When this pass looks for relocations (base != 0), every section gets its own base
+    /// address, `stride` apart, so that an address shows which section it points into.
+    pub(crate) fn enter_section(&mut self, name: &str, kind: &str, mem: u32, first: (&str, u32), stride: i64) {
+        if self.sections.is_empty() {
+            self.sections.push(Section { name: String::new(), kind: first.0.into(), mem: first.1, base: self.base, ..Default::default() });
+            self.section = 0;
+        }
+        let cur = self.section;
+        self.sections[cur].bytes = std::mem::take(&mut self.bytes);
+        self.sections[cur].pc = self.pc;
+        let idx = match self.sections.iter().position(|s| !s.name.is_empty() && s.name == name) {
+            Some(i) => i,
+            None => {
+                let k = self.sections.len() as i64;
+                let base = if self.base == 0 { 0 } else { self.base + k * stride };
+                self.sections.push(Section { name: name.into(), kind: kind.into(), mem, base, pc: base, ..Default::default() });
+                self.sections.len() - 1
+            }
+        };
+        self.bytes = std::mem::take(&mut self.sections[idx].bytes);
+        self.pc = self.sections[idx].pc;
+        self.stmt_pc = self.pc;
+        self.section = idx;
     }
 }

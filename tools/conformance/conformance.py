@@ -200,6 +200,144 @@ def gen_m68k():
             yield f"move.l {v},{d}"
 
 
+ARM_CONDS = ["eq", "ne", "cs", "hs", "cc", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al"]
+ARM_IMMS = ["#0", "#1", "#255", "#256", "#0x3fc", "#0xff000000", "#0xf000000f", "#0x102", "#-1", "#-256", "#0x12345678",
+            "#0xfffffffe", "#4"]
+ARM_OP2 = ARM_IMMS + ["r2", "pc", "r2, lsl #0", "r2, lsl #1", "r2, lsl #31", "r2, lsl #32", "r2, lsr #1", "r2, lsr #32",
+                      "r2, asr #32", "r2, asr #33", "r2, ror #1", "r2, ror #31", "r2, ror #0", "r2, rrx", "r2, lsl r3",
+                      "r2, asr r3", "r2, ror lr", "r2, asl #3"]
+
+
+def gen_arm():
+    dp = "and eor sub rsb add adc sbc rsc orr bic".split()
+    for m in dp + ["mov", "mvn", "tst", "teq", "cmp", "cmn"]:
+        for s in ["", "s"]:
+            for o in ARM_OP2:
+                if m in ("mov", "mvn"):
+                    yield f"{m}{s} r0, {o}"
+                elif m in ("tst", "teq", "cmp", "cmn"):
+                    if s == "":
+                        yield f"{m} r1, {o}"
+                else:
+                    yield f"{m}{s} r0, r1, {o}"
+                    yield f"{m}{s} r12, {o}"
+        for c in ARM_CONDS:
+            yield f"{m}{c} r7, r8, r9" if m in dp else f"{m}{c} r7, r9"
+            yield f"{m}{c}s r7, r8, r9" if m in dp else f"{m}{c}s r7, r9"
+    for rd in ["r0", "sp", "lr", "pc"]:
+        yield f"mov {rd}, r1"
+        yield f"add {rd}, sp, #8"
+    for m in ["mul", "muls", "muleq", "muleqs"]:
+        yield f"{m} r0, r1, r2"
+        yield f"{m} r0, r1"
+    for m in ["mla", "mlas", "mlane"]:
+        yield f"{m} r0, r1, r2, r3"
+    for m in ["umull", "umlal", "smull", "smlal"]:
+        for sfx in ["", "s", "eq", "eqs"]:
+            yield f"{m}{sfx} r0, r1, r2, r3"
+    addrs = ["[r1]", "[r1, #4]", "[r1, #-4]", "[r1, #4095]", "[r1, #4096]", "[r1, #255]", "[r1, #256]", "[r1, #-255]",
+             "[r1, #4]!", "[r1], #4", "[r1], #-4", "[r1, r2]", "[r1, -r2]", "[r1, +r2]", "[r1, r2, lsl #2]",
+             "[r1, -r2, asr #31]!", "[r1], r2", "[r1], -r2", "[r1], r2, lsl #3", "[r1, r2]!", "[r1, r2, ror r3]",
+             "[pc, #8]", "[r1, r2, rrx]", "0x100", "-0x100", "0x2000"]
+    for base in ["ldr", "str"]:
+        for sfx in ["", "b", "t", "bt", "h", "sb", "sh"]:
+            for a in addrs:
+                yield f"{base}{sfx} r0, {a}"
+            yield f"{base}eq{sfx} r7, [r1, #8]"
+    for base in ["ldm", "stm"]:
+        for mode in ["ia", "ib", "da", "db", "fd", "ed", "fa", "ea"]:
+            for rn in ["r1", "r1!", "sp!"]:
+                for lst in ["{r0}", "{r0-r3}", "{r0, r2, lr}", "{r0-r15}", "{r4-r11, pc}^", "{r1}"]:
+                    yield f"{base}{mode} {rn}, {lst}"
+            yield f"{base}eq{mode} r2, {{r3}}"
+    for m in ["push", "pop", "pushne", "popne"]:
+        for lst in ["{r0}", "{lr}", "{pc}", "{r4-r11, lr}", "{r0-r3}", "{r0, r12}"]:
+            yield f"{m} {lst}"
+    for m in ["b", "bl"]:
+        for c in [""] + ARM_CONDS:
+            for t in ["0x100", "-0x100", "0x0", "0x1fffff8", "-0x2000000", "0x2000000", "0x102"]:
+                yield f"{m}{c} {t}"
+    for r in ["r0", "r9", "lr", "pc"]:
+        for c in ["", "eq", "al"]:
+            yield f"bx{c} {r}"
+    for v in ["0", "0x123456", "0xffffff", "0x1000000", "#0x10"]:
+        yield f"swi {v}"
+        yield f"swine {v}"
+    for m in ["swp", "swpb", "swpeq", "swpeqb"]:
+        yield f"{m} r0, r1, [r2]"
+    for p in ["cpsr", "spsr"]:
+        yield f"mrs r0, {p}"
+        yield f"mrsne r0, {p}"
+        for f in ["", "_all", "_flg", "_ctl", "_c", "_f", "_fc", "_cf", "_fsxc", "_x", "_s"]:
+            for src in ["r0", "#0xf0000000", "#0x1f", "#0x101"]:
+                yield f"msr {p}{f}, {src}"
+    for m in ["nop", "noteq"]:
+        yield m
+    for t in ["0x100", "-0x100", "0x8", "0x0", "0x1004", "0x10000"]:
+        yield f"adr r0, {t}"
+    for m in ["lsl", "lsr", "asr", "ror"]:
+        for s in ["", "s"]:
+            yield f"{m}{s} r0, r1, #2"
+            yield f"{m}{s} r0, r1, r2"
+    yield "rrx r0, r1"
+    yield "neg r0, r1"
+
+
+def gen_thumb():
+    lo = ["r0", "r7"]
+    hi = ["r8", "sp", "lr", "pc"]
+    for m in ["lsl", "lsr", "asr"]:
+        for n in ["#0", "#1", "#31", "#32"]:
+            yield f"{m} r0, r1, {n}"
+            yield f"{m} r2, {n}"
+        yield f"{m} r0, r1"
+        yield f"{m} r8, r1, #1"
+    for m in ["add", "sub"]:
+        for rd in lo + hi:
+            for rs in lo + hi:
+                yield f"{m} {rd}, {rs}"
+                for rn in lo:
+                    yield f"{m} {rd}, {rs}, {rn}"
+                for v in ["#0", "#7", "#8", "#255", "#256", "#-1", "#4", "#508", "#1020", "#1024", "#6", "#-8"]:
+                    yield f"{m} {rd}, {rs}, {v}"
+            for v in ["#0", "#7", "#8", "#255", "#256", "#-1", "#4", "#508", "#512", "#6", "#-8"]:
+                yield f"{m} {rd}, {v}"
+    for m in ["mov", "cmp"]:
+        for rd in lo + hi:
+            for rs in lo + hi:
+                yield f"{m} {rd}, {rs}"
+            for v in ["#0", "#255", "#256", "#-1"]:
+                yield f"{m} {rd}, {v}"
+    for m in "and eor adc sbc ror tst neg cmn orr mul bic mvn".split():
+        yield f"{m} r0, r7"
+        yield f"{m} r3, r8"
+        yield f"{m} r1, r1, r2"
+        yield f"{m} r1, r2, r1"
+    for r in lo + hi:
+        yield f"bx {r}"
+    for m in ["ldr", "str", "ldrb", "strb", "ldrh", "strh", "ldsb", "ldsh", "ldrsb", "ldrsh"]:
+        for a in ["[r1, r2]", "[r1, #0]", "[r1]", "[r1, #4]", "[r1, #31]", "[r1, #62]", "[r1, #124]", "[r1, #128]",
+                  "[r1, #2]", "[r1, #3]", "[sp, #8]", "[sp, #1020]", "[sp, #1024]", "[pc, #8]", "[pc, #1020]", "[r8, #4]",
+                  "[r1, r8]", "[r1, -r2]", "[r1, #-4]"]:
+            yield f"{m} r0, {a}"
+        yield f"{m} r8, [r1, #4]"
+    for m in ["push", "pop"]:
+        for lst in ["{r0}", "{r0-r7}", "{r4, lr}", "{r4, pc}", "{lr}", "{pc}", "{r8}", "{r0, r2}"]:
+            yield f"{m} {lst}"
+    for m in ["ldmia", "stmia"]:
+        for rb in ["r0!", "r7!", "r0", "r8!"]:
+            for lst in ["{r1}", "{r1-r7}", "{r0, r2}", "{r8}"]:
+                yield f"{m} {rb}, {lst}"
+    for c in [""] + ARM_CONDS:
+        for t in ["0x100", "-0x100", "0x0", "0x2", "0xfe", "0x102", "-0xfc", "-0x102", "0x800", "0x802", "-0x7fc", "0x3"]:
+            yield f"b{c} {t}"
+    for t in ["0x100", "-0x100", "0x0", "0x3ffffe", "0x400002", "-0x3ffffc", "0x3"]:
+        yield f"bl {t}"
+    for v in ["0", "255", "256", "#5"]:
+        yield f"swi {v}"
+    yield "nop"
+
+
 def ref_ca65(lines, tmp):
     cfg = os.path.join(tmp, "ld.cfg")
     with open(cfg, "w") as f:
@@ -223,13 +361,13 @@ def ref_ca65(lines, tmp):
     return out
 
 
-def ref_gnu_as(lines, tmp, march, chunk=500, tool="z80-unknown-coff", fix=None):
+def ref_gnu_as(lines, tmp, march, chunk=500, tool="z80-unknown-coff", fix=None, header=""):
     """Assembles in chunks; a chunk that crashes GNU as is split until single lines remain."""
     # A quote (af') can make GNU as misnumber the lines after it, so such lines go alone.
     out = [None] * len(lines)
     plain = [i for i, l in enumerate(lines) if "'" not in l]
     quoted = [i for i, l in enumerate(lines) if "'" in l]
-    cfg = (march, tool, fix or fix_branch)
+    cfg = (march, tool, fix or fix_branch, header)
     for start in range(0, len(plain), chunk):
         idx = plain[start:start + chunk]
         for i, r in zip(idx, _gnu_as_chunk([lines[i] for i in idx], tmp, cfg)):
@@ -251,11 +389,12 @@ def _gnu_as_chunk(lines, tmp, cfg):
 
 def _gnu_as_once(lines, tmp, cfg):
     """One file, one label per line; addresses from the symbol table, errors from stderr."""
-    march, tool, fix = cfg
+    march, tool, fix, header = cfg
     src = os.path.join(tmp, "all.s")
     obj = os.path.join(tmp, "all.o")
     binf = os.path.join(tmp, "all.bin")
     with open(src, "w") as f:
+        f.write(header)
         for i, line in enumerate(lines):
             # branch targets are written relative to the line's own label so that per-line and
             # whole-file assembly agree
@@ -337,6 +476,17 @@ M68K_BRANCH = re.compile(r"^(b\w+(?:\.\w)?\s+|db\w+(?:\.\w)?\s+d\d,)(-?0x[0-9a-f
 M68K_PCREL = re.compile(r"(-?0x[0-9a-f]+)(\(pc)", re.I)
 
 
+ARM_TARGET = re.compile(r"^(b\w*|bl\w*|adr\w*\s+r\d+,|ldr\w*\s+r\d+,)\s*(-?0x[0-9a-f]+)$", re.I)
+
+
+def fix_arm(line, label):
+    """Branch and PC-relative operands are target addresses for necro (each line sits at 0)."""
+    m = ARM_TARGET.match(line)
+    if m:
+        return f"{m.group(1)} {label}+{m.group(2)}"
+    return line
+
+
 def fix_m68k(line, label):
     """Branch and PC-relative operands are target addresses for necro (each line sits at 0)."""
     m = M68K_BRANCH.match(line)
@@ -353,6 +503,10 @@ CPUS = {
     "gbz80": (gen_gbz80, lambda lines, tmp: ref_rgbasm(lines, tmp), "lr35902"),
     "m68k": (gen_m68k, lambda lines, tmp: ref_gnu_as(lines, tmp, "-m68000 --register-prefix-optional", tool="m68k-linux-gnu",
                                                        fix=fix_m68k), "68000"),
+    "arm": (gen_arm, lambda lines, tmp: ref_gnu_as(lines, tmp, "-mcpu=arm7tdmi", tool="arm-none-eabi", fix=fix_arm,
+                                                    header=".arm\n.syntax divided\n"), "arm"),
+    "thumb": (gen_thumb, lambda lines, tmp: ref_gnu_as(lines, tmp, "-mcpu=arm7tdmi", tool="arm-none-eabi", fix=fix_arm,
+                                                        header=".thumb\n.syntax divided\n"), "thumb"),
 }
 
 # Forms necroassembler accepts on purpose although the reference rejects them.
@@ -372,6 +526,10 @@ ALLOWED_EXTRA = {
         r"^(s|db)(hs|lo)[ .]",  # Motorola condition aliases GNU as lacks for Scc/DBcc
         r"^(as|ls|ro|rox)[lr](\.[bwl])? d\d$",  # shift a data register by 1 (vasm, Devpac)
     ],
+    "arm": [
+        r"^bx",  # GNU as attaches an R_ARM_V4BX relocation to every BX on ARMv4T
+        r"^str\w* r\d+, -?0x",  # PC-relative stores, like the loads
+    ],
     "gbz80": [
         r"^jp \(hl\)$",  # Z80 spelling
         r"^ld (a,\(c\)|\(c\),a)$",  # short for ldh
@@ -387,6 +545,10 @@ ALLOWED_STRICTER = {
         r"^(add|sub)q?\.b #[^,]+,a\d$",  # no byte operations on address registers
         r"^b(tst|chg|clr|set)\.b [^,]+,d\d$",  # bit operations on Dn are .L
         r"^b(tst|chg|clr|set)\.l [^,]+,[^d]",  # and on memory .B
+    ],
+    "thumb": [
+        r"^(ldr|str)[bh] r\d+, \[(sp|pc)",  # GNU as turns these into word transfers
+        r"^b\w* 0x3$",  # odd branch targets
     ],
     "gbz80": [r"^ld \((hl)\),\((c|0x[0-9a-f]+)\)$", r"^ld \(0x[0-9a-f]+\),\((hl|bc|de|sp)\)$"],
 }

@@ -40,7 +40,7 @@ pub fn bytes_args(ctx: &mut Ctx, args: &[Operand]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn data(ctx: &mut Ctx, args: &[Operand], size: usize, span: Span, name: &str) -> Result<()> {
+pub(crate) fn data(ctx: &mut Ctx, args: &[Operand], size: usize, span: Span, name: &str) -> Result<()> {
     if args.is_empty() {
         return Err(ctx.error(span, format!("'.{}' needs at least one value", name)));
     }

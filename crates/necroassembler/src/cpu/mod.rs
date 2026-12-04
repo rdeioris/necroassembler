@@ -5,6 +5,7 @@ use crate::diag::{Result, Span};
 use crate::lexer::Dialect;
 use crate::parse::Operand;
 
+pub mod arm;
 pub mod lr35902;
 pub mod m68k;
 pub mod mos6502;
@@ -32,10 +33,19 @@ pub trait Cpu: Sync {
 
     /// Every mnemonic the CPU knows (for editors and documentation).
     fn mnemonics(&self) -> Vec<&'static str>;
+
+    /// Called at the start of every pass (e.g. to reset the instruction set mode).
+    fn begin(&self, _ctx: &mut Ctx) {}
+
+    /// Called at the end of every pass, before the platform's `finish` (e.g. to place a
+    /// pending literal pool).
+    fn finish(&self, _ctx: &mut Ctx, _span: Span) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub fn all() -> Vec<&'static dyn Cpu> {
-    vec![&mos6502::Mos6502, &lr35902::Lr35902, &z80::Z80, &m68k::M68k]
+    vec![&mos6502::Mos6502, &lr35902::Lr35902, &z80::Z80, &m68k::M68k, &arm::ARM, &arm::THUMB]
 }
 
 pub fn by_name(name: &str) -> Option<&'static dyn Cpu> {
@@ -44,6 +54,8 @@ pub fn by_name(name: &str) -> Option<&'static dyn Cpu> {
         "mos6502" | "nmos6502" => "6502",
         "gbz80" | "sm83" | "gb" => "lr35902",
         "m68k" | "68k" | "mc68000" | "m68000" => "68000",
+        "armv4t" | "arm7tdmi" | "arm7" | "a32" => "arm",
+        "t32" | "thumb1" => "thumb",
         other => other,
     };
     all().into_iter().find(|c| c.name() == n)

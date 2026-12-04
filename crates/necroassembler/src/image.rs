@@ -85,7 +85,7 @@ fn load_png(d: &[u8]) -> Result<IndexedImage, String> {
 }
 
 /// How the bitplanes of an 8x8 tile are laid out.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TileLayout {
     /// Each row: plane0, plane1, ... (Game Boy 2bpp, Master System 4bpp).
     RowInterleaved,
@@ -93,6 +93,8 @@ pub enum TileLayout {
     PlaneSequential,
     /// Chunky pixels, leftmost pixel in the high bits (Mega Drive 4bpp: 4 bytes per row).
     Packed,
+    /// Chunky pixels, leftmost pixel in the low bits (Game Boy Advance 4bpp).
+    PackedLowFirst,
 }
 
 /// Converts an image into 8x8 tiles, left to right, top to bottom.
@@ -130,14 +132,18 @@ pub fn tiles(img: &IndexedImage, bpp: u32, layout: TileLayout) -> Result<Vec<u8>
                         }
                     }
                 }
-                TileLayout::Packed => {
+                TileLayout::Packed | TileLayout::PackedLowFirst => {
                     let per_byte = 8 / bpp as usize;
                     for y in 0..8 {
                         for x0 in (0..8).step_by(per_byte) {
                             let mut b = 0u8;
                             for k in 0..per_byte {
                                 let p = img.pixels[(ty * 8 + y) * img.width + tx * 8 + x0 + k];
-                                b |= p << (8 - bpp as usize * (k + 1));
+                                b |= if layout == TileLayout::Packed {
+                                    p << (8 - bpp as usize * (k + 1))
+                                } else {
+                                    p << (bpp as usize * k)
+                                };
                             }
                             out.push(b);
                         }

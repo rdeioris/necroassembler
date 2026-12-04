@@ -5,7 +5,8 @@
         examples/amiga/copper.s -o copper.avi --seconds 20
 
 Amiga programs are started by the stand-in Kickstart in tests/emulator/support/amiga_boot.s,
-as in the emulator tests; the other platforms run as cartridges.
+as in the emulator tests; the other platforms run as cartridges (the GBA with the stand-in BIOS
+in tests/emulator/support/gba_bios.s).
 """
 import argparse
 import os
@@ -15,9 +16,9 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(__file__))
-from run_tests import EXT, ROOT, build_roms  # noqa: E402
+from run_tests import EXT, ROOT, build_roms, build_support  # noqa: E402
 
-DRIVERS = {"amiga": "a500 -bios kick13", "genesis": "genesis", "nes": "nes", "sms": "sms", "gameboy": "gameboy"}
+DRIVERS = {"amiga": "a500 -bios kick13", "genesis": "genesis", "nes": "nes", "sms": "sms", "gameboy": "gameboy", "gba": "gba"}
 
 
 def main():
@@ -40,9 +41,9 @@ def main():
             media = ["-cart", program]
         subprocess.run([necro, "-t", args.target, "-o", program, args.source], check=True)
         if args.target == "amiga":
-            os.makedirs(os.path.join(rompath, "a500"), exist_ok=True)
-            subprocess.run([necro, "-t", "68000", "-I", tmp, "-o", os.path.join(rompath, "a500", "315093-02.u2"),
-                            os.path.join(ROOT, "tests", "emulator", "support", "amiga_boot.s")], check=True)
+            build_support(necro, "68000", "amiga_boot.s", os.path.join(rompath, "a500", "315093-02.u2"), include=tmp)
+        if args.target == "gba":
+            build_support(necro, "arm", "gba_bios.s", os.path.join(rompath, "gba", "gba.bin"))
         snap = os.path.join(tmp, "snap")
         cmd = ["mame", *DRIVERS[args.target].split(), "-rompath", rompath, *media, "-video", "none",
                "-sound", "none", "-nothrottle", "-skip_gameinfo", "-seconds_to_run", str(args.seconds),

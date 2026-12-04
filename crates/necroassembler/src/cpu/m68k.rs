@@ -584,7 +584,6 @@ impl Cpu for M68k {
             // a single flat image: sections and linker symbols have nothing to do
             "section" | "xdef" | "xref" | "public" | "opt" | "idnt" | "ttl" | "list" | "nolist" | "page" | "spc" | "machine"
             | "mc68000" | "output" => Some(Ok(())),
-            "incdir" => Some(Err(ctx.error(span, "'incdir' is not supported: pass include directories with -I"))),
             _ => None,
         }
     }
@@ -1272,6 +1271,32 @@ mod tests {
 
     fn hex(src: &str) -> String {
         asm(src).iter().map(|b| format!("{:02x}", b)).collect()
+    }
+
+    #[test]
+    fn devpac_conveniences() {
+        // `*` after the operands, or at the start of a line, is a comment
+        assert_eq!(hex("move.l d0,d1 * copy
+* a comment line
+ nop"), "22004e71");
+        // register aliases
+        assert_eq!(hex("count equr d2
+ moveq #3,count
+ add.w count,count"), "7403d442");
+        assert_eq!(hex("saved reg d0-d1/a0
+ movem.l saved,-(sp)"), "48e7c080");
+        // include directories, for include and incbin
+        let mut fs = crate::source::MemoryFs::new();
+        fs.insert("inc/defs.i", "VALUE equ 5
+");
+        fs.insert("bin/data.bin", vec![1u8, 2]);
+        let src = " incdir \"inc\"
+ incdir \"bin/\"
+ include \"defs.i\"
+ moveq #VALUE,d0
+ incbin \"data.bin\"";
+        let out = assemble_str(src, "68000", &fs).unwrap_or_else(|e| panic!("{}", e.render()));
+        assert_eq!(out.bytes, [0x70, 5, 1, 2]);
     }
 
     #[test]

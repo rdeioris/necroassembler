@@ -61,6 +61,9 @@ const EXAMPLES = {
   "68000": "; Motorola 68000\n.org $1000\nstart:\n    lea     message(pc),a0\n    lea     $FF0000,a1\n    moveq   #5-1,d0\n.copy:\n    move.b  (a0)+,(a1)+\n    dbra    d0,.copy\n    rts\nmessage:\n    dc.b    \"NECRO\"\n    even\n",
   "genesis": "; Mega Drive / Genesis ROM: vector table, then the header at $100\n    dc.l    $00FFFE00, start\n    dcb.l   62, start\n    .cartridge\n    .cartridge_title \"NECROASSEMBLER\"\nstart:\n    move.w  #$2700,sr\n    lea     RAM,a0\n    move.w  #$1234,(a0)\nforever:\n    bra.s   forever\n",
   "amiga": "; AmigaOS executable: absolute label addresses are relocated by the loader\nstart:\n    lea     CUSTOM,a6\n    move.w  #$0F00,d0\n.flash:\n    move.w  d0,COLOR00(a6)\n    subq.w  #1,d0\n    bne.s   .flash\n    lea     message,a0\n    moveq   #0,d0\n    rts\nmessage:\n    dc.b    \"NECRO\", 0\n    even\n",
+  "arm": "@ ARM7TDMI: ARM and Thumb code, GNU syntax\n    .arm\nstart:\n    ldr     r0, =0x12345678     @ literal pool\n    mov     r1, #0xff000000     @ rotated immediate\n    add     r2, r1, r0, lsr #4\n    adr     r3, thumb + 1\n    bx      r3\n    .ltorg\n\n    .thumb\nthumb:\n    mov     r0, #10\n    mov     r1, #0\n.loop:\n    add     r1, r0\n    sub     r0, #1\n    bne     .loop\n    bx      lr\n",
+  "thumb": "@ Thumb (ARM7TDMI in Thumb state)\nsum:\n    push    {r4, lr}\n    mov     r4, #0\n.loop:\n    ldrb    r2, [r0]\n    add     r4, r2\n    add     r0, #1\n    sub     r1, #1\n    bne     .loop\n    mov     r0, r4\n    pop     {r4, pc}\n",
+  "gba": "@ Game Boy Advance ROM: green screen\n    .cartridge\n    .cartridge_title \"NECRO\"\n    .arm\nstart:\n    ldr     r0, =REG_DISPCNT\n    mov     r1, #0x0400         @ mode 0, background 2\n    strh    r1, [r0]\n    ldr     r0, =PALRAM\n    ldr     r1, =0x03e0\n    strh    r1, [r0]\nforever:\n    b       forever\n",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -112,7 +115,7 @@ function run() {
 }
 
 function download() {
-  const ext = { gameboy: "gb", nes: "nes", sms: "sms", genesis: "md", amiga: "exe" }[$("target").value] || "bin";
+  const ext = { gameboy: "gb", nes: "nes", sms: "sms", genesis: "md", amiga: "exe", gba: "gba" }[$("target").value] || "bin";
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([last]));
   a.download = `program.${ext}`;

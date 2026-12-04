@@ -27,7 +27,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
-EXT = {"gameboy": ".gb", "nes": ".nes", "sms": ".sms", "genesis": ".md"}
+EXT = {"gameboy": ".gb", "nes": ".nes", "sms": ".sms", "genesis": ".md", "gba": ".gba"}
 
 LUA = """
 local frames = 0
@@ -52,7 +52,7 @@ end)
 def parse_header(path):
     meta = {"expect": []}
     for line in open(path):
-        m = re.match(r";\s*(PLATFORM|DRIVER|FRAMES|EXPECT|BOOT)\s+(.*)", line)
+        m = re.match(r";\s*(PLATFORM|DRIVER|FRAMES|EXPECT|BOOT|BIOS)\s+(.*)", line)
         if not m:
             continue
         key, value = m.group(1), m.group(2).strip()
@@ -76,6 +76,14 @@ def build_roms(necro, rompath):
                     os.path.join(ROOT, "tests", "emulator", "support", "dmg_boot.s")], check=True)
 
 
+def build_support(necro, target, src, dest, include=None):
+    """Assembles a system ROM from tests/emulator/support."""
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    support = os.path.join(ROOT, "tests", "emulator", "support", src)
+    args = ["-I", include] if include else []
+    return subprocess.run([necro, "-t", target, *args, "-o", dest, support], capture_output=True, text=True)
+
+
 def run_test(necro, path, rompath, tmp):
     meta = parse_header(path)
     boot = meta.get("boot", "").split()
@@ -94,6 +102,13 @@ def run_test(necro, path, rompath, tmp):
         r = subprocess.run([necro, "-t", "68000", "-I", tmp, "-o", dest, support], capture_output=True, text=True)
         if r.returncode != 0:
             return False, "boot ROM assembly failed:\n" + r.stderr
+    bios = meta.get("bios", "").split()
+    if bios:
+        # a system ROM built from our own source; the program still goes in as a cartridge
+        target, src, dest = bios
+        r = build_support(necro, target, src, os.path.join(rompath, dest))
+        if r.returncode != 0:
+            return False, "BIOS assembly failed:\n" + r.stderr
     checks = ", ".join(f"{{{a}, {len(d)}}}" for a, d in meta["expect"])
     lua = os.path.join(tmp, "check.lua")
     with open(lua, "w") as f:

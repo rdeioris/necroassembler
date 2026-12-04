@@ -275,6 +275,10 @@ pub struct Preprocessor<'a> {
     pub mnemonics: std::collections::HashSet<String>,
     /// Set by `end`: the rest of the source is ignored.
     ended: bool,
+    /// `incdir` directories, searched by `include` and `incbin` after the usual places.
+    incdirs: Vec<String>,
+    /// Motorola `name equr d0` / `name reg d0-d3/a0` aliases.
+    aliases: HashMap<String, Vec<Token>>,
 }
 
 struct ConstLookup<'a>(&'a HashMap<String, i64>);
@@ -303,6 +307,8 @@ impl<'a> Preprocessor<'a> {
             errors: Vec::new(),
             mnemonics: Default::default(),
             ended: false,
+            incdirs: Vec::new(),
+            aliases: HashMap::new(),
         }
     }
 
@@ -321,6 +327,38 @@ impl<'a> Preprocessor<'a> {
             }
             Err(e) => self.errors.push(e),
         }
+    }
+
+    /// Replaces `equr` / `reg` names with their registers.
+    fn substitute_aliases(&self, line: &[Token]) -> Vec<Token> {
+        let mut out = Vec::with_capacity(line.len());
+        for (k, t) in line.iter().enumerate() {
+            // not the name being (re)defined
+            let defining = k == 0 && line.get(1).and_then(|n| n.ident()).is_some_and(|w| w.eq_ignore_ascii_case("equr") || w.eq_ignore_ascii_case("reg"));
+            match t.ident().and_then(|name| self.aliases.get(name)) {
+                Some(rep) if !defining => {
+                    for (j, r) in rep.iter().enumerate() {
+                        out.push(Token { tok: r.tok.clone(), span: t.span, space_before: if j == 0 { t.space_before } else { r.space_before } });
+                    }
+                }
+                _ => out.push(t.clone()),
+            }
+        }
+        out
+    }
+
+    /// `path` itself if it can be read, otherwise the first `incdir` directory that has it.
+    fn resolve_incdir(&self, path: &str, from: Option<&str>) -> String {
+        if self.incdirs.is_empty() || self.fs.read(path, from).is_ok() {
+            return path.to_string();
+        }
+        for dir in &self.incdirs {
+            let candidate = format!("{}/{}", dir.trim_end_matches(['/', '\\']), path);
+            if self.fs.read(&candidate, from).is_ok() {
+                return candidate;
+            }
+        }
+        path.to_string()
     }
 
     fn substitute_defines(&self, line: &[Token]) -> Vec<Token> {
@@ -388,10 +426,30 @@ impl<'a> Preprocessor<'a> {
             if self.ended {
                 return;
             }
-            let raw = &lines[i];
+            let aliased;
+            let raw = if self.aliases.is_empty() {
+                &lines[i]
+            } else {
+                aliased = self.substitute_aliases(&lines[i]);
+                &aliased
+            };
             if raw.is_empty() {
                 i += 1;
                 continue;
+            }
+            // name equr d0 / name reg d0-d7/a0-a6
+            if self.dialect.motorola {
+                if let (Some(name), Some(kw)) = (raw[0].ident(), raw.get(1).and_then(|t| t.ident())) {
+                    if kw.eq_ignore_ascii_case("equr") || kw.eq_ignore_ascii_case("reg") {
+                        if raw.len() < 3 {
+                            self.push_error(line_span(raw), from, format!("'{}' needs a register", kw));
+                        } else {
+                            self.aliases.insert(name.to_string(), raw[2..].to_vec());
+                        }
+                        i += 1;
+                        continue;
+                    }
+                }
             }
             let span = line_span(raw);
             if depth > MAX_DEPTH {
@@ -492,12 +550,23 @@ impl<'a> Preprocessor<'a> {
                     i += 1;
                     continue;
                 }
+                Some("incdir") => {
+                    for a in split_directive_args(&raw[1..]) {
+                        match a.string() {
+                            Some(s) => self.incdirs.push(String::from_utf8_lossy(s).into_owned()),
+                            None => self.push_error(a.span, from, "'incdir' takes directory names in quotes"),
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
                 Some("include") => {
                     let line = self.substitute_defines(raw);
                     match line.get(1).map(|t| &t.tok) {
                         Some(Tok::Str(path)) if line.len() == 2 => {
                             let path = String::from_utf8_lossy(path).into_owned();
                             let from_file = self.files.get(span.file as usize).cloned();
+                            let path = self.resolve_incdir(&path, from_file.as_deref());
                             match self.fs.read(&path, from_file.as_deref()) {
                                 Ok((name, data)) => {
                                     let id = self.add_file(&name);
@@ -523,7 +592,16 @@ impl<'a> Preprocessor<'a> {
                 _ => {}
             }
 
-            let line = self.substitute_defines(raw);
+            let mut line = self.substitute_defines(raw);
+            if dname.as_deref() == Some("incbin") && !self.incdirs.is_empty() {
+                // incbin "file": look in the incdir directories too
+                let from_file = self.files.get(span.file as usize).cloned();
+                if let Some(Token { tok: Tok::Str(path), .. }) = line.get(1) {
+                    let p = String::from_utf8_lossy(path).into_owned();
+                    let resolved = self.resolve_incdir(&p, from_file.as_deref()).into_bytes();
+                    line[1].tok = Tok::Str(resolved);
+                }
+            }
             let start = out.len();
             if let Err(e) = parse_line(&line, from, out) {
                 self.push_diag(e, from);
