@@ -11,6 +11,9 @@ Each test file declares, in comments at the top:
     ; DRIVER gameboy            MAME system name
     ; FRAMES 60                 frames to run before reading memory
     ; EXPECT $C000 29 B1 ...    bytes expected at an address of the main CPU (repeatable)
+    ; BOOT amiga_boot.s a500/315093-02.u2
+                                assemble the test to program.exe, then build this ROM from
+                                tests/emulator/support with it and run without a cartridge
 """
 
 import argparse
@@ -24,7 +27,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
-EXT = {"gameboy": ".gb", "nes": ".nes", "sms": ".sms"}
+EXT = {"gameboy": ".gb", "nes": ".nes", "sms": ".sms", "genesis": ".md"}
 
 LUA = """
 local frames = 0
@@ -49,7 +52,7 @@ end)
 def parse_header(path):
     meta = {"expect": []}
     for line in open(path):
-        m = re.match(r";\s*(PLATFORM|DRIVER|FRAMES|EXPECT)\s+(.*)", line)
+        m = re.match(r";\s*(PLATFORM|DRIVER|FRAMES|EXPECT|BOOT)\s+(.*)", line)
         if not m:
             continue
         key, value = m.group(1), m.group(2).strip()
@@ -64,21 +67,39 @@ def parse_header(path):
 def build_roms(necro, rompath):
     """System ROMs MAME needs, built from our own sources."""
     os.makedirs(os.path.join(rompath, "gameboy"), exist_ok=True)
+    # the Amiga 500 keyboard controller ROM is not needed by the tests: an empty one will do
+    for d in ("a500", "a500kbd_us"):
+        os.makedirs(os.path.join(rompath, d), exist_ok=True)
+        with open(os.path.join(rompath, d, "6570-036"), "wb") as f:
+            f.write(bytes(2048))
     subprocess.run([necro, "-t", "gameboy", "-o", os.path.join(rompath, "gameboy", "dmg_boot.bin"),
                     os.path.join(ROOT, "tests", "emulator", "support", "dmg_boot.s")], check=True)
 
 
 def run_test(necro, path, rompath, tmp):
     meta = parse_header(path)
-    rom = os.path.join(tmp, os.path.basename(path) + EXT.get(meta["platform"], ".bin"))
+    boot = meta.get("boot", "").split()
+    if boot:
+        rom = os.path.join(tmp, "program.exe")
+    else:
+        rom = os.path.join(tmp, os.path.basename(path) + EXT.get(meta["platform"], ".bin"))
     r = subprocess.run([necro, "-t", meta["platform"], "-o", rom, path], capture_output=True, text=True)
     if r.returncode != 0:
         return False, "assembly failed:\n" + r.stderr
+    if boot:
+        src, dest = boot
+        dest = os.path.join(rompath, dest)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        support = os.path.join(ROOT, "tests", "emulator", "support", src)
+        r = subprocess.run([necro, "-t", "68000", "-I", tmp, "-o", dest, support], capture_output=True, text=True)
+        if r.returncode != 0:
+            return False, "boot ROM assembly failed:\n" + r.stderr
     checks = ", ".join(f"{{{a}, {len(d)}}}" for a, d in meta["expect"])
     lua = os.path.join(tmp, "check.lua")
     with open(lua, "w") as f:
         f.write(LUA.replace("{CHECKS}", "{" + checks + "}").replace("{FRAMES}", meta.get("frames", "60")))
-    cmd = ["mame", meta["driver"], "-rompath", rompath, "-cart", rom, "-video", "none", "-sound", "none",
+    media = [] if boot else ["-cart", rom]
+    cmd = ["mame", *meta["driver"].split(), "-rompath", rompath, *media, "-video", "none", "-sound", "none",
            "-nothrottle", "-skip_gameinfo", "-seconds_to_run", "60", "-autoboot_script", lua]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     got = {}

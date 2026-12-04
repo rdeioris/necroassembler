@@ -13,22 +13,29 @@ Assemblers for old CPUs and consoles, written in Rust, with bindings for Python 
 | `6502` | CPU | MOS 6502, all official opcodes |
 | `z80` | CPU | Zilog Z80, documented and undocumented instructions (IXH/IXL, SLL, DDCB copies) |
 | `lr35902` | CPU | Sharp LR35902 / SM83 (Game Boy) |
+| `68000` | CPU | Motorola 68000, every instruction and addressing mode, Motorola source format |
 | `nes` | platform | 6502 + iNES header, CHR tiles from BMP/PNG |
 | `gameboy` | platform | LR35902 + cartridge header, logo, header and global checksums, 2bpp tiles |
 | `sms` | platform | Z80 + `TMR SEGA` header with checksum, 4bpp tiles |
+| `genesis` | platform | 68000 + Mega Drive / Genesis header, ROM end and checksum, 4bpp tiles |
+| `amiga` | platform | 68000 + AmigaOS executable (hunk format) with relocations, custom chip symbols |
 
-68000 (Genesis, Amiga), ARM Thumb (GBA), MIPS (PSX), PowerPC and x86 from the legacy version are
-still to be ported.
+ARM Thumb (GBA), MIPS (PSX), PowerPC and x86 from the legacy version are still to be ported.
 
 ## How it is tested
 
 * **Unit tests** for the core and every CPU: `cargo test`.
 * **Conformance** against reference assemblers, over every instruction form and many invalid ones
-  ([tools/conformance](tools/conformance/conformance.py)): ca65 for the 6502, GNU as for the Z80,
-  rgbasm for the Game Boy. Every form the reference accepts encodes identically.
+  ([tools/conformance](tools/conformance/conformance.py)): ca65 for the 6502, GNU as for the Z80 and
+  the 68000, rgbasm for the Game Boy. Every form the reference accepts encodes identically, apart from
+  the deliberate differences listed in the script (for example, the 68000 rejects `subq.b #1,a0`,
+  which GNU as accepts although the CPU cannot execute it).
 * **Emulator tests** ([tests/emulator](tests/emulator)): small programs (CRC-16, multiplication,
-  macros, block moves…) are assembled into real ROMs, run in MAME, and their results are read back
-  from RAM.
+  macros, block moves…) are assembled into real ROMs, run in MAME (NES, Game Boy, Master System,
+  Mega Drive, Amiga 500), and their results are read back from RAM. The Game Boy and Amiga need a
+  boot ROM: free stand-ins written for this assembler live in
+  [tests/emulator/support](tests/emulator/support) (the Amiga one loads and relocates the test's
+  AmigaOS executable, so the executable format is tested too).
 
 The tools run in a Docker image: `docker build -t necro-tools tools/docker`.
 
@@ -111,6 +118,55 @@ else for (const d of r.diagnostics) mark(d.line, d.column, d.length, d.message);
 
 Platforms add `.cartridge*` directives for their headers and `.tiles "image"` to convert indexed BMP or
 palette PNG images.
+
+### 68000: Motorola source format
+
+The `68000`, `genesis` and `amiga` targets read sources written for Devpac, asm68k or vasm:
+
+```asm
+* comment line
+CUSTOM  equ     $dff000
+        rsreset
+obj_x   rs.w    1               structure offsets: obj_x = 0
+obj_y   rs.w    1               obj_y = 2
+
+PUSH    macro
+        move.\0 \1,-(sp)        \1..\9 are the arguments, \0 the size (PUSH.L)
+        endm
+
+start   lea     CUSTOM,a6       a label in column 1 needs no colon
+        PUSH.l  d0              anything after the operands is a comment
+        ifne    DEBUG
+        move.w  #$0F00,$180(a6)
+        endc
+.loop   dbra    d0,.loop        local label
+        rts
+        dc.b    'it''s',0       single-quoted strings; 'DOS' is also a number
+        even
+        end
+```
+
+* Directives work with or without a dot (`org`, `include`, `incbin`, `even`, `cnop`, `rept`/`endr`,
+  `if`/`ifeq`/`ifne`/`ifgt`/`ifge`/`iflt`/`ifle`/`ifd`/`ifnd`/`else`/`endc`, `macro`/`endm`, `NARG`,
+  `rsreset`/`rsset`/`rs.b`/`rs.w`/`rs.l`, `dc`/`ds`/`dcb`, `end`). `section`, `xdef`, `xref` and
+  `opt` are accepted and ignored.
+* Addressing modes: `d0`, `a0`, `(a0)`, `(a0)+`, `-(a0)`, `8(a0)` or `(8,a0)`, `8(a0,d1.w)` or
+  `(8,a0,d1.l)`, `$1234.w`, `$12345678.l` (or plain, picked by value), `label(pc)`,
+  `label(pc,d0.w)`, `#value`; `sp` is `a7`; a `%` before register names (`%d0`) is accepted.
+* An index register without a size is `.W`, as Motorola defines it (GNU as uses `.L`).
+* Unsized branches are short when the target is in range, otherwise word; `.s`/`.b` and `.w`
+  force a size. As with the other CPUs, a numeric branch or PC-relative operand is an address.
+* As GNU as and vasm do, `ADD`/`SUB #1..8` become `ADDQ`/`SUBQ`, `MOVE.L #-128..127,Dn` becomes
+  `MOVEQ` and `0(An)` becomes `(An)`; absolute addresses that fit in a sign-extended word use the
+  short form.
+
+### Amiga executables
+
+AmigaOS loads a program wherever it finds memory, so the `amiga` target writes one code hunk (in chip
+RAM) and a RELOC32 table. Every absolute address of a label must be a 32-bit value the loader can
+fix: labels are always assembled as long absolute addresses, `MOVEQ`/`ADDQ` are not used for label
+values, and the assembler reports anything else that depends on the load address (`dc.w label`,
+`label>>16`). `.org` cannot be used.
 
 ## A Game Boy example
 

@@ -224,7 +224,8 @@ impl<'a> Parser<'a> {
                     _ => err(t.span, "unbalanced '('"),
                 }
             }
-            Tok::Str(s) if s.len() == 1 => Ok(Expr::Num(s[0] as i64)),
+            // 'A' or, Motorola style, up to four characters packed big-endian ('DOS' + 0)
+            Tok::Str(s) if (1..=4).contains(&s.len()) => Ok(Expr::Num(s.iter().fold(0i64, |a, b| a << 8 | *b as i64))),
             _ => Err(Diagnostic::error(t.span, "expected a value")),
         }
     }

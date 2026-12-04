@@ -81,6 +81,9 @@ pub struct Ctx<'a> {
     prev: &'a HashMap<String, i64>,
     vars: &'a std::collections::HashSet<String>,
     assigned: HashMap<String, u32>,
+    /// Names defined as labels in this pass and the previous one.
+    labels: std::collections::HashSet<String>,
+    prev_labels: &'a std::collections::HashSet<String>,
     predefined: &'a HashMap<String, i64>,
     unknown_used: bool,
     scope: String,
@@ -169,6 +172,19 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// True if the tokens refer to a label or to the current address, i.e. their value moves
+    /// with the code (relocatable output must not pick instruction sizes from such values).
+    pub fn mentions_label(&self, tokens: &[crate::lexer::Token]) -> bool {
+        tokens.iter().any(|t| match &t.tok {
+            crate::lexer::Tok::Ident(name) => {
+                let full = self.full_name(name);
+                self.labels.contains(&full) || self.prev_labels.contains(&full)
+            }
+            crate::lexer::Tok::Punct("$") => true,
+            _ => false,
+        })
+    }
+
     /// Parses and evaluates an operand as an expression.
     pub fn value(&mut self, op: &Operand) -> Result<Value> {
         let e = op.expr().map_err(|d| self.error(d.span, d.message))?;
@@ -253,7 +269,7 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn define(&mut self, name: &str, value: i64, span: Span, is_label: bool) -> Result<()> {
+    pub(crate) fn define(&mut self, name: &str, value: i64, span: Span, is_label: bool) -> Result<()> {
         if is_label && !name.starts_with('.') && !name.starts_with('@') {
             self.scope = name.to_string();
         }
@@ -261,7 +277,9 @@ impl<'a> Ctx<'a> {
         if is_label && self.symbols.contains_key(&full) {
             return Err(self.error(span, format!("label '{}' is already defined", name)));
         }
-        if !is_label {
+        if is_label {
+            self.labels.insert(full.clone());
+        } else {
             *self.assigned.entry(full.clone()).or_insert(0) += 1;
         }
         self.symbols.insert(full, value);
@@ -283,6 +301,53 @@ impl<'a> Ctx<'a> {
     fn active(&self) -> bool {
         self.conds.last().map_or(true, |c| c.active)
     }
+}
+
+struct Assembled {
+    bytes: Vec<u8>,
+    symbols: HashMap<String, i64>,
+    listing: Vec<ListingEntry>,
+    warnings: Vec<Diagnostic>,
+    passes: u32,
+}
+
+/// Load address used to find relocations (see [`Platform::relocatable`]).
+const RELOC_PROBE: i64 = 0x1234_5670;
+
+/// Offsets of the big-endian 32-bit values that differ by exactly `RELOC_PROBE` between the
+/// two images. Any other difference means an address was used in a way no loader can fix.
+fn find_relocations(a: &[u8], b: &[u8]) -> std::result::Result<Vec<u32>, String> {
+    if a.len() != b.len() {
+        return Err("the code size depends on the load address, so it cannot be relocated (avoid .if or sizes computed from label addresses)".into());
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] == b[i] {
+            i += 1;
+            continue;
+        }
+        let found = (i.saturating_sub(3)..=i).find(|&j| {
+            j + 4 <= a.len()
+                && out.last().map_or(true, |&l: &u32| j >= l as usize + 4)
+                && u32::from_be_bytes(b[j..j + 4].try_into().unwrap())
+                    .wrapping_sub(u32::from_be_bytes(a[j..j + 4].try_into().unwrap()))
+                    == RELOC_PROBE as u32
+        });
+        match found {
+            Some(j) => {
+                out.push(j as u32);
+                i = j + 4;
+            }
+            None => {
+                return Err(format!(
+                    "the byte at offset ${:X} depends on where the program is loaded, but is not a 32-bit address the loader can relocate (e.g. label>>16 or a 16-bit absolute address)",
+                    i
+                ))
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Assembles source code for one CPU (and optionally one platform).
@@ -314,6 +379,7 @@ impl<'a> Assembler<'a> {
 
     pub fn assemble_source(&self, name: &str, text: &str) -> std::result::Result<Output, Failure> {
         let mut pre = Preprocessor::new(self.cpu.dialect(), self.fs);
+        pre.mnemonics = self.cpu.mnemonics().iter().map(|m| m.to_string()).collect();
         let mut stmts = Vec::new();
         pre.run(name, text, &mut stmts);
         let files = pre.files.clone();
@@ -331,15 +397,48 @@ impl<'a> Assembler<'a> {
             predefined.insert(k.clone(), *v);
         }
 
+        let fail = |mut diagnostics: Vec<Diagnostic>| {
+            diagnostics.truncate(MAX_ERRORS);
+            Failure { diagnostics, files: files.clone() }
+        };
+        let done = self.assemble_at(&stmts, &files, &predefined, 0).map_err(fail)?;
+        let mut bytes = done.bytes;
+        if let Some(p) = self.platform.filter(|p| p.relocatable()) {
+            // Assemble again with every address moved by RELOC_PROBE: the 32-bit values that
+            // moved by exactly that much are the ones the loader has to relocate.
+            let moved = self.assemble_at(&stmts, &files, &predefined, RELOC_PROBE).map_err(|mut d| {
+                for e in &mut d {
+                    e.message = format!("{} (with the code loaded at ${:X})", e.message, RELOC_PROBE);
+                }
+                fail(d)
+            })?;
+            let relocs = find_relocations(&bytes, &moved.bytes).map_err(|m| fail(vec![Diagnostic::error(Span::default(), m)]))?;
+            bytes = p.package(bytes, &relocs).map_err(|m| fail(vec![Diagnostic::error(Span::default(), m)]))?;
+        }
+        let mut symbols: Vec<(String, i64)> = done.symbols.into_iter().collect();
+        symbols.sort();
+        Ok(Output { bytes, symbols, listing: done.listing, warnings: done.warnings, files, passes: done.passes })
+    }
+
+    /// Runs passes until the symbols settle, then the final pass, with the code starting at `base`.
+    fn assemble_at(
+        &self,
+        stmts: &[Stmt],
+        files: &[String],
+        predefined: &HashMap<String, i64>,
+        base: i64,
+    ) -> std::result::Result<Assembled, Vec<Diagnostic>> {
         let mut file_cache = HashMap::new();
         let mut prev: HashMap<String, i64> = HashMap::new();
         let mut vars: std::collections::HashSet<String> = Default::default();
+        let mut labels: std::collections::HashSet<String> = Default::default();
         let mut pass = 1;
         loop {
-            let (ctx_symbols, unknown, assigned) = {
-                let ctx = self.run_pass(&stmts, &prev, &vars, &predefined, &files, &mut file_cache, pass, false);
-                (ctx.symbols, ctx.unknown_used, ctx.assigned)
+            let (ctx_symbols, unknown, assigned, new_labels) = {
+                let ctx = self.run_pass(stmts, &prev, &vars, &labels, predefined, files, &mut file_cache, pass, false, base);
+                (ctx.symbols, ctx.unknown_used, ctx.assigned, ctx.labels)
             };
+            labels = new_labels;
             let new_vars: std::collections::HashSet<String> =
                 assigned.into_iter().filter(|(_, n)| *n > 1).map(|(k, _)| k).collect();
             let stable = !unknown && ctx_symbols == prev && new_vars == vars;
@@ -350,18 +449,15 @@ impl<'a> Assembler<'a> {
             }
             pass += 1;
         }
-        let ctx = self.run_pass(&stmts, &prev, &vars, &predefined, &files, &mut file_cache, pass + 1, true);
+        let ctx = self.run_pass(stmts, &prev, &vars, &labels, predefined, files, &mut file_cache, pass + 1, true, base);
         let mut errors = ctx.errors;
         if errors.is_empty() && ctx.symbols != prev {
             errors.push(Diagnostic::error(Span::default(), "label addresses did not settle; check for code whose size depends on its own position"));
         }
         if !errors.is_empty() {
-            errors.truncate(MAX_ERRORS);
-            return Err(Failure { diagnostics: errors, files });
+            return Err(errors);
         }
-        let mut symbols: Vec<(String, i64)> = ctx.symbols.into_iter().collect();
-        symbols.sort();
-        Ok(Output { bytes: ctx.bytes, symbols, listing: ctx.listing, warnings: ctx.warnings, files, passes: pass + 1 })
+        Ok(Assembled { bytes: ctx.bytes, symbols: ctx.symbols, listing: ctx.listing, warnings: ctx.warnings, passes: pass + 1 })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -370,11 +466,13 @@ impl<'a> Assembler<'a> {
         stmts: &[Stmt],
         prev: &'b HashMap<String, i64>,
         vars: &'b std::collections::HashSet<String>,
+        prev_labels: &'b std::collections::HashSet<String>,
         predefined: &'b HashMap<String, i64>,
         files: &'b [String],
         file_cache: &'b mut HashMap<String, Vec<u8>>,
         pass: u32,
         final_pass: bool,
+        base: i64,
     ) -> Ctx<'b>
     where
         'a: 'b,
@@ -383,14 +481,16 @@ impl<'a> Assembler<'a> {
             final_pass,
             pass,
             bytes: Vec::new(),
-            pc: 0,
-            stmt_pc: 0,
+            pc: base,
+            stmt_pc: base,
             region: None,
-            region_start: 0,
+            region_start: base,
             symbols: HashMap::new(),
             prev,
             vars,
             assigned: HashMap::new(),
+            labels: Default::default(),
+            prev_labels,
             predefined,
             unknown_used: false,
             scope: String::new(),

@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Assembles a program and records MAME running it to an AVI file.
+
+    python3 tools/emulator/record.py --necro target/release/necro -t amiga \
+        examples/amiga/copper.s -o copper.avi --seconds 20
+
+Amiga programs are started by the stand-in Kickstart in tests/emulator/support/amiga_boot.s,
+as in the emulator tests; the other platforms run as cartridges.
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(__file__))
+from run_tests import EXT, ROOT, build_roms  # noqa: E402
+
+DRIVERS = {"amiga": "a500 -bios kick13", "genesis": "genesis", "nes": "nes", "sms": "sms", "gameboy": "gameboy"}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--necro", required=True)
+    ap.add_argument("-t", "--target", required=True, choices=sorted(DRIVERS))
+    ap.add_argument("-o", "--output", required=True, help="AVI file to write")
+    ap.add_argument("--seconds", type=int, default=20, help="emulated seconds to record")
+    ap.add_argument("source")
+    args = ap.parse_args()
+    necro = os.path.abspath(args.necro)
+    with tempfile.TemporaryDirectory() as tmp:
+        rompath = os.path.join(tmp, "roms")
+        build_roms(necro, rompath)
+        if args.target == "amiga":
+            program = os.path.join(tmp, "program.exe")
+            media = []
+        else:
+            program = os.path.join(tmp, "program" + EXT.get(args.target, ".bin"))
+            media = ["-cart", program]
+        subprocess.run([necro, "-t", args.target, "-o", program, args.source], check=True)
+        if args.target == "amiga":
+            os.makedirs(os.path.join(rompath, "a500"), exist_ok=True)
+            subprocess.run([necro, "-t", "68000", "-I", tmp, "-o", os.path.join(rompath, "a500", "315093-02.u2"),
+                            os.path.join(ROOT, "tests", "emulator", "support", "amiga_boot.s")], check=True)
+        snap = os.path.join(tmp, "snap")
+        cmd = ["mame", *DRIVERS[args.target].split(), "-rompath", rompath, *media, "-video", "none",
+               "-sound", "none", "-nothrottle", "-skip_gameinfo", "-seconds_to_run", str(args.seconds),
+               "-snapshot_directory", snap, "-aviwrite", "movie.avi"]
+        subprocess.run(cmd, check=False, timeout=600)
+        shutil.copy(os.path.join(snap, "movie.avi"), args.output)
+    print(f"wrote {args.output}")
+
+
+if __name__ == "__main__":
+    main()

@@ -133,6 +133,73 @@ SEGMENTS { CODE: load = M, type = rw; }
 """
 
 
+M68K_EA = ["d0", "d7", "a0", "a7", "(a0)", "(a1)+", "-(a2)", "0x10(a3)", "-2(a4)", "(8,a5)", "4(a0,d1.w)",
+           "4(a0,a2.l)", "-1(a6,d7.l)", "0x1000", "0xfff0", "(0x1000).l", "0x12340", "0xffff8000", "0x20(pc)",
+           "0x20(pc,d0.w)", "#1", "#8", "#0x7f", "#0x1234", "#0x12345678"]
+M68K_SIZES = ["", ".b", ".w", ".l"]
+M68K_CC = "t f hi ls cc hs cs lo ne eq vc vs pl mi ge lt gt le".split()
+
+
+def gen_m68k():
+    for m in "nop rts rte rtr reset trapv illegal".split():
+        yield m
+    two = """move add sub cmp and or eor adda suba cmpa movea addq subq addi subi cmpi andi ori eori addx subx
+    abcd sbcd cmpm lea chk mulu muls divu divs btst bchg bclr bset movep exg""".split()
+    for m in two:
+        for sz in M68K_SIZES:
+            for a in M68K_EA:
+                for b in M68K_EA:
+                    yield f"{m}{sz} {a},{b}"
+    one = "clr neg negx not tst nbcd tas pea jmp jsr swap ext unlk asl asr lsl lsr rol ror roxl roxr".split()
+    one += ["s" + c for c in M68K_CC]
+    for m in one:
+        for sz in M68K_SIZES:
+            for a in M68K_EA:
+                yield f"{m}{sz} {a}"
+    for m in "asl asr lsl lsr rol ror roxl roxr".split():
+        for sz in M68K_SIZES:
+            for a in ["#1", "#8", "#0", "#9", "d1", "d7"]:
+                yield f"{m}{sz} {a},d2"
+    for sz in ["", ".w", ".l", ".b"]:
+        for lst in ["d0", "a3", "d0-d3/a0", "a0-a6", "d0/d2/d4", "d0-d7/a0-a7", "d1-d1"]:
+            for ea in M68K_EA:
+                yield f"movem{sz} {lst},{ea}"
+                yield f"movem{sz} {ea},{lst}"
+    targets = ["0x2", "0x4", "0x10", "0x80", "0x82", "0x1000", "-0x7e", "-0x80", "-0x7ffe", "0x8000"]
+    for m in ["bra", "bsr"] + ["b" + c for c in M68K_CC]:
+        for sz in ["", ".s", ".b", ".w", ".l"]:
+            for t in targets:
+                # unsized branches to short-range targets are short here and word in GNU as
+                # (for label+offset operands): tested by the unit tests instead
+                if sz == "" and t not in ("0x2", "0x1000", "-0x7ffe", "0x8000"):
+                    continue
+                yield f"{m}{sz} {t}"
+    for m in ["dbra"] + ["db" + c for c in M68K_CC]:
+        for sz in ["", ".w"]:
+            for t in targets:
+                yield f"{m}{sz} d3,{t}"
+    for src in ["d0", "(a0)", "#0x1f", "#0x2700", "a0", "sr", "ccr", "usp"]:
+        for dst in ["sr", "ccr", "usp", "d1", "(a1)", "a1"]:
+            for sz in M68K_SIZES:
+                yield f"move{sz} {src},{dst}"
+    for m in ["ori", "andi", "eori", "or", "and", "eor", "addi", "subi"]:
+        for sz in M68K_SIZES:
+            for v in ["#0x1f", "#0x2700", "#0x12345"]:
+                for dst in ["ccr", "sr"]:
+                    yield f"{m}{sz} {v},{dst}"
+    for v in ["#0", "#15", "#16", "#-1"]:
+        yield f"trap {v}"
+    for v in ["#0x2700", "#0", "#0x10000"]:
+        yield f"stop {v}"
+    for v in ["#-8", "#0", "#0x7fff", "#0x8000", "#-0x8000"]:
+        yield f"link a6,{v}"
+        yield f"link.w a6,{v}"
+    for v in ["#-128", "#127", "#128", "#255", "#-129"]:
+        for d in ["d0", "a0", "(a0)"]:
+            yield f"moveq {v},{d}"
+            yield f"move.l {v},{d}"
+
+
 def ref_ca65(lines, tmp):
     cfg = os.path.join(tmp, "ld.cfg")
     with open(cfg, "w") as f:
@@ -156,33 +223,35 @@ def ref_ca65(lines, tmp):
     return out
 
 
-def ref_gnu_as(lines, tmp, march, chunk=500):
+def ref_gnu_as(lines, tmp, march, chunk=500, tool="z80-unknown-coff", fix=None):
     """Assembles in chunks; a chunk that crashes GNU as is split until single lines remain."""
     # A quote (af') can make GNU as misnumber the lines after it, so such lines go alone.
     out = [None] * len(lines)
     plain = [i for i, l in enumerate(lines) if "'" not in l]
     quoted = [i for i, l in enumerate(lines) if "'" in l]
+    cfg = (march, tool, fix or fix_branch)
     for start in range(0, len(plain), chunk):
         idx = plain[start:start + chunk]
-        for i, r in zip(idx, _gnu_as_chunk([lines[i] for i in idx], tmp, march)):
+        for i, r in zip(idx, _gnu_as_chunk([lines[i] for i in idx], tmp, cfg)):
             out[i] = r
     for i in quoted:
-        out[i] = _gnu_as_chunk([lines[i]], tmp, march)[0]
+        out[i] = _gnu_as_chunk([lines[i]], tmp, cfg)[0]
     return out
 
 
-def _gnu_as_chunk(lines, tmp, march):
+def _gnu_as_chunk(lines, tmp, cfg):
     try:
-        return _gnu_as_once(lines, tmp, march)
+        return _gnu_as_once(lines, tmp, cfg)
     except RuntimeError:
         if len(lines) == 1:
             return [None]
         mid = len(lines) // 2
-        return _gnu_as_chunk(lines[:mid], tmp, march) + _gnu_as_chunk(lines[mid:], tmp, march)
+        return _gnu_as_chunk(lines[:mid], tmp, cfg) + _gnu_as_chunk(lines[mid:], tmp, cfg)
 
 
-def _gnu_as_once(lines, tmp, march):
+def _gnu_as_once(lines, tmp, cfg):
     """One file, one label per line; addresses from the symbol table, errors from stderr."""
+    march, tool, fix = cfg
     src = os.path.join(tmp, "all.s")
     obj = os.path.join(tmp, "all.o")
     binf = os.path.join(tmp, "all.bin")
@@ -190,19 +259,20 @@ def _gnu_as_once(lines, tmp, march):
         for i, line in enumerate(lines):
             # branch targets are written relative to the line's own label so that per-line and
             # whole-file assembly agree
-            f.write(f"L{i}: {fix_branch(line, f'L{i}')}\n")
+            f.write(f"L{i}: {fix(line, f'L{i}')}\n")
         f.write(f"L{len(lines)}:\n")
     if os.path.exists(obj):
         os.remove(obj)
-    r = subprocess.run(["z80-unknown-coff-as", "-Z", f"-march={march}", "-o", obj, src], capture_output=True, text=True)
+    flags = ["-Z", f"-march={march}"] if tool.startswith("z80") else march.split()
+    r = subprocess.run([f"{tool}-as", *flags, "-o", obj, src], capture_output=True, text=True)
     if "Internal error" in r.stderr or not os.path.exists(obj):
         raise RuntimeError(r.stderr[-300:])
     bad = set()
     for m in re.finditer(r"all\.s:(\d+): Error", r.stderr):
         bad.add(int(m.group(1)) - 1)
-    subprocess.run(["z80-unknown-coff-objcopy", "-O", "binary", obj, binf], check=True)
+    subprocess.run([f"{tool}-objcopy", "-j", ".text", "-O", "binary", obj, binf], check=True)
     data = open(binf, "rb").read()
-    nm = subprocess.run(["z80-unknown-coff-nm", obj], capture_output=True, text=True).stdout
+    nm = subprocess.run([f"{tool}-nm", obj], capture_output=True, text=True).stdout
     addr = {}
     for line in nm.splitlines():
         parts = line.split()
@@ -210,7 +280,7 @@ def _gnu_as_once(lines, tmp, march):
             addr[int(parts[2][1:])] = int(parts[0], 16)
     # relocations mark operands GNU as took as (undefined) symbols, e.g. `ld a,nz`
     relocs = []
-    dump = subprocess.run(["z80-unknown-coff-objdump", "-r", obj], capture_output=True, text=True).stdout
+    dump = subprocess.run([f"{tool}-objdump", "-r", obj], capture_output=True, text=True).stdout
     for line in dump.splitlines():
         m = re.match(r"^([0-9a-f]{8})\s+\S+\s+(\S+)", line)
         if m:
@@ -263,12 +333,26 @@ def fix_branch(line, label):
     return f"{m.group(1)} {m.group(2) or ''}{label}+{m.group(3)}"
 
 
+M68K_BRANCH = re.compile(r"^(b\w+(?:\.\w)?\s+|db\w+(?:\.\w)?\s+d\d,)(-?0x[0-9a-f]+)$", re.I)
+M68K_PCREL = re.compile(r"(-?0x[0-9a-f]+)(\(pc)", re.I)
+
+
+def fix_m68k(line, label):
+    """Branch and PC-relative operands are target addresses for necro (each line sits at 0)."""
+    m = M68K_BRANCH.match(line)
+    if m:
+        return f"{m.group(1)}{label}+{m.group(2)}"
+    return M68K_PCREL.sub(lambda m: f"{label}+{m.group(1)}{m.group(2)}", line)
+
+
 # ---------------------------------------------------------------------------- comparison
 
 CPUS = {
     "6502": (gen_6502, lambda lines, tmp: ref_ca65(lines, tmp), "6502"),
     "z80": (gen_z80, lambda lines, tmp: ref_gnu_as(lines, tmp, "z80+xyhl+sli+xdcb"), "z80"),
     "gbz80": (gen_gbz80, lambda lines, tmp: ref_rgbasm(lines, tmp), "lr35902"),
+    "m68k": (gen_m68k, lambda lines, tmp: ref_gnu_as(lines, tmp, "-m68000 --register-prefix-optional", tool="m68k-linux-gnu",
+                                                       fix=fix_m68k), "68000"),
 }
 
 # Forms necroassembler accepts on purpose although the reference rejects them.
@@ -281,6 +365,13 @@ ALLOWED_EXTRA = {
         r"^in \(c\)$",
         r"^in f,\(c\)$",  # undocumented
     ],
+    "m68k": [
+        r"^[as]bcd\.b ",  # explicit size (vasm, Devpac)
+        r"^exg\.l ",
+        r"^movep(\.[wl])? .*\(a\d\)(,|$)",  # (An) as 0(An)
+        r"^(s|db)(hs|lo)[ .]",  # Motorola condition aliases GNU as lacks for Scc/DBcc
+        r"^(as|ls|ro|rox)[lr](\.[bwl])? d\d$",  # shift a data register by 1 (vasm, Devpac)
+    ],
     "gbz80": [
         r"^jp \(hl\)$",  # Z80 spelling
         r"^ld (a,\(c\)|\(c\),a)$",  # short for ldh
@@ -292,6 +383,11 @@ ALLOWED_EXTRA = {
 ALLOWED_STRICTER = {
     # GNU as treats (n) as a plain number and (c) as c in these positions
     "z80": [r"^ld \((hl|ix[^)]*|iy[^)]*)\),\((c|0x[0-9a-f]+)\)$", r"^ld \(0x[0-9a-f]+\),\((hl|bc|de|sp)\)$"],
+    "m68k": [
+        r"^(add|sub)q?\.b #[^,]+,a\d$",  # no byte operations on address registers
+        r"^b(tst|chg|clr|set)\.b [^,]+,d\d$",  # bit operations on Dn are .L
+        r"^b(tst|chg|clr|set)\.l [^,]+,[^d]",  # and on memory .B
+    ],
     "gbz80": [r"^ld \((hl)\),\((c|0x[0-9a-f]+)\)$", r"^ld \(0x[0-9a-f]+\),\((hl|bc|de|sp)\)$"],
 }
 

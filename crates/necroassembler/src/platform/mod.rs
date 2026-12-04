@@ -5,7 +5,9 @@ use crate::cpu::Cpu;
 use crate::diag::{Result, Span};
 use crate::parse::Operand;
 
+pub mod amiga;
 pub mod gameboy;
+pub mod genesis;
 pub mod nes;
 pub mod sms;
 
@@ -32,10 +34,22 @@ pub trait Platform: Sync {
     fn finish(&self, _ctx: &mut Ctx) -> Result<()> {
         Ok(())
     }
+
+    /// True for executables that the system loads at an unknown address. The code is then
+    /// assembled from address 0, and `package` receives the offsets of the 32-bit absolute
+    /// addresses in it.
+    fn relocatable(&self) -> bool {
+        false
+    }
+
+    /// Wraps relocatable code into the executable format.
+    fn package(&self, code: Vec<u8>, _relocations: &[u32]) -> std::result::Result<Vec<u8>, String> {
+        Ok(code)
+    }
 }
 
 pub fn all() -> Vec<&'static dyn Platform> {
-    vec![&gameboy::GameBoy, &nes::Nes, &sms::MasterSystem]
+    vec![&gameboy::GameBoy, &nes::Nes, &sms::MasterSystem, &genesis::Genesis, &amiga::Amiga]
 }
 
 pub fn by_name(name: &str) -> Option<&'static dyn Platform> {
@@ -44,6 +58,7 @@ pub fn by_name(name: &str) -> Option<&'static dyn Platform> {
         "gb" | "dmg" => "gameboy",
         "famicom" => "nes",
         "mastersystem" | "gg" | "gamegear" => "sms",
+        "megadrive" | "md" | "megadriv" => "genesis",
         other => other,
     };
     all().into_iter().find(|p| p.name() == n)

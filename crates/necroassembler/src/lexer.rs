@@ -17,6 +17,10 @@ pub struct Dialect {
     pub suffixes: bool,
     /// An identifier may end with `'` (`AF'` on the Z80).
     pub ident_quote_suffix: bool,
+    /// Motorola source conventions (68000): `*` comment lines, `'strings'`, `\1` macro
+    /// parameters, labels in column 1 without a colon, directives without a dot and comments
+    /// after the operands without `;`.
+    pub motorola: bool,
 }
 
 impl Default for Dialect {
@@ -28,6 +32,7 @@ impl Default for Dialect {
             at_octal: false,
             suffixes: false,
             ident_quote_suffix: false,
+            motorola: false,
         }
     }
 }
@@ -137,14 +142,69 @@ impl<'a> Lexer<'a> {
         self.space = false;
     }
 
+    fn at_line_start(&self) -> bool {
+        self.out.last().map_or(true, |t| t.tok == Tok::Newline)
+    }
+
+    /// `\1`..`\9` (and `\0`, the size) are macro parameters in Motorola syntax.
+    fn macro_param_here(&self) -> bool {
+        self.dialect.motorola && self.peek(0) == '\\' && self.peek(1).is_ascii_digit()
+    }
+
     fn prev_ends_value(&self) -> bool {
         self.out.last().is_some_and(|t| t.ends_value() && t.span.line == self.line)
+    }
+
+    /// Motorola format: after the operand field, whatever follows whitespace is a comment
+    /// (`move.l d0,d1  don't touch`). The operand field ends when a value follows a complete
+    /// value with only whitespace between them; statements without operands end at once.
+    fn motorola_comment_here(&self, c: char) -> bool {
+        if !self.dialect.motorola || !self.space {
+            return false;
+        }
+        let starts_value = c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '\'' | '"' | '$' | '@' | '\\' | '%' | '?' | '!');
+        if !starts_value {
+            return false;
+        }
+        let line_start = self.out.iter().rposition(|t| t.tok == Tok::Newline).map_or(0, |i| i + 1);
+        let line = &self.out[line_start..];
+        // labels: an identifier in column 1, `name:` anywhere
+        let mut i = 0;
+        if line.first().is_some_and(|t| t.span.col == 1 && t.ident().is_some()) {
+            i = 1;
+        }
+        while i < line.len() && line[i].is_punct(":") {
+            i += 1;
+        }
+        while i + 1 < line.len() && line[i].ident().is_some() && line[i + 1].is_punct(":") {
+            i += 2;
+        }
+        let rest = &line[i..];
+        // `name equ value`, `name rs.w 1`: the second word is the statement
+        let head_len = match rest.get(1).and_then(|t| t.ident()) {
+            Some(w) if matches!(w.to_ascii_lowercase().as_str(), "equ" | "set" | ".set" | ".equ" | "macro" | "rs.b" | "rs.w" | "rs.l" | "equr" | "reg") => 2,
+            _ => 1,
+        };
+        if rest.len() < head_len {
+            return false;
+        }
+        if rest.len() == head_len {
+            let head = rest[head_len - 1].ident().unwrap_or("").trim_start_matches('.').to_ascii_uppercase();
+            let base = head.split('.').next().unwrap_or("");
+            return crate::motorola::NO_OPERANDS.contains(&base);
+        }
+        let last = &rest[rest.len() - 1];
+        last.ends_value() || (last.is_punct("+") && rest.len() >= 2 && rest[rest.len() - 2].is_punct(")"))
     }
 
     fn run(&mut self) -> Result<()> {
         while self.pos < self.src.len() {
             let c = self.peek(0);
             let start = self.pos;
+            if self.motorola_comment_here(c) {
+                self.skip_comment();
+                continue;
+            }
             match c {
                 ' ' | '\t' | '\x0c' => {
                     self.pos += 1;
@@ -161,6 +221,7 @@ impl<'a> Lexer<'a> {
                     self.space = false;
                 }
                 ';' => self.skip_comment(),
+                '*' if self.dialect.motorola && self.at_line_start() => self.skip_comment(),
                 '/' if self.peek(1) == '/' => self.skip_comment(),
                 '/' if self.peek(1) == '*' => self.skip_block_comment()?,
                 '"' => {
@@ -176,6 +237,13 @@ impl<'a> Lexer<'a> {
                             s.push('\'');
                         }
                         last.span.len += 1;
+                    } else if self.dialect.motorola {
+                        // 'text' is a string; in expressions up to 4 characters make a number
+                        let s = self.string('\'')?;
+                        match s.len() {
+                            1 => self.push(Tok::Num(s[0] as i64), start),
+                            _ => self.push(Tok::Str(s), start),
+                        }
                     } else {
                         let s = self.string('\'')?;
                         if s.len() != 1 {
@@ -223,7 +291,7 @@ impl<'a> Lexer<'a> {
                     let s = String::from_utf8_lossy(&self.src[start..self.pos]).into_owned();
                     self.push(Tok::Ident(s), start);
                 }
-                '\\' if self.peek(1) == '@' => {
+                '\\' if self.peek(1) == '@' || self.macro_param_here() => {
                     // `\@` (unique id inside macros/repeats) glued into an identifier
                     self.ident_rest();
                     let s = String::from_utf8_lossy(&self.src[start..self.pos]).into_owned();
@@ -263,7 +331,7 @@ impl<'a> Lexer<'a> {
             let c = self.peek(0);
             if is_ident_char(c) {
                 self.pos += 1;
-            } else if c == '\\' && self.peek(1) == '@' {
+            } else if (c == '\\' && self.peek(1) == '@') || self.macro_param_here() {
                 self.pos += 2;
             } else {
                 break;
@@ -311,6 +379,12 @@ impl<'a> Lexer<'a> {
             }
             self.pos += 1;
             if c == quote {
+                // Motorola: a doubled quote stands for itself ('it''s')
+                if self.dialect.motorola && self.peek(0) == quote {
+                    self.pos += 1;
+                    out.push(quote as u8);
+                    continue;
+                }
                 return Ok(out);
             }
             if c != '\\' {

@@ -13,6 +13,7 @@ mod directives;
 pub mod expr;
 pub mod image;
 pub mod lexer;
+mod motorola;
 pub mod parse;
 pub mod platform;
 pub mod source;

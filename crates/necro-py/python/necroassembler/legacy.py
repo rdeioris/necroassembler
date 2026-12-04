@@ -79,3 +79,11 @@ class AssemblerNES(_Legacy):
 
 class AssemblerSegaMasterSystem(_Legacy):
     target = "sms"
+
+
+class AssemblerMC68000(_Legacy):
+    target = "68000"
+
+
+class AssemblerGenesis(_Legacy):
+    target = "genesis"

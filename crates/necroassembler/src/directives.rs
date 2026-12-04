@@ -279,6 +279,41 @@ pub fn core_directive(name: &str, args: &[Operand], span: Span, ctx: &mut Ctx) -
         }
         // accepted for compatibility with the old Python version
         "log" => Ok(()),
+        // structure offsets: `rsreset`, `name rs.w 1` (canonical `.rs.w name, 1`), `rsset 8`
+        "rsreset" | "rsset" => {
+            let v = match args.first() {
+                Some(a) if name == "rsset" => {
+                    let v = ctx.value(a)?;
+                    known(ctx, v, a.span, "the offset")?
+                }
+                _ => 0,
+            };
+            ctx.flags.insert("rs", v);
+            Ok(())
+        }
+        "rs.b" | "rs.w" | "rs.l" => {
+            let unit = match name {
+                "rs.b" => 1,
+                "rs.w" => 2,
+                _ => 4,
+            };
+            let (label, count) = match args {
+                [n, c] if n.ident().is_some() => (n.ident(), c),
+                [c] => (None, c),
+                _ => return Err(ctx.error(span, format!("'{}' expects a count", name))),
+            };
+            let n = ctx.value(count)?;
+            let n = known(ctx, n, count.span, "the count")?;
+            let mut offset = ctx.flags.get("rs").copied().unwrap_or(0);
+            if unit > 1 && offset % 2 == 1 {
+                offset += 1; // words and longs are aligned, as on the 68000
+            }
+            if let Some(l) = label {
+                ctx.define(l, offset, span, false)?;
+            }
+            ctx.flags.insert("rs", offset + n * unit);
+            Ok(())
+        }
         "section" | "export" => {
             ctx.warn(span, format!("'.{}' is ignored: ELF output is not supported yet", name));
             Ok(())

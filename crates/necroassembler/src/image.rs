@@ -91,6 +91,8 @@ pub enum TileLayout {
     RowInterleaved,
     /// All 8 rows of plane0, then all 8 rows of plane1 (NES).
     PlaneSequential,
+    /// Chunky pixels, leftmost pixel in the high bits (Mega Drive 4bpp: 4 bytes per row).
+    Packed,
 }
 
 /// Converts an image into 8x8 tiles, left to right, top to bottom.
@@ -125,6 +127,19 @@ pub fn tiles(img: &IndexedImage, bpp: u32, layout: TileLayout) -> Result<Vec<u8>
                     for plane in 0..bpp {
                         for y in 0..8 {
                             out.push(plane_row(plane, y));
+                        }
+                    }
+                }
+                TileLayout::Packed => {
+                    let per_byte = 8 / bpp as usize;
+                    for y in 0..8 {
+                        for x0 in (0..8).step_by(per_byte) {
+                            let mut b = 0u8;
+                            for k in 0..per_byte {
+                                let p = img.pixels[(ty * 8 + y) * img.width + tx * 8 + x0 + k];
+                                b |= p << (8 - bpp as usize * (k + 1));
+                            }
+                            out.push(b);
                         }
                     }
                 }

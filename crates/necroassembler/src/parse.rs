@@ -242,7 +242,22 @@ fn split_lines(tokens: Vec<Token>) -> Vec<Vec<Token>> {
 
 struct Macro {
     params: Vec<String>,
+    /// Motorola macros have no named parameters: `\1`..`\9`, `\0` (the size) and `NARG`.
+    positional: bool,
     body: Vec<Vec<Token>>,
+}
+
+/// Text of an argument when it is glued into an identifier (`label_\1`).
+fn tokens_text(tokens: &[Token]) -> Option<String> {
+    let mut s = String::new();
+    for t in tokens {
+        match &t.tok {
+            Tok::Ident(i) => s.push_str(i),
+            Tok::Num(n) => s.push_str(&n.to_string()),
+            _ => return None,
+        }
+    }
+    Some(s)
 }
 
 /// Expands includes, macros, repeats and textual defines into a flat statement list.
@@ -256,6 +271,10 @@ pub struct Preprocessor<'a> {
     consts: HashMap<String, i64>,
     unique: u64,
     pub errors: Vec<Diagnostic>,
+    /// The CPU's mnemonics: in Motorola format an unindented mnemonic is not taken for a label.
+    pub mnemonics: std::collections::HashSet<String>,
+    /// Set by `end`: the rest of the source is ignored.
+    ended: bool,
 }
 
 struct ConstLookup<'a>(&'a HashMap<String, i64>);
@@ -282,6 +301,8 @@ impl<'a> Preprocessor<'a> {
             consts: HashMap::new(),
             unique: 0,
             errors: Vec::new(),
+            mnemonics: Default::default(),
+            ended: false,
         }
     }
 
@@ -355,8 +376,18 @@ impl<'a> Preprocessor<'a> {
     }
 
     fn lines(&mut self, lines: &[Vec<Token>], from: &[Span], depth: usize, out: &mut Vec<Stmt>) {
+        let normalized: Vec<Vec<Token>>;
+        let lines = if self.dialect.motorola {
+            normalized = lines.iter().map(|l| crate::motorola::normalize(l, &self.mnemonics)).collect();
+            &normalized
+        } else {
+            lines
+        };
         let mut i = 0;
         while i < lines.len() {
+            if self.ended {
+                return;
+            }
             let raw = &lines[i];
             if raw.is_empty() {
                 i += 1;
@@ -381,7 +412,8 @@ impl<'a> Preprocessor<'a> {
                             let params: Option<Vec<String>> = names.collect();
                             match params {
                                 Some(params) => {
-                                    self.macros.insert(name.to_ascii_uppercase(), Macro { params, body: lines[i + 1..end].to_vec() });
+                                    let positional = self.dialect.motorola && params.is_empty();
+                                    self.macros.insert(name.to_ascii_uppercase(), Macro { params, positional, body: lines[i + 1..end].to_vec() });
                                 }
                                 None => self.push_error(span, from, "macro parameters must be plain names"),
                             }
@@ -390,6 +422,10 @@ impl<'a> Preprocessor<'a> {
                     }
                     i = end + 1;
                     continue;
+                }
+                Some("end") => {
+                    self.ended = true;
+                    return;
                 }
                 Some("endmacro") => {
                     self.push_error(span, from, "'.endmacro' without '.macro'");
@@ -502,11 +538,32 @@ impl<'a> Preprocessor<'a> {
             }
             // macro invocation
             if let Some(Stmt { kind: StmtKind::Instruction(m, ops), span, .. }) = out.last().cloned() {
-                if self.macros.contains_key(&m) {
+                // Motorola macros may be called with a size: `PUSH.L d0` (`\0` is `L`)
+                let (name, size) = match m.rsplit_once('.') {
+                    Some((base, size)) if !self.macros.contains_key(&m) && self.macros.get(base).is_some_and(|x| x.positional) => {
+                        (base.to_string(), Some(size.to_string()))
+                    }
+                    _ => (m.clone(), None),
+                };
+                if self.macros.contains_key(&name) {
                     out.truncate(out.len() - 1);
-                    let mac = &self.macros[&m];
-                    if ops.len() != mac.params.len() {
-                        self.push_error(span, from, format!("macro '{}' takes {} argument(s), {} given", m, mac.params.len(), ops.len()));
+                    let mac = &self.macros[&name];
+                    if mac.positional {
+                        let mut subst: HashMap<String, Vec<Token>> = HashMap::new();
+                        let tok = |t: Tok| Token { tok: t, span, space_before: true };
+                        for n in 1..=9 {
+                            subst.insert(format!("\\{}", n), ops.get(n - 1).map(|o| o.tokens.clone()).unwrap_or_default());
+                        }
+                        subst.insert("\\0".into(), size.map(|s| vec![tok(Tok::Ident(s))]).unwrap_or_default());
+                        subst.insert("NARG".into(), vec![tok(Tok::Num(ops.len() as i64))]);
+                        subst.insert("narg".into(), vec![tok(Tok::Num(ops.len() as i64))]);
+                        let body = mac.body.clone();
+                        let expanded = self.expand_body(&body, &subst);
+                        let mut inner_from = vec![span];
+                        inner_from.extend_from_slice(from);
+                        self.lines(&expanded, &inner_from, depth + 1, out);
+                    } else if ops.len() != mac.params.len() {
+                        self.push_error(span, from, format!("macro '{}' takes {} argument(s), {} given", name, mac.params.len(), ops.len()));
                     } else {
                         let subst: HashMap<String, Vec<Token>> =
                             mac.params.iter().cloned().zip(ops.iter().map(|o| o.tokens.clone())).collect();
@@ -541,9 +598,23 @@ impl<'a> Preprocessor<'a> {
                                 out.push(r);
                             }
                         }
-                        Some(name) if name.contains("\\@") => {
+                        Some(name) if name.contains('\\') => {
+                            // `\@` and parameters glued into an identifier: `.loop\@`, `move.\0`
+                            let mut text = name.replace("\\@", &uid);
+                            for n in 0..=9 {
+                                let key = format!("\\{}", n);
+                                if text.contains(&key) {
+                                    if let Some(v) = subst.get(&key).and_then(|v| tokens_text(v)) {
+                                        text = text.replace(&key, &v);
+                                    }
+                                }
+                            }
                             let mut t = t.clone();
-                            t.tok = Tok::Ident(name.replace("\\@", &uid));
+                            // `move.\0` with no size given becomes `move`
+                            if let Some(stripped) = text.strip_suffix('.') {
+                                text = stripped.to_string();
+                            }
+                            t.tok = Tok::Ident(text);
                             out.push(t);
                         }
                         _ => out.push(t.clone()),
