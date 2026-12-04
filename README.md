@@ -183,6 +183,9 @@ assembled as long absolute addresses, `MOVEQ`/`ADDQ` are not used for label valu
 assembler reports anything else that depends on the load address (`dc.w label`, `label>>16`, a
 PC-relative reference to another hunk). `.org` cannot be used.
 
+[examples/amiga/copper.s](examples/amiga/copper.s) is a complete demo: copper bars and a
+four-channel Paula tune.
+
 ### ARM and the Game Boy Advance
 
 The `arm`, `thumb` and `gba` targets read GNU as syntax for the ARM7TDMI:
@@ -252,6 +255,13 @@ table:  .word   1, 2, 3
   first byte with the stack at $801FFFF0. `.psx_entry`, `.psx_stack`, `.psx_gp`, `.psx_bss` and
   `.psx_region na|eu|jp` change the header. Kernel calls go through the BIOS as usual
   (`li $t1, n` / `jal 0xA0`).
+
+[examples/psx/cube.s](examples/psx/cube.s) is a complete demo without BIOS calls: a cube rotated
+and projected by the GTE, drawn as Gouraud-shaded triangles, with six-voice SPU music.
+
+```
+necro -t psx examples/psx/cube.s -o cube.exe
+```
 
 ## A Game Boy example
 
