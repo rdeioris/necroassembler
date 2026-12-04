@@ -1,0 +1,555 @@
+//! The assembly engine: runs passes over the statements until every label address is
+//! stable, then a final strict pass that reports errors and produces the output.
+
+use std::collections::HashMap;
+
+use crate::cpu::Cpu;
+use crate::diag::{Diagnostic, Result, Severity, Span};
+use crate::expr::{Expr, Symbols};
+use crate::parse::{Operand, Preprocessor, Stmt, StmtKind};
+use crate::platform::Platform;
+use crate::source::FileProvider;
+
+/// A value from an expression, with whether every symbol in it was known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Value {
+    pub v: i64,
+    pub known: bool,
+}
+
+/// One statement of the final pass, for listings and editor integration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListingEntry {
+    pub span: Span,
+    pub address: i64,
+    /// Offset of the statement's bytes in the output.
+    pub offset: usize,
+    pub len: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct Output {
+    pub bytes: Vec<u8>,
+    /// Labels and assignments, sorted by name.
+    pub symbols: Vec<(String, i64)>,
+    pub listing: Vec<ListingEntry>,
+    pub warnings: Vec<Diagnostic>,
+    /// File names indexed by `Span::file`.
+    pub files: Vec<String>,
+    pub passes: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Failure {
+    pub diagnostics: Vec<Diagnostic>,
+    pub files: Vec<String>,
+}
+
+impl Failure {
+    pub fn render(&self) -> String {
+        self.diagnostics.iter().map(|d| d.render(&self.files)).collect::<Vec<_>>().join("\n")
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.render())
+    }
+}
+
+impl std::error::Error for Failure {}
+
+const MAX_ERRORS: usize = 200;
+
+struct Cond {
+    active: bool,
+    taken: bool,
+    parent_active: bool,
+}
+
+/// State of one pass. CPU encoders and platform hooks receive it as their context.
+pub struct Ctx<'a> {
+    pub final_pass: bool,
+    pub pass: u32,
+    pub bytes: Vec<u8>,
+    pc: i64,
+    /// Address of the statement being assembled (`$`).
+    stmt_pc: i64,
+    region: Option<(i64, i64)>,
+    region_start: i64,
+    symbols: HashMap<String, i64>,
+    prev: &'a HashMap<String, i64>,
+    vars: &'a std::collections::HashSet<String>,
+    assigned: HashMap<String, u32>,
+    predefined: &'a HashMap<String, i64>,
+    unknown_used: bool,
+    scope: String,
+    pub(crate) errors: Vec<Diagnostic>,
+    warnings: Vec<Diagnostic>,
+    listing: Vec<ListingEntry>,
+    conds: Vec<Cond>,
+    fs: &'a dyn FileProvider,
+    files: &'a [String],
+    file_cache: &'a mut HashMap<String, Vec<u8>>,
+    pub big_endian: bool,
+    /// Free-form per-pass state for platforms (e.g. "header emitted").
+    pub flags: HashMap<&'static str, i64>,
+    current_stmt: Option<Stmt>,
+}
+
+impl Symbols for Ctx<'_> {
+    fn lookup(&self, name: &str, span: Span) -> Result<Option<i64>> {
+        let full = self.full_name(name);
+        if let Some(v) = self.symbols.get(&full) {
+            return Ok(Some(*v));
+        }
+        // Symbols assigned more than once are variables: only their value so far counts.
+        if self.vars.contains(&full) {
+            if self.final_pass {
+                return Err(self.error(span, format!("'{}' is used before it is assigned", name)));
+            }
+            return Ok(None);
+        }
+        if let Some(v) = self.prev.get(&full) {
+            return Ok(Some(*v));
+        }
+        if let Some(v) = self.predefined.get(&full).or_else(|| self.predefined.get(&name.to_ascii_uppercase())) {
+            return Ok(Some(*v));
+        }
+        if self.final_pass {
+            return Err(self.error(span, format!("undefined symbol '{}'", name)));
+        }
+        Ok(None)
+    }
+}
+
+impl<'a> Ctx<'a> {
+    /// Address of the current statement (`$`).
+    pub fn pc(&self) -> i64 {
+        self.stmt_pc
+    }
+
+    /// Address where the next byte will go.
+    pub fn cursor(&self) -> i64 {
+        self.pc
+    }
+
+    fn full_name(&self, name: &str) -> String {
+        if (name.starts_with('.') || name.starts_with('@')) && !self.scope.is_empty() {
+            format!("{}{}", self.scope, name)
+        } else {
+            name.to_string()
+        }
+    }
+
+    /// An error carrying the current macro/repeat expansion chain.
+    pub fn error(&self, span: Span, msg: impl Into<String>) -> Diagnostic {
+        match &self.current_stmt {
+            Some(s) => s.error(span, msg),
+            None => Diagnostic::error(span, msg),
+        }
+    }
+
+    pub fn warn(&mut self, span: Span, msg: impl Into<String>) {
+        if self.final_pass {
+            let mut d = self.error(span, msg);
+            d.severity = Severity::Warning;
+            self.warnings.push(d);
+        }
+    }
+
+    pub fn eval(&mut self, e: &Expr) -> Result<Value> {
+        let pc = self.stmt_pc;
+        match e.eval(self, pc)? {
+            Some(v) => Ok(Value { v, known: true }),
+            None => {
+                self.unknown_used = true;
+                Ok(Value { v: 0, known: false })
+            }
+        }
+    }
+
+    /// Parses and evaluates an operand as an expression.
+    pub fn value(&mut self, op: &Operand) -> Result<Value> {
+        let e = op.expr().map_err(|d| self.error(d.span, d.message))?;
+        self.eval(&e)
+    }
+
+    /// Evaluates tokens as an expression.
+    pub fn value_of(&mut self, tokens: &[crate::lexer::Token], whole: Span) -> Result<Value> {
+        let e = crate::expr::parse_expr(tokens, whole).map_err(|d| self.error(d.span, d.message))?;
+        self.eval(&e)
+    }
+
+    /// Checks `min <= v <= max` (final pass only; earlier passes may see stale values).
+    pub fn check_range(&self, v: Value, min: i64, max: i64, span: Span) -> Result<i64> {
+        if self.final_pass && (v.v < min || v.v > max) {
+            return Err(self.error(span, format!("value {} is out of range ({}..{})", v.v, min, max)));
+        }
+        Ok(v.v)
+    }
+
+    /// A byte: accepts -128..255.
+    pub fn byte(&self, v: Value, span: Span) -> Result<u8> {
+        Ok(self.check_range(v, -128, 255, span)? as u8)
+    }
+
+    /// A 16-bit word: accepts -32768..65535.
+    pub fn word(&self, v: Value, span: Span) -> Result<u16> {
+        Ok(self.check_range(v, -32768, 65535, span)? as u16)
+    }
+
+    /// Signed 8-bit displacement from `base` to `target`.
+    pub fn rel8(&self, target: Value, base: i64, span: Span) -> Result<u8> {
+        let d = target.v - base;
+        if self.final_pass && !(-128..=127).contains(&d) {
+            return Err(self.error(span, format!("branch target out of range ({} bytes away, limit is -128..127)", d)));
+        }
+        Ok(d as u8)
+    }
+
+    pub fn emit(&mut self, data: &[u8]) {
+        self.bytes.extend_from_slice(data);
+        self.pc += data.len() as i64;
+    }
+
+    pub fn emit_u8(&mut self, b: u8) {
+        self.emit(&[b]);
+    }
+
+    pub fn emit_u16(&mut self, v: u16) {
+        if self.big_endian {
+            self.emit(&v.to_be_bytes())
+        } else {
+            self.emit(&v.to_le_bytes())
+        }
+    }
+
+    pub fn emit_u32(&mut self, v: u32) {
+        if self.big_endian {
+            self.emit(&v.to_be_bytes())
+        } else {
+            self.emit(&v.to_le_bytes())
+        }
+    }
+
+    /// Moves the address forward without emitting bytes (reserved RAM).
+    pub fn skip(&mut self, n: i64) {
+        self.pc += n;
+    }
+
+    /// Reads a file for `.incbin` and friends (cached across passes).
+    pub fn read_file(&mut self, path: &str, span: Span) -> Result<Vec<u8>> {
+        if let Some(d) = self.file_cache.get(path) {
+            return Ok(d.clone());
+        }
+        let from = self.files.get(span.file as usize).map(String::as_str);
+        match self.fs.read(path, from) {
+            Ok((_, data)) => {
+                self.file_cache.insert(path.to_string(), data.clone());
+                Ok(data)
+            }
+            Err(msg) => Err(self.error(span, msg)),
+        }
+    }
+
+    fn define(&mut self, name: &str, value: i64, span: Span, is_label: bool) -> Result<()> {
+        if is_label && !name.starts_with('.') && !name.starts_with('@') {
+            self.scope = name.to_string();
+        }
+        let full = self.full_name(name);
+        if is_label && self.symbols.contains_key(&full) {
+            return Err(self.error(span, format!("label '{}' is already defined", name)));
+        }
+        if !is_label {
+            *self.assigned.entry(full.clone()).or_insert(0) += 1;
+        }
+        self.symbols.insert(full, value);
+        Ok(())
+    }
+
+    fn finish_region(&mut self, span: Span) -> Result<()> {
+        if let Some((_, end)) = self.region.take() {
+            if self.pc > end + 1 {
+                return Err(self.error(span, format!("code overflows the .org region (ends at ${:X}, reached ${:X})", end, self.pc - 1)));
+            }
+            let n = (end + 1 - self.pc) as usize;
+            let fill = self.flags.get("fill").copied().unwrap_or(0) as u8;
+            self.emit(&vec![fill; n]);
+        }
+        Ok(())
+    }
+
+    fn active(&self) -> bool {
+        self.conds.last().map_or(true, |c| c.active)
+    }
+}
+
+/// Assembles source code for one CPU (and optionally one platform).
+pub struct Assembler<'a> {
+    pub cpu: &'a dyn Cpu,
+    pub platform: Option<&'a dyn Platform>,
+    pub fs: &'a dyn FileProvider,
+    pub max_passes: u32,
+    /// Extra constants, e.g. from `-D NAME=VALUE`.
+    pub defines: Vec<(String, i64)>,
+}
+
+impl<'a> Assembler<'a> {
+    pub fn new(cpu: &'a dyn Cpu, fs: &'a dyn FileProvider) -> Self {
+        Assembler { cpu, platform: None, fs, max_passes: 32, defines: Vec::new() }
+    }
+
+    pub fn for_platform(platform: &'a dyn Platform, fs: &'a dyn FileProvider) -> Self {
+        Assembler { cpu: platform.cpu(), platform: Some(platform), fs, max_passes: 32, defines: Vec::new() }
+    }
+
+    /// Assembles a file read through the file provider.
+    pub fn assemble_file(&self, path: &str) -> std::result::Result<Output, Failure> {
+        match self.fs.read(path, None) {
+            Ok((name, data)) => self.assemble_source(&name, &String::from_utf8_lossy(&data)),
+            Err(msg) => Err(Failure { diagnostics: vec![Diagnostic::error(Span::default(), msg)], files: vec![path.to_string()] }),
+        }
+    }
+
+    pub fn assemble_source(&self, name: &str, text: &str) -> std::result::Result<Output, Failure> {
+        let mut pre = Preprocessor::new(self.cpu.dialect(), self.fs);
+        let mut stmts = Vec::new();
+        pre.run(name, text, &mut stmts);
+        let files = pre.files.clone();
+        if !pre.errors.is_empty() {
+            return Err(Failure { diagnostics: pre.errors, files });
+        }
+
+        let mut predefined: HashMap<String, i64> = HashMap::new();
+        if let Some(p) = self.platform {
+            for (k, v) in p.symbols() {
+                predefined.insert(k.to_string(), *v);
+            }
+        }
+        for (k, v) in &self.defines {
+            predefined.insert(k.clone(), *v);
+        }
+
+        let mut file_cache = HashMap::new();
+        let mut prev: HashMap<String, i64> = HashMap::new();
+        let mut vars: std::collections::HashSet<String> = Default::default();
+        let mut pass = 1;
+        loop {
+            let (ctx_symbols, unknown, assigned) = {
+                let ctx = self.run_pass(&stmts, &prev, &vars, &predefined, &files, &mut file_cache, pass, false);
+                (ctx.symbols, ctx.unknown_used, ctx.assigned)
+            };
+            let new_vars: std::collections::HashSet<String> =
+                assigned.into_iter().filter(|(_, n)| *n > 1).map(|(k, _)| k).collect();
+            let stable = !unknown && ctx_symbols == prev && new_vars == vars;
+            prev = ctx_symbols;
+            vars = new_vars;
+            if stable || pass >= self.max_passes {
+                break;
+            }
+            pass += 1;
+        }
+        let ctx = self.run_pass(&stmts, &prev, &vars, &predefined, &files, &mut file_cache, pass + 1, true);
+        let mut errors = ctx.errors;
+        if errors.is_empty() && ctx.symbols != prev {
+            errors.push(Diagnostic::error(Span::default(), "label addresses did not settle; check for code whose size depends on its own position"));
+        }
+        if !errors.is_empty() {
+            errors.truncate(MAX_ERRORS);
+            return Err(Failure { diagnostics: errors, files });
+        }
+        let mut symbols: Vec<(String, i64)> = ctx.symbols.into_iter().collect();
+        symbols.sort();
+        Ok(Output { bytes: ctx.bytes, symbols, listing: ctx.listing, warnings: ctx.warnings, files, passes: pass + 1 })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_pass<'b>(
+        &self,
+        stmts: &[Stmt],
+        prev: &'b HashMap<String, i64>,
+        vars: &'b std::collections::HashSet<String>,
+        predefined: &'b HashMap<String, i64>,
+        files: &'b [String],
+        file_cache: &'b mut HashMap<String, Vec<u8>>,
+        pass: u32,
+        final_pass: bool,
+    ) -> Ctx<'b>
+    where
+        'a: 'b,
+    {
+        let mut ctx = Ctx {
+            final_pass,
+            pass,
+            bytes: Vec::new(),
+            pc: 0,
+            stmt_pc: 0,
+            region: None,
+            region_start: 0,
+            symbols: HashMap::new(),
+            prev,
+            vars,
+            assigned: HashMap::new(),
+            predefined,
+            unknown_used: false,
+            scope: String::new(),
+            errors: Vec::new(),
+            warnings: Vec::new(),
+            listing: Vec::new(),
+            conds: Vec::new(),
+            fs: self.fs,
+            files,
+            file_cache,
+            big_endian: self.cpu.big_endian(),
+            flags: HashMap::new(),
+            current_stmt: None,
+        };
+        if let Some(p) = self.platform {
+            p.begin(&mut ctx);
+        }
+        for s in stmts {
+            if ctx.errors.len() >= MAX_ERRORS {
+                break;
+            }
+            ctx.stmt_pc = ctx.pc;
+            ctx.current_stmt = Some(s.clone());
+            let offset = ctx.bytes.len();
+            let res = self.statement(s, &mut ctx);
+            if let Err(e) = res {
+                ctx.errors.push(e);
+            }
+            if final_pass && ctx.active() && !matches!(s.kind, StmtKind::Label(_)) {
+                ctx.listing.push(ListingEntry { span: s.span, address: ctx.stmt_pc, offset, len: ctx.bytes.len() - offset });
+            }
+        }
+        ctx.current_stmt = None;
+        let end_span = stmts.last().map(|s| s.span).unwrap_or_default();
+        if !ctx.conds.is_empty() {
+            let e = ctx.error(end_span, "'.if' without '.endif'");
+            ctx.errors.push(e);
+        }
+        if let Err(e) = ctx.finish_region(end_span) {
+            ctx.errors.push(e);
+        }
+        if let Some(p) = self.platform {
+            if let Err(e) = p.finish(&mut ctx) {
+                ctx.errors.push(e);
+            }
+        }
+        ctx
+    }
+
+    fn statement(&self, s: &Stmt, ctx: &mut Ctx) -> Result<()> {
+        // conditional assembly
+        if let StmtKind::Directive(name, args) = &s.kind {
+            match name.as_str() {
+                "if" | "ifdef" | "ifndef" => {
+                    let parent_active = ctx.active();
+                    let cond = if !parent_active {
+                        false
+                    } else {
+                        self.condition(name, args, s.span, ctx)?
+                    };
+                    ctx.conds.push(Cond { active: parent_active && cond, taken: cond, parent_active });
+                    return Ok(());
+                }
+                "elif" | "elseif" => {
+                    let Some(top) = ctx.conds.last() else { return Err(ctx.error(s.span, "'.elif' without '.if'")) };
+                    let (parent_active, taken) = (top.parent_active, top.taken);
+                    let cond = if parent_active && !taken { self.condition("if", args, s.span, ctx)? } else { false };
+                    let top = ctx.conds.last_mut().unwrap();
+                    top.active = parent_active && cond;
+                    top.taken |= cond;
+                    return Ok(());
+                }
+                "else" => {
+                    let Some(top) = ctx.conds.last_mut() else { return Err(ctx.error(s.span, "'.else' without '.if'")) };
+                    top.active = top.parent_active && !top.taken;
+                    top.taken = true;
+                    return Ok(());
+                }
+                "endif" => {
+                    if ctx.conds.pop().is_none() {
+                        return Err(ctx.error(s.span, "'.endif' without '.if'"));
+                    }
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        if !ctx.active() {
+            return Ok(());
+        }
+        match &s.kind {
+            StmtKind::Label(name) => {
+                let pc = ctx.pc;
+                ctx.define(name, pc, s.span, true)
+            }
+            StmtKind::Assign(name, op) => {
+                let v = ctx.value(op)?;
+                if v.known {
+                    ctx.define(name, v.v, s.span, false)?;
+                }
+                Ok(())
+            }
+            StmtKind::Instruction(m, ops) => self.cpu.encode(m, ops, s.span, ctx),
+            StmtKind::Directive(name, args) => {
+                if let Some(p) = self.platform {
+                    if let Some(r) = p.directive(name, args, s.span, ctx) {
+                        return r;
+                    }
+                }
+                if let Some(r) = self.cpu.directive(name, args, s.span, ctx) {
+                    return r;
+                }
+                crate::directives::core_directive(name, args, s.span, ctx)
+            }
+        }
+    }
+
+    fn condition(&self, name: &str, args: &[Operand], span: Span, ctx: &mut Ctx) -> Result<bool> {
+        if args.len() != 1 {
+            return Err(ctx.error(span, format!("'.{}' takes one argument", name)));
+        }
+        match name {
+            "ifdef" | "ifndef" => {
+                let Some(sym) = args[0].ident() else { return Err(ctx.error(args[0].span, "expected a symbol name")) };
+                let full = ctx.full_name(sym);
+                let defined = ctx.symbols.contains_key(&full) || ctx.prev.contains_key(&full) || ctx.predefined.contains_key(&full);
+                Ok(defined == (name == "ifdef"))
+            }
+            _ => {
+                let v = ctx.value(&args[0])?;
+                if !v.known {
+                    if ctx.final_pass {
+                        return Err(ctx.error(args[0].span, "the '.if' condition must be known"));
+                    }
+                    return Ok(false);
+                }
+                Ok(v.v != 0)
+            }
+        }
+    }
+}
+
+// Accessors used by core directives.
+impl Ctx<'_> {
+    pub(crate) fn set_org(&mut self, start: i64, end: Option<i64>, span: Span) -> Result<()> {
+        self.finish_region(span)?;
+        self.pc = start;
+        self.stmt_pc = start;
+        self.region_start = start;
+        if let Some(end) = end {
+            if end < start {
+                return Err(self.error(span, "the .org end address is lower than the start address"));
+            }
+            self.region = Some((start, end));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn region_start(&self) -> i64 {
+        self.region_start
+    }
+}

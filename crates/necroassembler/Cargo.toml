@@ -1,0 +1,12 @@
+[package]
+name = "necroassembler"
+description = "A framework for building assemblers for old CPUs and consoles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde_json = "1"
+png = "0.17"

@@ -1,0 +1,567 @@
+//! Splits token streams into statements and expands `.include`, `.macro`, `.repeat`
+//! and `.define` before assembly.
+
+use std::collections::HashMap;
+
+use crate::diag::{err, Diagnostic, Result, Span};
+use crate::expr::{parse_expr, Symbols};
+use crate::lexer::{tokenize, Dialect, Tok, Token};
+use crate::source::FileProvider;
+
+/// One comma-separated operand (or directive argument), as raw tokens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Operand {
+    pub tokens: Vec<Token>,
+    pub span: Span,
+}
+
+impl Operand {
+    fn new(tokens: Vec<Token>) -> Self {
+        let span = match (tokens.first(), tokens.last()) {
+            (Some(a), Some(b)) => a.span.to(b.span),
+            _ => Span::default(),
+        };
+        Operand { tokens, span }
+    }
+
+    /// The identifier, if the operand is exactly one identifier.
+    pub fn ident(&self) -> Option<&str> {
+        match self.tokens.as_slice() {
+            [t] => t.ident(),
+            _ => None,
+        }
+    }
+
+    /// True if the operand is exactly the identifier `name` (case-insensitive).
+    pub fn is(&self, name: &str) -> bool {
+        self.ident().is_some_and(|s| s.eq_ignore_ascii_case(name))
+    }
+
+    /// The string literal, if the operand is exactly one string.
+    pub fn string(&self) -> Option<&[u8]> {
+        match self.tokens.as_slice() {
+            [Token { tok: Tok::Str(s), .. }] => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn starts_with(&self, punct: &str) -> bool {
+        self.tokens.first().is_some_and(|t| t.is_punct(punct))
+    }
+
+    /// If the operand is `open ... close` with the closing bracket matching the opening one,
+    /// returns the tokens inside.
+    pub fn wrapped(&self, open: &str, close: &str) -> Option<&[Token]> {
+        wrapped(&self.tokens, open, close)
+    }
+
+    pub fn expr(&self) -> Result<crate::expr::Expr> {
+        parse_expr(&self.tokens, self.span)
+    }
+}
+
+/// `open ... close` where the bracket opened by the first token closes at the last token.
+pub fn wrapped<'a>(tokens: &'a [Token], open: &str, close: &str) -> Option<&'a [Token]> {
+    if tokens.len() < 2 || !tokens[0].is_punct(open) || !tokens[tokens.len() - 1].is_punct(close) {
+        return None;
+    }
+    let mut depth = 0i32;
+    for (i, t) in tokens.iter().enumerate() {
+        if let Tok::Punct(p) = t.tok {
+            match p {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => {
+                    depth -= 1;
+                    if depth == 0 && i != tokens.len() - 1 {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(&tokens[1..tokens.len() - 1])
+}
+
+/// Splits tokens at commas that are not inside brackets.
+pub fn split_commas(tokens: &[Token]) -> Vec<&[Token]> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0;
+    for (i, t) in tokens.iter().enumerate() {
+        if let Tok::Punct(p) = t.tok {
+            match p {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => depth -= 1,
+                "," if depth == 0 => {
+                    out.push(&tokens[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    if start < tokens.len() || !out.is_empty() {
+        out.push(&tokens[start..]);
+    }
+    out
+}
+
+#[derive(Clone, Debug)]
+pub enum StmtKind {
+    Label(String),
+    /// `name = expr`
+    Assign(String, Operand),
+    /// Directive name is lowercase without the leading dot.
+    Directive(String, Vec<Operand>),
+    /// Mnemonic is uppercase.
+    Instruction(String, Vec<Operand>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+    pub expanded_from: Vec<Span>,
+}
+
+impl Stmt {
+    pub fn error(&self, span: Span, msg: impl Into<String>) -> Diagnostic {
+        let mut d = Diagnostic::error(span, msg);
+        d.expanded_from = self.expanded_from.clone();
+        d
+    }
+}
+
+/// Splits directive arguments at commas and, for compatibility with the old syntax
+/// (`.org $0000 $7fff`), between two values separated only by whitespace.
+fn split_directive_args(tokens: &[Token]) -> Vec<Operand> {
+    let mut out = Vec::new();
+    for part in split_commas(tokens) {
+        let mut cur: Vec<Token> = Vec::new();
+        let mut depth = 0i32;
+        for t in part {
+            let starts_value = matches!(&t.tok, Tok::Ident(_) | Tok::Num(_) | Tok::Str(_))
+                || t.is_punct("(")
+                || t.is_punct("$")
+                || t.is_punct("#");
+            if depth == 0 && t.space_before && starts_value && cur.last().is_some_and(|p| p.ends_value()) {
+                out.push(Operand::new(std::mem::take(&mut cur)));
+            }
+            if let Tok::Punct(p) = t.tok {
+                match p {
+                    "(" | "[" | "{" => depth += 1,
+                    ")" | "]" | "}" => depth -= 1,
+                    _ => {}
+                }
+            }
+            cur.push(t.clone());
+        }
+        if !cur.is_empty() {
+            out.push(Operand::new(cur));
+        }
+    }
+    out
+}
+
+fn line_span(line: &[Token]) -> Span {
+    match (line.first(), line.last()) {
+        (Some(a), Some(b)) => a.span.to(b.span),
+        _ => Span::default(),
+    }
+}
+
+/// Parses one line (without its Newline) into statements: leading labels, then at most one
+/// directive, assignment or instruction.
+pub fn parse_line(line: &[Token], expanded_from: &[Span], out: &mut Vec<Stmt>) -> Result<()> {
+    let mut i = 0;
+    let mk = |kind, span| Stmt { kind, span, expanded_from: expanded_from.to_vec() };
+    // labels: `name:`
+    while i + 1 < line.len() && line[i].ident().is_some() && line[i + 1].is_punct(":") {
+        out.push(mk(StmtKind::Label(line[i].ident().unwrap().to_string()), line[i].span));
+        i += 2;
+    }
+    let rest = &line[i..];
+    if rest.is_empty() {
+        return Ok(());
+    }
+    let span = line_span(rest);
+    let Some(head) = rest[0].ident() else {
+        return err(rest[0].span, "expected an instruction, directive or label");
+    };
+    // `name = expr`, `name equ expr`, `name .equ expr`, `name .set expr`
+    if rest.len() >= 2 {
+        let is_assign = rest[1].is_punct("=")
+            || rest[1].ident().is_some_and(|s| {
+                let s = s.to_ascii_lowercase();
+                s == "equ" || s == ".equ" || s == ".set"
+            });
+        if is_assign {
+            if rest.len() < 3 {
+                return err(rest[1].span, "expected a value after the assignment");
+            }
+            out.push(mk(StmtKind::Assign(head.to_string(), Operand::new(rest[2..].to_vec())), span));
+            return Ok(());
+        }
+    }
+    if let Some(name) = head.strip_prefix('.') {
+        let args = split_directive_args(&rest[1..]);
+        out.push(mk(StmtKind::Directive(name.to_ascii_lowercase(), args), span));
+    } else {
+        let ops = if rest.len() > 1 {
+            let parts = split_commas(&rest[1..]);
+            for p in &parts {
+                if p.is_empty() {
+                    return err(span, "empty operand");
+                }
+            }
+            parts.into_iter().map(|p| Operand::new(p.to_vec())).collect()
+        } else {
+            Vec::new()
+        };
+        out.push(mk(StmtKind::Instruction(head.to_ascii_uppercase(), ops), span));
+    }
+    Ok(())
+}
+
+fn split_lines(tokens: Vec<Token>) -> Vec<Vec<Token>> {
+    let mut lines = Vec::new();
+    let mut cur = Vec::new();
+    for t in tokens {
+        if t.tok == Tok::Newline {
+            lines.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(t);
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+struct Macro {
+    params: Vec<String>,
+    body: Vec<Vec<Token>>,
+}
+
+/// Expands includes, macros, repeats and textual defines into a flat statement list.
+pub struct Preprocessor<'a> {
+    pub dialect: Dialect,
+    pub fs: &'a dyn FileProvider,
+    pub files: Vec<String>,
+    macros: HashMap<String, Macro>,
+    defines: HashMap<String, Vec<Token>>,
+    /// `name = expr` constants seen so far, for `.repeat` counts.
+    consts: HashMap<String, i64>,
+    unique: u64,
+    pub errors: Vec<Diagnostic>,
+}
+
+struct ConstLookup<'a>(&'a HashMap<String, i64>);
+
+impl Symbols for ConstLookup<'_> {
+    fn lookup(&self, name: &str, span: Span) -> Result<Option<i64>> {
+        match self.0.get(name) {
+            Some(v) => Ok(Some(*v)),
+            None => err(span, format!("'{}' must be a constant defined before this point", name)),
+        }
+    }
+}
+
+const MAX_DEPTH: usize = 64;
+
+impl<'a> Preprocessor<'a> {
+    pub fn new(dialect: Dialect, fs: &'a dyn FileProvider) -> Self {
+        Preprocessor {
+            dialect,
+            fs,
+            files: Vec::new(),
+            macros: HashMap::new(),
+            defines: HashMap::new(),
+            consts: HashMap::new(),
+            unique: 0,
+            errors: Vec::new(),
+        }
+    }
+
+    pub fn add_file(&mut self, name: &str) -> u32 {
+        self.files.push(name.to_string());
+        (self.files.len() - 1) as u32
+    }
+
+    /// Tokenizes and expands a source text.
+    pub fn run(&mut self, name: &str, text: &str, out: &mut Vec<Stmt>) {
+        let id = self.add_file(name);
+        match tokenize(text, id, &self.dialect) {
+            Ok(toks) => {
+                let lines = split_lines(toks);
+                self.lines(&lines, &[], 0, out);
+            }
+            Err(e) => self.errors.push(e),
+        }
+    }
+
+    fn substitute_defines(&self, line: &[Token]) -> Vec<Token> {
+        if self.defines.is_empty() {
+            return line.to_vec();
+        }
+        let mut out = Vec::with_capacity(line.len());
+        for (i, t) in line.iter().enumerate() {
+            // don't rewrite the name in `.define NAME`/`.undef NAME`
+            let is_define_name = i == 1 && line[0].ident().is_some_and(|s| {
+                s.eq_ignore_ascii_case(".define") || s.eq_ignore_ascii_case(".undef") || s.eq_ignore_ascii_case(".ifdef") || s.eq_ignore_ascii_case(".ifndef")
+            });
+            match t.ident().and_then(|s| self.defines.get(s)) {
+                Some(rep) if !is_define_name => {
+                    for (j, r) in rep.iter().enumerate() {
+                        let mut r = r.clone();
+                        r.span = t.span;
+                        r.space_before = if j == 0 { t.space_before } else { r.space_before };
+                        out.push(r);
+                    }
+                }
+                _ => out.push(t.clone()),
+            }
+        }
+        out
+    }
+
+    fn directive_name(line: &[Token]) -> Option<String> {
+        // skip leading labels
+        let mut i = 0;
+        while i + 1 < line.len() && line[i].ident().is_some() && line[i + 1].is_punct(":") {
+            i += 2;
+        }
+        line.get(i)?.ident().filter(|s| s.starts_with('.')).map(|s| s[1..].to_ascii_lowercase())
+    }
+
+    /// Finds the line index of the `end` directive matching a block opened at `start`.
+    fn find_block_end(lines: &[Vec<Token>], start: usize, open: &[&str], close: &str) -> Option<usize> {
+        let mut depth = 0;
+        for (i, l) in lines.iter().enumerate().skip(start + 1) {
+            if let Some(name) = Self::directive_name(l) {
+                if open.contains(&name.as_str()) {
+                    depth += 1;
+                } else if name == close {
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                    depth -= 1;
+                }
+            }
+        }
+        None
+    }
+
+    fn lines(&mut self, lines: &[Vec<Token>], from: &[Span], depth: usize, out: &mut Vec<Stmt>) {
+        let mut i = 0;
+        while i < lines.len() {
+            let raw = &lines[i];
+            if raw.is_empty() {
+                i += 1;
+                continue;
+            }
+            let span = line_span(raw);
+            if depth > MAX_DEPTH {
+                self.push_error(span, from, "macro/include/repeat nesting is too deep (recursive expansion?)");
+                return;
+            }
+            let dname = Self::directive_name(raw);
+            match dname.as_deref() {
+                Some("macro") => {
+                    let Some(end) = Self::find_block_end(lines, i, &[], "endmacro") else {
+                        self.push_error(span, from, "'.macro' without '.endmacro'");
+                        return;
+                    };
+                    let header = split_directive_args(&raw[1..]);
+                    let mut names = header.iter().map(|o| o.ident().map(str::to_string));
+                    match names.next().flatten() {
+                        Some(name) => {
+                            let params: Option<Vec<String>> = names.collect();
+                            match params {
+                                Some(params) => {
+                                    self.macros.insert(name.to_ascii_uppercase(), Macro { params, body: lines[i + 1..end].to_vec() });
+                                }
+                                None => self.push_error(span, from, "macro parameters must be plain names"),
+                            }
+                        }
+                        None => self.push_error(span, from, "'.macro' needs a name"),
+                    }
+                    i = end + 1;
+                    continue;
+                }
+                Some("endmacro") => {
+                    self.push_error(span, from, "'.endmacro' without '.macro'");
+                    i += 1;
+                    continue;
+                }
+                Some("repeat") | Some("rept") => {
+                    let Some(end) = Self::find_block_end(lines, i, &["repeat", "rept"], "endrepeat").or_else(|| Self::find_block_end(lines, i, &["repeat", "rept"], "endr")) else {
+                        self.push_error(span, from, "'.repeat' without '.endrepeat'");
+                        return;
+                    };
+                    let line = self.substitute_defines(raw);
+                    let args = split_directive_args(&line[1..]);
+                    let count = match args.first().map(|a| a.expr().and_then(|e| e.eval(&ConstLookup(&self.consts), 0))) {
+                        Some(Ok(Some(n))) if n >= 0 => n,
+                        Some(Err(e)) => {
+                            self.push_diag(e, from);
+                            i = end + 1;
+                            continue;
+                        }
+                        _ => {
+                            self.push_error(span, from, "'.repeat' needs a non-negative count");
+                            i = end + 1;
+                            continue;
+                        }
+                    };
+                    let var = args.get(1).and_then(|a| a.ident()).map(str::to_string);
+                    let body = &lines[i + 1..end];
+                    let mut inner_from = vec![span];
+                    inner_from.extend_from_slice(from);
+                    for n in 0..count {
+                        let mut subst: HashMap<String, Vec<Token>> = HashMap::new();
+                        if let Some(v) = &var {
+                            subst.insert(v.clone(), vec![Token { tok: Tok::Num(n), span, space_before: true }]);
+                        }
+                        let expanded = self.expand_body(body, &subst);
+                        self.lines(&expanded, &inner_from, depth + 1, out);
+                    }
+                    i = end + 1;
+                    continue;
+                }
+                Some("endrepeat") | Some("endr") => {
+                    self.push_error(span, from, "'.endrepeat' without '.repeat'");
+                    i += 1;
+                    continue;
+                }
+                Some("define") => {
+                    let line = self.substitute_defines(raw);
+                    match line.get(1).and_then(|t| t.ident()) {
+                        Some(name) => {
+                            let name = name.to_string();
+                            let value = line[2..].to_vec();
+                            self.defines.insert(name, value);
+                        }
+                        None => self.push_error(span, from, "'.define' needs a name"),
+                    }
+                    i += 1;
+                    continue;
+                }
+                Some("undef") => {
+                    if let Some(name) = raw.get(1).and_then(|t| t.ident()) {
+                        self.defines.remove(name);
+                    }
+                    i += 1;
+                    continue;
+                }
+                Some("include") => {
+                    let line = self.substitute_defines(raw);
+                    match line.get(1).map(|t| &t.tok) {
+                        Some(Tok::Str(path)) if line.len() == 2 => {
+                            let path = String::from_utf8_lossy(path).into_owned();
+                            let from_file = self.files.get(span.file as usize).cloned();
+                            match self.fs.read(&path, from_file.as_deref()) {
+                                Ok((name, data)) => {
+                                    let id = self.add_file(&name);
+                                    let text = String::from_utf8_lossy(&data).into_owned();
+                                    match tokenize(&text, id, &self.dialect) {
+                                        Ok(toks) => {
+                                            let inc = split_lines(toks);
+                                            let mut inner_from = vec![span];
+                                            inner_from.extend_from_slice(from);
+                                            self.lines(&inc, &inner_from, depth + 1, out);
+                                        }
+                                        Err(e) => self.push_diag(e, from),
+                                    }
+                                }
+                                Err(msg) => self.push_error(span, from, msg),
+                            }
+                        }
+                        _ => self.push_error(span, from, "'.include' needs one file name in quotes"),
+                    }
+                    i += 1;
+                    continue;
+                }
+                _ => {}
+            }
+
+            let line = self.substitute_defines(raw);
+            let start = out.len();
+            if let Err(e) = parse_line(&line, from, out) {
+                self.push_diag(e, from);
+                i += 1;
+                continue;
+            }
+            // record constants for `.repeat` counts
+            if let Some(Stmt { kind: StmtKind::Assign(name, op), .. }) = out.last() {
+                if let Ok(Some(v)) = op.expr().and_then(|e| e.eval(&ConstLookup(&self.consts), 0)) {
+                    self.consts.insert(name.clone(), v);
+                }
+            }
+            // macro invocation
+            if let Some(Stmt { kind: StmtKind::Instruction(m, ops), span, .. }) = out.last().cloned() {
+                if self.macros.contains_key(&m) {
+                    out.truncate(out.len() - 1);
+                    let mac = &self.macros[&m];
+                    if ops.len() != mac.params.len() {
+                        self.push_error(span, from, format!("macro '{}' takes {} argument(s), {} given", m, mac.params.len(), ops.len()));
+                    } else {
+                        let subst: HashMap<String, Vec<Token>> =
+                            mac.params.iter().cloned().zip(ops.iter().map(|o| o.tokens.clone())).collect();
+                        let body = mac.body.clone();
+                        let expanded = self.expand_body(&body, &subst);
+                        let mut inner_from = vec![span];
+                        inner_from.extend_from_slice(from);
+                        self.lines(&expanded, &inner_from, depth + 1, out);
+                    }
+                }
+            }
+            let _ = start;
+            i += 1;
+        }
+    }
+
+    /// Copies a macro/repeat body, replacing parameter names and `\@`.
+    fn expand_body(&mut self, body: &[Vec<Token>], subst: &HashMap<String, Vec<Token>>) -> Vec<Vec<Token>> {
+        self.unique += 1;
+        let uid = format!("_{}", self.unique);
+        body.iter()
+            .map(|line| {
+                let mut out = Vec::new();
+                for t in line {
+                    match t.ident() {
+                        Some(name) if subst.contains_key(name) => {
+                            for (j, r) in subst[name].iter().enumerate() {
+                                let mut r = r.clone();
+                                if j == 0 {
+                                    r.space_before = t.space_before;
+                                }
+                                out.push(r);
+                            }
+                        }
+                        Some(name) if name.contains("\\@") => {
+                            let mut t = t.clone();
+                            t.tok = Tok::Ident(name.replace("\\@", &uid));
+                            out.push(t);
+                        }
+                        _ => out.push(t.clone()),
+                    }
+                }
+                out
+            })
+            .collect()
+    }
+
+    fn push_error(&mut self, span: Span, from: &[Span], msg: impl Into<String>) {
+        self.push_diag(Diagnostic::error(span, msg), from);
+    }
+
+    fn push_diag(&mut self, mut d: Diagnostic, from: &[Span]) {
+        if d.expanded_from.is_empty() {
+            d.expanded_from = from.to_vec();
+        }
+        self.errors.push(d);
+    }
+}

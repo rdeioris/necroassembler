@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/necroassembler",
+    "crates/necro-cli",
+    "crates/necro-py",
+    "crates/necro-wasm",
+]
+
+[workspace.package]
+version = "0.9.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/rdeioris/necroassembler"
+authors = ["Roberto De Ioris"]
+
+[profile.release]
+lto = true
+codegen-units = 1

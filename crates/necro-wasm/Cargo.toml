@@ -1,0 +1,20 @@
+[package]
+name = "necro-wasm"
+description = "WebAssembly bindings for necroassembler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+test = false
+doctest = false
+
+[dependencies]
+necroassembler = { path = "../necroassembler" }
+# keep in step with the wasm-bindgen CLI used to generate the JS glue
+wasm-bindgen = "=0.2.127"
+js-sys = "0.3"

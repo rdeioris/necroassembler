@@ -1,0 +1,19 @@
+[package]
+name = "necro-py"
+description = "Python bindings for necroassembler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+name = "_necro"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+necroassembler = { path = "../necroassembler" }
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }

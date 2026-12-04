@@ -1,0 +1,15 @@
+[package]
+name = "necro-cli"
+description = "Command line front end for necroassembler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "necro"
+path = "src/main.rs"
+
+[dependencies]
+necroassembler = { path = "../necroassembler" }

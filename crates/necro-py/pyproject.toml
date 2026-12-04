@@ -1,0 +1,27 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "necroassembler"
+description = "Assemblers for old CPUs and consoles (6502, Z80, Game Boy, ...), written in Rust"
+readme = "../../README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+dynamic = ["version"]
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Assembly",
+    "Topic :: Software Development :: Assemblers",
+]
+
+[project.urls]
+Repository = "https://github.com/rdeioris/necroassembler"
+
+[project.scripts]
+necro-py = "necroassembler.__main__:main"
+
+[tool.maturin]
+python-source = "python"
+module-name = "necroassembler._necro"
+features = ["pyo3/extension-module"]

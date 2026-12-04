@@ -1,0 +1,53 @@
+//! CPU back ends.
+
+use crate::asm::Ctx;
+use crate::diag::{Result, Span};
+use crate::lexer::Dialect;
+use crate::parse::Operand;
+
+pub mod lr35902;
+pub mod mos6502;
+pub mod z80;
+
+pub trait Cpu: Sync {
+    /// Short name used on the command line (`6502`, `z80`, ...).
+    fn name(&self) -> &'static str;
+
+    fn description(&self) -> &'static str;
+
+    fn dialect(&self) -> Dialect;
+
+    fn big_endian(&self) -> bool {
+        false
+    }
+
+    /// Encodes one instruction. `mnemonic` is uppercase.
+    fn encode(&self, mnemonic: &str, ops: &[Operand], span: Span, ctx: &mut Ctx) -> Result<()>;
+
+    /// CPU-specific directives. Return `None` if the name is not one of them.
+    fn directive(&self, _name: &str, _args: &[Operand], _span: Span, _ctx: &mut Ctx) -> Option<Result<()>> {
+        None
+    }
+
+    /// Every mnemonic the CPU knows (for editors and documentation).
+    fn mnemonics(&self) -> Vec<&'static str>;
+}
+
+pub fn all() -> Vec<&'static dyn Cpu> {
+    vec![&mos6502::Mos6502, &lr35902::Lr35902, &z80::Z80]
+}
+
+pub fn by_name(name: &str) -> Option<&'static dyn Cpu> {
+    let n = name.to_ascii_lowercase();
+    let n = match n.as_str() {
+        "mos6502" | "nmos6502" => "6502",
+        "gbz80" | "sm83" | "gb" => "lr35902",
+        other => other,
+    };
+    all().into_iter().find(|c| c.name() == n)
+}
+
+/// Helper: error for an operand combination the instruction does not accept.
+pub fn bad_operands(ctx: &Ctx, mnemonic: &str, span: Span) -> crate::diag::Diagnostic {
+    ctx.error(span, format!("invalid operands for {}", mnemonic))
+}

@@ -1,70 +1,122 @@
+<p align="center"><img src="logo/necroassembler-logo.svg" alt="necroassembler" width="560"></p>
+
 # necroassembler
-A Python framework for building assemblers, includes ready-to-use modules for 
 
-* 6502 (nes, commodore64, atari2600)
-* 8086 (.com and MZ .exe)
-* mips32 (psx, nintendo64, psp, ps2)
-* LR35902 (gameboy)
-* ARM Thumb (gameboy advance)
-* ARM A32/T32 (nds)
-* 68000 (sega genesis/megadrive, amiga)
-* AVR (arduino)
-* Z80 (ZX spectrum, Sega Master System, Game Gear)
-* PowerPC (gamecube, wii)
+Assemblers for old CPUs and consoles, written in Rust, with bindings for Python and WebAssembly
+(so the same assembler runs in a browser).
 
-## Installation
+> **Version 0.9 is a rewrite.** The original pure-Python framework lives in [`legacy/`](legacy/).
+> See [Migrating from the Python version](#migrating-from-the-python-version).
 
-just
+| Target | Kind | Notes |
+|---|---|---|
+| `6502` | CPU | MOS 6502, all official opcodes |
+| `z80` | CPU | Zilog Z80, documented and undocumented instructions (IXH/IXL, SLL, DDCB copies) |
+| `lr35902` | CPU | Sharp LR35902 / SM83 (Game Boy) |
+| `nes` | platform | 6502 + iNES header, CHR tiles from BMP/PNG |
+| `gameboy` | platform | LR35902 + cartridge header, logo, header and global checksums, 2bpp tiles |
+| `sms` | platform | Z80 + `TMR SEGA` header with checksum, 4bpp tiles |
+
+68000 (Genesis, Amiga), ARM Thumb (GBA), MIPS (PSX), PowerPC and x86 from the legacy version are
+still to be ported.
+
+## How it is tested
+
+* **Unit tests** for the core and every CPU: `cargo test`.
+* **Conformance** against reference assemblers, over every instruction form and many invalid ones
+  ([tools/conformance](tools/conformance/conformance.py)): ca65 for the 6502, GNU as for the Z80,
+  rgbasm for the Game Boy. Every form the reference accepts encodes identically.
+* **Emulator tests** ([tests/emulator](tests/emulator)): small programs (CRC-16, multiplication,
+  macros, block moves…) are assembled into real ROMs, run in MAME, and their results are read back
+  from RAM.
+
+The tools run in a Docker image: `docker build -t necro-tools tools/docker`.
+
+## Command line
 
 ```sh
-pip install necroassembler
+cargo install --path crates/necro-cli
+necro -t gameboy game.s -o game.gb
+necro -t nes -I include -D DEBUG=1 --symbols game.sym --listing game.lst game.s
+necro --targets
 ```
 
-## Usage
+## Python
 
-You can use necroassembler from your python code:
+```sh
+pip install maturin
+cd crates/necro-py && maturin develop --release
+```
 
 ```python
->>> from necroassembler.cpu.mos6502 import AssemblerMOS6502
->>> asm = AssemblerMOS6502()
->>> asm.assemble('LDA #17')  
->>> asm.assemble('STA $1111') 
->>> asm.assembled_bytes
-bytearray(b'\xa9\x11\x8d\x11\x11')
->>>
+>>> from necroassembler import assemble
+>>> r = assemble("LDA #$11\nSTA $1111", "6502")
+>>> r.bytes
+b'\xa9\x11\x8d\x11\x11'
+>>> assemble("start: JP start\n.include \"lib.s\"", "z80", files={"lib.s": b"NOP"}).symbols
+{'start': 0}
+>>> assemble("LDA (", "6502")
+necroassembler.AssemblyError: <input>:1:5: error: expected a value
 ```
 
-```python
->>> from necroassembler.cpu.z80 import AssemblerZ80         
->>> asm = AssemblerZ80()
->>> asm.assemble('NOP\nINC BC')  
->>> asm.assembled_bytes         
-bytearray(b'\x00\x03')
->>>
-```
+Without `files`, includes are read from disk (relative to the source, then `include_paths`).
+`python -m necroassembler -t nes game.s` works too.
 
-or directly from command line using the various included wrappers (remove .exe in unix environments):
+## Browser (WebAssembly)
 
 ```sh
-necro_6502.exe hello_world.S hello_world.bin
-necro_8086.exe bootblock.S block000.bin
-necro_m68k.exe copper.S copper.bin
-...
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.127
+sh tools/build-web.sh          # builds web/pkg
+python -m http.server -d web   # the playground in web/index.html
 ```
 
-all of the wrappers have the same syntax:
-
-```sh
-necro_<platform>.exe <src> <dst>
+```js
+import init, { assemble, targets, mnemonics } from "./pkg/necro_wasm.js";
+await init();
+const r = assemble(source, "gameboy", { "tiles.png": pngBytes, "lib.s": "NOP" });
+if (r.ok) save(r.bytes);                       // Uint8Array, plus r.symbols, r.listing, r.warnings
+else for (const d of r.diagnostics) mark(d.line, d.column, d.length, d.message);
 ```
 
-## Platforms
+## Syntax
 
-In addition to 'core' assemblers, a bunch of ready to use subclasses and related wrappers are available for specific platforms (mainly 80's and 90's game consoles and home computers).
+* Numbers: `123`, `$7F`, `0x7F`, `7Fh`, `%1010`, `0b1010`, `1010b`, `@17`, `0o17`, `'A'`.
+* Expressions with C precedence: `+ - * / % << >> & | ^ ~ ! && || == != < <= > >=`, parentheses,
+  `<x` / `>x` (low and high byte), `$` or `*` for the current address.
+* Labels: `name:`; local labels `.loop` / `@loop` belong to the last global label.
+* Constants: `name = expr`, `name equ expr`, `name .set expr`. Assigning a name twice makes it a variable.
+* Forward references are resolved by repeated passes, so `LDA value` picks zero page when `value`
+  later turns out to be below $100. Force a size with `LDA.w` / `LDA a:value` (6502).
+* Comments: `;`, `//`, `/* … */`.
 
-As an example the AssemblerGameboy class exposes utilities for importing images as well as setting the cartridge header for you roms:
+### Directives
+
+| Directive | Meaning |
+|---|---|
+| `.org addr [end]` | set the address; with `end`, the region is padded up to it |
+| `.goto addr` / `.pad` | fill up to an address |
+| `.align n` | fill up to a multiple of `n` |
+| `.db` `.dw` `.dd` `.dq` (`.byte`, `.word`, `.long`, `defb`, `dc.b`…) | data, little or big endian as the CPU is |
+| `.ascii` / `.asciiz` | strings, with `\n \t \0 \xHH` escapes |
+| `.fill n [,v]` / `.ds` | `n` bytes of `v` (default `.fillvalue`, 0) |
+| `.ram n` | reserve address space without emitting bytes |
+| `.include "f"` / `.incbin "f" [,offset [,length]]` | source / binary inclusion |
+| `.inccsv`, `.inccsv_le16`, `.incjson` | numbers from CSV or JSON |
+| `.macro NAME a, b` … `.endmacro` | macros; `\@` makes labels unique per expansion |
+| `.repeat n [, i]` … `.endrepeat` | repetition with an optional counter |
+| `.if` / `.elif` / `.else` / `.endif`, `.define` | conditional assembly |
+| `.error`, `.warning`, `.assert expr [, msg]` | diagnostics |
+| `.db_to_ascii`, `.dw_to_ascii` | numbers as decimal text |
+
+Platforms add `.cartridge*` directives for their headers and `.tiles "image"` to convert indexed BMP or
+palette PNG images.
+
+## A Game Boy example
 
 ![BGB Emulator Screenshot](docs/bgb00001.png)
+
+This is [examples/gameboy/logo_scroll.s](examples/gameboy/logo_scroll.s):
 
 ```asm
 .org $0000 $7fff ; the size of the cartridge must be 32k (second bank at $4000 can be bank-switched)
@@ -148,29 +200,43 @@ turn_on_lcd:
 
 start_of_tiles:
 .tiles "docs/necroassembler_112x16.bmp"
-.db 0,0 ; this is the tile 28 (empty)
+.fill 16 ; this is the tile 28 (empty)
 end_of_tiles:
 
+start_of_tilemap: ; the 112x16 logo is 14x2 tiles, at the top left of the 32x32 map
+.repeat 14, i
+.db i
+.endrepeat
+.fill 18, 28
+.repeat 14, i
+.db 14 + i
+.endrepeat
+end_of_tilemap:
+
+scroll = $C000 ; a byte of work RAM
+
 ```
-
-The '.tiles' directive transforms an indexed (palette-based) image (max 4 colors) to a gameboy-compatible tileset, while the '.cartridge' stuff build and fix the rom for being used in an emulator or a true gameboy hardware.
-
-You can assemble the file using the AssemblerGameboy class or directly with:
 
 ```sh
-necro_gb.exe necro.S necro.gb
+necro -t gameboy examples/gameboy/logo_scroll.s -o logo.gb
 ```
 
+`.cartridge` writes the header (and points the entry at `$150`); the logo, ROM size and both
+checksums are filled in when assembly ends. `.tiles` converts the 4 colour image to Game Boy tiles.
 
+## Migrating from the Python version
 
-## Labels and Directives
+* `pip install necroassembler` will install the Rust-backed package once 0.9 is released. The old
+  classes still exist in `necroassembler.legacy` (`AssemblerMOS6502`, `AssemblerZ80`,
+  `AssemblerLR35902`, `AssemblerGameboy`, `AssemblerNES`, `AssemblerSegaMasterSystem`), but source is
+  assembled as a whole when `link()` is called.
+* A number given to a branch (`BNE 5`, `JR 3`) is now the **target address**, as in every other
+  assembler, not a raw displacement.
+* `.db_to_ascii` always pads with zeros.
+* The NES header no longer moves the current address: code after `.cartridge` starts at `.org`.
+* `.section` and `.export` are accepted with a warning; ELF output is not ported yet.
+* Errors are reported all together with file, line and column, instead of stopping at the first one.
 
-## The Macro system
+## License
 
-## Image support
-
-## Linkers
-
-## Building your own assembler
-
-## Sponsor
+MIT
