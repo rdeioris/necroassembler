@@ -17,6 +17,7 @@ Assemblers for old CPUs and consoles, written in Rust, with bindings for Python 
 | `arm` | CPU | ARM7TDMI (ARMv4T) in ARM state, GNU syntax, literal pools; `.thumb` switches to Thumb |
 | `thumb` | CPU | The same CPU starting in Thumb state |
 | `mips` | CPU | MIPS I / R3000A, little-endian, GNU syntax and macros, GTE commands |
+| `ppc` | CPU | PowerPC 750CL (Gekko / Broadway), GNU syntax and extended mnemonics, paired singles |
 | `nes` | platform | 6502 + iNES header, CHR tiles from BMP/PNG |
 | `gameboy` | platform | LR35902 + cartridge header, logo, header and global checksums, 2bpp tiles |
 | `sms` | platform | Z80 + `TMR SEGA` header with checksum, 4bpp tiles |
@@ -24,26 +25,29 @@ Assemblers for old CPUs and consoles, written in Rust, with bindings for Python 
 | `amiga` | platform | 68000 + AmigaOS executable (code, data and bss hunks) with relocations, custom chip symbols |
 | `gba` | platform | ARM7TDMI + Game Boy Advance header and complement check, 4bpp/8bpp tiles, I/O register symbols |
 | `psx` | platform | R3000A + PlayStation executable (PS-X EXE), hardware register symbols |
+| `gamecube` | platform | Gekko + GameCube / Wii executable (DOL), hardware register and SPR symbols |
 
-PowerPC and x86 from the legacy version are still to be ported.
+x86 from the legacy version is still to be ported.
 
 ## How it is tested
 
 * **Unit tests** for the core and every CPU: `cargo test`.
 * **Conformance** against reference assemblers, over every instruction form and many invalid ones
   ([tools/conformance](tools/conformance/conformance.py)): ca65 for the 6502, GNU as for the Z80, the
-  68000, ARM, Thumb and MIPS, rgbasm for the Game Boy. Every form the reference accepts encodes identically, apart from
+  68000, ARM, Thumb, MIPS and PowerPC, rgbasm for the Game Boy. Every form the reference accepts encodes identically, apart from
   the deliberate differences listed in the script (for example, the 68000 rejects `subq.b #1,a0`,
   which GNU as accepts although the CPU cannot execute it).
 * **Emulator tests** ([tests/emulator](tests/emulator)): small programs (CRC-16, multiplication,
   macros, block moves…) are assembled into real ROMs, run in MAME (NES, Game Boy, Master System,
-  Mega Drive, Amiga 500, Game Boy Advance, PlayStation), and their results are read back from RAM.
+  Mega Drive, Amiga 500, Game Boy Advance, PlayStation) or Dolphin (GameCube, read through its GDB
+  stub), and their results are read back from RAM.
   The Game Boy, Amiga, GBA and PlayStation need a boot ROM: free stand-ins written for this assembler live in
   [tests/emulator/support](tests/emulator/support) (the Amiga one loads and relocates the test's
   AmigaOS executable, hunk by hunk, and the PlayStation one the PS-X EXE, so the executable formats
   are tested too).
 
-The tools run in a Docker image: `docker build -t necro-tools tools/docker`.
+The tools run in a Docker image: `docker build -t necro-tools tools/docker` (give the emulator
+tests `--shm-size=1g`, as Dolphin keeps the emulated memory in `/dev/shm`).
 
 ## Command line
 
@@ -263,6 +267,45 @@ and projected by the GTE, drawn as Gouraud-shaded triangles, with six-voice SPU 
 necro -t psx examples/psx/cube.s -o cube.exe
 ```
 
+### PowerPC, the GameCube and the Wii
+
+The `ppc` and `gamecube` targets read GNU as syntax for the 750CL (Gekko in the GameCube, Broadway
+in the Wii):
+
+```asm
+start:  lis     r3, table@ha            # @ha/@l split an address for lis + addi or a load
+        addi    r3, r3, table@l
+        li      r4, 8
+        mtctr   r4
+loop:   lwzu    r5, 4(r3)
+        cmpwi   cr1, r5, 0
+        beq-    cr1, done               # an optional CR field and prediction hint
+        rlwinm  r5, r5, 2, 0x3fc        # a mask instead of MB, ME
+        bdnz    loop
+done:   psq_l   f1, 0(r3), 0, 0         # paired singles
+        ps_add  f1, f1, f1
+        blr
+table:  .long   1, 2, 3
+```
+
+* Registers are numbers (`addi 3,1,8`) or names: `r0`..`r31` (`sp`, `rtoc`), `f0`..`f31`, `cr0`..`cr7`,
+  with or without `%`. In CR bit operands `cr0`..`cr7`, `lt`, `gt`, `eq`, `so` and `un` have their
+  values (`crand 4*cr6+eq, 4*cr2+eq, 4*cr5+lt`).
+* All the 750CL instructions (integer, floating point, supervisor, cache) with their `.` and `o`
+  forms, the Gekko paired-single instructions, and GNU's extended mnemonics: `li`, `lis`, `la`,
+  `mr`, `not`, `sub`, `subi`, `cmpw`/`cmplwi`, `slwi`, `srwi`, `clrlwi`, `extrwi`, `inslwi`
+  and the other rotates, every conditional branch (`bne`, `bgelr`, `bltctrl`, `bdnz`, `bdnzt`, `bt`,
+  `bf`... with `+`/`-` hints), traps, `mflr`/`mtctr`/`mtsprg`/`mtibatu`/`mftb` and the other SPR moves,
+  `crset`/`crclr`/`crmove`/`crnot`.
+* Unlike GNU as, a register name of the wrong kind (`add f1, r2, r3`) is an error, and `mftb` is
+  accepted for the 750.
+* `#` starts a comment; `.long` is 32 bits, `.short` and `.word` 16, `.align n` aligns to 2^n bytes.
+* The `gamecube` target writes a DOL: code from $80003100 after the 256-byte header, started at its
+  first byte. `.dol_entry` and `.dol_bss start, size` change the header. Hardware registers (`VI`,
+  `PI`, `VI_TFBL`, `GX_FIFO`...) and the Gekko SPRs (`HID0`, `HID2`, `GQR0`..`GQR7`...) are
+  predefined. Wii programs use the same format: Dolphin runs a DOL as a Wii program when its code
+  uses `HID4`.
+
 ## A Game Boy example
 
 ![BGB Emulator Screenshot](docs/bgb00001.png)
@@ -380,7 +423,8 @@ checksums are filled in when assembly ends. `.tiles` converts the 4 colour image
 * `pip install necroassembler` will install the Rust-backed package once 0.9 is released. The old
   classes still exist in `necroassembler.legacy` (`AssemblerMOS6502`, `AssemblerZ80`,
   `AssemblerLR35902`, `AssemblerGameboy`, `AssemblerNES`, `AssemblerSegaMasterSystem`,
-  `AssemblerThumb`, and the PlayStation one as `AssemblerPSX`), along with new ones for the new
+  `AssemblerThumb`, `AssemblerPowerPC`, and the PlayStation one as `AssemblerPSX`), along with new
+  ones for the new
   targets, but source is
   assembled as a whole when `link()` is called.
 * A number given to a branch (`BNE 5`, `JR 3`) is now the **target address**, as in every other

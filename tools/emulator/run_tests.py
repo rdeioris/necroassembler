@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Assemble the programs in tests/emulator/<platform>/*.s, run them in MAME and check memory.
+"""Assemble the programs in tests/emulator/<platform>/*.s, run them in MAME or Dolphin and check
+memory.
 
-Runs inside the `necro-tools` Docker image:
+Runs inside the `necro-tools` Docker image (Dolphin needs a larger /dev/shm):
 
-    python3 tools/emulator/run_tests.py --necro target/x86_64-unknown-linux-musl/release/necro
+    docker run --shm-size=1g ... python3 tools/emulator/run_tests.py --necro target/release/necro
 
 Each test file declares, in comments at the top:
 
     ; PLATFORM gameboy          necroassembler target
     ; DRIVER gameboy            MAME system name
     ; FRAMES 60                 frames to run before reading memory
+    ; SECONDS 2                 with DRIVER dolphin: seconds to run before reading memory
     ; EXPECT $C000 29 B1 ...    bytes expected at an address of the main CPU (repeatable)
     ; BOOT 68000 amiga_boot.s a500/315093-02.u2
                                 assemble the test to program.exe, then build this ROM (for the
@@ -21,14 +23,16 @@ import argparse
 import glob
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
-EXT = {"gameboy": ".gb", "nes": ".nes", "sms": ".sms", "genesis": ".md", "gba": ".gba"}
+EXT = {"gameboy": ".gb", "nes": ".nes", "sms": ".sms", "genesis": ".md", "gba": ".gba", "gamecube": ".dol"}
 
 LUA = """
 local frames = 0
@@ -53,7 +57,7 @@ end)
 def parse_header(path):
     meta = {"expect": []}
     for line in open(path):
-        m = re.match(r";\s*(PLATFORM|DRIVER|FRAMES|EXPECT|BOOT|BIOS)\s+(.*)", line)
+        m = re.match(r"[;#]\s*(PLATFORM|DRIVER|FRAMES|SECONDS|EXPECT|BOOT|BIOS)\s+(.*)", line)
         if not m:
             continue
         key, value = m.group(1), m.group(2).strip()
@@ -110,6 +114,9 @@ def run_test(necro, path, rompath, tmp):
         r = build_support(necro, target, src, os.path.join(rompath, dest))
         if r.returncode != 0:
             return False, "BIOS assembly failed:\n" + r.stderr
+    if meta["driver"] == "dolphin":
+        got, log = run_dolphin(rom, meta, tmp)
+        return compare(meta, got, log)
     checks = ", ".join(f"{{{a}, {len(d)}}}" for a, d in meta["expect"])
     lua = os.path.join(tmp, "check.lua")
     with open(lua, "w") as f:
@@ -123,6 +130,10 @@ def run_test(necro, path, rompath, tmp):
         m = re.match(r"MEM ([0-9A-F]+) (.*)", line)
         if m:
             got[int(m.group(1), 16)] = [int(b, 16) for b in m.group(2).split()]
+    return compare(meta, got, r.stdout + r.stderr)
+
+
+def compare(meta, got, log):
     problems = []
     for addr, data in meta["expect"]:
         actual = got.get(addr)
@@ -130,9 +141,104 @@ def run_test(necro, path, rompath, tmp):
             fmt = lambda bs: " ".join(f"{b:02X}" for b in bs) if bs is not None else "(not read)"
             problems.append(f"  ${addr:04X}: expected {fmt(data)}\n          got      {fmt(actual)}")
     if problems:
-        tail = "\n".join(l for l in (r.stdout + r.stderr).splitlines() if "ALSA" not in l)[-1500:]
-        return False, "\n".join(problems) + "\n  mame output:\n" + tail
+        tail = "\n".join(l for l in log.splitlines() if "ALSA" not in l)[-1500:]
+        return False, "\n".join(problems) + "\n  emulator output:\n" + tail
     return True, ""
+
+
+class Gdb:
+    """Just enough of the GDB remote protocol to stop a program and read its memory."""
+
+    def __init__(self, port, timeout=30):
+        deadline = time.time() + timeout
+        while True:
+            try:
+                self.s = socket.create_connection(("127.0.0.1", port), timeout=10)
+                break
+            except OSError:
+                if time.time() > deadline:
+                    raise
+                time.sleep(0.2)
+        self.buf = b""
+
+    def send(self, data):
+        cs = sum(data.encode()) & 0xFF
+        self.s.sendall(b"$" + data.encode() + b"#" + f"{cs:02x}".encode())
+
+    def recv(self):
+        while True:
+            i = self.buf.find(b"$")
+            j = self.buf.find(b"#", i)
+            if i >= 0 and j >= 0 and len(self.buf) >= j + 3:
+                packet = self.buf[i + 1:j].decode()
+                self.buf = self.buf[j + 3:]
+                self.s.sendall(b"+")
+                return packet
+            chunk = self.s.recv(4096)
+            if not chunk:
+                raise ConnectionError("the GDB stub closed the connection")
+            self.buf += chunk
+
+    def drain(self):
+        """Reads the packets still on their way (the stub answers an interrupt more than once)."""
+        self.s.settimeout(1)
+        try:
+            while True:
+                self.recv()
+        except (socket.timeout, TimeoutError):
+            pass
+        self.s.settimeout(10)
+
+    def read(self, addr, size):
+        self.send(f"m{addr:x},{size:x}")
+        return bytes.fromhex(self.recv())
+
+
+def run_dolphin(dol, meta, tmp):
+    """Runs a DOL in Dolphin (interpreter, no video or sound) and reads memory through its GDB stub."""
+    # a fresh user folder and port for every run
+    run = tempfile.mkdtemp(prefix="dolphin", dir=tmp)
+    user, home = os.path.join(run, "user"), os.path.join(run, "home")
+    os.makedirs(user)
+    os.makedirs(home)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    cmd = ["dolphin-emu-nogui", "-u", user, "-p", "headless", "-v", "Null", "-C", f"Dolphin.General.GDBPort={port}",
+           # the interpreter answers the GDB interrupt; the JIT does not
+           "-C", "Dolphin.Core.CPUCore=0", "-C", "Dolphin.DSP.Backend=No Audio Output", "-e", dol]
+    # Dolphin also keeps state under $HOME, which hangs the next instance
+    env = dict(os.environ, HOME=home)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    got = {}
+    try:
+        gdb = Gdb(port)
+        # the stub can take the connection before it is ready: ask until it answers
+        gdb.s.settimeout(2)
+        deadline = time.time() + 60
+        while True:
+            gdb.send("?")
+            try:
+                gdb.recv()
+                break
+            except (socket.timeout, TimeoutError):
+                if time.time() > deadline:
+                    raise
+        gdb.drain()
+        gdb.send("c")
+        time.sleep(float(meta.get("seconds", "2")))
+        gdb.s.sendall(b"\x03")
+        gdb.recv()
+        gdb.drain()
+        for addr, data in meta["expect"]:
+            got[addr] = list(gdb.read(addr, len(data)))
+    except (OSError, ConnectionError, ValueError) as e:
+        got = {}
+        print(f"  dolphin: {e}")
+    finally:
+        p.kill()
+        log = p.communicate()[0].decode(errors="replace")
+    return got, log
 
 
 def main():

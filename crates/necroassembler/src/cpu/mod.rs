@@ -10,6 +10,7 @@ pub mod mips;
 pub mod lr35902;
 pub mod m68k;
 pub mod mos6502;
+pub mod ppc;
 pub mod z80;
 
 pub trait Cpu: Sync {
@@ -46,7 +47,7 @@ pub trait Cpu: Sync {
 }
 
 pub fn all() -> Vec<&'static dyn Cpu> {
-    vec![&mos6502::Mos6502, &lr35902::Lr35902, &z80::Z80, &m68k::M68k, &arm::ARM, &arm::THUMB, &mips::MIPS]
+    vec![&mos6502::Mos6502, &lr35902::Lr35902, &z80::Z80, &m68k::M68k, &arm::ARM, &arm::THUMB, &mips::MIPS, &ppc::PPC]
 }
 
 pub fn by_name(name: &str) -> Option<&'static dyn Cpu> {
@@ -58,6 +59,7 @@ pub fn by_name(name: &str) -> Option<&'static dyn Cpu> {
         "armv4t" | "arm7tdmi" | "arm7" | "a32" => "arm",
         "t32" | "thumb1" => "thumb",
         "mips1" | "r3000" | "r3000a" | "mipsel" | "psxcpu" => "mips",
+        "powerpc" | "ppc750" | "750cl" | "gekko" | "broadway" => "ppc",
         other => other,
     };
     all().into_iter().find(|c| c.name() == n)

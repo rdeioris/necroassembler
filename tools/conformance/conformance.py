@@ -442,6 +442,273 @@ def gen_thumb():
     yield "nop"
 
 
+PPC_SIMMS = ["0", "1", "-1", "0x7fff", "0x8000", "-0x8000", "-0x8001", "0xffff", "0x10000",
+             "0x12345678@l", "0x12345678@h", "0x12348000@ha", "0x12348000@l"]
+PPC_TARGETS = ["0x100", "-0x100", "0x0", "0x7ffc", "0x8000", "-0x8000", "-0x8004", "0x102"]
+PPC_LONG_TARGETS = ["0x100", "-0x100", "0x0", "0x1fffffc", "0x2000000", "-0x2000000", "-0x2000004", "0x102"]
+PPC_CONDS = "lt le eq ge gt nl ne ng so ns un nu".split()
+
+
+def gen_ppc():
+    gprs = ["r0", "r3", "r31", "sp", "5", "%r7", "r32", "f1", "cr1"]
+    # integer arithmetic
+    for m in ["addi", "addis", "addic", "addic.", "subfic", "mulli", "subi", "subis", "subic", "subic."]:
+        for v in PPC_SIMMS:
+            yield f"{m} r3,r4,{v}"
+        yield f"{m} r3,r0,5"
+        yield f"{m} r3,5"
+    for m in ["li", "lis"]:
+        for v in PPC_SIMMS:
+            yield f"{m} r3,{v}"
+    for o in ["8(r4)", "-8(r0)", "0x8000(r4)", "(r4)", "0x12345678@l(r4)"]:
+        yield f"la r3,{o}"
+    xo = ["add", "addc", "adde", "subf", "subfc", "subfe", "mullw", "divw", "divwu", "sub", "subc"]
+    for m in xo:
+        for s in ["", ".", "o", "o."]:
+            yield f"{m}{s} r3,r4,r5"
+        for r in gprs:
+            yield f"{m} {r},r4,r5"
+        yield f"{m} r3,r4"
+    for m in ["neg", "addze", "addme", "subfze", "subfme"]:
+        for s in ["", ".", "o", "o."]:
+            yield f"{m}{s} r3,r4"
+    for m in ["mulhw", "mulhwu"]:
+        for s in ["", ".", "o"]:
+            yield f"{m}{s} r3,r4,r5"
+    # compares and traps
+    for m, imm in [("cmpwi", True), ("cmplwi", True), ("cmpw", False), ("cmplw", False)]:
+        last = ["0", "-1", "0x7fff", "0x8000", "0xffff", "-0x8000"] if imm else ["r5", "0"]
+        for v in last:
+            yield f"{m} r4,{v}"
+            yield f"{m} cr7,r4,{v}"
+            yield f"{m} 3,r4,{v}"
+        yield f"{m} cr8,r4,{'5' if imm else 'r5'}"
+    for m, last in [("cmpi", "5"), ("cmpli", "5"), ("cmp", "r5"), ("cmpl", "r5")]:
+        yield f"{m} cr1,r4,{last}"
+        yield f"{m} cr1,0,r4,{last}"
+        yield f"{m} 1,1,r4,{last}"
+        yield f"{m} r4,{last}"
+    yield "trap"
+    for t in "lt le eq ge gt nl ne ng llt lle lge lgt lnl lng u".split():
+        yield f"tw{t} r3,r4"
+        yield f"tw{t}i r3,5"
+    for v in ["0", "31", "32"]:
+        yield f"tw {v},r3,r4"
+        yield f"twi {v},r3,-5"
+    # logical, shifts, rotates
+    for m in ["ori", "oris", "xori", "xoris", "andi.", "andis."]:
+        for v in ["0", "0xffff", "0x10000", "-1", "0x12345678@h", "0x12345678@l"]:
+            yield f"{m} r3,r4,{v}"
+    yield "nop"
+    for m in ["and", "andc", "or", "orc", "xor", "nor", "nand", "eqv", "slw", "srw", "sraw"]:
+        for s in ["", ".", "o"]:
+            yield f"{m}{s} r3,r4,r5"
+    for v in ["0", "31", "32", "-1"]:
+        yield f"srawi r3,r4,{v}"
+        yield f"srawi. r3,r4,{v}"
+    for m in ["cntlzw", "extsb", "extsh", "mr", "not"]:
+        yield f"{m} r3,r4"
+        yield f"{m}. r3,r4"
+    yield "mr r3"
+    for m in ["rlwinm", "rlwimi"]:
+        for args in ["4,0,31", "0,16,31", "31,31,0", "32,0,31", "4,32,0", "0,0xffff", "0,0xff000000", "0,0xf000000f",
+                     "0,0x0ff0f000", "0,0", "0,0xffffffff", "0,1"]:
+            yield f"{m} r3,r4,{args}"
+            yield f"{m}. r3,r4,{args}"
+    for args in ["r5,0,31", "r5,16,31", "r5,0xffff", "r5,0x0f0f"]:
+        yield f"rlwnm r3,r4,{args}"
+        yield f"rlwnm. r3,r4,{args}"
+    yield "rotlw r3,r4,r5"
+    yield "rotlw. r3,r4,r5"
+    for m in ["rotlwi", "rotrwi", "slwi", "srwi", "clrlwi", "clrrwi"]:
+        for v in ["0", "1", "16", "31", "32"]:
+            yield f"{m} r3,r4,{v}"
+        yield f"{m}. r3,r4,4"
+    for m in ["extlwi", "extrwi", "inslwi", "insrwi", "clrlslwi"]:
+        for a, b in [("8", "0"), ("8", "16"), ("16", "16"), ("1", "31"), ("32", "0"), ("0", "4"), ("8", "28"), ("4", "8"), ("8", "4")]:
+            yield f"{m} r3,r4,{a},{b}"
+        yield f"{m}. r3,r4,8,8"
+    # loads and stores
+    mem = ["8(r4)", "-8(r4)", "0(r0)", "(r4)", "0x7fff(r4)", "0x8000(r4)", "-0x8000(r4)", "-0x8001(r4)",
+           "0x12345678@l(r4)", "8(4)", "8(r3)", "8(r31)", "r4", "8"]
+    for m in ["lwz", "lbz", "lhz", "lha", "stw", "stb", "sth", "lwzu", "lbzu", "lhzu", "lhau", "stwu", "stbu", "sthu",
+              "lmw", "stmw"]:
+        for o in mem:
+            yield f"{m} r3,{o}"
+        yield f"{m} r31,8(r4)"
+    for m in ["lfs", "lfd", "stfs", "stfd", "lfsu", "lfdu", "stfsu", "stfdu"]:
+        for o in ["8(r4)", "0(r0)", "8(r3)", "-4(r1)"]:
+            yield f"{m} f3,{o}"
+        yield f"{m} r3,8(r4)"
+    for m in ["lwzx", "lbzx", "lhzx", "lhax", "stwx", "stbx", "sthx", "lwzux", "lbzux", "lhzux", "lhaux", "stwux", "stbux",
+              "sthux", "lwarx", "stwcx.", "lwbrx", "stwbrx", "lhbrx", "sthbrx", "lswx", "stswx", "eciwx", "ecowx"]:
+        for a, b in [("r3", "r4,r5"), ("r3", "r0,r5"), ("r3", "r3,r5"), ("r3", "r4,r3")]:
+            yield f"{m} {a},{b}"
+    for m in ["lfsx", "lfdx", "stfsx", "stfdx", "lfsux", "lfdux", "stfsux", "stfdux", "stfiwx"]:
+        yield f"{m} f3,r4,r5"
+        yield f"{m} f3,r0,r5"
+    for m in ["lswi", "stswi"]:
+        for v in ["1", "4", "31", "32", "0", "33"]:
+            yield f"{m} r3,r4,{v}"
+    # cache, system, special registers
+    for m in ["dcbst", "dcbf", "dcbt", "dcbtst", "dcbi", "dcbz", "icbi", "dcbz_l"]:
+        yield f"{m} r3,r4"
+        yield f"{m} 0,r4"
+    for m in ["sync", "eieio", "isync", "rfi", "sc", "tlbsync"]:
+        yield m
+    yield "tlbie r4"
+    for m in ["mfcr", "mfmsr", "mtmsr", "mtcr"]:
+        yield f"{m} r3"
+    for v in ["0xff", "0x80", "0", "0x100"]:
+        yield f"mtcrf {v},r3"
+    yield "mcrxr cr1"
+    for v in ["0", "15", "16"]:
+        yield f"mfsr r3,{v}"
+        yield f"mtsr {v},r3"
+    yield "mfsrin r3,r4"
+    yield "mtsrin r3,r4"
+    for spr in ["1", "8", "9", "272", "287", "912", "1008", "1023", "1024"]:
+        yield f"mfspr r3,{spr}"
+        yield f"mtspr {spr},r3"
+    for n in ["xer", "lr", "ctr", "dsisr", "dar", "dec", "sdr1", "srr0", "srr1", "sprg0", "sprg1", "sprg2", "sprg3", "ear",
+              "tbl", "tbu", "pvr"]:
+        yield f"mf{n} r3"
+        yield f"mt{n} r3"
+    for m in ["sprg", "ibatu", "ibatl", "dbatu", "dbatl"]:
+        for v in ["0", "3", "4"]:
+            yield f"mf{m} r3,{v}"
+            yield f"mt{m} {v},r3"
+    yield "mftb r3"
+    yield "mftbu r3"
+    yield "mftb r3,268"
+    yield "mftb r3,269"
+    # condition register
+    yield "mcrf cr1,cr7"
+    yield "mcrf 1,7"
+    for m in ["crand", "crandc", "creqv", "crnand", "crnor", "cror", "crorc", "crxor"]:
+        yield f"{m} 1,2,3"
+        yield f"{m} 4*cr1+eq,4*cr7+so,lt"
+        yield f"{m} 31,0,32"
+    for m in ["crset", "crclr"]:
+        yield f"{m} 4*cr2+gt"
+    for m in ["crmove", "crnot"]:
+        yield f"{m} 1,4*cr3+un"
+    # branches
+    for m in ["b", "bl"]:
+        for t in PPC_LONG_TARGETS:
+            yield f"{m} {t}"
+    for m in ["ba", "bla"]:
+        for t in ["0x100", "0x1fffffc", "0x2000000", "-0x2000000", "0x102"]:
+            yield f"{m} {t}"
+    for m in ["bc", "bcl"]:
+        for bo in ["4", "12", "16", "20", "0", "1", "2", "6", "8", "18", "22", "28"]:
+            yield f"{m} {bo},2,0x100"
+        for t in PPC_TARGETS:
+            yield f"{m} 12,4*cr1+gt,{t}"
+    for m in ["bca", "bcla"]:
+        yield f"{m} 12,2,0x100"
+    for m in ["bclr", "bclrl", "bcctr", "bcctrl"]:
+        for bo in ["4", "12", "16", "20", "0", "6"]:
+            yield f"{m} {bo},2"
+    for m in ["blr", "blrl", "bctr", "bctrl"]:
+        yield m
+    for c in PPC_CONDS:
+        for t in PPC_TARGETS:
+            yield f"b{c} {t}"
+        yield f"b{c} cr1,0x100"
+        yield f"b{c} 7,0x100"
+        yield f"b{c}l 0x100"
+        yield f"b{c}a 0x100"
+        yield f"b{c}la 0x100"
+        for h in ["+", "-"]:
+            yield f"b{c}{h} 0x100"
+            yield f"b{c}{h} -0x100"
+            yield f"b{c}{h} cr2,0x0"
+            yield f"b{c}lr{h}"
+            yield f"b{c}ctr{h} cr1"
+        for s in ["lr", "lrl", "ctr", "ctrl"]:
+            yield f"b{c}{s}"
+            yield f"b{c}{s} cr3"
+    for m in ["bdnz", "bdz"]:
+        for t in PPC_TARGETS:
+            yield f"{m} {t}"
+        for s in ["l", "a", "la"]:
+            yield f"{m}{s} 0x100"
+        for h in ["+", "-"]:
+            yield f"{m}{h} 0x100"
+            yield f"{m}{h} -0x100"
+            yield f"{m}lr{h}"
+        yield f"{m}lr"
+        yield f"{m}lrl"
+        yield f"{m}ctr"
+    for m in ["bdnzt", "bdnzf", "bdzt", "bdzf", "bt", "bf"]:
+        yield f"{m} 4*cr1+eq,0x100"
+        yield f"{m} gt,-0x100"
+        yield f"{m}l 2,0x100"
+        yield f"{m}a 2,0x100"
+        yield f"{m}+ 2,0x100"
+        yield f"{m}- 2,0x100"
+        yield f"{m}lr 2"
+        yield f"{m}lrl 2"
+        yield f"{m}ctr 2"
+        yield f"{m}ctrl 2"
+    # floating point
+    for m in ["fadd", "fsub", "fdiv", "fadds", "fsubs", "fdivs"]:
+        yield f"{m} f1,f2,f3"
+        yield f"{m}. f1,f2,f3"
+        yield f"{m} f1,r2,f3"
+    for m in ["fmul", "fmuls"]:
+        yield f"{m} f1,f2,f3"
+        yield f"{m}. f1,f2,f3"
+    for m in ["fmadd", "fmsub", "fnmadd", "fnmsub", "fmadds", "fmsubs", "fnmadds", "fnmsubs", "fsel"]:
+        yield f"{m} f1,f2,f3,f4"
+        yield f"{m}. f1,f2,f3,f4"
+    for m in ["fres", "frsqrte", "frsp", "fctiw", "fctiwz", "fneg", "fmr", "fnabs", "fabs"]:
+        yield f"{m} f1,f2"
+        yield f"{m}. f1,f2"
+    for m in ["fcmpu", "fcmpo"]:
+        yield f"{m} cr1,f2,f3"
+        yield f"{m} 7,f2,f3"
+    yield "mffs f1"
+    yield "mffs. f1"
+    yield "mcrfs cr1,cr2"
+    for m in ["mtfsb0", "mtfsb1"]:
+        yield f"{m} 31"
+        yield f"{m}. 4"
+    yield "mtfsfi cr1,15"
+    yield "mtfsfi. 7,0"
+    yield "mtfsfi 1,16"
+    yield "mtfsf 0xff,f1"
+    yield "mtfsf. 0x0f,f1"
+    # paired singles
+    for m in ["ps_add", "ps_sub", "ps_div", "ps_merge00", "ps_merge01", "ps_merge10", "ps_merge11"]:
+        yield f"{m} f1,f2,f3"
+        yield f"{m}. f1,f2,f3"
+    for m in ["ps_mul", "ps_muls0", "ps_muls1"]:
+        yield f"{m} f1,f2,f3"
+        yield f"{m}. f1,f2,f3"
+    for m in ["ps_madd", "ps_msub", "ps_nmadd", "ps_nmsub", "ps_sel", "ps_sum0", "ps_sum1", "ps_madds0", "ps_madds1"]:
+        yield f"{m} f1,f2,f3,f4"
+        yield f"{m}. f1,f2,f3,f4"
+    for m in ["ps_neg", "ps_mr", "ps_nabs", "ps_abs", "ps_res", "ps_rsqrte"]:
+        yield f"{m} f1,f2"
+        yield f"{m}. f1,f2"
+    for m in ["ps_cmpu0", "ps_cmpo0", "ps_cmpu1", "ps_cmpo1"]:
+        yield f"{m} cr1,f2,f3"
+    for m in ["psq_l", "psq_lu", "psq_st", "psq_stu"]:
+        for o in ["8(r3)", "-8(r3)", "0(r0)", "2047(r3)", "2048(r3)", "-2048(r3)"]:
+            yield f"{m} f1,{o},0,0"
+        yield f"{m} f1,8(r3),1,7"
+        yield f"{m} f1,8(r3),2,0"
+        yield f"{m} f1,8(r3),0,8"
+    for m in ["psq_lx", "psq_stx", "psq_lux", "psq_stux"]:
+        yield f"{m} f1,r3,r4,0,0"
+        yield f"{m} f1,r3,r4,1,7"
+        yield f"{m} f1,r0,r4,0,0"
+    for bad in ["add r3,r4,r5,r6", "lwz r3", "add 32,r4,r5", "lwz r3,8(r4", "nop r3", "b+ 0x100", "blr r3"]:
+        yield bad
+
+
 def ref_ca65(lines, tmp):
     cfg = os.path.join(tmp, "ld.cfg")
     with open(cfg, "w") as f:
@@ -602,6 +869,17 @@ def fix_mips(line, label):
     return line
 
 
+PPC_TARGET = re.compile(r"^(b\w*?)([+-]?)(\s+(?:[^,]+,)*)\s*(-?0x[0-9a-f]+)$", re.I)
+
+
+def fix_ppc(line, label):
+    """Branch operands are target addresses for necro (each line sits at 0); `a` forms are absolute."""
+    m = PPC_TARGET.match(line)
+    if m and not m.group(1).endswith("a"):
+        return f"{m.group(1)}{m.group(2)}{m.group(3)}{label}+{m.group(4)}"
+    return line
+
+
 def fix_m68k(line, label):
     """Branch and PC-relative operands are target addresses for necro (each line sits at 0)."""
     m = M68K_BRANCH.match(line)
@@ -624,6 +902,8 @@ CPUS = {
                                                       tool="mips-linux-gnu", fix=fix_mips, header=".set noreorder\n"), "mips"),
     "thumb": (gen_thumb, lambda lines, tmp: ref_gnu_as(lines, tmp, "-mcpu=arm7tdmi", tool="arm-none-eabi", fix=fix_arm,
                                                         header=".thumb\n.syntax divided\n"), "thumb"),
+    "ppc": (gen_ppc, lambda lines, tmp: ref_gnu_as(lines, tmp, "-mgekko -mregnames -mbig", tool="powerpc-linux-gnu",
+                                                    fix=fix_ppc), "ppc"),
 }
 
 # Forms necroassembler accepts on purpose although the reference rejects them.
@@ -651,6 +931,9 @@ ALLOWED_EXTRA = {
         r"^s[lr][la]v \$\w+,\$\w+$",  # two-operand variable shifts, like the other shifts
         r"^(add|sub|and|or|xor|slt)u? \$\w+,\$\w+,%(hi|lo)\(",  # %hi/%lo pick the immediate form
     ],
+    "ppc": [
+        r"^mftbu? ",  # the 750 has mftb, but GNU as -mgekko only knows it for other CPUs
+    ],
     "gbz80": [
         r"^jp \(hl\)$",  # Z80 spelling
         r"^ld (a,\(c\)|\(c\),a)$",  # short for ldh
@@ -670,6 +953,13 @@ ALLOWED_STRICTER = {
     "mips": [
         r"^divu? \$[1-9]\w*,\$\w+,\$\w+$",  # three-operand division (GNU as macro with checks)
         r"^remu? ",
+    ],
+    "ppc": [
+        # GNU as takes any register name for any register operand (`add f1,r4,r5`)
+        r"^(add|sub|mul|div)\w* (f|cr)\d",
+        r"^(lf|stf)\w* r\d",
+        r"^f\w+ f\d+,r\d",
+        r"^blr r\d",
     ],
     "thumb": [
         r"^(ldr|str)[bh] r\d+, \[(sp|pc)",  # GNU as turns these into word transfers
@@ -702,6 +992,7 @@ def main():
     ap.add_argument("--necro", required=True)
     ap.add_argument("--show", type=int, default=40, help="how many failures to print per category")
     ap.add_argument("--verbose", action="store_true", help="also list lines rejected as stricter than the reference")
+    ap.add_argument("--rejected", action="store_true", help="also list lines both assemblers reject")
     ap.add_argument("cpus", nargs="*", default=list(CPUS))
     args = ap.parse_args()
     failed = False
@@ -732,6 +1023,9 @@ def main():
             else:
                 cats["MISMATCH"].append((line, a, b))
         print(f"== {cpu}: {len(lines)} lines: " + ", ".join(f"{k} {len(v)}" for k, v in cats.items()))
+        if args.rejected:
+            for line in cats["both reject"]:
+                print(f"  rejected {line}")
         for k in ["MISMATCH", "MISSING", "extra"] + (["stricter"] if args.verbose else []):
             for item in cats[k][: args.show]:
                 line, *data = item

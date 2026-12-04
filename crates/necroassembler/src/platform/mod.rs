@@ -6,6 +6,7 @@ use crate::diag::{Result, Span};
 use crate::parse::Operand;
 
 pub mod amiga;
+pub mod gamecube;
 pub mod gameboy;
 pub mod gba;
 pub mod genesis;
@@ -52,7 +53,7 @@ pub trait Platform: Sync {
 }
 
 pub fn all() -> Vec<&'static dyn Platform> {
-    vec![&gameboy::GameBoy, &nes::Nes, &sms::MasterSystem, &genesis::Genesis, &amiga::Amiga, &gba::Gba, &psx::Psx]
+    vec![&gameboy::GameBoy, &nes::Nes, &sms::MasterSystem, &genesis::Genesis, &amiga::Amiga, &gba::Gba, &psx::Psx, &gamecube::GameCube]
 }
 
 pub fn by_name(name: &str) -> Option<&'static dyn Platform> {
@@ -64,6 +65,7 @@ pub fn by_name(name: &str) -> Option<&'static dyn Platform> {
         "megadrive" | "md" | "megadriv" => "genesis",
         "agb" | "gameboyadvance" => "gba",
         "ps1" | "psone" | "playstation" | "psexe" => "psx",
+        "gc" | "ngc" | "gcn" | "dol" | "wii" => "gamecube",
         other => other,
     };
     all().into_iter().find(|p| p.name() == n)

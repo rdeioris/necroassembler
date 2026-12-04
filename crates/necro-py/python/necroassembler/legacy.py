@@ -105,6 +105,16 @@ class AssemblerGBA(_Legacy):
     target = "gba"
 
 
+class AssemblerPowerPC(_Legacy):
+    target = "ppc"
+
+
+class AssemblerGameCube(_Legacy):
+    """The GameCube (and the Wii): `save()` writes a DOL."""
+
+    target = "gamecube"
+
+
 class AssemblerPSX(_Legacy):
     """The PlayStation: `save()` writes a PS-X EXE."""
 
