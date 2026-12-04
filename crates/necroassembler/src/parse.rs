@@ -481,7 +481,8 @@ impl<'a> Preprocessor<'a> {
                     i = end + 1;
                     continue;
                 }
-                Some("end") => {
+                // `.end name` closes a function in GNU as for MIPS
+                Some("end") if !(self.dialect.end_names_function && !raw.last().is_some_and(|t| t.ident().is_some_and(|s| s.eq_ignore_ascii_case(".end")))) => {
                     self.ended = true;
                     return;
                 }

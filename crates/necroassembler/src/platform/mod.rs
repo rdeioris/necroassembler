@@ -10,6 +10,7 @@ pub mod gameboy;
 pub mod gba;
 pub mod genesis;
 pub mod nes;
+pub mod psx;
 pub mod sms;
 
 pub trait Platform: Sync {
@@ -51,7 +52,7 @@ pub trait Platform: Sync {
 }
 
 pub fn all() -> Vec<&'static dyn Platform> {
-    vec![&gameboy::GameBoy, &nes::Nes, &sms::MasterSystem, &genesis::Genesis, &amiga::Amiga, &gba::Gba]
+    vec![&gameboy::GameBoy, &nes::Nes, &sms::MasterSystem, &genesis::Genesis, &amiga::Amiga, &gba::Gba, &psx::Psx]
 }
 
 pub fn by_name(name: &str) -> Option<&'static dyn Platform> {
@@ -62,6 +63,7 @@ pub fn by_name(name: &str) -> Option<&'static dyn Platform> {
         "mastersystem" | "gg" | "gamegear" => "sms",
         "megadrive" | "md" | "megadriv" => "genesis",
         "agb" | "gameboyadvance" => "gba",
+        "ps1" | "psone" | "playstation" | "psexe" => "psx",
         other => other,
     };
     all().into_iter().find(|p| p.name() == n)

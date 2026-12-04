@@ -106,7 +106,7 @@ pub struct Ctx<'a> {
     scope: String,
     pub(crate) errors: Vec<Diagnostic>,
     warnings: Vec<Diagnostic>,
-    listing: Vec<ListingEntry>,
+    pub(crate) listing: Vec<ListingEntry>,
     conds: Vec<Cond>,
     fs: &'a dyn FileProvider,
     files: &'a [String],
@@ -331,7 +331,7 @@ struct Assembled {
     bytes: Vec<u8>,
     sections: Vec<Section>,
     symbols: HashMap<String, i64>,
-    listing: Vec<ListingEntry>,
+    pub(crate) listing: Vec<ListingEntry>,
     warnings: Vec<Diagnostic>,
     passes: u32,
 }

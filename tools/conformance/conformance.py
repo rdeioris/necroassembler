@@ -283,6 +283,110 @@ def gen_arm():
     yield "neg r0, r1"
 
 
+MIPS_IMMS = ["0", "1", "-1", "0x7fff", "0x8000", "-0x8000", "-0x8001", "0xffff", "0x10000", "0x12340000", "0x12345678",
+             "0xffffffff", "%lo(0x12348000)", "%hi(0x12348000)"]
+MIPS_TARGETS = ["0x100", "-0x100", "0x0", "0x1fffc", "0x20000", "-0x20000", "-0x20004", "0x102"]
+
+
+def gen_mips():
+    regs = ["$0", "$2", "$31", "$sp", "$t9", "$s8", "$32", "$x"]
+    for m in "add addu sub subu and or xor nor slt sltu".split():
+        for a, b in [("$2", "$3"), ("$31", "$0"), ("$sp", "$t9")]:
+            yield f"{m} {a},{b},$4"
+        yield f"{m} $2,$3"
+        for v in MIPS_IMMS:
+            yield f"{m} $2,$3,{v}"
+        yield f"{m} $2,5"
+    for m in "addi addiu slti sltiu andi ori xori".split():
+        for v in MIPS_IMMS:
+            yield f"{m} $2,$3,{v}"
+        yield f"{m} $2,5"
+        yield f"{m} $2,$3,$4"
+    for m in "sll srl sra".split():
+        for v in ["0", "1", "31", "32", "-1"]:
+            yield f"{m} $2,$3,{v}"
+        yield f"{m} $2,4"
+        yield f"{m} $2,$3,$4"
+    for m in "sllv srlv srav".split():
+        yield f"{m} $2,$3,$4"
+        yield f"{m} $2,$4"
+    for m in ["rol", "ror"]:
+        for v in ["$4", "0", "1", "4", "31"]:
+            yield f"{m} $2,$3,{v}"
+    for r in regs:
+        yield f"jr {r}"
+        yield f"jalr {r}"
+        yield f"jalr $2,{r}"
+        yield f"mfhi {r}"
+        yield f"mtlo {r}"
+    for m in ["j", "jal"]:
+        for t in ["0x100", "0x0", "0x102", "0x0ffffffc", "$3"]:
+            yield f"{m} {t}"
+    yield "jal $2,$3"
+    for m in ["syscall", "break"]:
+        for v in ["", " 5", " 0x3ff", " 0x400", " 0xfffff", " 0x100000", " 1,2"]:
+            yield f"{m}{v}"
+    for m in ["mult", "multu"]:
+        yield f"{m} $2,$3"
+    for m in ["div", "divu"]:
+        yield f"{m} $0,$2,$3"
+        yield f"{m} $2,$3,$4"
+    for m in ["rem", "remu"]:
+        yield f"{m} $2,$3,$4"
+    yield "mul $2,$3,$4"
+    for m in ["beq", "bne"]:
+        for o in ["$3", "$0", "0", "5", "0x12345"]:
+            for t in MIPS_TARGETS:
+                yield f"{m} $2,{o},{t}"
+    for m in "bltz bgez bltzal bgezal blez bgtz beqz bnez".split():
+        for t in MIPS_TARGETS:
+            yield f"{m} $2,{t}"
+    for m in ["b", "bal"]:
+        for t in MIPS_TARGETS:
+            yield f"{m} {t}"
+    for m in "blt ble bgt bge bltu bleu bgtu bgeu".split():
+        for a, b in [("$2", "$3"), ("$2", "$0"), ("$0", "$3")]:
+            yield f"{m} {a},{b},0x100"
+        for v in ["0", "5", "-1", "0x7fff", "0x8000", "-0x8000", "0x12345", "0xffffffff"]:
+            yield f"{m} $2,{v},0x100"
+    for m in "seq sne sgt sle sge sgtu sleu sgeu".split():
+        yield f"{m} $2,$3,$4"
+    for v in ["0", "0xffff", "0x10000", "-1", "%hi(0x12348000)", "%lo(0x12348000)"]:
+        yield f"lui $2,{v}"
+    for m in ["li", "la"]:
+        for v in MIPS_IMMS[:-2] + ["0xffff8000", "-0x80000000"]:
+            yield f"{m} $2,{v}"
+    for o in ["8($3)", "($3)", "0x12345($3)", "-4($2)", "0x8000($2)"]:
+        yield f"la $2,{o}"
+    yield "move $2,$3"
+    for m in ["neg", "negu", "not", "abs"]:
+        yield f"{m} $2,$3"
+        yield f"{m} $2,$2"
+        yield f"{m} $2"
+    mem = "lb lh lwl lw lbu lhu lwr sb sh swl sw".split()
+    addrs = ["0($3)", "($3)", "-4($3)", "0x7fff($3)", "0x8000($3)", "-0x8000($3)", "-0x8001($3)", "0x12345678",
+             "0x1000", "0x12345678($3)", "%lo(0x12348000)($3)", "($32)"]
+    for m in mem:
+        for a in addrs:
+            yield f"{m} $2,{a}"
+        yield f"{m} $0,0x12345678"
+    for m in ["lwc2", "swc2"]:
+        for a in addrs[:3] + ["0x12345678"]:
+            yield f"{m} $5,{a}"
+    for m in ["ulw", "usw"]:
+        for a in ["4($3)", "($3)", "0x7ffc($3)"]:
+            yield f"{m} $2,{a}"
+    for m in ["mfc0", "mtc0", "mfc2", "mtc2", "cfc2", "ctc2"]:
+        for c in ["$12", "$0", "$31", "$32"]:
+            yield f"{m} $2,{c}"
+    for v in ["0x180001", "0", "0x1ffffff", "0x2000000"]:
+        yield f"cop2 {v}"
+    for m in ["rfe", "nop", "syscall"]:
+        yield m
+    for bad in ["addu $2,$3,$4,$5", "lw $2", "jr 5", "add $33,$2,$3", "lw $2,4($3", "nop $2"]:
+        yield bad
+
+
 def gen_thumb():
     lo = ["r0", "r7"]
     hi = ["r8", "sp", "lr", "pc"]
@@ -487,6 +591,17 @@ def fix_arm(line, label):
     return line
 
 
+MIPS_TARGET = re.compile(r"^(b\w*\s+(?:[^,]+,){0,2})\s*(-?0x[0-9a-f]+)$", re.I)
+
+
+def fix_mips(line, label):
+    """Branch operands are target addresses for necro (each line sits at 0)."""
+    m = MIPS_TARGET.match(line)
+    if m and not line.startswith("break"):
+        return f"{m.group(1)}{label}+{m.group(2)}"
+    return line
+
+
 def fix_m68k(line, label):
     """Branch and PC-relative operands are target addresses for necro (each line sits at 0)."""
     m = M68K_BRANCH.match(line)
@@ -505,6 +620,8 @@ CPUS = {
                                                        fix=fix_m68k), "68000"),
     "arm": (gen_arm, lambda lines, tmp: ref_gnu_as(lines, tmp, "-mcpu=arm7tdmi", tool="arm-none-eabi", fix=fix_arm,
                                                     header=".arm\n.syntax divided\n"), "arm"),
+    "mips": (gen_mips, lambda lines, tmp: ref_gnu_as(lines, tmp, "-march=r3000 -EL -mabi=32 -mno-shared -call_nonpic -O0",
+                                                      tool="mips-linux-gnu", fix=fix_mips, header=".set noreorder\n"), "mips"),
     "thumb": (gen_thumb, lambda lines, tmp: ref_gnu_as(lines, tmp, "-mcpu=arm7tdmi", tool="arm-none-eabi", fix=fix_arm,
                                                         header=".thumb\n.syntax divided\n"), "thumb"),
 }
@@ -530,6 +647,10 @@ ALLOWED_EXTRA = {
         r"^bx",  # GNU as attaches an R_ARM_V4BX relocation to every BX on ARMv4T
         r"^str\w* r\d+, -?0x",  # PC-relative stores, like the loads
     ],
+    "mips": [
+        r"^s[lr][la]v \$\w+,\$\w+$",  # two-operand variable shifts, like the other shifts
+        r"^(add|sub|and|or|xor|slt)u? \$\w+,\$\w+,%(hi|lo)\(",  # %hi/%lo pick the immediate form
+    ],
     "gbz80": [
         r"^jp \(hl\)$",  # Z80 spelling
         r"^ld (a,\(c\)|\(c\),a)$",  # short for ldh
@@ -545,6 +666,10 @@ ALLOWED_STRICTER = {
         r"^(add|sub)q?\.b #[^,]+,a\d$",  # no byte operations on address registers
         r"^b(tst|chg|clr|set)\.b [^,]+,d\d$",  # bit operations on Dn are .L
         r"^b(tst|chg|clr|set)\.l [^,]+,[^d]",  # and on memory .B
+    ],
+    "mips": [
+        r"^divu? \$[1-9]\w*,\$\w+,\$\w+$",  # three-operand division (GNU as macro with checks)
+        r"^remu? ",
     ],
     "thumb": [
         r"^(ldr|str)[bh] r\d+, \[(sp|pc)",  # GNU as turns these into word transfers

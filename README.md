@@ -16,29 +16,32 @@ Assemblers for old CPUs and consoles, written in Rust, with bindings for Python 
 | `68000` | CPU | Motorola 68000, every instruction and addressing mode, Motorola source format |
 | `arm` | CPU | ARM7TDMI (ARMv4T) in ARM state, GNU syntax, literal pools; `.thumb` switches to Thumb |
 | `thumb` | CPU | The same CPU starting in Thumb state |
+| `mips` | CPU | MIPS I / R3000A, little-endian, GNU syntax and macros, GTE commands |
 | `nes` | platform | 6502 + iNES header, CHR tiles from BMP/PNG |
 | `gameboy` | platform | LR35902 + cartridge header, logo, header and global checksums, 2bpp tiles |
 | `sms` | platform | Z80 + `TMR SEGA` header with checksum, 4bpp tiles |
 | `genesis` | platform | 68000 + Mega Drive / Genesis header, ROM end and checksum, 4bpp tiles |
 | `amiga` | platform | 68000 + AmigaOS executable (code, data and bss hunks) with relocations, custom chip symbols |
 | `gba` | platform | ARM7TDMI + Game Boy Advance header and complement check, 4bpp/8bpp tiles, I/O register symbols |
+| `psx` | platform | R3000A + PlayStation executable (PS-X EXE), hardware register symbols |
 
-MIPS (PSX), PowerPC and x86 from the legacy version are still to be ported.
+PowerPC and x86 from the legacy version are still to be ported.
 
 ## How it is tested
 
 * **Unit tests** for the core and every CPU: `cargo test`.
 * **Conformance** against reference assemblers, over every instruction form and many invalid ones
   ([tools/conformance](tools/conformance/conformance.py)): ca65 for the 6502, GNU as for the Z80, the
-  68000, ARM and Thumb, rgbasm for the Game Boy. Every form the reference accepts encodes identically, apart from
+  68000, ARM, Thumb and MIPS, rgbasm for the Game Boy. Every form the reference accepts encodes identically, apart from
   the deliberate differences listed in the script (for example, the 68000 rejects `subq.b #1,a0`,
   which GNU as accepts although the CPU cannot execute it).
 * **Emulator tests** ([tests/emulator](tests/emulator)): small programs (CRC-16, multiplication,
   macros, block moves…) are assembled into real ROMs, run in MAME (NES, Game Boy, Master System,
-  Mega Drive, Amiga 500, Game Boy Advance), and their results are read back from RAM. The Game Boy,
-  Amiga and GBA need a boot ROM: free stand-ins written for this assembler live in
+  Mega Drive, Amiga 500, Game Boy Advance, PlayStation), and their results are read back from RAM.
+  The Game Boy, Amiga, GBA and PlayStation need a boot ROM: free stand-ins written for this assembler live in
   [tests/emulator/support](tests/emulator/support) (the Amiga one loads and relocates the test's
-  AmigaOS executable, hunk by hunk, so the executable format is tested too).
+  AmigaOS executable, hunk by hunk, and the PlayStation one the PS-X EXE, so the executable formats
+  are tested too).
 
 The tools run in a Docker image: `docker build -t necro-tools tools/docker`.
 
@@ -214,6 +217,42 @@ main:   push    {r4, lr}
   `.cartridge_logo "file"` copies the 156-byte Nintendo logo from a file you supply (it is not
   included). `.tiles` converts images to 4bpp tiles, `.tiles8` to 8bpp.
 
+### MIPS and the PlayStation
+
+The `mips` and `psx` targets read GNU as syntax for the R3000A:
+
+```asm
+        .set    noreorder
+start:  la      $a0, GP1                # psx hardware registers are predefined
+        lui     $t0, 0x0300             # GP1(03h): display on
+        sw      $t0, 0($a0)
+        li      $t1, 0x12345678         # lui + ori; li/la pick the shortest form
+        lw      $t2, table($t3)         # lui $at + addu + lw for a label
+        blt     $t2, $t1, start         # slt $at + bne
+        nop                             # delay slots are yours to fill
+        rtps                            # GTE commands by name
+table:  .word   1, 2, 3
+```
+
+* Instructions are never reordered: write what goes in each branch and load delay slot, as with
+  GNU's `.set noreorder` (`.set reorder` gets a warning).
+* The GNU macros expand exactly as GNU as does (`li`, `la`, `move`, `b`, `blt`/`bgeu`..., `mul`,
+  `abs`, `seq`..., `rol`/`ror`, `ulw`/`usw`, loads and stores from a label or a 32-bit address, ALU
+  instructions with large immediates) and use `$at`. Labels always take two instructions
+  (`lui` + `addiu`), so the code size never depends on where it ends up.
+* `%hi(x)` and `%lo(x)` split an address for `lui` and a 16-bit offset.
+* `div rs, rt` is the plain instruction (GNU as adds a divide-by-zero check to that form); the
+  three-operand `div`/`rem` macros are not available.
+* GTE: `rtps`, `rtpt`, `nclip`, `op`, `dpcs`, `intpl`, `mvmva sf, mx, v, cv, lm`, `ncds`, `cdp`,
+  `ncdt`, `nccs`, `cc`, `ncs`, `nct`, `sqr`, `dcpl`, `dpct`, `avsz3`, `avsz4`, `gpf`, `gpl`, `ncct`
+  (with optional `sf` and `lm` operands; `sf` defaults to 1), `cop2 n`, `mfc2`/`mtc2`/`cfc2`/`ctc2`,
+  `lwc2`/`swc2`.
+* `#` starts a comment; `.word` is 32 bits, `.half` 16, `.align n` aligns to 2^n bytes.
+* The `psx` target writes a PS-X EXE: code from $80010000 after the 2048-byte header, started at its
+  first byte with the stack at $801FFFF0. `.psx_entry`, `.psx_stack`, `.psx_gp`, `.psx_bss` and
+  `.psx_region na|eu|jp` change the header. Kernel calls go through the BIOS as usual
+  (`li $t1, n` / `jal 0xA0`).
+
 ## A Game Boy example
 
 ![BGB Emulator Screenshot](docs/bgb00001.png)
@@ -331,7 +370,8 @@ checksums are filled in when assembly ends. `.tiles` converts the 4 colour image
 * `pip install necroassembler` will install the Rust-backed package once 0.9 is released. The old
   classes still exist in `necroassembler.legacy` (`AssemblerMOS6502`, `AssemblerZ80`,
   `AssemblerLR35902`, `AssemblerGameboy`, `AssemblerNES`, `AssemblerSegaMasterSystem`,
-  `AssemblerThumb`), along with new ones for the new targets, but source is
+  `AssemblerThumb`, and the PlayStation one as `AssemblerPSX`), along with new ones for the new
+  targets, but source is
   assembled as a whole when `link()` is called.
 * A number given to a branch (`BNE 5`, `JR 3`) is now the **target address**, as in every other
   assembler, not a raw displacement.

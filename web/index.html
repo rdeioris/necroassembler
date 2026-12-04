@@ -64,6 +64,8 @@ const EXAMPLES = {
   "arm": "@ ARM7TDMI: ARM and Thumb code, GNU syntax\n    .arm\nstart:\n    ldr     r0, =0x12345678     @ literal pool\n    mov     r1, #0xff000000     @ rotated immediate\n    add     r2, r1, r0, lsr #4\n    adr     r3, thumb + 1\n    bx      r3\n    .ltorg\n\n    .thumb\nthumb:\n    mov     r0, #10\n    mov     r1, #0\n.loop:\n    add     r1, r0\n    sub     r0, #1\n    bne     .loop\n    bx      lr\n",
   "thumb": "@ Thumb (ARM7TDMI in Thumb state)\nsum:\n    push    {r4, lr}\n    mov     r4, #0\n.loop:\n    ldrb    r2, [r0]\n    add     r4, r2\n    add     r0, #1\n    sub     r1, #1\n    bne     .loop\n    mov     r0, r4\n    pop     {r4, pc}\n",
   "gba": "@ Game Boy Advance ROM: green screen\n    .cartridge\n    .cartridge_title \"NECRO\"\n    .arm\nstart:\n    ldr     r0, =REG_DISPCNT\n    mov     r1, #0x0400         @ mode 0, background 2\n    strh    r1, [r0]\n    ldr     r0, =PALRAM\n    ldr     r1, =0x03e0\n    strh    r1, [r0]\nforever:\n    b       forever\n",
+  "mips": "# MIPS R3000A (GNU syntax): delay slots are filled by hand\n    .set    noreorder\nstart:\n    li      $t0, 10\n    move    $t1, $zero\nloop:\n    addu    $t1, $t1, $t0\n    addiu   $t0, $t0, -1\n    bnez    $t0, loop\n    nop\n    la      $a0, result\n    jr      $ra\n    sw      $t1, 0($a0)         # in the delay slot\nresult:\n    .word   0\n",
+  "psx": "# PlayStation executable (PS-X EXE): fill VRAM with blue\n    .set    noreorder\nstart:\n    la      $a0, GP1\n    sw      $zero, 0($a0)       # reset the GPU\n    lui     $t0, 0x0300\n    sw      $t0, 0($a0)         # display on\n    la      $a1, GP0\n    lui     $t0, 0x02ff         # fill rectangle with blue\n    sw      $t0, 0($a1)\n    sw      $zero, 0($a1)       # at 0,0\n    li      $t0, 0x01e00140     # 320x480\n    sw      $t0, 0($a1)\nforever:\n    b       forever\n    nop\n",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -115,7 +117,7 @@ function run() {
 }
 
 function download() {
-  const ext = { gameboy: "gb", nes: "nes", sms: "sms", genesis: "md", amiga: "exe", gba: "gba" }[$("target").value] || "bin";
+  const ext = { gameboy: "gb", nes: "nes", sms: "sms", genesis: "md", amiga: "exe", gba: "gba", psx: "exe" }[$("target").value] || "bin";
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([last]));
   a.download = `program.${ext}`;

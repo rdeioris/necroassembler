@@ -11,9 +11,10 @@ Each test file declares, in comments at the top:
     ; DRIVER gameboy            MAME system name
     ; FRAMES 60                 frames to run before reading memory
     ; EXPECT $C000 29 B1 ...    bytes expected at an address of the main CPU (repeatable)
-    ; BOOT amiga_boot.s a500/315093-02.u2
-                                assemble the test to program.exe, then build this ROM from
-                                tests/emulator/support with it and run without a cartridge
+    ; BOOT 68000 amiga_boot.s a500/315093-02.u2
+                                assemble the test to program.exe, then build this ROM (for the
+                                given CPU) from tests/emulator/support with it and run without
+                                a cartridge
 """
 
 import argparse
@@ -67,11 +68,14 @@ def parse_header(path):
 def build_roms(necro, rompath):
     """System ROMs MAME needs, built from our own sources."""
     os.makedirs(os.path.join(rompath, "gameboy"), exist_ok=True)
-    # the Amiga 500 keyboard controller ROM is not needed by the tests: an empty one will do
-    for d in ("a500", "a500kbd_us"):
+    # ROMs of controllers the tests do not use (Amiga keyboard, PlayStation CD-ROM): empty
+    # ones will do
+    empty = [("a500", "6570-036", 2048), ("a500kbd_us", "6570-036", 2048), ("psu", "ram.ic304", 1024),
+             ("psu", "scea.ic304", 16384), ("psu", "test.ic304", 512), ("psx_cd", "424660.bin", 16896)]
+    for d, name, size in empty:
         os.makedirs(os.path.join(rompath, d), exist_ok=True)
-        with open(os.path.join(rompath, d, "6570-036"), "wb") as f:
-            f.write(bytes(2048))
+        with open(os.path.join(rompath, d, name), "wb") as f:
+            f.write(bytes(size))
     subprocess.run([necro, "-t", "gameboy", "-o", os.path.join(rompath, "gameboy", "dmg_boot.bin"),
                     os.path.join(ROOT, "tests", "emulator", "support", "dmg_boot.s")], check=True)
 
@@ -95,11 +99,8 @@ def run_test(necro, path, rompath, tmp):
     if r.returncode != 0:
         return False, "assembly failed:\n" + r.stderr
     if boot:
-        src, dest = boot
-        dest = os.path.join(rompath, dest)
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        support = os.path.join(ROOT, "tests", "emulator", "support", src)
-        r = subprocess.run([necro, "-t", "68000", "-I", tmp, "-o", dest, support], capture_output=True, text=True)
+        target, src, dest = boot if len(boot) == 3 else ["68000", *boot]
+        r = build_support(necro, target, src, os.path.join(rompath, dest), include=tmp)
         if r.returncode != 0:
             return False, "boot ROM assembly failed:\n" + r.stderr
     bios = meta.get("bios", "").split()

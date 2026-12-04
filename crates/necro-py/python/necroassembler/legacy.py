@@ -103,3 +103,13 @@ class AssemblerARM(_Legacy):
 
 class AssemblerGBA(_Legacy):
     target = "gba"
+
+
+class AssemblerPSX(_Legacy):
+    """The PlayStation: `save()` writes a PS-X EXE."""
+
+    target = "psx"
+
+
+# the name had a typo in the pure-Python version
+AssemberPSX = AssemblerPSX

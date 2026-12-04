@@ -6,6 +6,7 @@ use crate::lexer::Dialect;
 use crate::parse::Operand;
 
 pub mod arm;
+pub mod mips;
 pub mod lr35902;
 pub mod m68k;
 pub mod mos6502;
@@ -45,7 +46,7 @@ pub trait Cpu: Sync {
 }
 
 pub fn all() -> Vec<&'static dyn Cpu> {
-    vec![&mos6502::Mos6502, &lr35902::Lr35902, &z80::Z80, &m68k::M68k, &arm::ARM, &arm::THUMB]
+    vec![&mos6502::Mos6502, &lr35902::Lr35902, &z80::Z80, &m68k::M68k, &arm::ARM, &arm::THUMB, &mips::MIPS]
 }
 
 pub fn by_name(name: &str) -> Option<&'static dyn Cpu> {
@@ -56,6 +57,7 @@ pub fn by_name(name: &str) -> Option<&'static dyn Cpu> {
         "m68k" | "68k" | "mc68000" | "m68000" => "68000",
         "armv4t" | "arm7tdmi" | "arm7" | "a32" => "arm",
         "t32" | "thumb1" => "thumb",
+        "mips1" | "r3000" | "r3000a" | "mipsel" | "psxcpu" => "mips",
         other => other,
     };
     all().into_iter().find(|c| c.name() == n)

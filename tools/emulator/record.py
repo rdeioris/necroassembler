@@ -4,8 +4,8 @@
     python3 tools/emulator/record.py --necro target/release/necro -t amiga \
         examples/amiga/copper.s -o copper.avi --seconds 20
 
-Amiga programs are started by the stand-in Kickstart in tests/emulator/support/amiga_boot.s,
-as in the emulator tests; the other platforms run as cartridges (the GBA with the stand-in BIOS
+Amiga and PlayStation programs are started by the stand-in Kickstart and BIOS in
+tests/emulator/support (amiga_boot.s, psx_bios.s), as in the emulator tests; the other platforms run as cartridges (the GBA with the stand-in BIOS
 in tests/emulator/support/gba_bios.s).
 """
 import argparse
@@ -18,7 +18,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(__file__))
 from run_tests import EXT, ROOT, build_roms, build_support  # noqa: E402
 
-DRIVERS = {"amiga": "a500 -bios kick13", "genesis": "genesis", "nes": "nes", "sms": "sms", "gameboy": "gameboy", "gba": "gba"}
+DRIVERS = {"amiga": "a500 -bios kick13", "psx": "psu", "genesis": "genesis", "nes": "nes", "sms": "sms", "gameboy": "gameboy", "gba": "gba"}
 
 
 def main():
@@ -33,7 +33,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         rompath = os.path.join(tmp, "roms")
         build_roms(necro, rompath)
-        if args.target == "amiga":
+        if args.target in ("amiga", "psx"):
             program = os.path.join(tmp, "program.exe")
             media = []
         else:
@@ -42,6 +42,8 @@ def main():
         subprocess.run([necro, "-t", args.target, "-o", program, args.source], check=True)
         if args.target == "amiga":
             build_support(necro, "68000", "amiga_boot.s", os.path.join(rompath, "a500", "315093-02.u2"), include=tmp)
+        if args.target == "psx":
+            build_support(necro, "mips", "psx_bios.s", os.path.join(rompath, "psu", "ps-20a.bin"), include=tmp)
         if args.target == "gba":
             build_support(necro, "arm", "gba_bios.s", os.path.join(rompath, "gba", "gba.bin"))
         snap = os.path.join(tmp, "snap")

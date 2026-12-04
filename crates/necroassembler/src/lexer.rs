@@ -23,6 +23,10 @@ pub struct Dialect {
     pub motorola: bool,
     /// `@` starts a comment (GNU as for ARM).
     pub at_comment: bool,
+    /// `#` starts a comment (GNU as for MIPS).
+    pub hash_comment: bool,
+    /// `.end name` closes a function instead of ending the source (GNU as for MIPS).
+    pub end_names_function: bool,
 }
 
 impl Default for Dialect {
@@ -36,6 +40,8 @@ impl Default for Dialect {
             ident_quote_suffix: false,
             motorola: false,
             at_comment: false,
+            hash_comment: false,
+            end_names_function: false,
         }
     }
 }
@@ -229,6 +235,7 @@ impl<'a> Lexer<'a> {
                 }
                 ';' => self.skip_comment(),
                 '@' if self.dialect.at_comment => self.skip_comment(),
+                '#' if self.dialect.hash_comment => self.skip_comment(),
                 '*' if self.dialect.motorola && self.at_line_start() => self.skip_comment(),
                 '/' if self.peek(1) == '/' => self.skip_comment(),
                 '/' if self.peek(1) == '*' => self.skip_block_comment()?,

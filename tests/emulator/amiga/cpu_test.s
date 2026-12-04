@@ -1,6 +1,6 @@
 ; PLATFORM amiga
 ; DRIVER a500 -bios kick13
-; BOOT amiga_boot.s a500/315093-02.u2
+; BOOT 68000 amiga_boot.s a500/315093-02.u2
 ; FRAMES 30
 ; EXPECT $10000 9A BC 41 4D 49 47 41 00 12 34 42 01 00 2D 00 06
 ;
