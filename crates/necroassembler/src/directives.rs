@@ -2,6 +2,7 @@
 
 use crate::asm::{Ctx, Value};
 use crate::diag::{Result, Span};
+use crate::lexer::Tok;
 use crate::parse::Operand;
 
 fn want_args(args: &[Operand], min: usize, max: usize, name: &str, span: Span, ctx: &Ctx) -> Result<()> {
@@ -60,6 +61,47 @@ pub(crate) fn data(ctx: &mut Ctx, args: &[Operand], size: usize, span: Span, nam
     Ok(())
 }
 
+/// `.float` and `.double`: IEEE 754 values, written in the CPU's byte order. An argument is a
+/// decimal literal (`1.25`, `-0.5`, `1.5e-3`) or an integer expression.
+fn float_data(ctx: &mut Ctx, args: &[Operand], size: usize, span: Span, name: &str) -> Result<()> {
+    if args.is_empty() {
+        return Err(ctx.error(span, format!("'.{}' needs at least one value", name)));
+    }
+    for a in args {
+        let f = match float_literal(a) {
+            Some(f) => f,
+            None => ctx.value(a)?.v as f64,
+        };
+        let mut b = if size == 4 { (f as f32).to_bits().to_le_bytes().to_vec() } else { f.to_bits().to_le_bytes().to_vec() };
+        if ctx.big_endian {
+            b.reverse();
+        }
+        ctx.emit(&b);
+    }
+    Ok(())
+}
+
+/// The lexer splits `1.25` into `1` and `.25` (and `1.5e-3` further): put the pieces back
+/// together when they are written without spaces and make a decimal number.
+fn float_literal(op: &Operand) -> Option<f64> {
+    let mut text = String::new();
+    for (i, t) in op.tokens.iter().enumerate() {
+        if i > 0 && t.space_before {
+            return None;
+        }
+        match &t.tok {
+            Tok::Punct(p) if *p == "-" || *p == "+" => text.push_str(p),
+            Tok::Num(n) => text.push_str(&n.to_string()),
+            Tok::Ident(s) => text.push_str(s),
+            _ => return None,
+        }
+    }
+    if !text.contains('.') {
+        return None;
+    }
+    text.parse::<f64>().ok()
+}
+
 fn emit_sized(ctx: &mut Ctx, v: i64, size: usize) {
     let bytes = v.to_le_bytes();
     let mut b = bytes[..size].to_vec();
@@ -111,6 +153,8 @@ pub fn core_directive(name: &str, args: &[Operand], span: Span, ctx: &mut Ctx) -
         "dw" | "word" | "defw" | "dc.w" => data(ctx, args, 2, span, name),
         "dd" | "dl" | "dword" | "long" | "dc.l" => data(ctx, args, 4, span, name),
         "dq" | "qword" => data(ctx, args, 8, span, name),
+        "float" | "single" | "dc.s" => float_data(ctx, args, 4, span, name),
+        "double" | "dc.d" => float_data(ctx, args, 8, span, name),
         "ascii" | "text" => {
             let b = bytes_args(ctx, args)?;
             ctx.emit(&b);

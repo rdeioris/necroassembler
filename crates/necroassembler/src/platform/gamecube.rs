@@ -195,4 +195,17 @@ mod tests {
         assert_eq!(long(&out, 0x100), 0x7C70_E3A6);
         assert!(assemble_str("nop\n.org 0x80100000\nnop", "gamecube", &NoFs).is_err());
     }
+
+    #[test]
+    fn floats() {
+        let out = assemble_str("nop
+.float 1.25, -0.5, 2, 1.5e-3
+.double -111.5", "gamecube", &NoFs).unwrap().bytes;
+        let mut want = Vec::new();
+        for f in [1.25f32, -0.5, 2.0, 1.5e-3] {
+            want.extend(f.to_be_bytes());
+        }
+        want.extend((-111.5f64).to_be_bytes());
+        assert!(out.windows(want.len()).any(|w| w == &want[..]));
+    }
 }

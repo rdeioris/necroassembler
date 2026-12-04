@@ -115,6 +115,7 @@ else for (const d of r.diagnostics) mark(d.line, d.column, d.length, d.message);
 | `.goto addr` / `.pad` | fill up to an address |
 | `.align n` | fill up to a multiple of `n` |
 | `.db` `.dw` `.dd` `.dq` (`.byte`, `.word`, `.long`, `defb`, `dc.b`…) | data, little or big endian as the CPU is |
+| `.float` / `.double` (`.single`, `dc.s`, `dc.d`) | IEEE 754 values: decimals (`1.25`, `-1.5e-3`) or integer expressions |
 | `.ascii` / `.asciiz` | strings, with `\n \t \0 \xHH` escapes |
 | `.fill n [,v]` / `.ds` | `n` bytes of `v` (default `.fillvalue`, 0) |
 | `.ram n` | reserve address space without emitting bytes |
@@ -303,8 +304,17 @@ table:  .long   1, 2, 3
 * The `gamecube` target writes a DOL: code from $80003100 after the 256-byte header, started at its
   first byte. `.dol_entry` and `.dol_bss start, size` change the header. Hardware registers (`VI`,
   `PI`, `VI_TFBL`, `GX_FIFO`...) and the Gekko SPRs (`HID0`, `HID2`, `GQR0`..`GQR7`...) are
-  predefined. Wii programs use the same format: Dolphin runs a DOL as a Wii program when its code
-  uses `HID4`.
+  predefined. Wii programs use the same format (`-t wii` is the same target): Dolphin runs a DOL as
+  a Wii program when its code uses `HID4`.
+
+[examples/wii/cube.s](examples/wii/cube.s) is a complete demo for the Wii without an SDK: it sets
+up the GPU through the write-gather pipe with its own command macros, rotates the cube with a
+matrix in the transform unit, and plays the PlayStation demo's song, synthesized by the CPU into an
+audio DMA ring buffer. `tools/emulator/record.py -t wii` records it in Dolphin.
+
+```
+necro -t wii examples/wii/cube.s -o cube.dol
+```
 
 ## A Game Boy example
 
