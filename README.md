@@ -11,6 +11,8 @@ Assemblers for old CPUs and consoles, written in Rust, with bindings for Python 
 | Target | Kind | Notes |
 |---|---|---|
 | `6502` | CPU | MOS 6502, all official opcodes |
+| `65816` | CPU | WDC 65C816 (Super Nintendo), ca65 syntax, tracks the M/X flags with `.smart`; `.spc700` switches to the sound CPU |
+| `spc700` | CPU | Sony SPC700, the Super Nintendo's sound CPU |
 | `z80` | CPU | Zilog Z80, documented and undocumented instructions (IXH/IXL, SLL, DDCB copies) |
 | `lr35902` | CPU | Sharp LR35902 / SM83 (Game Boy) |
 | `68000` | CPU | Motorola 68000, every instruction and addressing mode, Motorola source format |
@@ -18,33 +20,41 @@ Assemblers for old CPUs and consoles, written in Rust, with bindings for Python 
 | `thumb` | CPU | The same CPU starting in Thumb state |
 | `mips` | CPU | MIPS I / R3000A, little-endian, GNU syntax and macros, GTE commands |
 | `ppc` | CPU | PowerPC 750CL (Gekko / Broadway), GNU syntax and extended mnemonics, paired singles |
+| `8086` | CPU | Intel 8086 / 8088, NASM syntax |
+| `sh2` | CPU | Hitachi SH-2 (Saturn, 32X), big-endian, GNU syntax, literal pools |
 | `nes` | platform | 6502 + iNES header, CHR tiles from BMP/PNG |
 | `gameboy` | platform | LR35902 + cartridge header, logo, header and global checksums, 2bpp tiles |
+| `snes` | platform | 65C816 + Super Nintendo cartridge (LoROM / HiROM) with header, vectors and checksum, hardware register symbols |
 | `sms` | platform | Z80 + `TMR SEGA` header with checksum, 4bpp tiles |
 | `genesis` | platform | 68000 + Mega Drive / Genesis header, ROM end and checksum, 4bpp tiles |
 | `amiga` | platform | 68000 + AmigaOS executable (code, data and bss hunks) with relocations, custom chip symbols |
 | `gba` | platform | ARM7TDMI + Game Boy Advance header and complement check, 4bpp/8bpp tiles, I/O register symbols |
 | `psx` | platform | R3000A + PlayStation executable (PS-X EXE), hardware register symbols |
 | `gamecube` | platform | Gekko + GameCube / Wii executable (DOL), hardware register and SPR symbols |
+| `dos` | platform | 8086 + MS-DOS .COM program, loaded at offset $100 |
+| `saturn` | platform | SH-2 + Sega Saturn program with an IP.BIN-style header, as a cartridge image, hardware register symbols |
 
-x86 from the legacy version is still to be ported.
+Every CPU of the legacy Python version is now ported (x86 as the 16-bit 8086 only).
 
 ## How it is tested
 
 * **Unit tests** for the core and every CPU: `cargo test`.
 * **Conformance** against reference assemblers, over every instruction form and many invalid ones
-  ([tools/conformance](tools/conformance/conformance.py)): ca65 for the 6502, GNU as for the Z80, the
-  68000, ARM, Thumb, MIPS and PowerPC, rgbasm for the Game Boy. Every form the reference accepts encodes identically, apart from
+  ([tools/conformance](tools/conformance/conformance.py)): ca65 for the 6502 and the 65C816, WLA-DX
+  for the SPC700, GNU as for the Z80, the 68000, ARM, Thumb, MIPS, PowerPC and the SH-2, rgbasm for
+  the Game Boy, NASM for the 8086. Every form the reference accepts encodes identically, apart from
   the deliberate differences listed in the script (for example, the 68000 rejects `subq.b #1,a0`,
   which GNU as accepts although the CPU cannot execute it).
 * **Emulator tests** ([tests/emulator](tests/emulator)): small programs (CRC-16, multiplication,
   macros, block moves…) are assembled into real ROMs, run in MAME (NES, Game Boy, Master System,
-  Mega Drive, Amiga 500, Game Boy Advance, PlayStation) or Dolphin (GameCube, read through its GDB
-  stub), and their results are read back from RAM.
-  The Game Boy, Amiga, GBA and PlayStation need a boot ROM: free stand-ins written for this assembler live in
-  [tests/emulator/support](tests/emulator/support) (the Amiga one loads and relocates the test's
-  AmigaOS executable, hunk by hunk, and the PlayStation one the PS-X EXE, so the executable formats
-  are tested too).
+  Super Nintendo, Mega Drive, Amiga 500, Game Boy Advance, PlayStation, Saturn) or Dolphin (GameCube, read through its GDB
+  stub), and their results are read back from RAM. MS-DOS programs run in DOSBox and write their
+  results to a file.
+  The Game Boy, Super Nintendo (its sound CPU), Amiga, GBA, PlayStation and Saturn need a system
+  ROM: free stand-ins written for this assembler live in [tests/emulator/support](tests/emulator/support)
+  (the Amiga one loads and relocates the test's AmigaOS executable, hunk by hunk, the PlayStation
+  one the PS-X EXE and the Saturn one the program after its header, so the executable formats are
+  tested too; the SNES one speaks the sound CPU's upload protocol).
 
 The tools run in a Docker image: `docker build -t necro-tools tools/docker` (give the emulator
 tests `--shm-size=1g`, as Dolphin keeps the emulated memory in `/dev/shm`).
@@ -101,11 +111,15 @@ else for (const d of r.diagnostics) mark(d.line, d.column, d.length, d.message);
 * Numbers: `123`, `$7F`, `0x7F`, `7Fh`, `%1010`, `0b1010`, `1010b`, `@17`, `0o17`, `'A'`.
 * Expressions with C precedence: `+ - * / % << >> & | ^ ~ ! && || == != < <= > >=`, parentheses,
   `<x` / `>x` (low and high byte), `$` or `*` for the current address.
-* Labels: `name:`; local labels `.loop` / `@loop` belong to the last global label.
+* Labels: `name:`; local labels `.loop` / `@loop` belong to the last global label. ARM, MIPS,
+  PowerPC and the SH-2 also have GNU numeric labels: `1:` can be defined many times, `1b` refers to the nearest
+  one before and `1f` to the nearest one after.
 * Constants: `name = expr`, `name equ expr`, `name .set expr`. Assigning a name twice makes it a variable.
 * Forward references are resolved by repeated passes, so `LDA value` picks zero page when `value`
   later turns out to be below $100. Force a size with `LDA.w` / `LDA a:value` (6502).
-* Comments: `;`, `//`, `/* … */`.
+* Comments: `;`, `//`, `/* … */`. For MIPS, PowerPC and the SH-2, as in GNU as, `;` separates two
+  statements on one line (`li r3, 0; blr`); at the start of a line it is still a comment. The SH-2
+  also takes `!` comments, and `#` ones at the start of a line.
 
 ### Directives
 
@@ -119,6 +133,7 @@ else for (const d of r.diagnostics) mark(d.line, d.column, d.length, d.message);
 | `.ascii` / `.asciiz` | strings, with `\n \t \0 \xHH` escapes |
 | `.fill n [,v]` / `.ds` | `n` bytes of `v` (default `.fillvalue`, 0) |
 | `.ram n` | reserve address space without emitting bytes |
+| `.logical addr` … `.endlogical` (`.phase` / `.dephase`) | assemble for the address the code will be copied to, while the bytes stay where they are |
 | `.include "f"` / `.incbin "f" [,offset [,length]]` | source / binary inclusion |
 | `.inccsv`, `.inccsv_le16`, `.incjson` | numbers from CSV or JSON |
 | `.macro NAME a, b` … `.endmacro` | macros; `\@` makes labels unique per expansion |
@@ -316,6 +331,120 @@ audio DMA ring buffer. `tools/emulator/record.py -t wii` records it in Dolphin.
 necro -t wii examples/wii/cube.s -o cube.dol
 ```
 
+### 8086 and MS-DOS
+
+The `8086` and `dos` targets read NASM syntax for the 8086 and 8088 and produce the same bytes as
+NASM: the shortest encodings, `83` with a sign-extended byte where it fits, and segment prefixes
+only where written.
+
+* Registers `al`..`bh`, `ax`..`di`, `es`/`cs`/`ss`/`ds`; memory as `[bx+si+disp]`, `[bp-2]`,
+  `[1234h]`, with a segment either inside or before the brackets (`[es:di]`, `es:[di]`).
+* `byte`, `word` and `dword` give a size where no register does (`inc byte [bx]`); `short`, `near`
+  and `far` choose a jump (`jmp short x`, `call far [bx]`, `jmp 1234h:5678h`). Conditional jumps,
+  `loop` and `jcxz` have only the short form, so a target out of range is an error (NASM silently
+  inverts the condition around a near jump).
+* Prefixes go on their own or before the instruction: `rep movsb`, `lock xchg [bx], ax`,
+  `es lodsb`.
+* `db`/`dw`/`dd`, `resb`/`resw`/`resd`, `times n …`, `incbin`, `align`, `org`, `bits 16` and
+  `cpu 8086` work as in NASM, as do `$` and `$$` (the start of the program). Labels before `db` and
+  the other data words need no colon; `.name` labels are local.
+* The `dos` target writes a .COM program: DOS loads it at offset $100 with every segment register
+  set to its segment, so sources that start with `org 100h` assemble unchanged. The image can be up
+  to 65,024 bytes.
+
+```
+necro -t dos hello.s -o hello.com
+dosbox hello.com
+```
+
+[examples/dos/logo.s](examples/dos/logo.s) draws the necroassembler logo in VGA mode 13h over a
+plasma, with a scroller and the PlayStation demo's song on the PC speaker. Apart from the
+scroller, all of the animation is palette cycling, so each frame needs very little CPU time.
+
+```
+necro -t dos examples/dos/logo.s -o logo.com
+dosbox logo.com
+```
+
+### 65C816, SPC700 and the Super Nintendo
+
+The `65816` target reads ca65 syntax. The width of an immediate depends on the M and X flags, which
+an assembler cannot see: `.a8` / `.a16` and `.i8` / `.i16` (or `.accu` / `.index 8|16`) say what
+they are, and after `.smart` necroassembler follows `rep` and `sep` with constant operands.
+Addresses take the shortest form the instruction has (direct page, absolute, long); `z:`, `a:` and
+`f:` before the operand, or `.b`, `.w` and `.l` after the mnemonic, force one. `mvn` and `mvp`
+take two banks, as `#$7E` or as addresses (whose bank byte is used, as in ca65).
+
+The `spc700` target, for the sound CPU, reads the usual syntax (WLA-DX, bass): `!$1234` is an
+absolute address and a plain one is on the direct page, with `$12+x`, `[$12+x]`, `[$12]+y`, `(x)+`,
+`$12.3` (a bit) and `/$12.3` (its complement). A small address is never quietly made absolute,
+as the P flag can move the direct page.
+
+The `snes` target writes a cartridge, LoROM by default. Assembly starts at $008000 and the bytes
+go into the ROM in source order (`.org $018000 $01FFFF` fills a bank up to its end). `.cartridge`
+asks for the internal header: at the end the ROM is padded to a power of two and the title
+(`.cartridge_title`), map mode (`.cartridge_hirom`, `.cartridge_fastrom`), sizes
+(`.cartridge_sram`), region, version, interrupt vectors (`.cartridge_reset`, `.cartridge_nmi`,
+`.cartridge_irq`… and the `emu_` ones) and checksum are filled in. The sound CPU's code goes in the
+same source after `.spc700`, inside `.logical $0200` … `.endlogical` so that it is assembled for
+the address the boot ROM copies it to; `.p816` switches back.
+
+```
+        .cartridge
+        .cartridge_title "HELLO"
+        .cartridge_reset start
+        .smart
+start:  sei
+        clc
+        xce                     ; native mode
+        rep #$30                ; 16-bit A, X, Y: the immediates below are 16-bit
+        ldx #$1FFF
+        txs
+        sep #$20
+        lda #$0F
+        sta INIDISP             ; full brightness
+```
+
+### SH-2 and the Sega Saturn
+
+The `sh2` and `saturn` targets read GNU as syntax for the SH-2 (big-endian), with the same bytes
+as GNU as:
+
+* Registers `r0`..`r15` (`sp`), `sr`, `gbr`, `vbr`, `mach`, `macl`, `pr`; operands `#imm`, `@rn`,
+  `@rn+`, `@-rn`, `@(disp,rn)`, `@(r0,rn)`, `@(disp,gbr)`, `@(r0,gbr)` and `@(disp,pc)`;
+  mnemonics with their size (`mov.l`, `mac.w`) and conditions (`cmp/eq`, `bf/s`).
+* Branch targets and the labels of `mov.w label,rn`, `mov.l label,rn` and `mova label,r0` are
+  addresses. Delay slots are never filled or checked: the instruction after a delayed branch
+  runs before the branch is taken. An out-of-range conditional branch is an error (GNU as
+  silently replaces it with a longer sequence).
+* `mov.l #value,rn` and `mov.w #value,rn` load any constant from a literal pool, placed at the next
+  `.ltorg` / `.pool` or at the end of the source; put it where it is not executed.
+* `.word` is 16 bits and `.long` 32; `.align n` aligns to 2^n bytes, filling code with `nop`.
+* The `saturn` target assembles the program for $06004000, in the work RAM, and writes a
+  cartridge image: a 256-byte header laid out like a disc's IP.BIN (`.saturn_title`,
+  `.saturn_product`, `.saturn_version`, `.saturn_date`, `.saturn_area`, `.saturn_stack`), then
+  the program, padded to a power of two. The stand-in BIOS of the tests
+  ([tests/emulator/support/saturn_bios.s](tests/emulator/support/saturn_bios.s)) copies it to the
+  work RAM and starts it, the way the real BIOS starts a disc's first file; the real BIOS does not
+  boot cartridges.
+
+[examples/saturn/logo.s](examples/saturn/logo.s) is the MS-DOS logo demo for the Saturn. The
+picture is a 256-colour VDP2 bitmap and the scroller a second bitmap moved by the VDP2's scroll
+registers. The plasma, the light on the skull and the eyes are colour RAM changes made in every
+vertical blank. The song plays on the SCSP, driven by the SH-2 alone with the 68000 left off: six
+slots for a saw bass, a square arpeggio, a triangle lead with vibrato, a kick that falls in pitch,
+and noise for the snare and hi-hat.
+
+```
+necro -t sh2 tests/emulator/support/saturn_bios.s -o roms/saturn/mpr-17933.bin
+necro -t saturn examples/saturn/logo.s -o logo.bin
+mame saturn -rompath roms -cart logo.bin
+```
+
+MAME also wants the CD block's ROMs (`cdb105.bin`, `cdb106.bin`, `ygr022.bin`) and `sega_100a.bin`
+to exist; empty files of the right size will do, as the emulator tests do (MAME warns about their
+checksums).
+
 ## A Game Boy example
 
 ![BGB Emulator Screenshot](docs/bgb00001.png)
@@ -433,7 +562,8 @@ checksums are filled in when assembly ends. `.tiles` converts the 4 colour image
 * `pip install necroassembler` will install the Rust-backed package once 0.9 is released. The old
   classes still exist in `necroassembler.legacy` (`AssemblerMOS6502`, `AssemblerZ80`,
   `AssemblerLR35902`, `AssemblerGameboy`, `AssemblerNES`, `AssemblerSegaMasterSystem`,
-  `AssemblerThumb`, `AssemblerPowerPC`, and the PlayStation one as `AssemblerPSX`), along with new
+  `AssemblerThumb`, `AssemblerPowerPC`, `AssemblerIntel8086`, and the PlayStation one as
+  `AssemblerPSX`), along with new
   ones for the new
   targets, but source is
   assembled as a whole when `link()` is called.

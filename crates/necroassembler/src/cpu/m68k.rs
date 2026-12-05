@@ -861,7 +861,7 @@ fn encode(i: &mut Insn, base: &str, suffix: Option<char>, ops: &[Ea]) -> Result<
 }
 
 fn is_known(base: &str) -> bool {
-    all_mnemonics().iter().any(|m| *m == base)
+    all_mnemonics().contains(&base)
 }
 
 fn no_suffix(i: &Insn, suffix: Option<char>) -> Result<()> {

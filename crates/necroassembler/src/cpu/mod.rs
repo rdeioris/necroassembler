@@ -6,11 +6,15 @@ use crate::lexer::Dialect;
 use crate::parse::Operand;
 
 pub mod arm;
+pub mod i8086;
 pub mod mips;
 pub mod lr35902;
 pub mod m68k;
 pub mod mos6502;
+pub mod wdc65816;
 pub mod ppc;
+pub mod sh2;
+pub mod spc700;
 pub mod z80;
 
 pub trait Cpu: Sync {
@@ -47,19 +51,22 @@ pub trait Cpu: Sync {
 }
 
 pub fn all() -> Vec<&'static dyn Cpu> {
-    vec![&mos6502::Mos6502, &lr35902::Lr35902, &z80::Z80, &m68k::M68k, &arm::ARM, &arm::THUMB, &mips::MIPS, &ppc::PPC]
+    vec![&mos6502::Mos6502, &wdc65816::W65816, &lr35902::Lr35902, &z80::Z80, &m68k::M68k, &arm::ARM, &arm::THUMB, &mips::MIPS, &ppc::PPC, &spc700::Spc700, &sh2::Sh2, &i8086::I8086]
 }
 
 pub fn by_name(name: &str) -> Option<&'static dyn Cpu> {
     let n = name.to_ascii_lowercase();
     let n = match n.as_str() {
         "mos6502" | "nmos6502" => "6502",
+        "65c816" | "w65c816" | "wdc65816" | "65816c" | "snescpu" | "5a22" => "65816",
         "gbz80" | "sm83" | "gb" => "lr35902",
         "m68k" | "68k" | "mc68000" | "m68000" => "68000",
         "armv4t" | "arm7tdmi" | "arm7" | "a32" => "arm",
         "t32" | "thumb1" => "thumb",
         "mips1" | "r3000" | "r3000a" | "mipsel" | "psxcpu" => "mips",
         "powerpc" | "ppc750" | "750cl" | "gekko" | "broadway" => "ppc",
+        "sh-2" | "sh" | "superh" | "sh7604" | "saturncpu" | "32x" => "sh2",
+        "x86" | "i8086" | "8088" | "i8088" | "x86-16" | "ia16" => "8086",
         other => other,
     };
     all().into_iter().find(|c| c.name() == n)

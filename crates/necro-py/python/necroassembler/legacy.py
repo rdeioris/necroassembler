@@ -121,5 +121,17 @@ class AssemblerPSX(_Legacy):
     target = "psx"
 
 
+class AssemblerIntel8086(_Legacy):
+    """The 8086 in NASM syntax."""
+
+    target = "8086"
+
+
+class AssemblerDOS(_Legacy):
+    """MS-DOS: `save()` writes a .COM program, loaded at offset 0x100."""
+
+    target = "dos"
+
+
 # the name had a typo in the pure-Python version
 AssemberPSX = AssemblerPSX

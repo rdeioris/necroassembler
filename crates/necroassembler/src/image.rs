@@ -99,7 +99,7 @@ pub enum TileLayout {
 
 /// Converts an image into 8x8 tiles, left to right, top to bottom.
 pub fn tiles(img: &IndexedImage, bpp: u32, layout: TileLayout) -> Result<Vec<u8>, String> {
-    if img.width % 8 != 0 || img.height % 8 != 0 {
+    if !img.width.is_multiple_of(8) || !img.height.is_multiple_of(8) {
         return Err(format!("image size must be a multiple of 8 (got {}x{})", img.width, img.height));
     }
     let max = (1u32 << bpp) - 1;

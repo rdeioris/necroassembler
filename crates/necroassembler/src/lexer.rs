@@ -25,8 +25,20 @@ pub struct Dialect {
     pub at_comment: bool,
     /// `#` starts a comment (GNU as for MIPS).
     pub hash_comment: bool,
+    /// `!` starts a comment, and so does `#` as the first thing on a line (GNU as for SuperH,
+    /// where `#` elsewhere marks an immediate).
+    pub bang_comment: bool,
     /// `.end name` closes a function instead of ending the source (GNU as for MIPS).
     pub end_names_function: bool,
+    /// `;` separates statements (GNU as), except as the first thing on a line, where it still
+    /// starts a comment.
+    pub semicolon_separator: bool,
+    /// GNU numeric labels: `1:` can be defined many times and `1b` / `1f` refer to the nearest
+    /// one before / after.
+    pub numeric_labels: bool,
+    /// NASM conventions: `$$` (the start of the section), `'strings'` of any length, and a
+    /// label without a colon in front of data (`msg db 'hello'`).
+    pub nasm: bool,
 }
 
 impl Default for Dialect {
@@ -41,7 +53,11 @@ impl Default for Dialect {
             motorola: false,
             at_comment: false,
             hash_comment: false,
+            bang_comment: false,
             end_names_function: false,
+            semicolon_separator: false,
+            numeric_labels: false,
+            nasm: false,
         }
     }
 }
@@ -152,12 +168,21 @@ impl<'a> Lexer<'a> {
     }
 
     fn at_line_start(&self) -> bool {
-        self.out.last().map_or(true, |t| t.tok == Tok::Newline)
+        self.out.last().is_none_or(|t| t.tok == Tok::Newline)
     }
 
     /// `\1`..`\9` (and `\0`, the size) are macro parameters in Motorola syntax.
     fn macro_param_here(&self) -> bool {
         self.dialect.motorola && self.peek(0) == '\\' && self.peek(1).is_ascii_digit()
+    }
+
+    /// Digits followed by `b` or `f` and nothing more of an identifier.
+    fn numeric_label_ref(&self) -> bool {
+        let mut i = 0;
+        while self.peek(i).is_ascii_digit() {
+            i += 1;
+        }
+        matches!(self.peek(i), 'b' | 'f') && !is_ident_char(self.peek(i + 1))
     }
 
     fn prev_ends_value(&self) -> bool {
@@ -233,9 +258,16 @@ impl<'a> Lexer<'a> {
                     self.line_start = self.pos;
                     self.space = false;
                 }
+                ';' if self.dialect.semicolon_separator && !self.at_line_start() => {
+                    self.pos += 1;
+                    self.push(Tok::Newline, start);
+                    self.space = false;
+                }
                 ';' => self.skip_comment(),
                 '@' if self.dialect.at_comment => self.skip_comment(),
                 '#' if self.dialect.hash_comment => self.skip_comment(),
+                '!' if self.dialect.bang_comment => self.skip_comment(),
+                '#' if self.dialect.bang_comment && self.at_line_start() => self.skip_comment(),
                 '*' if self.dialect.motorola && self.at_line_start() => self.skip_comment(),
                 '/' if self.peek(1) == '/' => self.skip_comment(),
                 '/' if self.peek(1) == '*' => self.skip_block_comment()?,
@@ -252,7 +284,7 @@ impl<'a> Lexer<'a> {
                             s.push('\'');
                         }
                         last.span.len += 1;
-                    } else if self.dialect.motorola {
+                    } else if self.dialect.motorola || self.dialect.nasm {
                         // 'text' is a string; in expressions up to 4 characters make a number
                         let s = self.string('\'')?;
                         match s.len() {
@@ -267,9 +299,23 @@ impl<'a> Lexer<'a> {
                         self.push(Tok::Num(s[0] as i64), start);
                     }
                 }
+                '0'..='9' if self.dialect.numeric_labels && self.numeric_label_ref() => {
+                    // `1b`, `1f`: a numeric label before or after
+                    while self.peek(0).is_ascii_digit() {
+                        self.pos += 1;
+                    }
+                    self.pos += 1;
+                    let s = String::from_utf8_lossy(&self.src[start..self.pos]).into_owned();
+                    self.push(Tok::Ident(s), start);
+                }
                 '0'..='9' => {
                     let n = self.number(start)?;
                     self.push(Tok::Num(n), start);
+                }
+                '$' if self.dialect.nasm && self.peek(1) == '$' => {
+                    // `$$`: where the section starts
+                    self.pos += 2;
+                    self.push(Tok::Ident("$$".into()), start);
                 }
                 '$' if self.dialect.dollar_hex && self.peek(1).is_ascii_hexdigit() => {
                     self.pos += 1;

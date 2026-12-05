@@ -6,13 +6,16 @@ use crate::diag::{Result, Span};
 use crate::parse::Operand;
 
 pub mod amiga;
+pub mod dos;
 pub mod gamecube;
 pub mod gameboy;
 pub mod gba;
 pub mod genesis;
 pub mod nes;
 pub mod psx;
+pub mod saturn;
 pub mod sms;
+pub mod snes;
 
 pub trait Platform: Sync {
     fn name(&self) -> &'static str;
@@ -53,7 +56,7 @@ pub trait Platform: Sync {
 }
 
 pub fn all() -> Vec<&'static dyn Platform> {
-    vec![&gameboy::GameBoy, &nes::Nes, &sms::MasterSystem, &genesis::Genesis, &amiga::Amiga, &gba::Gba, &psx::Psx, &gamecube::GameCube]
+    vec![&gameboy::GameBoy, &nes::Nes, &sms::MasterSystem, &snes::Snes, &genesis::Genesis, &saturn::Saturn, &amiga::Amiga, &gba::Gba, &psx::Psx, &gamecube::GameCube, &dos::Dos]
 }
 
 pub fn by_name(name: &str) -> Option<&'static dyn Platform> {
@@ -61,10 +64,13 @@ pub fn by_name(name: &str) -> Option<&'static dyn Platform> {
     let n = match n.as_str() {
         "gb" | "dmg" => "gameboy",
         "famicom" => "nes",
+        "sfc" | "superfamicom" | "supernes" | "supernintendo" => "snes",
         "mastersystem" | "gg" | "gamegear" => "sms",
         "megadrive" | "md" | "megadriv" => "genesis",
         "agb" | "gameboyadvance" => "gba",
         "ps1" | "psone" | "playstation" | "psexe" => "psx",
+        "ss" | "segasaturn" | "sat" => "saturn",
+        "com" | "msdos" | "ms-dos" | "dosbox" => "dos",
         "gc" | "ngc" | "gcn" | "dol" | "wii" => "gamecube",
         other => other,
     };

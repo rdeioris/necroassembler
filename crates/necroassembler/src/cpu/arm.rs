@@ -113,10 +113,9 @@ fn parse_shift<'a>(t: &'a [Token], span: Span) -> Option<Shift<'a>> {
         Amount::None
     } else if rest[0].is_punct("#") {
         Amount::Imm(&rest[1..])
-    } else if let Some(r) = reg_of(rest) {
-        Amount::Reg(r)
     } else {
-        return None;
+        let r = reg_of(rest)?;
+        Amount::Reg(r)
     };
     if kind == ShiftKind::Rrx && !matches!(amount, Amount::None) {
         return None;
@@ -197,10 +196,9 @@ fn psr(s: &str) -> Option<(bool, u8)> {
     let l = s.to_ascii_lowercase();
     let (spsr, rest) = if let Some(r) = l.strip_prefix("cpsr") {
         (false, r)
-    } else if let Some(r) = l.strip_prefix("spsr") {
-        (true, r)
     } else {
-        return None;
+        let r = l.strip_prefix("spsr")?;
+        (true, r)
     };
     let mask = match rest {
         "" | "_all" => 9,
@@ -650,10 +648,7 @@ impl ArmInsn<'_, '_, '_> {
                         _ => None,
                     };
                     alt.and_then(|(op, y)| {
-                        arm_imm(y).map(|f| {
-                            opcode = op;
-                            f
-                        })
+                        arm_imm(y).inspect(|_| opcode = op)
                     })
                 }
                 None => Some(0),
@@ -682,7 +677,7 @@ impl ArmInsn<'_, '_, '_> {
         let here = self.ctx.pc();
         match a1.arg {
             Arg::Lit(t) => {
-                if !load || suffix != "" || self.args.len() != 2 {
+                if !load || !suffix.is_empty() || self.args.len() != 2 {
                     return Err(self.bad());
                 }
                 let v = eval(self.ctx, t, a1.span)?;
@@ -701,7 +696,7 @@ impl ArmInsn<'_, '_, '_> {
                     self.ctx.error(a1.span, "the literal pool is out of range: add a .ltorg after this code")
                 })?;
                 let u = (off >= 0) as u32;
-                return self.emit(cond, 0x0400_0000 | 1 << 24 | u << 23 | 1 << 20 | 15 << 16 | (rd as u32) << 12 | off.unsigned_abs() as u32);
+                self.emit(cond, 0x0400_0000 | 1 << 24 | u << 23 | 1 << 20 | 15 << 16 | (rd as u32) << 12 | off.unsigned_abs() as u32)
             }
             Arg::Expr(t) => {
                 // PC-relative
@@ -713,7 +708,7 @@ impl ArmInsn<'_, '_, '_> {
                 let lim = if half { 255 } else { 4095 };
                 let off = self.ctx.check_range(Value { v: off, known: v.known }, -lim, lim, a1.span)?;
                 let mem = (true, off >= 0, false, 15u8, Off::Imm(off.unsigned_abs() as u32));
-                return self.finish_ls(cond, load, suffix, rd, mem);
+                self.finish_ls(cond, load, suffix, rd, mem)
             }
             Arg::Mem(m) => {
                 let mem = if self.args.len() == 2 {
@@ -780,7 +775,7 @@ impl ArmInsn<'_, '_, '_> {
                     let (u, off) = off.split();
                     (false, u, user, m.base, off)
                 };
-                return self.finish_ls(cond, load, suffix, rd, mem);
+                self.finish_ls(cond, load, suffix, rd, mem)
             }
             _ => Err(self.bad()),
         }
@@ -979,7 +974,7 @@ fn encode_arm(mnemonic: &str, ops: &[Operand], span: Span, ctx: &mut Ctx) -> Res
             let rm = i.reg(1)?;
             let shift = match (kind, &i.args[2..]) {
                 (ShiftKind::Rrx, []) => Shift { kind, amount: Amount::None, span },
-                (_, [A { arg: Arg::Imm(t), .. }]) if kind != ShiftKind::Rrx => Shift { kind, amount: Amount::Imm(*t), span },
+                (_, [A { arg: Arg::Imm(t), .. }]) if kind != ShiftKind::Rrx => Shift { kind, amount: Amount::Imm(t), span },
                 (_, [A { arg: Arg::Reg(rs), .. }]) if kind != ShiftKind::Rrx => Shift { kind, amount: Amount::Reg(*rs), span },
                 _ => return Err(i.bad()),
             };
@@ -1052,7 +1047,7 @@ impl<'a> T<'a, '_, '_> {
     fn word_offset(&mut self, target: Value, span: Span) -> Result<u16> {
         let off = target.v - self.pc_base();
         let v = Value { v: off, known: target.known };
-        if self.ctx.final_pass && (off < 0 || off > 1020) {
+        if self.ctx.final_pass && !(0..=1020).contains(&off) {
             return Err(self.ctx.error(span, format!("the target is out of range ({} bytes from the aligned PC; 0..1020)", off)));
         }
         self.scaled(v, span, 1020, 4)
@@ -1484,7 +1479,8 @@ impl Cpu for Arm {
     }
 
     fn dialect(&self) -> Dialect {
-        Dialect { at_comment: true, ..Dialect::default() }
+        // `;` stays a comment: ARM sources use it that way far more often than as GNU's separator
+        Dialect { at_comment: true, numeric_labels: true, ..Dialect::default() }
     }
 
     fn begin(&self, ctx: &mut Ctx) {

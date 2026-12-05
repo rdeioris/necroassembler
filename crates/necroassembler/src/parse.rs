@@ -16,7 +16,7 @@ pub struct Operand {
 }
 
 impl Operand {
-    fn new(tokens: Vec<Token>) -> Self {
+    pub(crate) fn new(tokens: Vec<Token>) -> Self {
         let span = match (tokens.first(), tokens.last()) {
             (Some(a), Some(b)) => a.span.to(b.span),
             _ => Span::default(),
@@ -171,15 +171,29 @@ fn line_span(line: &[Token]) -> Span {
     }
 }
 
+/// NASM data directives, which a label without a colon may come before.
+const NASM_DATA: &[&str] = &["db", "dw", "dd", "dq", "resb", "resw", "resd", "resq", "times", "incbin"];
+
 /// Parses one line (without its Newline) into statements: leading labels, then at most one
-/// directive, assignment or instruction.
-pub fn parse_line(line: &[Token], expanded_from: &[Span], out: &mut Vec<Stmt>) -> Result<()> {
+/// directive, assignment or instruction. With `nasm`, a name before a data directive is a
+/// label even without a colon.
+pub fn parse_line(line: &[Token], expanded_from: &[Span], nasm: bool, out: &mut Vec<Stmt>) -> Result<()> {
     let mut i = 0;
     let mk = |kind, span| Stmt { kind, span, expanded_from: expanded_from.to_vec() };
-    // labels: `name:`
-    while i + 1 < line.len() && line[i].ident().is_some() && line[i + 1].is_punct(":") {
-        out.push(mk(StmtKind::Label(line[i].ident().unwrap().to_string()), line[i].span));
+    // labels: `name:`, and `1:` (numeric labels, given unique names later)
+    while i + 1 < line.len() && line[i + 1].is_punct(":") {
+        let name = match &line[i].tok {
+            Tok::Ident(s) => s.clone(),
+            Tok::Num(n) if *n >= 0 => n.to_string(),
+            _ => break,
+        };
+        out.push(mk(StmtKind::Label(name), line[i].span));
         i += 2;
+    }
+    let is_data = |t: &Token| t.ident().is_some_and(|s| NASM_DATA.iter().any(|d| s.eq_ignore_ascii_case(d)));
+    if nasm && i + 1 < line.len() && line[i].ident().is_some() && !is_data(&line[i]) && is_data(&line[i + 1]) {
+        out.push(mk(StmtKind::Label(line[i].ident().unwrap().to_string()), line[i].span));
+        i += 1;
     }
     let rest = &line[i..];
     if rest.is_empty() {
@@ -222,6 +236,78 @@ pub fn parse_line(line: &[Token], expanded_from: &[Span], out: &mut Vec<Stmt>) -
         out.push(mk(StmtKind::Instruction(head.to_ascii_uppercase(), ops), span));
     }
     Ok(())
+}
+
+/// The name a numeric label gets for its n-th definition: it cannot be written in a source.
+fn numeric_label_name(digits: &str, n: u32) -> String {
+    format!("{}\u{1}{}", digits, n)
+}
+
+/// True for the names that numeric labels get, which are left out of symbol listings.
+pub fn is_numeric_label_name(name: &str) -> bool {
+    name.contains('\u{1}')
+}
+
+fn operands_mut(kind: &mut StmtKind) -> Vec<&mut Operand> {
+    match kind {
+        StmtKind::Label(_) => Vec::new(),
+        StmtKind::Assign(_, op) => vec![op],
+        StmtKind::Directive(_, ops) | StmtKind::Instruction(_, ops) => ops.iter_mut().collect(),
+    }
+}
+
+/// Gives numeric labels (`1:`, referred to as `1b` and `1f`) unique names. Runs on the
+/// expanded statements, so labels in macros work too.
+pub fn resolve_local_labels(stmts: &mut [Stmt], dialect: &Dialect) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if dialect.numeric_labels {
+        let mut total: HashMap<String, u32> = HashMap::new();
+        for s in stmts.iter() {
+            if let StmtKind::Label(n) = &s.kind {
+                if numeric(n) {
+                    *total.entry(n.clone()).or_default() += 1;
+                }
+            }
+        }
+        let mut seen: HashMap<String, u32> = HashMap::new();
+        for s in stmts.iter_mut() {
+            if let StmtKind::Label(n) = &mut s.kind {
+                if numeric(n) {
+                    let k = seen.entry(n.clone()).or_default();
+                    *n = numeric_label_name(n, *k);
+                    *k += 1;
+                }
+                continue;
+            }
+            let expanded_from = s.expanded_from.clone();
+            for op in operands_mut(&mut s.kind) {
+                for t in op.tokens.iter_mut() {
+                    let Tok::Ident(id) = &t.tok else { continue };
+                    let (digits, dir) = id.split_at(id.len() - 1);
+                    if !numeric(digits) || !(dir == "b" || dir == "f") {
+                        continue;
+                    }
+                    let k = seen.get(digits).copied().unwrap_or(0);
+                    let name = if dir == "b" {
+                        (k > 0).then(|| numeric_label_name(digits, k - 1))
+                    } else {
+                        (k < total.get(digits).copied().unwrap_or(0)).then(|| numeric_label_name(digits, k))
+                    };
+                    match name {
+                        Some(name) => t.tok = Tok::Ident(name),
+                        None => {
+                            let place = if dir == "b" { "before" } else { "after" };
+                            let mut d = Diagnostic::error(t.span, format!("no label '{}:' {} this point", digits, place));
+                            d.expanded_from = expanded_from.clone();
+                            errors.push(d);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    errors
 }
 
 fn split_lines(tokens: Vec<Token>) -> Vec<Vec<Token>> {
@@ -604,7 +690,7 @@ impl<'a> Preprocessor<'a> {
                 }
             }
             let start = out.len();
-            if let Err(e) = parse_line(&line, from, out) {
+            if let Err(e) = parse_line(&line, from, self.dialect.nasm, out) {
                 self.push_diag(e, from);
                 i += 1;
                 continue;

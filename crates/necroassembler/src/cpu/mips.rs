@@ -543,7 +543,7 @@ fn encode(m: &str, ops: &[Operand], span: Span, ctx: &mut Ctx) -> Result<()> {
             let a = i.u32_value(t, i.args[0].span)? as u32;
             let next = (i.ctx.cursor() + 4) as u32;
             if i.ctx.final_pass {
-                if a % 4 != 0 {
+                if !a.is_multiple_of(4) {
                     return Err(i.ctx.error(i.args[0].span, "the jump target is not word aligned"));
                 }
                 if a & 0xF000_0000 != next & 0xF000_0000 {
@@ -927,6 +927,8 @@ impl Cpu for Mips {
             percent_bin: false,
             hash_comment: true,
             end_names_function: true,
+            semicolon_separator: true,
+            numeric_labels: true,
             ..Dialect::default()
         }
     }

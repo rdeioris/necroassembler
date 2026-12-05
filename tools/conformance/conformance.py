@@ -41,6 +41,41 @@ def gen_6502():
             yield f"{m} {s}".strip()
 
 
+def gen_65816():
+    shapes = ["", "a", "#$12", "#$1234", "$12", "$1234", "$123456", "$12,x", "$1234,x", "$123456,x", "$12,y",
+              "$1234,y", "$123456,y", "($12)", "($1234)", "($12,x)", "($1234,x)", "($12),y", "[$12]", "[$1234]",
+              "[$12],y", "$12,s", "($12,s),y", "a:$12", "f:$12", "z:$1234", "a:$12,x", "f:$12,x", "$01,$02",
+              "#$01,#$02", "$10", "$7F", "$80", "$8000", "$FFF0", "x", "($123456)", "[$123456]"]
+    mnems = """ORA AND EOR ADC STA LDA CMP SBC ASL ROL LSR ROR INC DEC BIT TSB TRB STZ LDX LDY STX STY CPX CPY
+    JMP JML JSR JSL BRL PER PEA PEI MVN MVP BPL BMI BVC BVS BCC BCS BNE BEQ BRA REP SEP COP WDM BRK
+    CLC CLD CLI CLV SEC SED SEI DEX DEY INX INY NOP PHA PHB PHD PHK PHP PHX PHY PLA PLB PLD PLP PLX PLY
+    RTI RTL RTS STP TAX TAY TCD TCS TDC TSC TSX TXA TXS TXY TYA TYX WAI XBA XCE""".split()
+    for m in mnems:
+        for s in shapes:
+            yield f"{m.lower()} {s}".strip()
+
+
+SPC_ONE = ["a", "x", "y", "ya", "sp", "psw", "c", "#$12", "$12", "!$1234", "$1234", "$12+x", "$12+y", "!$1234+x",
+           "!$1234+y", "(x)", "(x)+", "(y)", "[$12+x]", "[$12]+y", "[!$1234+x]", "$12.3", "$123.5", "/$123.5"]
+
+
+def gen_spc700():
+    zero = "nop clrp setp clrc setc ei di clrv ret reti notc sleep stop brk".split()
+    one = """asl rol lsr ror dec inc push pop tset1 tclr1 decw incw jmp call pcall tcall set1 clr1 not1 mul xcn das daa
+    bpl bmi bvc bvs bcc bcs bne beq bra""".split()
+    two = "mov or and eor cmp adc sbc or1 and1 eor1 mov1 movw cmpw addw subw div cbne dbnz bbs bbc".split()
+    targets = ["$10", "$7f", "$80", "$1000", "3", "16", "$ff"]
+    for m in zero:
+        yield m
+    for m in one:
+        for o in SPC_ONE + targets:
+            yield f"{m} {o}"
+    for m in two:
+        for a in SPC_ONE:
+            for b in SPC_ONE + targets[:3]:
+                yield f"{m} {a},{b}"
+
+
 Z80_R8 = ["a", "b", "c", "d", "e", "h", "l", "(hl)"]
 Z80_IDX8 = ["ixh", "ixl", "iyh", "iyl", "(ix+5)", "(iy-3)", "(ix)"]
 Z80_R16 = ["bc", "de", "hl", "sp", "af", "ix", "iy", "af'"]
@@ -709,6 +744,64 @@ def gen_ppc():
         yield bad
 
 
+X86_R8 = ["al", "bl", "ah", "cl"]
+X86_R16 = ["ax", "bx", "sp", "si", "dx"]
+X86_SREG = ["es", "cs", "ds"]
+X86_MEM = ["[bx]", "[bp]", "[si]", "[di]", "[bx+si]", "[bp+di+4]", "[bx+300]", "[si-2]", "[1234h]", "[es:bx]",
+           "[bp+si-129]", "[cs:1234h]", "[di+0x7f]", "[bx+0x80]", "[bx+si+0]", "[si+bx]", "[ss:bp+2]"]
+X86_SIZED = ["byte [bx]", "word [bx]", "byte [1234h]", "word [bp+2]", "byte [es:di]", "word es:[di]"]
+X86_BAD_MEM = ["[ax]", "[bx+bp]", "[si+di]", "[bx-si]", "[cx]"]
+X86_IMM = ["0", "1", "5", "-1", "0x7f", "0x80", "-128", "-129", "0xff", "0x100", "0xffff", "1000", "-32768", "0x10000"]
+X86_TARGETS = ["0x10", "-0x10", "0x81", "0x82", "-0x7e", "-0x7f", "0x1000", "$"]
+
+
+def gen_8086():
+    out = []
+    dsts = X86_R8 + X86_R16 + X86_MEM + X86_SIZED + X86_BAD_MEM + X86_SREG
+    srcs = X86_R8 + X86_R16 + X86_MEM[:6] + X86_SIZED + X86_SREG + X86_IMM
+    for m in ["add", "or", "adc", "sbb", "and", "sub", "xor", "cmp", "mov", "test", "xchg"]:
+        for d in dsts:
+            for s in srcs:
+                out.append(f"{m} {d}, {s}")
+    for m in ["rol", "ror", "rcl", "rcr", "shl", "sal", "shr", "sar"]:
+        for d in X86_R8 + X86_R16 + X86_MEM[:4] + X86_SIZED:
+            for s in ["1", "cl", "2", "al"]:
+                out.append(f"{m} {d}, {s}")
+    for m in ["not", "neg", "mul", "imul", "div", "idiv", "inc", "dec", "push", "pop"]:
+        for d in X86_R8 + X86_R16 + X86_MEM + X86_SIZED + X86_SREG + ["ss", "5", "1000"]:
+            out.append(f"{m} {d}")
+    for m in ["lea", "lds", "les"]:
+        for d in X86_R16 + ["al"]:
+            for s in X86_MEM + ["bx", "word [bx]", "dword [bx]", "5"]:
+                out.append(f"{m} {d}, {s}")
+    jcc = ("jo jno jb jc jnae jnb jnc jae je jz jne jnz jbe jna ja jnbe js jns jp jpe jnp jpo jl jnge jge jnl "
+           "jle jng jg jnle loop loope loopz loopne loopnz jcxz").split()
+    for m in jcc:
+        for t in X86_TARGETS + ["short 0x10", "near 0x10"]:
+            out.append(f"{m} {t}")
+    for m in ["jmp", "call"]:
+        for t in X86_TARGETS + ["short 0x10", "near 0x10", "short 0x1000", "1234h:5678h", "far 1234h:5678h", "ax",
+                                "si", "al", "[bx]", "word [bx]", "far [bx]", "far [1234h]", "[es:bx+si]", "near [bx]",
+                                "dword [bx]"]:
+            out.append(f"{m} {t}")
+    for m in ["ret", "retn", "retf"]:
+        out += [m, f"{m} 4", f"{m} 0xffff", f"{m} ax"]
+    for v in ["0", "3", "0x21", "255", "256", "-1", "al"]:
+        out.append(f"int {v}")
+    for m in ["aam", "aad"]:
+        out += [m, f"{m} 10", f"{m} 16", f"{m} 0x100"]
+    for a in ["al", "ax", "bl"]:
+        for p in ["dx", "0x60", "0xff", "0x100", "cx"]:
+            out += [f"in {a}, {p}", f"out {p}, {a}"]
+    simple = ("nop hlt cmc clc stc cli sti cld std pushf popf sahf lahf cbw cwd daa das aaa aas xlat xlatb wait "
+              "fwait int3 into iret movsb movsw cmpsb cmpsw stosb stosw lodsb lodsw scasb scasw").split()
+    out += simple + [f"{m} ax" for m in simple[:6]]
+    for p in ["rep", "repe", "repz", "repne", "repnz", "lock", "es", "cs", "ss", "ds"]:
+        out += [p, f"{p} movsb", f"{p} lodsw", f"{p} scasb"]
+    out += ["lock xchg [bx], ax", "lock add word [bx], 5", "rep stosw"]
+    return out
+
+
 def ref_ca65(lines, tmp):
     cfg = os.path.join(tmp, "ld.cfg")
     with open(cfg, "w") as f:
@@ -732,13 +825,204 @@ def ref_ca65(lines, tmp):
     return out
 
 
-def ref_gnu_as(lines, tmp, march, chunk=500, tool="z80-unknown-coff", fix=None, header=""):
-    """Assembles in chunks; a chunk that crashes GNU as is split until single lines remain."""
+def ref_ca65_816(lines, tmp):
+    """ca65 with .setcpu "65816", one line per file, in parallel."""
+    import concurrent.futures
+    cfg = os.path.join(tmp, "ld.cfg")
+    with open(cfg, "w") as f:
+        f.write(LD65_CFG)
+
+    def one(i):
+        src, obj, binf = (os.path.join(tmp, f"w{i}.{e}") for e in ("s", "o", "bin"))
+        with open(src, "w") as f:
+            f.write(f'.setcpu "65816"\n.org 0\n{lines[i]}\n')
+        if subprocess.run(["ca65", "-o", obj, src], capture_output=True).returncode != 0:
+            return None
+        if subprocess.run(["ld65", "-C", cfg, "-o", binf, obj], capture_output=True).returncode != 0:
+            return None
+        return open(binf, "rb").read()
+
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 4) as pool:
+        return list(pool.map(one, range(len(lines))))
+
+
+WLA_HEADER = """.MEMORYMAP
+DEFAULTSLOT 0
+SLOT 0 $0000 $10000
+.ENDME
+.ROMBANKSIZE $10000
+.ROMBANKS 1
+.BANK 0 SLOT 0
+.ORG 0
+"""
+SPC_BRANCH = re.compile(r"^((?:b\w+|cbne|dbnz)\s+(?:.*,)?)(\$[0-9a-f]+|\d+)$")
+
+
+def ref_wla_spc700(lines, tmp):
+    """wla-spc700 and wlalink, one line per file, in parallel. WLA takes a number given to a
+    branch as the displacement, so the target becomes relative to a label on the line."""
+    import concurrent.futures
+
+    def one(i):
+        src, obj, lnk, binf = (os.path.join(tmp, f"s{i}.{e}") for e in ("s", "o", "lnk", "bin"))
+        line = SPC_BRANCH.sub(lambda m: f"{m.group(1)}__l+({m.group(2)})", lines[i])
+        with open(src, "w") as f:
+            f.write(WLA_HEADER + "__l:\n" + line + "\n")
+        with open(lnk, "w") as f:
+            f.write(f"[objects]\n{obj}\n")
+        if subprocess.run(["wla-spc700", "-o", obj, src], capture_output=True).returncode != 0:
+            return None
+        if subprocess.run(["wlalink", "-b", lnk, binf], capture_output=True).returncode != 0:
+            return None
+        return open(binf, "rb").read()
+
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 4) as pool:
+        return list(pool.map(one, range(len(lines))))
+
+
+def ref_nasm(lines, tmp, chunk=400):
+    """Bytes come from the listing. NASM stops at the first lines with errors, so those are
+    dropped and the rest assembled again."""
+    out = [None] * len(lines)
+    for start in range(0, len(lines), chunk):
+        todo = list(range(start, min(start + chunk, len(lines))))
+        while todo:
+            src, lst, binf = (os.path.join(tmp, n) for n in ("n.asm", "n.lst", "n.bin"))
+            where = {}
+            text = ["bits 16", "cpu 8086"]
+            for k, i in enumerate(todo):
+                # necro puts every line at 0: a numeric branch target becomes relative to the line
+                text.append(f"__l{k}:")
+                text.append(re.sub(r"^((?:j\w+|loop\w*|call)\s+(?:short\s+|near\s+)?)(-?(?:0x[0-9a-f]+|\d+))$",
+                                   lambda m: f"{m.group(1)}__l{k}+({m.group(2)})", lines[i]))
+                where[len(text)] = i
+            with open(src, "w") as f:
+                f.write("\n".join(text) + "\n")
+            r = subprocess.run(["nasm", "-f", "bin", "-w-all", "-l", lst, "-o", binf, src], capture_output=True, text=True)
+            if r.returncode != 0:
+                bad = {where[int(m.group(1))] for m in re.finditer(r"^[^:]+:(\d+): error", r.stderr, re.M) if int(m.group(1)) in where}
+                if not bad:  # an error not tied to a line: try them one by one
+                    if len(todo) == 1:
+                        break
+                    for i in todo:
+                        out[i] = ref_nasm([lines[i]], tmp)[0]
+                    break
+                todo = [i for i in todo if i not in bad]
+                continue
+            got = {}
+            for row in open(lst, errors="replace"):
+                m = re.match(r"^\s*(\d+)\s+[0-9A-F]{8}\s+([0-9A-F]+)", row)
+                if m and int(m.group(1)) in where:
+                    got[where[int(m.group(1))]] = got.get(where[int(m.group(1))], b"") + bytes.fromhex(m.group(2))
+            for i in todo:
+                out[i] = got.get(i, b"")
+            break
+    return out
+
+
+def gen_sh2():
+    regs = ["r0", "r1", "r15", "sp", "r16", "pc", "gbr"]
+    two = ["mov", "add", "addc", "addv", "cmp/eq", "cmp/hs", "cmp/ge", "cmp/hi", "cmp/gt", "cmp/str", "div1", "div0s",
+           "dmuls.l", "dmulu.l", "exts.b", "exts.w", "extu.b", "extu.w", "mul.l", "muls.w", "mulu.w", "muls", "mulu",
+           "neg", "negc", "sub", "subc", "subv", "and", "not", "or", "tst", "xor", "swap.b", "swap.w", "xtrct"]
+    for m in two:
+        for a, b in [("r1", "r2"), ("r15", "r0"), ("r0", "r15"), ("sp", "r3")]:
+            yield f"{m} {a},{b}"
+        yield f"{m} r1"
+        yield f"{m} @r1,r2"
+    imms = ["0", "1", "-1", "127", "-128", "255", "256", "-129", "0x7f"]
+    for m in ["mov", "add"]:
+        for v in imms:
+            yield f"{m} #{v},r3"
+        yield f"{m} #1,@r3"
+    for m in ["cmp/eq", "and", "or", "tst", "xor"]:
+        for v in imms:
+            yield f"{m} #{v},r0"
+        yield f"{m} #1,r1"
+    for m in ["and.b", "or.b", "tst.b", "xor.b"]:
+        for v in ["0", "255", "256", "-1"]:
+            yield f"{m} #{v},@(r0,gbr)"
+        yield f"{m} #1,@(r1,gbr)"
+    for v in ["0", "255", "256", "-1"]:
+        yield f"trapa #{v}"
+    for s in ["b", "w", "l"]:
+        yield f"mov.{s} r1,@r2"
+        yield f"mov.{s} @r1,r2"
+        yield f"mov.{s} r1,@-r2"
+        yield f"mov.{s} @r1+,r2"
+        yield f"mov.{s} r1,@(r0,r2)"
+        yield f"mov.{s} @(r0,r1),r2"
+        yield f"mov.{s} r1,@r2+"
+        yield f"mov.{s} @-r1,r2"
+        for d in ["0", "1", "2", "4", "6", "15", "30", "60", "64", "-4", "255", "510", "1020", "1024"]:
+            yield f"mov.{s} r0,@({d},r2)"
+            yield f"mov.{s} @({d},r2),r0"
+            yield f"mov.{s} r1,@({d},r2)"
+            yield f"mov.{s} @({d},r1),r2"
+            yield f"mov.{s} r0,@({d},gbr)"
+            yield f"mov.{s} @({d},gbr),r0"
+        yield f"mov.{s} r1,@(4,gbr)"
+        yield f"mov.{s} @(r0,gbr),r1"
+    one = ["movt", "cmp/pz", "cmp/pl", "dt", "rotl", "rotr", "rotcl", "rotcr", "shal", "shar", "shll", "shlr", "shll2",
+           "shlr2", "shll8", "shlr8", "shll16", "shlr16", "braf", "bsrf"]
+    for m in one:
+        for r in ["r0", "r7", "r15"]:
+            yield f"{m} {r}"
+        yield f"{m} r1,r2"
+        yield f"{m} @r1"
+    for m in ["jmp", "jsr", "tas.b"]:
+        yield f"{m} @r3"
+        yield f"{m} r3"
+    for m in ["mac.l", "mac.w", "mac"]:
+        yield f"{m} @r1+,@r2+"
+        yield f"{m} @r1,@r2"
+    for m in ["div0u", "rts", "clrmac", "clrt", "sett", "nop", "rte", "sleep"]:
+        yield m
+        yield f"{m} r1"
+    for c in ["sr", "gbr", "vbr"]:
+        yield f"ldc r3,{c}"
+        yield f"ldc.l @r3+,{c}"
+        yield f"stc {c},r3"
+        yield f"stc.l {c},@-r3"
+    for c in ["mach", "macl", "pr"]:
+        yield f"lds r3,{c}"
+        yield f"lds.l @r3+,{c}"
+        yield f"sts {c},r3"
+        yield f"sts.l {c},@-r3"
+    yield "ldc r3,mach"
+    yield "sts sr,r3"
+    # branches (targets relative to the line)
+    for m in ["bf", "bt", "bf/s", "bt/s"]:
+        for t in ["0x0", "0x4", "0x2", "0x3", "0x102", "0x104", "-0xfc", "-0xfe", "0x200"]:
+            yield f"{m} {t}"
+    for m in ["bra", "bsr"]:
+        for t in ["0x4", "0x0", "0x1002", "0x1004", "-0xffc", "-0xffe", "0x3"]:
+            yield f"{m} {t}"
+    # PC-relative loads
+    for m in ["mov.l", "mova"]:
+        reg = "r0" if m == "mova" else "r5"
+        for t in ["0x4", "0x8", "0x6", "0x400", "0x404", "0x0", "0x2"]:
+            yield f"{m} {t},{reg}"
+        for d in ["4", "8", "1020", "1024", "6"]:
+            yield f"{m} @({d},pc),{reg}"
+    for t in ["0x4", "0x6", "0x202", "0x204", "0x5", "0x0"]:
+        yield f"mov.w {t},r5"
+    for d in ["4", "6", "510", "512"]:
+        yield f"mov.w @({d},pc),r5"
+    yield "mova 0x8,r1"
+    yield "mov.b 0x8,r1"
+
+
+def ref_gnu_as(lines, tmp, march, chunk=500, tool="z80-unknown-coff", fix=None, header="", align=0):
+    """Assembles in chunks; a chunk that crashes GNU as is split until single lines remain.
+
+    With `align`, every line starts at a multiple of that many bytes, like necro's line at
+    address 0 (for PC-relative forms that depend on the address, as SH's mov.l)."""
     # A quote (af') can make GNU as misnumber the lines after it, so such lines go alone.
     out = [None] * len(lines)
     plain = [i for i, l in enumerate(lines) if "'" not in l]
     quoted = [i for i, l in enumerate(lines) if "'" in l]
-    cfg = (march, tool, fix or fix_branch, header)
+    cfg = (march, tool, fix or fix_branch, header, align)
     for start in range(0, len(plain), chunk):
         idx = plain[start:start + chunk]
         for i, r in zip(idx, _gnu_as_chunk([lines[i] for i in idx], tmp, cfg)):
@@ -760,7 +1044,7 @@ def _gnu_as_chunk(lines, tmp, cfg):
 
 def _gnu_as_once(lines, tmp, cfg):
     """One file, one label per line; addresses from the symbol table, errors from stderr."""
-    march, tool, fix, header = cfg
+    march, tool, fix, header, align = cfg
     src = os.path.join(tmp, "all.s")
     obj = os.path.join(tmp, "all.o")
     binf = os.path.join(tmp, "all.bin")
@@ -769,8 +1053,12 @@ def _gnu_as_once(lines, tmp, cfg):
         for i, line in enumerate(lines):
             # branch targets are written relative to the line's own label so that per-line and
             # whole-file assembly agree
-            f.write(f"L{i}: {fix(line, f'L{i}')}\n")
-        f.write(f"L{len(lines)}:\n")
+            if align:
+                # the line ends at E{i}; the padding after it is not part of it
+                f.write(f".balign {align}\nL{i}: {fix(line, f'L{i}')}\nE{i}:\n")
+            else:
+                f.write(f"L{i}: {fix(line, f'L{i}')}\n")
+        f.write(f".balign {align or 1}\nL{len(lines)}:\n")
     if os.path.exists(obj):
         os.remove(obj)
     flags = ["-Z", f"-march={march}"] if tool.startswith("z80") else march.split()
@@ -783,11 +1071,11 @@ def _gnu_as_once(lines, tmp, cfg):
     subprocess.run([f"{tool}-objcopy", "-j", ".text", "-O", "binary", obj, binf], check=True)
     data = open(binf, "rb").read()
     nm = subprocess.run([f"{tool}-nm", obj], capture_output=True, text=True).stdout
-    addr = {}
+    addr, end = {}, {}
     for line in nm.splitlines():
         parts = line.split()
-        if len(parts) == 3 and parts[2].startswith("L"):
-            addr[int(parts[2][1:])] = int(parts[0], 16)
+        if len(parts) == 3 and parts[2][:1] in "LE" and parts[2][1:].isdigit():
+            (addr if parts[2][0] == "L" else end)[int(parts[2][1:])] = int(parts[0], 16)
     # relocations mark operands GNU as took as (undefined) symbols, e.g. `ld a,nz`
     relocs = []
     dump = subprocess.run([f"{tool}-objdump", "-r", obj], capture_output=True, text=True).stdout
@@ -804,7 +1092,7 @@ def _gnu_as_once(lines, tmp, cfg):
         if i in bad or has_reloc or i not in addr or nxt != i + 1:
             out.append(None)
         else:
-            out.append(data[addr[i]:addr[nxt]])
+            out.append(data[addr[i]:end.get(i, addr[nxt])])
     return out
 
 
@@ -880,6 +1168,17 @@ def fix_ppc(line, label):
     return line
 
 
+SH2_TARGET = re.compile(r"^(b[a-z/]*\s+|mov\.[wl]\s+|mova\s+)(-?0x[0-9a-f]+)(,r\d+)?$", re.I)
+
+
+def fix_sh2(line, label):
+    """Branch and PC-relative operands are target addresses for necro (each line sits at 0)."""
+    m = SH2_TARGET.match(line)
+    if m:
+        return f"{m.group(1)}{label}+{m.group(2)}{m.group(3) or ''}"
+    return line
+
+
 def fix_m68k(line, label):
     """Branch and PC-relative operands are target addresses for necro (each line sits at 0)."""
     m = M68K_BRANCH.match(line)
@@ -891,6 +1190,9 @@ def fix_m68k(line, label):
 # ---------------------------------------------------------------------------- comparison
 
 CPUS = {
+    "spc700": (gen_spc700, ref_wla_spc700, "spc700"),
+    "65816": (gen_65816, ref_ca65_816, "65816"),
+    "8086": (gen_8086, lambda lines, tmp: ref_nasm(lines, tmp), "8086"),
     "6502": (gen_6502, lambda lines, tmp: ref_ca65(lines, tmp), "6502"),
     "z80": (gen_z80, lambda lines, tmp: ref_gnu_as(lines, tmp, "z80+xyhl+sli+xdcb"), "z80"),
     "gbz80": (gen_gbz80, lambda lines, tmp: ref_rgbasm(lines, tmp), "lr35902"),
@@ -904,10 +1206,22 @@ CPUS = {
                                                         header=".thumb\n.syntax divided\n"), "thumb"),
     "ppc": (gen_ppc, lambda lines, tmp: ref_gnu_as(lines, tmp, "-mgekko -mregnames -mbig", tool="powerpc-linux-gnu",
                                                     fix=fix_ppc), "ppc"),
+    "sh2": (gen_sh2, lambda lines, tmp: ref_gnu_as(lines, tmp, "--isa=sh2 -big", tool="sh-elf", fix=fix_sh2, align=4), "sh2"),
 }
 
 # Forms necroassembler accepts on purpose although the reference rejects them.
 ALLOWED_EXTRA = {
+    "spc700": [
+        r"\$[0-9a-f]{3,}(?!\.)",  # a plain address above $FF can only be absolute: no ! needed
+        r"^(jmp|call|tset1|tclr1) [^!]",  # and these only have absolute forms
+    ],
+    "65816": [r"^(cop|wdm|brk) (#|\()"],  # a signature byte written as an immediate
+    "8086": [
+        r"^(push|pop) \[",  # memory is always a word: no size needed
+        r"^l[de]s \w+, (word|dword) ",  # the size of the pointer, when given
+        r"^(loop\w*|jcxz) short ",  # these only have a short form
+        r"^(jmp|call) far \w+:\w+$",  # explicit far on a direct far jump
+    ],
     "6502": [r"^\w+$"],  # e.g. ASL with no operand (accumulator)
     "z80": [
         r"^(sub|and|xor|or|cp) a,",  # explicit accumulator
@@ -934,6 +1248,7 @@ ALLOWED_EXTRA = {
     "ppc": [
         r"^mftbu? ",  # the 750 has mftb, but GNU as -mgekko only knows it for other CPUs
     ],
+    "sh2": [r"^mac @"],  # MAC.W without its size, as in the Hitachi manual
     "gbz80": [
         r"^jp \(hl\)$",  # Z80 spelling
         r"^ld (a,\(c\)|\(c\),a)$",  # short for ldh
@@ -943,6 +1258,10 @@ ALLOWED_EXTRA = {
 
 # Forms the reference accepts but that are almost certainly typos; necroassembler rejects them.
 ALLOWED_STRICTER = {
+    "8086": [
+        r"^pop cs$",  # 0F is the two-byte prefix from the 80286 on
+        r"^lea \w+, -?\w+$",  # NASM reads a bare number as an address
+    ],
     # GNU as treats (n) as a plain number and (c) as c in these positions
     "z80": [r"^ld \((hl|ix[^)]*|iy[^)]*)\),\((c|0x[0-9a-f]+)\)$", r"^ld \(0x[0-9a-f]+\),\((hl|bc|de|sp)\)$"],
     "m68k": [
@@ -966,6 +1285,12 @@ ALLOWED_STRICTER = {
         r"^b\w* 0x3$",  # odd branch targets
     ],
     "gbz80": [r"^ld \((hl)\),\((c|0x[0-9a-f]+)\)$", r"^ld \(0x[0-9a-f]+\),\((hl|bc|de|sp)\)$"],
+    "sh2": [
+        r"#-129,",  # GNU as truncates out-of-range immediates
+        r"@\(-\d+,gbr\)",  # and wraps negative displacements
+        r"^b[ft](/s)? ",  # and turns far conditional branches into a longer sequence
+        r"^(b\S*|mov\.w) -?0x[0-9a-f]*[13579bdf](,r\d+)?$",  # odd targets: GNU as drops bit 0
+    ],
 }
 
 

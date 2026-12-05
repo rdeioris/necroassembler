@@ -167,6 +167,7 @@ fn classify(ops: &[Operand], ctx: &Ctx, m: &str, span: Span) -> Result<Shape> {
 }
 
 impl Mos6502 {
+    #[allow(clippy::too_many_arguments)]
     fn emit_addr(&self, ctx: &mut Ctx, row: &Row, zp: Mode, abs: Mode, op: &Operand, force: Force, m: &str, span: Span) -> Result<()> {
         let v = ctx.value(op)?;
         let zp_op = opcode(row, zp);
@@ -296,7 +297,7 @@ impl Mos6502 {
         {
             {
                 let o = opcode(row, mode).ok_or_else(|| bad_operands(ctx, m, span))?;
-                let v = ctx.value(&e)?;
+                let v = ctx.value(e)?;
                 let b = ctx.check_range(v, 0, 0xff, e.span)?;
                 ctx.emit(&[o, b as u8]);
                 Ok(())

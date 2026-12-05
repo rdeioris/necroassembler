@@ -94,6 +94,8 @@ pub struct Ctx<'a> {
     stmt_pc: i64,
     region: Option<(i64, i64)>,
     region_start: i64,
+    /// Open `.logical` blocks: (address where the bytes really go, logical start).
+    logical: Vec<(i64, i64)>,
     symbols: HashMap<String, i64>,
     prev: &'a HashMap<String, i64>,
     vars: &'a std::collections::HashSet<String>,
@@ -126,6 +128,9 @@ pub struct Ctx<'a> {
 
 impl Symbols for Ctx<'_> {
     fn lookup(&self, name: &str, span: Span) -> Result<Option<i64>> {
+        if name == "$$" {
+            return Ok(Some(self.region_start));
+        }
         let full = self.full_name(name);
         if let Some(v) = self.symbols.get(&full) {
             return Ok(Some(*v));
@@ -152,6 +157,7 @@ impl Symbols for Ctx<'_> {
 
 impl<'a> Ctx<'a> {
     /// Address of the current statement (`$`).
+    #[allow(clippy::misnamed_getters)] // `pc` is where the next byte goes: see `cursor`
     pub fn pc(&self) -> i64 {
         self.stmt_pc
     }
@@ -200,6 +206,7 @@ impl<'a> Ctx<'a> {
     /// with the code (relocatable output must not pick instruction sizes from such values).
     pub fn mentions_label(&self, tokens: &[crate::lexer::Token]) -> bool {
         tokens.iter().any(|t| match &t.tok {
+            crate::lexer::Tok::Ident(name) if name == "$$" => true,
             crate::lexer::Tok::Ident(name) => {
                 let full = self.full_name(name);
                 self.labels.contains(&full) || self.prev_labels.contains(&full)
@@ -323,7 +330,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn active(&self) -> bool {
-        self.conds.last().map_or(true, |c| c.active)
+        self.conds.last().is_none_or(|c| c.active)
     }
 }
 
@@ -412,6 +419,9 @@ impl<'a> Assembler<'a> {
         let mut stmts = Vec::new();
         pre.run(name, text, &mut stmts);
         let files = pre.files.clone();
+        if pre.errors.is_empty() {
+            pre.errors = crate::parse::resolve_local_labels(&mut stmts, &pre.dialect);
+        }
         if !pre.errors.is_empty() {
             return Err(Failure { diagnostics: pre.errors, files });
         }
@@ -455,7 +465,8 @@ impl<'a> Assembler<'a> {
             }
             bytes = p.package(a).map_err(err)?;
         }
-        let mut symbols: Vec<(String, i64)> = done.symbols.into_iter().collect();
+        let mut symbols: Vec<(String, i64)> =
+            done.symbols.into_iter().filter(|(k, _)| !crate::parse::is_numeric_label_name(k)).collect();
         symbols.sort();
         Ok(Output { bytes, symbols, listing: done.listing, warnings: done.warnings, files, passes: done.passes })
     }
@@ -525,6 +536,7 @@ impl<'a> Assembler<'a> {
             stmt_pc: base,
             region: None,
             region_start: base,
+            logical: Vec::new(),
             symbols: HashMap::new(),
             prev,
             vars,
@@ -573,6 +585,10 @@ impl<'a> Assembler<'a> {
         let end_span = stmts.last().map(|s| s.span).unwrap_or_default();
         if !ctx.conds.is_empty() {
             let e = ctx.error(end_span, "'.if' without '.endif'");
+            ctx.errors.push(e);
+        }
+        if !ctx.logical.is_empty() {
+            let e = ctx.error(end_span, "'.logical' without '.endlogical'");
             ctx.errors.push(e);
         }
         if let Err(e) = self.cpu.finish(&mut ctx, end_span) {
@@ -700,6 +716,24 @@ impl Ctx<'_> {
             }
             self.region = Some((start, end));
         }
+        Ok(())
+    }
+
+    /// `.logical addr`: the code that follows is assembled for `addr`, while its bytes still go
+    /// where they were going (code copied elsewhere before it runs).
+    pub(crate) fn begin_logical(&mut self, addr: i64) {
+        self.logical.push((self.pc, addr));
+        self.pc = addr;
+        self.stmt_pc = addr;
+    }
+
+    /// `.endlogical`: back to the real address, past the bytes of the block.
+    pub(crate) fn end_logical(&mut self, span: Span) -> Result<()> {
+        let Some((real, start)) = self.logical.pop() else {
+            return Err(self.error(span, "'.endlogical' without '.logical'"));
+        };
+        self.pc = real + (self.pc - start);
+        self.stmt_pc = self.pc;
         Ok(())
     }
 

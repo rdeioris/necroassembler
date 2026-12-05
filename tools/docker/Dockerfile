@@ -14,12 +14,17 @@ RUN git clone --depth 1 --branch v1.0.4 https://github.com/gbdev/rgbds.git /src/
     && cmake --build /src/build -j"$(nproc)" \
     && cmake --install /src/build --prefix /opt/rgbds
 
+FROM debian:trixie-slim AS wladx
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends       git ca-certificates build-essential cmake     && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch v10.8 https://github.com/vhelin/wla-dx.git /src/wla-dx     && cmake -S /src/wla-dx -B /src/build -DCMAKE_BUILD_TYPE=Release -DGDB_DEBUGGING=OFF     && cmake --build /src/build -j"$(nproc)" --target wla-65816 wla-spc700 wlalink     && mkdir -p /opt/wla/bin && cp /src/build/binaries/wla-65816 /src/build/binaries/wla-spc700 /src/build/binaries/wlalink /opt/wla/bin/
+
 FROM debian:trixie-slim
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       cc65 binutils-z80 binutils-m68k-linux-gnu binutils-mips-linux-gnu \
-      binutils-powerpc-linux-gnu binutils-arm-none-eabi llvm \
-      mame fs-uae mednafen mgba-sdl dolphin-emu xvfb xauth ffmpeg python3 ca-certificates libpng16-16t64 \
+      binutils-powerpc-linux-gnu binutils-arm-none-eabi binutils-sh-elf llvm nasm \
+      mame fs-uae mednafen mgba-sdl dolphin-emu dosbox xvfb xauth ffmpeg python3 ca-certificates libpng16-16t64 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=rgbds /opt/rgbds /usr/local
+COPY --from=wladx /opt/wla /usr/local
 ENV PATH="/usr/games:${PATH}"
 WORKDIR /work

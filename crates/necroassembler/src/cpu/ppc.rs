@@ -664,10 +664,9 @@ fn reg_name(t: &[Token]) -> Option<(char, u32)> {
         ('c', d, 7)
     } else if let Some(d) = s.strip_prefix('r') {
         ('r', d, 31)
-    } else if let Some(d) = s.strip_prefix('f') {
-        ('f', d, 31)
     } else {
-        return None;
+        let d = s.strip_prefix('f')?;
+        ('f', d, 31)
     };
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || (digits.len() > 1 && digits.starts_with('0')) {
         return None;
@@ -1210,7 +1209,14 @@ impl Cpu for Ppc {
     }
 
     fn dialect(&self) -> Dialect {
-        Dialect { dollar_hex: false, percent_bin: false, hash_comment: true, ..Dialect::default() }
+        Dialect {
+            dollar_hex: false,
+            percent_bin: false,
+            hash_comment: true,
+            semicolon_separator: true,
+            numeric_labels: true,
+            ..Dialect::default()
+        }
     }
 
     fn big_endian(&self) -> bool {
@@ -1390,5 +1396,31 @@ beq- x"), vec![0x6000_0000, 0x41A2_FFFC]);
         ] {
             assert!(assemble_str(src, "ppc", &NoFs).is_err(), "{}", src);
         }
+    }
+
+    #[test]
+    fn numeric_labels_and_separators() {
+        // 1: twice; 1b is the nearest before, 1f the nearest after
+        let src = "1: li r3, 0; addi r3, r3, 1
+   bne 1b
+   b 1f
+1: blr
+   b 1b";
+        assert_eq!(words(src), vec![0x38600000, 0x38630001, 0x4082FFF8, 0x48000004, 0x4E800020, 0x4BFFFFFC]);
+        // a ; at the start of a line is still a comment
+        assert_eq!(words("; li r3, 1
+nop"), vec![0x60000000]);
+        assert!(assemble_str("b 2f", "ppc", &NoFs).is_err());
+        assert!(assemble_str("2: b 3b", "ppc", &NoFs).is_err());
+        // they work in macros, each expansion with its own
+        let src = ".macro spin
+1: bdnz 1b
+.endmacro
+spin
+spin";
+        assert_eq!(words(src), vec![0x4200_0000, 0x4200_0000]);
+        // and are not listed as symbols
+        let out = assemble_str("start: 1: b 1b", "ppc", &NoFs).unwrap();
+        assert_eq!(out.symbols.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), vec!["start"]);
     }
 }

@@ -149,6 +149,17 @@ pub fn core_directive(name: &str, args: &[Operand], span: Span, ctx: &mut Ctx) -
             };
             ctx.set_org(start, end, span)
         }
+        "logical" | "phase" => {
+            want_args(args, 1, 1, name, span, ctx)?;
+            let v = ctx.value(&args[0])?;
+            let v = known(ctx, v, args[0].span, "the .logical address")?;
+            ctx.begin_logical(v);
+            Ok(())
+        }
+        "endlogical" | "dephase" | "here" => {
+            want_args(args, 0, 0, name, span, ctx)?;
+            ctx.end_logical(span)
+        }
         "db" | "byte" | "defb" | "dc.b" => data(ctx, args, 1, span, name),
         "dw" | "word" | "defw" | "dc.w" => data(ctx, args, 2, span, name),
         "dd" | "dl" | "dword" | "long" | "dc.l" => data(ctx, args, 4, span, name),
