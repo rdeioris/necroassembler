@@ -3,16 +3,19 @@
 ;
 ;   necro -t snes examples/snes/logo.s -o logo.sfc
 ;
-; At power on, with the screen blanked, the 65C816 draws the picture of the MS-DOS version (the
-; plasma, the skull-shaped chip of the logo eight times larger, the title) into a 256x224 buffer
-; in the work RAM, turns it into 8-bit bitplanes and copies it to the VRAM by DMA: it becomes
-; background 1 of mode 3, with 256 colours. The scroller is background 2, moved by its scroll
-; registers, two pixels a frame, bobbing up and down; the next letter's tiles are built during
-; the frame and copied in the vertical blank. Everything else that moves is done with the colour
-; RAM, rewritten by DMA in every vertical blank: the plasma cycles through 64 colours, a light
+; The screen comes on straight away, and the picture of the MS-DOS version (the plasma, the
+; skull-shaped chip of the logo eight times larger, the title) is drawn while it shows. The
+; 65C816 draws the logo and the title into a 256x224 buffer in the work RAM, then goes down the
+; picture a row of tiles at a time: it fills in the plasma around them, turns the row into
+; 8-bit bitplanes, and the vertical blank interrupt copies it to the VRAM, where it becomes
+; background 1 of mode 3, with 256 colours. Everything that moves runs in that interrupt, on a
+; direct page of its own. The scroller is background 2, moved by its scroll registers, two
+; pixels a frame, bobbing up and down; the next letter's tiles are built during the frame and
+; copied in the vertical blank. Everything else that moves is done with the colour RAM,
+; rewritten by DMA in every vertical blank: the plasma cycles through 64 colours, a light
 ; sweeps across the face (every diagonal band of it has its own colour), the eyes and their glow
 ; pulse, and the title's and the scroller's gradients roll.
-;
+
 ; The music is the song of the other demos. Its player is SPC700 code in this same source,
 ; uploaded through the sound CPU's boot ROM: it plays a saw bass, a square arpeggio and a
 ; triangle lead (both through the DSP's echo), a sine kick that falls in pitch and noise for the
@@ -33,8 +36,11 @@ SUB_Y   = 156
 FB      = $7F0000               ; the picture, 256x224, one byte a pixel
 TILES   = $7E2000               ; and as 8bpp tiles
 PAL     = $0200                 ; the colours, copied to the CGRAM in every frame
-SQX     = $7E0400               ; (x - 128)^2 by x
+SQX     = $7E1000               ; (x - 128)^2 by x
 CHARBUF = $0600                 ; the scroller's next letter: 4 tiles of 4bpp
+ROWS_DONE = $0400               ; picture tile rows ready to copy to the VRAM
+SQE     = $0800                 ; ((x - 128)^2 * 4) for even x, a word at offset x
+NMI_DP  = $0100                 ; the interrupt's direct page
 
 ; VRAM (word addresses)
 BG1_MAP   = $6400               ; 32x32
@@ -97,6 +103,13 @@ gl      = $48
 dsrc    = $4A
 dbank   = $4C
 dsize   = $4E
+rows_sent = $50                 ; picture tile rows copied to the VRAM
+fbrow   = $52                   ; a long pointer to the plasma's row in the picture
+sxy     = $56                   ; a long pointer to sine + y
+sqy4    = $5A                   ; ((y - 112)^2 * 4)
+rowc    = $5C                   ; sine(3y)
+trow    = $5E                   ; the picture tile row being drawn
+tiles_at = $60                  ; and its offset in TILES
 
 reset:  sei
         clc
@@ -106,11 +119,12 @@ reset:  sei
         txs
         lda #$0000
         tcd
-        ldx #$00FE              ; clear the direct page
+        ldx #$01FE              ; clear both direct pages
 .dp:    stz $00,x
         dex
         dex
         bpl .dp
+        stz ROWS_DONE
         sep #$20
         lda #$80                ; screen off
         sta INIDISP
@@ -119,14 +133,27 @@ reset:  sei
         phk
         plb
         jsr init_ppu
-        jsr upload_spc          ; the music starts while the picture is drawn
+        jsr upload_spc          ; the music starts straight away
         jsr make_tables
-
+        jsr clear_picture
+        jsr upload_map
+        jsr init_palette
+        pea NMI_DP              ; what moves runs in the interrupt, on its own direct page
+        pld
+        jsr init_scroller
+        jsr animate
+        jsr vblank_work
+        pea $0000
+        pld
         sep #$20
-        lda #^FB                ; draw in bank $7F
+        lda #$80                ; the interrupt in every vertical blank
+        sta NMITIMEN
+        lda #$0F                ; screen on, with the picture still to draw
+        sta INIDISP
+
+        lda #^FB                ; draw in bank $7F: first what is in front of the plasma
         pha
         plb
-        jsr draw_plasma
         rep #$20
         lda #(LOGO_Y+6)*256 + LOGO_X+6
         sta dst
@@ -152,37 +179,112 @@ reset:  sei
         lda #SUB_Y*256 + (256 - 22*8)/2
         sta dst
         jsr draw_small
-        jsr convert
 
+        ; then a row of tiles at a time: the plasma around it, the bitplanes, and the
+        ; interrupt copies the row to the VRAM
+        rep #$30
+        stz trow
+        stz tiles_at
+.strip: lda trow
+        cmp #TEXT_ROW - 1       ; the band is tiles of its own
+        bcc .draw
+        cmp #TEXT_ROW + 3
+        bcc .skip
+.draw:  phk
+        plb
+        jsr plasma_row
         sep #$20
+        lda #^FB
+        pha
+        plb
+        rep #$30
+        lda trow
+        jsr convert_row
+        rep #$20
+        lda tiles_at
+        clc
+        adc #2048
+        sta tiles_at
+        lda f:ROWS_DONE
+        inc a
+        sta f:ROWS_DONE
+.skip:  inc trow
+        lda trow
+        cmp #28
+        bne .strip
+
+main:   bra main
+
+; everything that changes from frame to frame
+nmi:    rep #$30
+        pha
+        phx
+        phy
+        phb
+        phd
         phk
         plb
-        jsr upload_picture
-        jsr init_scroller
-        jsr init_palette
-        jsr animate
-        jsr wait_vblank
-        jsr vblank_work
-        lda #$0F                ; screen on
-        sta INIDISP
-
-main:   jsr animate
-        jsr scroll
-        jsr wait_vblank
-        jsr vblank_work
-        rep #$20
-        inc frame
-        bra main
-
-nmi:    rti
-
-; waits for the start of the next vertical blank
-wait_vblank:
+        lda #NMI_DP
+        tcd
         sep #$20
-.in:    lda HVBJOY              ; the end of the current one
-        bmi .in
-.out:   lda HVBJOY
-        bpl .out
+        lda RDNMI               ; acknowledge
+        jsr vblank_work
+        jsr upload_row
+        jsr animate
+        jsr scroll
+        rep #$30
+        inc frame
+        pld
+        plb
+        ply
+        plx
+        pla
+        rti
+
+; the next row of picture tiles that is ready, to the VRAM
+upload_row:
+        rep #$20
+        lda rows_sent
+        cmp ROWS_DONE
+        bcs .done
+        xba                     ; 1024 words a row
+        asl
+        asl
+        sta VMADDL
+        asl
+        clc
+        adc #TILES & $FFFF
+        sta dsrc
+        lda #2048
+        sta dsize
+        sep #$20
+        lda #^TILES
+        sta dbank
+        jsr dma_vram
+        rep #$20
+        inc rows_sent
+.done:  rts
+
+; the picture's buffer to 0 (nothing drawn), by DMA to the work RAM's data port
+clear_picture:
+        sep #$20
+        stz WMADDL
+        stz WMADDM
+        lda #$01                ; $7F0000
+        sta WMADDH
+        lda #$08                ; a fixed source
+        sta DMAP0
+        lda #<WMDATA
+        sta BBAD0
+        stz A1B0
+        rep #$20
+        lda #zero
+        sta A1T0L
+        lda #256*224
+        sta DAS0L
+        sep #$20
+        lda #$01
+        sta MDMAEN
         rts
 
 ; the colours, the scroll registers and the scroller's new letter
@@ -366,135 +468,261 @@ make_tables:
         inx
         cpx #258
         bne .sq
+        ldx #$0000              ; SQE[x] = SQX[x] * 4, for even x
+.e:     txa
+        asl
+        tax
+        lda f:SQX,x
+        asl
+        asl
+        sta tmp
+        txa
+        lsr
+        tax
+        lda tmp
+        sta f:SQE,x
+        inx
+        inx
+        cpx #256
+        bne .e
         rts
 
 ; the sum of four sines (along x, along y, along the diagonal and around the centre), in
-; pairs of pixels
-draw_plasma:
+; pairs of pixels, on the 8 lines of picture tile row trow, where nothing is drawn yet. With
+; the squares times 4, the high byte of their sum is the distance squared / 64.
+plasma_row:
         rep #$30
-        ldy #$0000
-        stz py
-.row:   lda py                  ; sine(3y)
+        lda trow
+        asl
+        asl
+        asl
+        sta py
+        lda #8
+        sta rcount
+.row:   lda py
+        xba
+        sta fbrow
+        lda py
+        clc
+        adc #sine
+        sta sxy
+        sep #$20
+        lda #^FB
+        sta fbrow+2
+        stz sxy+2
+        rep #$20
+        lda py                  ; sine(3y)
         asl
         clc
         adc py
         and #$00FF
         tax
         sep #$20
-        lda f:sine,x
-        sta roww
+        lda sine,x
+        sta rowc
         rep #$20
-        lda py                  ; (y - 112)^2
+        lda py                  ; (y - 112)^2 * 4
         clc
         adc #16
         asl
         tax
         lda f:SQX,x
-        sta sqy
-        stz px
-.pix:   lda px                  ; sine of the distance from the centre, squared, / 64
         asl
-        tax
-        lda f:SQX,x
+        asl
+        sta sqy4
+        ldy #$0000
+.pix:   lda SQE,y
         clc
-        adc sqy
-        lsr
-        lsr
-        lsr
-        lsr
-        lsr
-        lsr
+        adc sqy4
+        xba
         and #$00FF
         tax
         sep #$20
-        lda f:sine,x
+        lda sine,x              ; sine of the distance
         clc
-        adc roww
-        ldx px
+        adc rowc
         clc
-        adc f:sine2x,x          ; sine(2x)
-        sta tmp
-        rep #$20
-        lda px                  ; sine(x + y)
+        adc sine2x,y            ; sine(2x)
         clc
-        adc py
-        and #$00FF
+        adc [sxy],y             ; sine(x + y)
+        and #$7E                ; (sum / 2 & 63) * 2
         tax
-        sep #$20
-        lda f:sine,x
-        clc
-        adc tmp
-        lsr
-        and #$3F
-        clc
-        adc #C_PLASMA
-        sta a:0,y
-        sta a:1,y
-        iny
-        iny
         rep #$20
-        lda px
-        clc
-        adc #2
-        sta px
-        cmp #256
+        lda [fbrow],y           ; something in front?
+        bne .front
+        lda pairs,x
+        sta [fbrow],y
+.next:  iny
+        iny
+        cpy #256
         bne .pix
         inc py
-        lda py
-        cmp #224
-        beq .row_done
-        brl .row
-.row_done:
+        dec rcount
+        bne .row
         rts
+.front: sep #$20                ; fill only the pixel of the pair that is empty
+        lda [fbrow],y
+        bne .right
+        lda pairs,x
+        sta [fbrow],y
+.right: iny
+        lda [fbrow],y
+        bne .kept
+        lda pairs,x
+        sta [fbrow],y
+.kept:  dey
+        rep #$20
+        bra .next
 
-; the logo at dst; fill = 0, or one colour for all of it (the shadow)
+; the logo at dst, a cell at a time; fill = 0, or one colour for all of it (the shadow)
 draw_logo:
         rep #$30
-        stz gy
+        stz gy                  ; the cell's top left, in the logo
+        ldx #$0000              ; the cell in logo
 .row:   stz gx
+.cell:  sep #$20
+        lda f:logo,x
+        cmp #'.'
+        beq .next
+        phx
+        sta cell
+        rep #$20
         lda gy
         xba
         clc
+        adc gx
+        clc
         adc dst
         tay
-.col:   lda gy                  ; the cell: logo[(y / 8) * 18 + x / 8]
-        lsr
-        lsr
-        lsr
-        sta tmp
-        asl
-        asl
-        asl
-        clc
-        adc tmp
-        asl
-        sta tmp
-        lda gx
-        lsr
-        lsr
-        lsr
-        clc
-        adc tmp
-        tax
         sep #$20
-        lda f:logo,x
-        cmp #'.'
-        beq .skip
-        sta cell
         lda fill
-        bne .put
-        jsr logo_color
-.put:   sta a:0,y
-.skip:  iny
-        rep #$20
-        inc gx
+        bne .solid
+        lda cell
+        cmp #'d'
+        beq .face
+        cmp #'e'
+        beq .glow
+        jsr logo_color          ; one colour for all of the cell
+.solid: jsr fill_cell
+        bra .done
+.face:  jsr face_cell
+        bra .done
+.glow:  jsr glow_cell
+.done:  rep #$30
+        plx
+.next:  rep #$30
+        inx
         lda gx
+        clc
+        adc #8
+        sta gx
         cmp #LOGO_W
-        bne .col
-        inc gy
+        bne .cell
         lda gy
+        clc
+        adc #8
+        sta gy
         cmp #LOGO_H
         bne .row
+        rts
+
+; 8x8 pixels at Y in colour A
+fill_cell:
+        sep #$20
+        sta tmp
+        sta tmp+1
+        rep #$20
+        lda #8
+        sta rcount
+.r:     lda tmp
+        sta a:0,y
+        sta a:2,y
+        sta a:4,y
+        sta a:6,y
+        tya
+        clc
+        adc #256
+        tay
+        dec rcount
+        bne .r
+        rts
+
+; a cell of the face at Y: (x + y) / 8 is its band, so the cell has two, split on a diagonal
+face_cell:
+        sep #$20
+        lda gx
+        clc
+        adc gy
+        lsr
+        lsr
+        lsr
+        clc
+        adc #C_FACE
+        sta color
+        inc a
+        sta col
+        stz row
+.r:     lda #8                  ; 8 - row pixels in the first band
+        sec
+        sbc row
+        sta cnt
+        phy
+        lda #8
+        sta rcount
+.p:     lda color
+        dec cnt
+        bpl .b
+        lda col
+.b:     sta a:0,y
+        iny
+        dec rcount
+        bne .p
+        ply
+        rep #$20
+        tya
+        clc
+        adc #256
+        tay
+        sep #$20
+        inc row
+        lda row
+        cmp #8
+        bne .r
+        rts
+
+; a cell of an eye socket at Y, a pixel at a time
+glow_cell:
+        rep #$20
+        lda gx
+        sta tx
+        lda gy
+        sta ty
+        lda #8
+        sta rcount
+.r:     phy
+        lda tx
+        sta gx
+        lda #8
+        sta acc
+.p:     jsr logo_color
+        sta a:0,y
+        iny
+        rep #$20
+        inc gx
+        dec acc
+        bne .p
+        ply
+        tya
+        clc
+        adc #256
+        tay
+        inc gy
+        dec rcount
+        bne .r
+        lda tx
+        sta gx
+        lda ty
+        sta gy
         rts
 
 ; cell, gx, gy -> A = colour
@@ -736,24 +964,18 @@ small_glyph:
         bne .r
         rts
 
-; the picture as 8bpp tiles: 8 pixels give a byte of each bitplane. The scroller's 4 tile rows
-; are left out: they show the band, 3 tiles shared by every column.
-convert:
+; picture tile row A as 8bpp tiles, at tiles_at in TILES: 8 pixels give a byte of each
+; bitplane. No colour has bit 6, so bitplane 6 stays 0.
+convert_row:
         rep #$30
-        ldy #$0000              ; the tile's top left in the picture
-        ldx #$0000              ; and in TILES
-        stz ty
-.trow:  lda ty
-        cmp #TEXT_ROW - 1
-        bcc .do
-        cmp #TEXT_ROW + 3
-        bcs .do
-        tya                     ; the band: skip it
-        clc
-        adc #8*256
+        xba                     ; 2048 bytes a row
+        asl
+        asl
+        asl
         tay
-        brl .next
-.do:    stz tx
+        ldx tiles_at
+        stz tx
+        stz p0+6
 .tile:  phy
         lda #8
         sta rcount
@@ -773,7 +995,6 @@ convert:
         lsr
         rol p0+5
         lsr
-        rol p0+6
         lsr
         rol p0+7
         .endrepeat
@@ -819,31 +1040,13 @@ convert:
         beq .tile_done
         brl .tile
 .tile_done:
-        tya                     ; the next row of tiles
-        clc
-        adc #7*256
-        tay
-.next:  inc ty
-        lda ty
-        cmp #28
-        beq .trow_done
-        brl .trow
-.trow_done:
         rts
 
-; the tiles, the band's 3 and background 1's map
-upload_picture:
+; the band's 3 tiles, after the picture's 768, and background 1's map
+upload_map:
         rep #$30
-        stz VMADDL
-        lda #TILES & $FFFF
-        sta dsrc
-        lda #24*32*64           ; 768 tiles
-        sta dsize
-        sep #$20
-        lda #^TILES
-        sta dbank
-        jsr dma_vram
-        rep #$20
+        lda #768*32
+        sta VMADDL
         lda #band_tiles
         sta dsrc
         lda #3*64
@@ -890,6 +1093,22 @@ upload_picture:
 ; scroller's 2 tile rows, in front of background 1 (priority) with palette 7; then the first
 ; letters
 init_scroller:
+        sep #$20                ; all of the map to tile 128, which stays blank (the picture
+        lda #$09                ; is transparent until it is drawn)
+        sta DMAP0
+        lda #<VMDATAL
+        sta BBAD0
+        stz A1B0
+        rep #$20
+        lda #tile128
+        sta A1T0L
+        lda #64*32*2
+        sta DAS0L
+        lda #BG2_MAP
+        sta VMADDL
+        sep #$20
+        lda #$01
+        sta MDMAEN
         rep #$30
         ldx #$0000              ; slot
 .slot:  txa                     ; the map address: columns 32-63 are the second 32x32 screen
@@ -1237,6 +1456,11 @@ animate:
 ; ------------------------------------------------------------------------------- data
 
 zero:     .db 0
+tile128:  .db $80                ; $8080: tile 128, flipped
+pairs:                          ; the plasma's 64 colours, twice
+        .repeat 64, i
+        .dw (C_PLASMA + i) * $0101
+        .endrepeat
 expand:   .db $00, $03, $0C, $0F, $30, $33, $3C, $3F, $C0, $C3, $CC, $CF, $F0, $F3, $FC, $FF
 rowcol:   .db 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15
 koff:     .db 0, 1, 16, 17      ; bitplanes 0-3 of a 4bpp tile row
@@ -1542,6 +1766,23 @@ spc_size = spc_end - spc_code
 ; version's VGA values) and the font
 ; sine, amplitude 31
 sine:
+        .db $00, $01, $02, $02, $03, $04, $05, $05, $06, $07, $08, $08, $09, $0A, $0A, $0B
+        .db $0C, $0D, $0D, $0E, $0F, $0F, $10, $11, $11, $12, $12, $13, $14, $14, $15, $15
+        .db $16, $16, $17, $17, $18, $18, $19, $19, $1A, $1A, $1B, $1B, $1B, $1C, $1C, $1C
+        .db $1D, $1D, $1D, $1D, $1E, $1E, $1E, $1E, $1E, $1F, $1F, $1F, $1F, $1F, $1F, $1F
+        .db $1F, $1F, $1F, $1F, $1F, $1F, $1F, $1F, $1E, $1E, $1E, $1E, $1E, $1D, $1D, $1D
+        .db $1D, $1C, $1C, $1C, $1B, $1B, $1B, $1A, $1A, $19, $19, $18, $18, $17, $17, $16
+        .db $16, $15, $15, $14, $14, $13, $12, $12, $11, $11, $10, $0F, $0F, $0E, $0D, $0D
+        .db $0C, $0B, $0A, $0A, $09, $08, $08, $07, $06, $05, $05, $04, $03, $02, $02, $01
+        .db $00, $FF, $FE, $FE, $FD, $FC, $FB, $FB, $FA, $F9, $F8, $F8, $F7, $F6, $F6, $F5
+        .db $F4, $F3, $F3, $F2, $F1, $F1, $F0, $EF, $EF, $EE, $EE, $ED, $EC, $EC, $EB, $EB
+        .db $EA, $EA, $E9, $E9, $E8, $E8, $E7, $E7, $E6, $E6, $E5, $E5, $E5, $E4, $E4, $E4
+        .db $E3, $E3, $E3, $E3, $E2, $E2, $E2, $E2, $E2, $E1, $E1, $E1, $E1, $E1, $E1, $E1
+        .db $E1, $E1, $E1, $E1, $E1, $E1, $E1, $E1, $E2, $E2, $E2, $E2, $E2, $E3, $E3, $E3
+        .db $E3, $E4, $E4, $E4, $E5, $E5, $E5, $E6, $E6, $E7, $E7, $E8, $E8, $E9, $E9, $EA
+        .db $EA, $EB, $EB, $EC, $EC, $ED, $EE, $EE, $EF, $EF, $F0, $F1, $F1, $F2, $F3, $F3
+        .db $F4, $F5, $F6, $F6, $F7, $F8, $F8, $F9, $FA, $FB, $FB, $FC, $FD, $FE, $FE, $FF
+; and again, for sine(x + y) up to 509
         .db $00, $01, $02, $02, $03, $04, $05, $05, $06, $07, $08, $08, $09, $0A, $0A, $0B
         .db $0C, $0D, $0D, $0E, $0F, $0F, $10, $11, $11, $12, $12, $13, $14, $14, $15, $15
         .db $16, $16, $17, $17, $18, $18, $19, $19, $1A, $1A, $1B, $1B, $1B, $1C, $1C, $1C

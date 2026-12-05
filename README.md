@@ -408,11 +408,12 @@ start:  sei
 `.smart` follows the source text, not the program's flow: after a `jsr` to a routine that ends in
 another width, write the `rep` or `sep` again.
 
-[examples/snes/logo.s](examples/snes/logo.s) is the MS-DOS logo demo for the Super Nintendo. With
-the screen blanked, the 65C816 draws the picture into the work RAM, turns it into 8-bit bitplanes
-and copies it by DMA to the VRAM, where it becomes background 1 of mode 3. The scroller is
-background 2, with each new letter's tiles built during the frame and copied in the vertical
-blank. The plasma, the light on the skull, the eyes and the gradients are colour RAM changes,
+[examples/snes/logo.s](examples/snes/logo.s) is the MS-DOS logo demo for the Super Nintendo. The
+screen comes on at once and the picture is drawn while it shows: the 65C816 draws the logo and
+the title into the work RAM, then goes down the picture a row of tiles at a time, filling in the
+plasma and turning the row into 8-bit bitplanes, which the vertical blank interrupt copies to
+the VRAM as background 1 of mode 3. The scroller is background 2, with each new letter's tiles
+built during the frame and copied in the vertical blank. The plasma, the light on the skull, the eyes and the gradients are colour RAM changes,
 written by DMA in every vertical blank. The song is SPC700 code in the same source, uploaded
 through the sound CPU's boot ROM: a saw bass, a square arpeggio and a triangle lead (both through
 the DSP's echo), a sine kick that falls in pitch, and noise for the snare and hi-hat.
@@ -424,8 +425,7 @@ mame snes -rompath roms -cart logo.sfc
 ```
 
 MAME warns that `spc700.rom` has the wrong checksum, because it is our own stand-in for the boot
-ROM, and runs it anyway. Drawing the picture takes about four seconds, so the screen stays black
-while the music starts.
+ROM, and runs it anyway.
 
 ### SH-2 and the Sega Saturn
 
