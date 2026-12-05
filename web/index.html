@@ -28,6 +28,54 @@
   #diags li.error { color:var(--err); } #diags li.warning { color:var(--warn); }
   #out { flex:1; overflow:auto; padding:10px 16px; margin:0; white-space:pre; color:var(--bone); }
   #out .addr { color:var(--dim); }
+  #files { display:flex; flex-wrap:wrap; gap:6px; padding:6px 16px; border-bottom:1px solid var(--line); align-items:center; color:var(--dim); font-size:12px; }
+  #files:empty { display:none; }
+  #files .file { border:1px solid var(--line); border-radius:4px; padding:2px 6px; color:var(--bone); }
+  #files .file button { padding:0 4px; margin-left:4px; border:0; background:none; color:var(--dim); }
+  #toolmenu { position:absolute; right:16px; top:52px; z-index:20; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:6px; max-height:70vh; overflow:auto; min-width:320px; box-shadow:0 8px 30px #000a; }
+  #toolmenu[hidden] { display:none; }
+  #toolmenu .group { color:var(--dim); font-size:11px; text-transform:uppercase; letter-spacing:.06em; padding:8px 8px 2px; }
+  #toolmenu button { display:block; width:100%; text-align:left; border:0; background:none; padding:6px 8px; }
+  #toolmenu button:hover { background:var(--line); }
+  #toolmenu button small { display:block; color:var(--dim); }
+  #toolwin { position:fixed; inset:3vh 3vw; z-index:30; background:var(--bg); border:1px solid var(--glow); border-radius:8px; display:flex; flex-direction:column; box-shadow:0 10px 60px #000c; }
+  #toolwin[hidden] { display:none; }
+  #toolwin > header { padding:8px 14px; }
+  #toolbody { flex:1; overflow:auto; padding:12px 16px; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--panel); border:1px solid var(--glow); color:var(--glow); padding:6px 14px; border-radius:4px; z-index:40; transition:opacity .3s; opacity:0; pointer-events:none; }
+  /* tool widgets */
+  .t-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:4px 0; }
+  .t-field { display:flex; gap:8px; align-items:center; margin:4px 0; }
+  .t-field > span:first-child { color:var(--dim); min-width:120px; }
+  .t-section { border:1px solid var(--line); border-radius:6px; margin:0 0 10px; padding:6px 10px 10px; }
+  .t-section legend { color:var(--glow); padding:0 6px; }
+  .t-num { width:80px; }
+  input[type=text], input[type=number] { font:inherit; background:var(--panel); color:var(--bone); border:1px solid var(--line); border-radius:4px; padding:4px 6px; }
+  .t-slider { display:inline-flex; gap:6px; align-items:center; } .t-val { min-width:48px; color:var(--glow); }
+  .t-check { display:inline-flex; gap:4px; align-items:center; }
+  .t-dim { color:var(--dim); font-size:12px; }
+  .t-pixels { image-rendering:pixelated; background:repeating-conic-gradient(#222 0 25%, #2a2a2a 0 50%) 0 0/16px 16px; }
+  .t-grid { outline:1px solid var(--line); }
+  .t-code { background:var(--panel); border:1px solid var(--line); border-radius:4px; padding:8px; max-height:40vh; overflow:auto; margin:4px 0; font-size:12px; white-space:pre; }
+  .t-split { display:grid; grid-template-columns:minmax(300px, 420px) 1fr; gap:16px; }
+  .t-split > div { min-width:0; }
+  .t-scroll { overflow:auto; max-width:100%; }
+  .t-swatches { display:grid; gap:2px; margin:4px 0; }
+  .t-swatch { border:1px solid #0008; cursor:pointer; } .t-swatch.on { outline:2px solid var(--glow); outline-offset:1px; }
+  .t-tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); margin-bottom:8px; }
+  .t-tabs button { border-bottom:0; border-radius:4px 4px 0 0; } .t-tabs button.on { color:var(--glow); border-color:var(--glow); }
+  .t-drop { outline:2px dashed var(--glow); }
+  .t-editor { display:grid; grid-template-columns:auto 1fr; gap:12px 20px; }
+  .t-ed-tile { display:flex; gap:14px; grid-column:1 / -1; }
+  .t-ed-map { grid-column:1 / -1; }
+  .t-tracker { outline:none; }
+  .t-tracker table { border-collapse:collapse; font-size:12px; }
+  .t-tracker th { color:var(--dim); font-weight:normal; padding:2px 8px; text-align:left; }
+  .t-tracker td { padding:0 6px; cursor:pointer; white-space:pre; }
+  .t-tracker tr.on td { background:#1d2a19; }
+  .t-tracker td.cur { background:var(--glow); color:var(--bg); }
+  .t-tracker .t-rownum { color:var(--dim); } .t-tracker .t-rownum.bar { color:var(--warn); }
+  .t-tracker .t-note { border-left:1px solid var(--line); }
   @media (max-width: 800px) { main { grid-template-columns:1fr; grid-template-rows:1fr 1fr; } #right { border-left:0; border-top:1px solid var(--line); } }
 </style>
 </head>
@@ -38,18 +86,25 @@
   <div class="spacer"></div>
   <select id="target" aria-label="Target"></select>
   <button id="run" class="primary" disabled>Assemble</button>
+  <button id="tools" disabled>Tools ▾</button>
   <button id="download" disabled>Download</button>
 </header>
 <main>
   <textarea id="src" spellcheck="false" aria-label="Source"></textarea>
   <section id="right">
     <div id="status">loading…</div>
+    <div id="files"></div>
     <ul id="diags"></ul>
     <pre id="out"></pre>
   </section>
 </main>
+<div id="toolmenu" hidden></div>
+<div id="toolwin" hidden><header><h1 id="tooltitle"></h1><span class="tag" id="tooldesc"></span><div class="spacer"></div><button id="toolclose">Close</button></header><div id="toolbody"></div></div>
+<div id="toast"></div>
 <script type="module">
 import init, { assemble, targets } from "./pkg/necro_wasm.js";
+import { toolsFor, syntax, cpuOf, consoleOf } from "./tools/core.js";
+import { loadTools } from "./tools/index.js";
 
 const EXAMPLES = {
   "6502": "; MOS 6502\n.org $8000\nreset:\n    LDX #0\nloop:\n    LDA message,X\n    BEQ done\n    STA $0200,X\n    INX\n    BNE loop\ndone:\n    JMP done\nmessage:\n    .asciiz \"HELLO\"\n",
@@ -78,7 +133,9 @@ const EXAMPLES = {
 };
 
 const $ = (id) => document.getElementById(id);
-let last = null;
+let last = null, lastResult = null;
+// project files for .include / .incbin: name -> string or Uint8Array
+const files = new Map();
 
 function hexdump(bytes) {
   const lines = [];
@@ -101,7 +158,8 @@ function jumpTo(line, column) {
 }
 
 function run() {
-  const r = assemble($("src").value, $("target").value, {});
+  const r = assemble($("src").value, $("target").value, Object.fromEntries(files));
+  lastResult = r;
   const diags = r.ok ? r.warnings : r.diagnostics;
   $("diags").innerHTML = "";
   for (const d of diags) {
@@ -126,7 +184,7 @@ function run() {
 }
 
 function download() {
-  const ext = { gameboy: "gb", nes: "nes", sms: "sms", genesis: "md", amiga: "exe", gba: "gba", psx: "exe", gamecube: "dol", dos: "com" }[$("target").value] || "bin";
+  const ext = { gameboy: "gb", nes: "nes", sms: "sms", genesis: "md", amiga: "exe", gba: "gba", psx: "exe", gamecube: "dol", dos: "com", snes: "sfc", saturn: "bin" }[$("target").value] || "bin";
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([last]));
   a.download = `program.${ext}`;
@@ -134,16 +192,157 @@ function download() {
   URL.revokeObjectURL(a.href);
 }
 
+// ------------------------------------------------------------------- project files
+
+function saveState() {
+  try {
+    localStorage.setItem("necro.target", $("target").value);
+    localStorage.setItem("necro.src", $("src").value);
+    const enc = {};
+    for (const [k, v] of files) {
+      if (typeof v === "string") { enc[k] = { t: v }; continue; }
+      let bin = "";
+      for (let i = 0; i < v.length; i += 0x8000) bin += String.fromCharCode(...v.subarray(i, i + 0x8000));
+      enc[k] = { b: btoa(bin) };
+    }
+    localStorage.setItem("necro.files", JSON.stringify(enc));
+  } catch (e) { /* storage full: the files stay for this session */ }
+}
+
+function loadState() {
+  try {
+    const enc = JSON.parse(localStorage.getItem("necro.files") || "{}");
+    for (const [k, v] of Object.entries(enc)) files.set(k, v.t !== undefined ? v.t : Uint8Array.from(atob(v.b), (c) => c.charCodeAt(0)));
+  } catch (e) { /* ignore */ }
+}
+
+function showFiles() {
+  const el = $("files");
+  el.replaceChildren();
+  if (!files.size) return;
+  el.append("files:");
+  for (const [name, data] of files) {
+    const f = document.createElement("span");
+    f.className = "file";
+    f.title = `${data.length} bytes: use .incbin "${name}" or .include "${name}"`;
+    f.textContent = name;
+    const dl = document.createElement("button"); dl.textContent = "↓"; dl.title = "download";
+    dl.onclick = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([data])); a.download = name; a.click(); };
+    const rm = document.createElement("button"); rm.textContent = "×"; rm.title = "remove";
+    rm.onclick = () => { files.delete(name); showFiles(); saveState(); run(); };
+    f.append(dl, rm);
+    el.append(f);
+  }
+}
+
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg; t.style.opacity = 1;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.style.opacity = 0; }, 1800);
+}
+
+// --------------------------------------------------------------------------- tools
+
+/** What a tool gets to work with. */
+function toolContext() {
+  const ta = $("src");
+  const target = $("target").value;
+  return {
+    target, cpu: cpuOf(target), console: consoleOf(target), syntax: syntax(target),
+    /** Inserts text at the cursor, on lines of its own. */
+    insert(text) {
+      const s = ta.selectionStart, e = ta.selectionEnd, v = ta.value;
+      const before = v.slice(0, s), after = v.slice(e);
+      const pre = before && !before.endsWith("\n") ? "\n" : "";
+      const post = after && !after.startsWith("\n") ? "\n" : "";
+      ta.value = before + pre + text + post + after;
+      const at = (before + pre + text).length;
+      ta.setSelectionRange(at, at);
+      saveState(); run();
+    },
+    selection: () => ta.value.slice(ta.selectionStart, ta.selectionEnd),
+    replaceSelection(text) { ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, "end"); saveState(); run(); },
+    source: () => ta.value,
+    files,
+    addFile(name, data) { files.set(name, data); showFiles(); saveState(); run(); },
+    removeFile(name) { files.delete(name); showFiles(); saveState(); run(); },
+    /** Assembles the current source; returns the result (ok, bytes, symbols, listing…). */
+    assemble() { run(); return lastResult; },
+    lastResult: () => lastResult,
+    toast,
+    close: closeTool,
+  };
+}
+
+let toolCleanup = null;
+function openTool(tool) {
+  $("toolmenu").hidden = true;
+  closeTool();
+  $("tooltitle").textContent = tool.name;
+  $("tooldesc").textContent = tool.description || "";
+  const body = $("toolbody");
+  body.replaceChildren();
+  $("toolwin").hidden = false;
+  try {
+    toolCleanup = tool.open(toolContext(), body) || null;
+  } catch (e) {
+    body.textContent = `This tool failed to open: ${e.message}`;
+    console.error(e);
+  }
+}
+
+function closeTool() {
+  if (toolCleanup) { try { toolCleanup(); } catch (e) { console.error(e); } toolCleanup = null; }
+  $("toolwin").hidden = true;
+  $("toolbody").replaceChildren();
+}
+
+function showToolMenu() {
+  const menu = $("toolmenu");
+  if (!menu.hidden) { menu.hidden = true; return; }
+  menu.replaceChildren();
+  const list = toolsFor($("target").value);
+  let group = null;
+  for (const t of list) {
+    const g = t.group || (t.targets === "*" ? "Any target" : "Tools");
+    if (g !== group) { group = g; const d = document.createElement("div"); d.className = "group"; d.textContent = g; menu.append(d); }
+    const b = document.createElement("button");
+    b.textContent = t.name;
+    const small = document.createElement("small");
+    small.textContent = t.description || "";
+    b.append(small);
+    b.onclick = () => openTool(t);
+    menu.append(b);
+  }
+  if (!list.length) menu.textContent = "No tools for this target yet.";
+  menu.hidden = false;
+}
+
+document.addEventListener("mousedown", (e) => {
+  if (!$("toolmenu").hidden && !e.target.closest("#toolmenu, #tools")) $("toolmenu").hidden = true;
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("toolwin").hidden) closeTool(); });
+
 await init();
+const failedTools = await loadTools();
 for (const t of targets()) {
   const o = document.createElement("option");
   o.value = t.name;
   o.textContent = `${t.name} — ${t.description}`;
   $("target").append(o);
 }
-$("target").value = "nes";
-$("src").value = EXAMPLES.nes;
-$("target").onchange = () => { $("src").value = EXAMPLES[$("target").value] || ""; run(); };
+loadState();
+const savedTarget = localStorage.getItem("necro.target");
+$("target").value = savedTarget && [...$("target").options].some((o) => o.value === savedTarget) ? savedTarget : "nes";
+$("src").value = localStorage.getItem("necro.src") ?? EXAMPLES[$("target").value] ?? "";
+$("target").onchange = () => { $("src").value = EXAMPLES[$("target").value] || ""; saveState(); run(); };
+$("src").addEventListener("input", () => { clearTimeout(saveState.timer); saveState.timer = setTimeout(saveState, 500); });
+$("tools").onclick = showToolMenu;
+$("toolclose").onclick = closeTool;
+$("tools").disabled = false;
+showFiles();
+if (failedTools.length) toast(`${failedTools.length} tool module(s) failed to load: see the console`);
 $("run").onclick = run;
 $("download").onclick = download;
 $("src").addEventListener("keydown", (e) => {

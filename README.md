@@ -106,6 +106,14 @@ if (r.ok) save(r.bytes);                       // Uint8Array, plus r.symbols, r.
 else for (const d of r.diagnostics) mark(d.line, d.column, d.length, d.message);
 ```
 
+The playground's **Tools** menu has asset and sound tools for the selected target: tile, map and
+palette editors, image converters, sound designers, trackers and header builders for each console,
+plus a memory map, a cycle counter, a table generator and a font builder for any target. Every tool
+ends in source code for the target (tables, constants, `.incbin` of a project file) inserted into
+the editor. Project files are kept in the browser and passed to the assembler for `.incbin` and
+`.include`. [web/tools/README.md](web/tools/README.md) explains how the tools are built;
+`node tools/web/run_tests.mjs` checks that what they emit assembles.
+
 ## Syntax
 
 * Numbers: `123`, `$7F`, `0x7F`, `7Fh`, `%1010`, `0b1010`, `1010b`, `@17`, `0o17`, `'A'`.
