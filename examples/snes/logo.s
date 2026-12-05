@@ -41,6 +41,8 @@ CHARBUF = $0600                 ; the scroller's next letter: 4 tiles of 4bpp
 ROWS_DONE = $0400               ; picture tile rows ready to copy to the VRAM
 SQE     = $0800                 ; ((x - 128)^2 * 4) for even x, a word at offset x
 NMI_DP  = $0100                 ; the interrupt's direct page
+TOUCHED = $0900                 ; by tile column: something is in front of the plasma
+PT      = $E000                 ; plane_pairs, copied to bank $7F
 
 ; VRAM (word addresses)
 BG1_MAP   = $6400               ; 32x32
@@ -110,6 +112,11 @@ sqy4    = $5A                   ; ((y - 112)^2 * 4)
 rowc    = $5C                   ; sine(3y)
 trow    = $5E                   ; the picture tile row being drawn
 tiles_at = $60                  ; and its offset in TILES
+j0      = $64                   ; a plasma-only tile row: its 4 colours, times 2
+j1      = $66
+j2      = $68
+j3      = $6A
+fbo     = $6C
 
 reset:  sei
         clc
@@ -485,6 +492,12 @@ make_tables:
         inx
         cpx #256
         bne .e
+        phb                     ; plane_pairs to bank $7F, where the picture is
+        lda #768*2 - 1
+        ldx #plane_pairs
+        ldy #PT
+        mvn #^plane_pairs, #$7F
+        plb
         rts
 
 ; the sum of four sines (along x, along y, along the diagonal and around the centre), in
@@ -499,6 +512,11 @@ plasma_row:
         sta py
         lda #8
         sta rcount
+        ldx #30                 ; nothing in front yet
+.clr:   stz TOUCHED,x
+        dex
+        dex
+        bpl .clr
 .row:   lda py
         xba
         sta fbrow
@@ -560,7 +578,17 @@ plasma_row:
         dec rcount
         bne .row
         rts
-.front: sep #$20                ; fill only the pixel of the pair that is empty
+.front: phx                     ; the tile column has something in front
+        tya
+        lsr
+        lsr
+        lsr
+        tax
+        sep #$20
+        lda #1
+        sta TOUCHED,x
+        plx
+        lda [fbrow],y           ; fill only the pixel of the pair that is empty
         lda [fbrow],y
         bne .right
         lda pairs,x
@@ -976,9 +1004,21 @@ convert_row:
         ldx tiles_at
         stz tx
         stz p0+6
+        stz j0
+        stz j1
+        stz j2
+        stz j3
 .tile:  phy
         lda #8
         sta rcount
+        phx
+        ldx tx
+        sep #$20
+        lda f:TOUCHED,x
+        plx
+        cmp #1
+        beq .row8
+        brl .fast
 .row8:  sep #$20
         .repeat 8, i
         lda a:i,y
@@ -1041,6 +1081,48 @@ convert_row:
         brl .tile
 .tile_done:
         rts
+
+; only the plasma, in pairs of pixels: 4 colours a row, each giving 2 bits of every bitplane.
+; Bit 7 is always 1 and bit 6 always 0.
+.fast:  sep #$20
+        lda a:0,y
+        asl
+        sta j0
+        lda a:2,y
+        asl
+        sta j1
+        lda a:4,y
+        asl
+        sta j2
+        lda a:6,y
+        asl
+        sta j3
+        sty fbo
+        rep #$20
+        .repeat 3, k
+        ldy j0
+        lda PT + k*512,y
+        ldy j1
+        ora PT + k*512 + 128,y
+        ldy j2
+        ora PT + k*512 + 256,y
+        ldy j3
+        ora PT + k*512 + 384,y
+        sta f:TILES + k*16,x
+        .endrepeat
+        lda #$FF00
+        sta f:TILES+48,x
+        inx
+        inx
+        lda fbo
+        clc
+        adc #256
+        tay
+        dec rcount
+        beq .fast_done
+        brl .fast
+.fast_done:
+        brl .row8_done
 
 ; the band's 3 tiles, after the picture's 768, and background 1's map
 upload_map:
@@ -1456,6 +1538,10 @@ animate:
 ; ------------------------------------------------------------------------------- data
 
 zero:     .db 0
+plane_pairs:                    ; by bitplane pair, pair of pixels and plasma colour
+        .repeat 768, n
+        .dw (((n & 63) >> (2*(n/256))) & 1) * (3 << (6 - 2*((n/64) & 3))) + (((n & 63) >> (2*(n/256) + 1)) & 1) * (3 << (14 - 2*((n/64) & 3)))
+        .endrepeat
 tile128:  .db $80                ; $8080: tile 128, flipped
 pairs:                          ; the plasma's 64 colours, twice
         .repeat 64, i
