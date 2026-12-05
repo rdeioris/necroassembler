@@ -405,6 +405,28 @@ start:  sei
         sta INIDISP             ; full brightness
 ```
 
+`.smart` follows the source text, not the program's flow: after a `jsr` to a routine that ends in
+another width, write the `rep` or `sep` again.
+
+[examples/snes/logo.s](examples/snes/logo.s) is the MS-DOS logo demo for the Super Nintendo. With
+the screen blanked, the 65C816 draws the picture into the work RAM, turns it into 8-bit bitplanes
+and copies it by DMA to the VRAM, where it becomes background 1 of mode 3. The scroller is
+background 2, with each new letter's tiles built during the frame and copied in the vertical
+blank. The plasma, the light on the skull, the eyes and the gradients are colour RAM changes,
+written by DMA in every vertical blank. The song is SPC700 code in the same source, uploaded
+through the sound CPU's boot ROM: a saw bass, a square arpeggio and a triangle lead (both through
+the DSP's echo), a sine kick that falls in pitch, and noise for the snare and hi-hat.
+
+```
+necro -t spc700 tests/emulator/support/snes_ipl.s -o roms/snes/spc700.rom
+necro -t snes examples/snes/logo.s -o logo.sfc
+mame snes -rompath roms -cart logo.sfc
+```
+
+MAME warns that `spc700.rom` has the wrong checksum, because it is our own stand-in for the boot
+ROM, and runs it anyway. Drawing the picture takes about four seconds, so the screen stays black
+while the music starts.
+
 ### SH-2 and the Sega Saturn
 
 The `sh2` and `saturn` targets read GNU as syntax for the SH-2 (big-endian), with the same bytes
