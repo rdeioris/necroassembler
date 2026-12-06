@@ -607,14 +607,10 @@ checksums are filled in when assembly ends. `.tiles` converts the 4 colour image
 
 ## Migrating from the Python version
 
-* `pip install necroassembler` will install the Rust-backed package once 0.9 is released. The old
-  classes still exist in `necroassembler.legacy` (`AssemblerMOS6502`, `AssemblerZ80`,
-  `AssemblerLR35902`, `AssemblerGameboy`, `AssemblerNES`, `AssemblerSegaMasterSystem`,
-  `AssemblerThumb`, `AssemblerPowerPC`, `AssemblerIntel8086`, and the PlayStation one as
-  `AssemblerPSX`), along with new
-  ones for the new
-  targets, but source is
-  assembled as a whole when `link()` is called.
+* `pip install necroassembler` installs the Rust-backed package. The old `Assembler*` classes are
+  gone: call `necroassembler.assemble(source, target)` on the whole source instead. Code that needs
+  them can stay on `pip install "necroassembler<0.9"`, whose source is on the
+  [`legacy`](https://github.com/rdeioris/necroassembler/tree/legacy) branch.
 * A number given to a branch (`BNE 5`, `JR 3`) is now the **target address**, as in every other
   assembler, not a raw displacement.
 * `.db_to_ascii` always pads with zeros.
