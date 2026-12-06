@@ -9,13 +9,16 @@
   :root { --bg:#10140f; --panel:#181d16; --line:#2a3127; --bone:#e9e4cf; --dim:#8a8f86; --glow:#7dff4f; --err:#ff6b5b; --warn:#f2c14e; }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--bone); font:14px/1.45 ui-monospace, "Cascadia Code", Menlo, Consolas, monospace; height:100vh; display:flex; flex-direction:column; }
-  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); }
+  #target { max-width:min(420px, 100%); text-overflow:ellipsis; }
   header img { width:36px; height:36px; image-rendering:pixelated; }
   header h1 { font-size:16px; margin:0; font-weight:600; }
   header .tag { color:var(--dim); font-size:12px; }
   header .spacer { flex:1; }
   select, button { font:inherit; background:var(--panel); color:var(--bone); border:1px solid var(--line); border-radius:4px; padding:5px 10px; }
   button { cursor:pointer; }
+  #repo { display:inline-flex; align-items:center; gap:6px; color:var(--bone); text-decoration:none; border:1px solid var(--line); border-radius:4px; padding:5px 10px; }
+  #repo:hover { border-color:var(--glow); color:var(--glow); }
   button.primary { border-color:var(--glow); color:var(--glow); }
   button:disabled { opacity:.4; cursor:default; }
   main { flex:1; display:grid; grid-template-columns: 1fr 1fr; min-height:0; }
@@ -104,6 +107,7 @@
   <button id="tools" disabled>Tools ▾</button>
   <button id="reference" title="Instructions, cycle counts, memory maps and registers of the current target">Reference</button>
   <button id="download" disabled>Download</button>
+  <a id="repo" href="https://github.com/rdeioris/necroassembler" target="_blank" rel="noopener" title="Source code on GitHub"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</a>
 </header>
 <main>
   <textarea id="src" spellcheck="false" aria-label="Source"></textarea>
