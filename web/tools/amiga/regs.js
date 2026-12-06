@@ -12,6 +12,7 @@ const list = [
   ["BLTCON0", 0x040], ["BLTCON1", 0x042], ["BLTAFWM", 0x044], ["BLTALWM", 0x046],
   ["BLTCPTH", 0x048], ["BLTCPTL", 0x04A], ["BLTBPTH", 0x04C], ["BLTBPTL", 0x04E],
   ["BLTAPTH", 0x050], ["BLTAPTL", 0x052], ["BLTDPTH", 0x054], ["BLTDPTL", 0x056], ["BLTSIZE", 0x058],
+  // BLTCON0L: the word a copper MOVE writes; custom.i (and the assembler) put it at $05B, for move.b
   ["BLTCON0L", 0x05A], ["BLTSIZV", 0x05C], ["BLTSIZH", 0x05E],
   ["BLTCMOD", 0x060], ["BLTBMOD", 0x062], ["BLTAMOD", 0x064], ["BLTDMOD", 0x066],
   ["BLTCDAT", 0x070], ["BLTBDAT", 0x072], ["BLTADAT", 0x074], ["DENISEID", 0x07C], ["DSKSYNC", 0x07E],
@@ -25,7 +26,8 @@ for (let c = 0; c < 4; c++) {
   list.push([`AUD${c}LCH`, b], [`AUD${c}LCL`, b + 2], [`AUD${c}LEN`, b + 4], [`AUD${c}PER`, b + 6], [`AUD${c}VOL`, b + 8], [`AUD${c}DAT`, b + 10]);
 }
 for (let p = 1; p <= 6; p++) list.push([`BPL${p}PTH`, 0x0E0 + (p - 1) * 4], [`BPL${p}PTL`, 0x0E2 + (p - 1) * 4]);
-list.push(["BPLCON0", 0x100], ["BPLCON1", 0x102], ["BPLCON2", 0x104], ["BPLCON3", 0x106], ["BPL1MOD", 0x108], ["BPL2MOD", 0x10A]);
+list.push(["BPLCON0", 0x100], ["BPLCON1", 0x102], ["BPLCON2", 0x104], ["BPLCON3", 0x106], ["BPL1MOD", 0x108], ["BPL2MOD", 0x10A],
+  ["BPLHMOD", 0x10C]);
 for (let p = 1; p <= 6; p++) list.push([`BPL${p}DAT`, 0x110 + (p - 1) * 2]);
 for (let s = 0; s < 8; s++) list.push([`SPR${s}PTH`, 0x120 + s * 4], [`SPR${s}PTL`, 0x122 + s * 4]);
 for (let s = 0; s < 8; s++) {
@@ -34,7 +36,8 @@ for (let s = 0; s < 8; s++) {
 }
 for (let c = 0; c < 32; c++) list.push([`COLOR${String(c).padStart(2, "0")}`, 0x180 + c * 2]);
 list.push(["HTOTAL", 0x1C0], ["HSSTOP", 0x1C2], ["HBSTRT", 0x1C4], ["HBSTOP", 0x1C6], ["VTOTAL", 0x1C8], ["VSSTOP", 0x1CA],
-  ["VBSTRT", 0x1CC], ["VBSTOP", 0x1CE], ["BEAMCON0", 0x1DC], ["HSSTRT", 0x1DE], ["VSSTRT", 0x1E0], ["HCENTER", 0x1E2], ["DIWHIGH", 0x1E4]);
+  ["VBSTRT", 0x1CC], ["VBSTOP", 0x1CE], ["SPRHSTRT", 0x1D0], ["SPRHSTOP", 0x1D2], ["BPLHSTRT", 0x1D4],
+  ["BPLHSTOP", 0x1D6], ["HHPOSW", 0x1D8], ["HHPOSR", 0x1DA], ["BEAMCON0", 0x1DC], ["HSSTRT", 0x1DE], ["VSSTRT", 0x1E0], ["HCENTER", 0x1E2], ["DIWHIGH", 0x1E4]);
 
 /** name -> offset. Aliases: COP1LC, AUDxLC, BPLxPT, SPRxPT (the high word). */
 export const CUSTOM_REGS = Object.fromEntries(list);

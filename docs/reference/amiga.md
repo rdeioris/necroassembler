@@ -26,7 +26,7 @@ Assembler target: `amiga`.
 | Video | Denise: up to 6 bitplanes in low resolution (320 pixels, 32 colours, 64 with extra-half-brite, 4096 with hold-and-modify) or 4 in high resolution (640 pixels, 16 colours), with interlace for twice the lines (256/512 on PAL, 200/400 NTSC, and overscan beyond). 32 colour registers of 12 bits; dual playfield mode; 8 hardware sprites, 16 pixels wide and any height, 3 colours each or 15 when attached in pairs, reusable further down the screen. |
 | Copper | Co-processor in Agnus that runs a list of WAIT, SKIP and MOVE instructions from chip RAM in step with the video beam: it changes colours, pointers and other registers at chosen screen positions, restarting from COP1LC at every vertical blank. |
 | Blitter | DMA engine in Agnus that combines up to three sources (A, B, C) into a destination (D) with any logic function, with shifts, masks, modulos and area fill, or draws lines. Its speed depends on how many channels are enabled and on the slots left free by other DMA. |
-| Sound | Paula: 4 DMA-driven 8-bit channels with 6-bit volume (0-64) and their own sample rates; channels 0 and 3 on the left, 1 and 2 on the right. A low-pass filter controlled by the power LED line. |
+| Sound | Paula: 4 DMA-driven 8-bit channels with a volume from 0 to 64 (7 bits: 64 is the maximum) and their own sample rates; channels 0 and 3 on the left, 1 and 2 on the right. A low-pass filter controlled by the power LED line. |
 | Disk | Paula reads and writes raw MFM tracks by DMA; the CIAs drive the motor, step and side lines. A double-density track holds 11 sectors of 512 bytes (880 KiB a disk) in AmigaDOS format. |
 | Executables | This target writes an AmigaOS hunk executable: a HUNK_HEADER, then one HUNK_CODE/HUNK_DATA/HUNK_BSS per section, each with a HUNK_RELOC32 table for the absolute addresses in it, which AmigaOS patches when loading at an address of its choosing. Without `section`, everything is one code hunk loaded into chip RAM, so copper lists, bitplanes and samples can sit next to the code; `section name,code\|data\|bss[,chip\|fast]` (or `code_c`, `data_f`, `bss_c`...) starts or resumes other hunks. Absolute label addresses are always 32-bit, and `.org` is refused. |
 
@@ -60,7 +60,7 @@ A 24-bit space. Addresses with nothing behind them read back undefined values; s
 
 ## Hardware registers
 
-The assembler predefines these 252 names for the `amiga` target (your own labels take precedence).
+The assembler predefines these 259 names for the `amiga` target (your own labels take precedence).
 
 ### Beam position, controllers, disk and serial
 
@@ -92,7 +92,7 @@ Custom registers are word-sized offsets from CUSTOM ($DFF000), so they are used 
 | `REFPTR` | `$028` | Write, test only: the DRAM refresh counter |
 | `VPOSW` | `$02A` | Write: VPOSR's bits: LOF (bit 15) chooses a long or short next frame (used to set up interlace); the line bits are for testing |
 | `VHPOSW` | `$02C` | Write, test only: the beam position |
-| `COPCON` | `$02E` | Write: bit 1 CDANG (copper danger): 1 lets the copper write the blitter registers ($040-$07E); registers below $040 are always protected |
+| `COPCON` | `$02E` | Write: bit 1 CDANG (copper danger). OCS: with CDANG set the copper can also write $040-$07E (the blitter); $000-$03E is always protected. ECS: with CDANG set it can write every register; with CDANG clear only those above $07E |
 | `SERDAT` | `$030` | Write: serial data to send, with one or two stop bits (1s) above the data: $100 + byte for 8 bits and one stop bit. Wait for TBE in SERDATR (or INTREQR bit 0) first |
 | `SERPER` | `$032` | Write: bit 15 LONG (receive 9 data bits), bits 14-0 the bit time minus 1 in colour clocks: baud = 3546895 / (value + 1) on PAL, 3579545 / (value + 1) on NTSC |
 | `POTGO` | `$034` | Write: pot pin control: bits 15, 13, 11, 9 OUTRY, OUTRX, OUTLY, OUTLX make port 2 pin 9, port 2 pin 5, port 1 pin 9, port 1 pin 5 outputs, and bits 14, 12, 10, 8 (DATRY ... DATLX) set their levels; bit 0 START discharges the pots and restarts POT0DAT/POT1DAT. Write $FF00 to read the extra mouse buttons as inputs |
@@ -121,7 +121,7 @@ Wait until the blitter is idle (DMACONR bit 14 clear; test it twice after starti
 | `BLTDPTH` | `$054` | Write: Blitter destination D address in chip RAM, high word (write both with one MOVE.L to BLTDPTH); in line mode the address of the word holding the first pixel |
 | `BLTDPTL` | `$056` | Write: Blitter destination D address, low word (even) |
 | `BLTSIZE` | `$058` | Write: starts the blit. Bits 15-6 height in lines (0 = 1024), bits 5-0 width in words (0 = 64). In line mode: height = line length + 1 (dx + 1), width = 2. Wait for the previous blit to finish (DMACONR bit 14) before writing any blitter register |
-| `BLTCON0L` | `$05A` | ECS only, write: the low byte of BLTCON0 (the minterm) alone, without changing the shift and channel bits |
+| `BLTCON0L` | `$05B` | ECS only, write a byte (`move.b`): the low byte of BLTCON0 (the minterm) alone, without changing the shift and channel bits. `hardware/custom.i` puts it at $05B, the low byte of the word the Hardware Reference Manual lists at $05A |
 | `BLTSIZV` | `$05C` | ECS only, write: blit height in lines, bits 14-0 (up to 32768); write it before BLTSIZH |
 | `BLTSIZH` | `$05E` | ECS only, write: blit width in words, bits 10-0 (up to 2048), and start the blit with the height in BLTSIZV (big blits) |
 | `BLTCMOD` | `$060` | Write: source C modulo: bytes added to the C pointer after each line (even, signed); in line mode the width of the bitplane in bytes |
@@ -136,7 +136,7 @@ Wait until the blitter is idle (DMACONR bit 14 clear; test it twice after starti
 
 | Name | Value | Description |
 |---|---|---|
-| `SPRHDAT` | `$078` | ECS only (8372 Agnus): ultra-high-resolution (UHRES) sprite data identifier, for the A2024-style modes; unused on an A500 |
+| `SPRHDAT` | `$078` | ECS only (8372 Agnus): sprite pointer and data identifier for the ultra-high-resolution (UHRES) display, which needs external logic; unused on a stock machine |
 | `DENISEID` | `$07C` | ECS only, read: the video chip's ID: $FC for the ECS Denise (8373); the original Denise returns whatever is on the bus, so read it several times and compare |
 | `DSKSYNC` | `$07E` | Write: the word that starts disk reading when ADKCON's WORDSYNC is set; $4489 for AmigaDOS (MFM) tracks. WORDEQUAL in DSKBYTR and DSKSYN in INTREQ report it |
 
@@ -147,10 +147,10 @@ Copper instructions are two words each: see the programming notes.
 | Name | Value | Description |
 |---|---|---|
 | `COP1LC` | `$080` | Write: address of copper list 1, which the copper restarts from at every vertical blank (and on a COPJMP1 write). The pair COP1LCH/COP1LCL as one long, written with one MOVE.L |
-| `COP1LCH` | `$080` | Write: high word of COP1LC (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `COP1LCH` | `$080` | Write: high word of COP1LC (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `COP1LCL` | `$082` | Write: low word of COP1LC (address bits 15-1; bit 0 is always 0) |
 | `COP2LC` | `$084` | Write: address of copper list 2, which the copper jumps to on a COPJMP2 write (a copper list can write COPJMP2 to chain or branch). The pair COP2LCH/COP2LCL as one long, written with one MOVE.L |
-| `COP2LCH` | `$084` | Write: high word of COP2LC (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `COP2LCH` | `$084` | Write: high word of COP2LC (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `COP2LCL` | `$086` | Write: low word of COP2LC (address bits 15-1; bit 0 is always 0) |
 | `COPJMP1` | `$088` | Strobe (write any value; a read also triggers it): restart the copper at the address in COP1LC |
 | `COPJMP2` | `$08A` | Strobe: restart the copper at the address in COP2LC |
@@ -170,7 +170,7 @@ DMACON, INTENA, INTREQ and ADKCON use a SET/CLR bit: writing a word with bit 15 
 | `CLXCON` | `$098` | Write: collision control: bits 15-12 ENSP7, ENSP5, ENSP3, ENSP1 include the odd sprite of each pair; 11-6 ENBP6-ENBP1 select which bitplanes count; 5-0 MVBP6-MVBP1 the value each enabled plane must have to collide |
 | `INTENA` | `$09A` | Write: interrupt enables. Bit 15 SET/CLR, 14 INTEN (master enable), then the sources with their 68000 levels: 13 EXTER (6, CIA-B and expansion), 12 DSKSYN (5), 11 RBF (5, serial receive), 10-7 AUD3-AUD0 (4, a channel finished its buffer), 6 BLIT (3, blitter done), 5 VERTB (3, start of vertical blank), 4 COPER (3, written by the copper), 3 PORTS (2, CIA-A and expansion), 2 SOFT (1), 1 DSKBLK (1, disk DMA done), 0 TBE (1, serial transmit buffer empty) |
 | `INTREQ` | `$09C` | Write: interrupt requests, same bits as INTENA. Write with bit 15 clear to acknowledge (clear) a request in the handler, for example `move.w #$0020,INTREQ(a6)` for VERTB; write with bit 15 set to raise one (the copper uses this for COPER). Interrupt handlers are at vectors $64 (level 1) to $78 (level 6) |
-| `ADKCON` | `$09E` | Write: audio, disk and UART control. Bit 15 SET/CLR; 14-13 PRECOMP (write precompensation 0, 140, 280, 560 ns); 12 MFMPREC (1: MFM); 11 UARTBRK (send a break); 10 WORDSYNC (wait for DSKSYNC before reading); 9 MSBSYNC (GCR); 8 FAST (2 µs bit cells, MFM); 7-4 USE3PN-USE0PN: channel n modulates the period of channel n+1; 3-0 USE3VN-USE0VN: the volume. Clear the modulation bits for normal audio: `move.w #$00FF,ADKCON(a6)` |
+| `ADKCON` | `$09E` | Write: audio, disk and UART control. Bit 15 SET/CLR; 14-13 PRECOMP (write precompensation 0, 140, 280, 560 ns); 12 MFMPREC (1: MFM); 11 UARTBRK (send a break); 10 WORDSYNC (wait for DSKSYNC before reading); 9 MSBSYNC (GCR); 8 FAST (2 µs bit cells, MFM); 7-4 USE3PN, USE2P3, USE1P2, USE0P1: channel n modulates the period of channel n+1 (channel 3's output is discarded); 3-0 USE3VN, USE2V3, USE1V2, USE0V1: the same for the volume. Clear the modulation bits for normal audio: `move.w #$00FF,ADKCON(a6)` |
 
 ### Audio
 
@@ -179,31 +179,31 @@ Each channel has a 16-byte block: location (LCH/LCL), length, period, volume and
 | Name | Value | Description |
 |---|---|---|
 | `AUD0LC` | `$0A0` | Write: audio channel 0 (left) sample address in chip RAM, reloaded each time the buffer restarts. The pair AUD0LCH/AUD0LCL as one long, written with one MOVE.L |
-| `AUD0LCH` | `$0A0` | Write: high word of AUD0LC (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `AUD0LCH` | `$0A0` | Write: high word of AUD0LC (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `AUD0LCL` | `$0A2` | Write: low word of AUD0LC (address bits 15-1; bit 0 is always 0) |
 | `AUD0LEN` | `$0A4` | Write: channel 0 sample length in words (1-65535); DMA loops the buffer until it is stopped, and requests interrupt AUD0 each time it starts the buffer, so the next LC and LEN can be written then |
-| `AUD0PER` | `$0A6` | Write: channel 0 period in colour clocks per sample: rate = 3546895 / period (PAL) or 3579545 / period (NTSC). At least 124 with DMA (about 28.6 kHz) |
+| `AUD0PER` | `$0A6` | Write: channel 0 period in colour clocks per sample: rate = 3546895 / period (PAL) or 3579545 / period (NTSC). At least 124 (NTSC) or 123 (PAL) with DMA, about 28.8 kHz |
 | `AUD0VOL` | `$0A8` | Write: channel 0 volume, bits 6-0: 0-64 (64 is full) |
 | `AUD0DAT` | `$0AA` | Write: channel 0 data: two signed 8-bit samples, high byte first. Written by DMA, or by the CPU when the channel's DMA is off (with the interrupt telling when to write the next word) |
 | `AUD1LC` | `$0B0` | Write: audio channel 1 (right) sample address in chip RAM, reloaded each time the buffer restarts. The pair AUD1LCH/AUD1LCL as one long, written with one MOVE.L |
-| `AUD1LCH` | `$0B0` | Write: high word of AUD1LC (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `AUD1LCH` | `$0B0` | Write: high word of AUD1LC (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `AUD1LCL` | `$0B2` | Write: low word of AUD1LC (address bits 15-1; bit 0 is always 0) |
 | `AUD1LEN` | `$0B4` | Write: channel 1 sample length in words (1-65535); DMA loops the buffer until it is stopped, and requests interrupt AUD1 each time it starts the buffer, so the next LC and LEN can be written then |
-| `AUD1PER` | `$0B6` | Write: channel 1 period in colour clocks per sample: rate = 3546895 / period (PAL) or 3579545 / period (NTSC). At least 124 with DMA (about 28.6 kHz) |
+| `AUD1PER` | `$0B6` | Write: channel 1 period in colour clocks per sample: rate = 3546895 / period (PAL) or 3579545 / period (NTSC). At least 124 (NTSC) or 123 (PAL) with DMA, about 28.8 kHz |
 | `AUD1VOL` | `$0B8` | Write: channel 1 volume, bits 6-0: 0-64 (64 is full) |
 | `AUD1DAT` | `$0BA` | Write: channel 1 data: two signed 8-bit samples, high byte first. Written by DMA, or by the CPU when the channel's DMA is off (with the interrupt telling when to write the next word) |
 | `AUD2LC` | `$0C0` | Write: audio channel 2 (right) sample address in chip RAM, reloaded each time the buffer restarts. The pair AUD2LCH/AUD2LCL as one long, written with one MOVE.L |
-| `AUD2LCH` | `$0C0` | Write: high word of AUD2LC (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `AUD2LCH` | `$0C0` | Write: high word of AUD2LC (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `AUD2LCL` | `$0C2` | Write: low word of AUD2LC (address bits 15-1; bit 0 is always 0) |
 | `AUD2LEN` | `$0C4` | Write: channel 2 sample length in words (1-65535); DMA loops the buffer until it is stopped, and requests interrupt AUD2 each time it starts the buffer, so the next LC and LEN can be written then |
-| `AUD2PER` | `$0C6` | Write: channel 2 period in colour clocks per sample: rate = 3546895 / period (PAL) or 3579545 / period (NTSC). At least 124 with DMA (about 28.6 kHz) |
+| `AUD2PER` | `$0C6` | Write: channel 2 period in colour clocks per sample: rate = 3546895 / period (PAL) or 3579545 / period (NTSC). At least 124 (NTSC) or 123 (PAL) with DMA, about 28.8 kHz |
 | `AUD2VOL` | `$0C8` | Write: channel 2 volume, bits 6-0: 0-64 (64 is full) |
 | `AUD2DAT` | `$0CA` | Write: channel 2 data: two signed 8-bit samples, high byte first. Written by DMA, or by the CPU when the channel's DMA is off (with the interrupt telling when to write the next word) |
 | `AUD3LC` | `$0D0` | Write: audio channel 3 (left) sample address in chip RAM, reloaded each time the buffer restarts. The pair AUD3LCH/AUD3LCL as one long, written with one MOVE.L |
-| `AUD3LCH` | `$0D0` | Write: high word of AUD3LC (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `AUD3LCH` | `$0D0` | Write: high word of AUD3LC (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `AUD3LCL` | `$0D2` | Write: low word of AUD3LC (address bits 15-1; bit 0 is always 0) |
 | `AUD3LEN` | `$0D4` | Write: channel 3 sample length in words (1-65535); DMA loops the buffer until it is stopped, and requests interrupt AUD3 each time it starts the buffer, so the next LC and LEN can be written then |
-| `AUD3PER` | `$0D6` | Write: channel 3 period in colour clocks per sample: rate = 3546895 / period (PAL) or 3579545 / period (NTSC). At least 124 with DMA (about 28.6 kHz) |
+| `AUD3PER` | `$0D6` | Write: channel 3 period in colour clocks per sample: rate = 3546895 / period (PAL) or 3579545 / period (NTSC). At least 124 (NTSC) or 123 (PAL) with DMA, about 28.8 kHz |
 | `AUD3VOL` | `$0D8` | Write: channel 3 volume, bits 6-0: 0-64 (64 is full) |
 | `AUD3DAT` | `$0DA` | Write: channel 3 data: two signed 8-bit samples, high byte first. Written by DMA, or by the CPU when the channel's DMA is off (with the interrupt telling when to write the next word) |
 
@@ -212,22 +212,22 @@ Each channel has a 16-byte block: location (LCH/LCL), length, period, volume and
 | Name | Value | Description |
 |---|---|---|
 | `BPL1PT` | `$0E0` | Write: bitplane 1 address in chip RAM. The fetch advances it, so it must be set again before every frame, usually by the copper list. The pair BPL1PTH/BPL1PTL as one long, written with one MOVE.L |
-| `BPL1PTH` | `$0E0` | Write: high word of BPL1PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `BPL1PTH` | `$0E0` | Write: high word of BPL1PT (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `BPL1PTL` | `$0E2` | Write: low word of BPL1PT (address bits 15-1; bit 0 is always 0) |
 | `BPL2PT` | `$0E4` | Write: bitplane 2 address in chip RAM. The fetch advances it, so it must be set again before every frame, usually by the copper list. The pair BPL2PTH/BPL2PTL as one long, written with one MOVE.L |
-| `BPL2PTH` | `$0E4` | Write: high word of BPL2PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `BPL2PTH` | `$0E4` | Write: high word of BPL2PT (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `BPL2PTL` | `$0E6` | Write: low word of BPL2PT (address bits 15-1; bit 0 is always 0) |
 | `BPL3PT` | `$0E8` | Write: bitplane 3 address in chip RAM. The fetch advances it, so it must be set again before every frame, usually by the copper list. The pair BPL3PTH/BPL3PTL as one long, written with one MOVE.L |
-| `BPL3PTH` | `$0E8` | Write: high word of BPL3PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `BPL3PTH` | `$0E8` | Write: high word of BPL3PT (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `BPL3PTL` | `$0EA` | Write: low word of BPL3PT (address bits 15-1; bit 0 is always 0) |
 | `BPL4PT` | `$0EC` | Write: bitplane 4 address in chip RAM. The fetch advances it, so it must be set again before every frame, usually by the copper list. The pair BPL4PTH/BPL4PTL as one long, written with one MOVE.L |
-| `BPL4PTH` | `$0EC` | Write: high word of BPL4PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `BPL4PTH` | `$0EC` | Write: high word of BPL4PT (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `BPL4PTL` | `$0EE` | Write: low word of BPL4PT (address bits 15-1; bit 0 is always 0) |
 | `BPL5PT` | `$0F0` | Write: bitplane 5 address in chip RAM. The fetch advances it, so it must be set again before every frame, usually by the copper list. The pair BPL5PTH/BPL5PTL as one long, written with one MOVE.L |
-| `BPL5PTH` | `$0F0` | Write: high word of BPL5PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `BPL5PTH` | `$0F0` | Write: high word of BPL5PT (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `BPL5PTL` | `$0F2` | Write: low word of BPL5PT (address bits 15-1; bit 0 is always 0) |
 | `BPL6PT` | `$0F4` | Write: bitplane 6 address in chip RAM. The fetch advances it, so it must be set again before every frame, usually by the copper list. The pair BPL6PTH/BPL6PTL as one long, written with one MOVE.L |
-| `BPL6PTH` | `$0F4` | Write: high word of BPL6PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `BPL6PTH` | `$0F4` | Write: high word of BPL6PT (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `BPL6PTL` | `$0F6` | Write: low word of BPL6PT (address bits 15-1; bit 0 is always 0) |
 | `BPLCON0` | `$100` | Write: bitplane control 0. Bit 15 HIRES (640-pixel mode), 14-12 BPU: number of bitplanes (0-6; at most 4 in high-res, 6 means EHB or HAM), 11 HOMOD (hold-and-modify, with 6 planes or 5), 10 DBLPF (dual playfield: odd planes are playfield 1, even planes playfield 2), 9 COLOR (enable the composite video colour burst; set it), 8 GAUD (genlock audio), 3 LPEN (light pen), 2 LACE (interlace), 1 ERSY (external sync). ECS: bit 6 SHRES (super high-res, 1280 pixels), bit 0 ENBPLCN3 (use BPLCON3). Usual values $1200 (1 plane) to $6200 (6 planes) |
 | `BPLCON1` | `$102` | Write: horizontal scroll delays in low-res pixels: bits 7-4 PF2H (even planes, playfield 2), bits 3-0 PF1H (odd planes, playfield 1), 0-15. Scrolling further means moving the bitplane pointers by words |
@@ -235,6 +235,7 @@ Each channel has a 16-byte block: location (LCH/LCL), length, period, volume and
 | `BPLCON3` | `$106` | ECS Denise only, write (enabled by BPLCON0 bit 0): extra display controls such as border blanking (bit 5 BRDRBLNK) and opaque borders (bit 4 BRDNTRAN) |
 | `BPL1MOD` | `$108` | Write: modulo of the odd bitplanes (1, 3, 5): bytes added to their pointers at the end of each line (signed, even). 0 for consecutive lines; for an interleaved bitmap, (planes - 1) x the line width in bytes |
 | `BPL2MOD` | `$10A` | Write: modulo of the even bitplanes (2, 4, 6), as BPL1MOD |
+| `BPLHMOD` | `$10C` | ECS only: bitplane modulo of the UHRES display, which needs external logic; the Hardware Reference Manual lists the address as reserved |
 | `BPL1DAT` | `$110` | Bitplane 1 data: the word being shifted out, written by bitplane DMA; a write to BPL1DAT (by the CPU or copper too) starts the display of the words written to the six data registers |
 | `BPL2DAT` | `$112` | Bitplane 2 data: the word being shifted out, written by bitplane DMA |
 | `BPL3DAT` | `$114` | Bitplane 3 data: the word being shifted out, written by bitplane DMA |
@@ -249,28 +250,28 @@ Sprite DMA uses two slots a line per sprite and loads POS, CTL, DATA and DATB it
 | Name | Value | Description |
 |---|---|---|
 | `SPR0PT` | `$120` | Write: sprite 0 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR0PTH/SPR0PTL as one long, written with one MOVE.L |
-| `SPR0PTH` | `$120` | Write: high word of SPR0PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `SPR0PTH` | `$120` | Write: high word of SPR0PT (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `SPR0PTL` | `$122` | Write: low word of SPR0PT (address bits 15-1; bit 0 is always 0) |
 | `SPR1PT` | `$124` | Write: sprite 1 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR1PTH/SPR1PTL as one long, written with one MOVE.L |
-| `SPR1PTH` | `$124` | Write: high word of SPR1PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `SPR1PTH` | `$124` | Write: high word of SPR1PT (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `SPR1PTL` | `$126` | Write: low word of SPR1PT (address bits 15-1; bit 0 is always 0) |
 | `SPR2PT` | `$128` | Write: sprite 2 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR2PTH/SPR2PTL as one long, written with one MOVE.L |
-| `SPR2PTH` | `$128` | Write: high word of SPR2PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `SPR2PTH` | `$128` | Write: high word of SPR2PT (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `SPR2PTL` | `$12A` | Write: low word of SPR2PT (address bits 15-1; bit 0 is always 0) |
 | `SPR3PT` | `$12C` | Write: sprite 3 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR3PTH/SPR3PTL as one long, written with one MOVE.L |
-| `SPR3PTH` | `$12C` | Write: high word of SPR3PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `SPR3PTH` | `$12C` | Write: high word of SPR3PT (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `SPR3PTL` | `$12E` | Write: low word of SPR3PT (address bits 15-1; bit 0 is always 0) |
 | `SPR4PT` | `$130` | Write: sprite 4 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR4PTH/SPR4PTL as one long, written with one MOVE.L |
-| `SPR4PTH` | `$130` | Write: high word of SPR4PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `SPR4PTH` | `$130` | Write: high word of SPR4PT (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `SPR4PTL` | `$132` | Write: low word of SPR4PT (address bits 15-1; bit 0 is always 0) |
 | `SPR5PT` | `$134` | Write: sprite 5 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR5PTH/SPR5PTL as one long, written with one MOVE.L |
-| `SPR5PTH` | `$134` | Write: high word of SPR5PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `SPR5PTH` | `$134` | Write: high word of SPR5PT (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `SPR5PTL` | `$136` | Write: low word of SPR5PT (address bits 15-1; bit 0 is always 0) |
 | `SPR6PT` | `$138` | Write: sprite 6 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR6PTH/SPR6PTL as one long, written with one MOVE.L |
-| `SPR6PTH` | `$138` | Write: high word of SPR6PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `SPR6PTH` | `$138` | Write: high word of SPR6PT (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `SPR6PTL` | `$13A` | Write: low word of SPR6PT (address bits 15-1; bit 0 is always 0) |
 | `SPR7PT` | `$13C` | Write: sprite 7 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR7PTH/SPR7PTL as one long, written with one MOVE.L |
-| `SPR7PTH` | `$13C` | Write: high word of SPR7PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus) |
+| `SPR7PTH` | `$13C` | Write: high word of SPR7PT (address bits 18-16 on OCS; up to 20-16 with an ECS Agnus: 19-16 on the 1 MiB 8372A, 20-16 on the 2 MiB 8372B) |
 | `SPR7PTL` | `$13E` | Write: low word of SPR7PT (address bits 15-1; bit 0 is always 0) |
 | `SPR0POS` | `$140` | Sprite 0 position: bits 15-8 the first line (VSTART bits 7-0), bits 7-0 the horizontal position (HSTART bits 8-1, in low-res pixels; 128 + x at the left edge of the standard window). Normally loaded by sprite DMA from the data list |
 | `SPR0CTL` | `$142` | Sprite 0 control: bits 15-8 the line after the last (VSTOP bits 7-0), 7 ATT (only meaningful for odd sprites), 2 VSTART bit 8, 1 VSTOP bit 8, 0 HSTART bit 0. A write disarms the sprite |
@@ -358,7 +359,13 @@ Only the ECS Agnus (8372) and Denise have these registers; on OCS writes do noth
 | `VSSTOP` | `$1CA` | ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: vertical sync stop line |
 | `VBSTRT` | `$1CC` | ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: vertical blank start line |
 | `VBSTOP` | `$1CE` | ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: vertical blank stop line |
-| `BEAMCON0` | `$1DC` | ECS Agnus only, write: beam counter control. Bit 14 HARDDIS (no hardwired blanking and window stops), 13 LOLDIS (no long lines), 12 VARVBEN (use VBSTRT/VBSTOP), 11 LPENDIS, 10 VARVSYEN and 9 VARHSYEN (use the programmable sync positions), 7 VARBEAMEN (use HTOTAL/VTOTAL), 5 PAL (1: 50 Hz PAL timing, 0: 60 Hz NTSC; `move.w #$20,BEAMCON0(a6)` switches an ECS machine to PAL), 4-0 composite sync and sync polarity controls |
+| `SPRHSTRT` | `$1D0` | ECS only: vertical start of the UHRES sprite, which needs external logic; the Hardware Reference Manual lists the address as reserved |
+| `SPRHSTOP` | `$1D2` | ECS only: vertical stop of the UHRES sprite, which needs external logic; the Hardware Reference Manual lists the address as reserved |
+| `BPLHSTRT` | `$1D4` | ECS only: vertical start of the UHRES bitplanes, which need external logic; the Hardware Reference Manual lists the address as reserved |
+| `BPLHSTOP` | `$1D6` | ECS only: vertical stop of the UHRES bitplanes, which need external logic; the Hardware Reference Manual lists the address as reserved |
+| `HHPOSW` | `$1D8` | ECS only, write: the second (DUAL mode, BEAMCON0 bit 6) horizontal beam counter, for UHRES external logic |
+| `HHPOSR` | `$1DA` | ECS only, read: the second (DUAL mode, BEAMCON0 bit 6) horizontal beam counter, for UHRES external logic |
+| `BEAMCON0` | `$1DC` | ECS Agnus only, write: beam counter control. Bit 14 HARDDIS (no hardwired blanking and window stops), 13 LPENDIS (ignore the light pen latch), 12 VARVBEN (use VBSTRT/VBSTOP), 11 LOLDIS (no long lines), 10 CSCBEN (composite sync on the composite blank pin), 9 VARVSYEN and 8 VARHSYEN (use the programmable sync positions), 7 VARBEAMEN (use HTOTAL/VTOTAL), 6 DUAL (UHRES dual beam counters), 5 PAL (1: 50 Hz PAL timing, 0: 60 Hz NTSC; `move.w #$20,BEAMCON0(a6)` switches an ECS machine to PAL), 4 VARCSYEN (variable composite sync), 3 BLANKEN (composite blank out on the CSYNC pin), 2-0 CSYTRUE, VSYTRUE, HSYTRUE (sync polarities: 1 = active high) |
 | `HSSTRT` | `$1DE` | ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: horizontal sync start position |
 | `VSSTRT` | `$1E0` | ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: vertical sync start line |
 | `HCENTER` | `$1E2` | ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: position of the second vertical sync pulse in a line, for interlace with variable beam timing |
@@ -423,7 +430,7 @@ Each instruction is two words in chip RAM; the copper list is usually `dc.w` dat
 | WAIT | bits 15-8 line (VP7-VP0), 7-1 horizontal position (HP8-HP2), bit 0 = 1 | bit 15 BFD (1: do not also wait for the blitter), 14-8 line compare mask, 7-1 horizontal compare mask, bit 0 = 0 |
 | SKIP | as WAIT | as WAIT but bit 0 = 1: skip the next instruction if the beam is at or past the position |
 
-A WAIT stops the copper until the beam reaches or passes the position (only the bits set in the masks are compared). The horizontal position has a resolution of 4 low-res pixels; the line has only 8 bits, so lines from 256 on (PAL) are reached by waiting for $FFDF (`dc.w $FFDF,$FFFE`) and then for the low 8 bits. `dc.w $FFFF,$FFFE` waits for a position that never comes: the usual end of a list. A MOVE takes 4 colour clocks (8 low-res pixels). The copper can never write registers $000-$03E, and $040-$07E only with COPCON's CDANG bit. Example: `dc.w COLOR00,$0F00` makes the background red, `dc.w $8001,$FFFE` waits for line $80.
+A WAIT stops the copper until the beam reaches or passes the position (only the bits set in the masks are compared). The horizontal position has a resolution of 4 low-res pixels; the line has only 8 bits, so lines from 256 on (PAL) are reached by waiting for $FFDF (`dc.w $FFDF,$FFFE`) and then for the low 8 bits. `dc.w $FFFF,$FFFE` waits for a position that never comes: the usual end of a list. A MOVE takes 4 colour clocks (8 low-res pixels). On the original chip set the copper can never write registers $000-$03E, and $040-$07E only with COPCON's CDANG bit; on ECS, CDANG lets it write every register. Example: `dc.w COLOR00,$0F00` makes the background red, `dc.w $8001,$FFFE` waits for line $80.
 
 ### Taking over the hardware
 

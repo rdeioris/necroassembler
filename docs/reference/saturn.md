@@ -49,7 +49,7 @@ Both SH-2s see the same map. Accesses below $08000000 go through the CPU's cache
 | `$04000000` | `$04FFFFFF` | 16 MiB | A-bus CS1: cartridge — the cartridge ID byte is at $04FFFFFF |
 | `$05000000` | `$057FFFFF` | 8 MiB | A-bus dummy area |
 | `$05800000` | `$058FFFFF` | 1 MiB | A-bus CS2: CD block — its interface registers are at $05890000 |
-| `$05A00000` | `$05AFFFFF` | 1 MiB | Sound RAM — 512 KiB, mirrored |
+| `$05A00000` | `$05AFFFFF` | 1 MiB | Sound RAM — 512 KiB at $05A00000-$05A7FFFF; the rest of the area is unused |
 | `$05B00000` | `$05BFFFFF` | 1 MiB | SCSP registers — slots at +$000, common control at +$400, DSP from +$600 |
 | `$05C00000` | `$05C7FFFF` | 512 KiB | VDP1 VRAM |
 | `$05C80000` | `$05CFFFFF` | 512 KiB | VDP1 framebuffer — 256 KiB, mirrored: the buffer VDP1 is drawing into |
@@ -92,7 +92,7 @@ The SCSP's 68EC000 sees only the sound RAM and the SCSP. Its reset vectors are t
 | Start | End | Size | Contents |
 |---|---|---|---|
 | `$000000` | `$07FFFF` | 512 KiB | Sound RAM — 512 KiB: the 68000's vectors, program and samples (the SH-2 sees it at $25A00000) |
-| `$080000` | `$0FFFFF` | 512 KiB | Mirror of the sound RAM |
+| `$080000` | `$0FFFFF` | 512 KiB | Unused — reads return 0, writes are ignored |
 | `$100000` | `$1003FF` | 1 KiB | SCSP slot registers — 32 slots of 32 bytes |
 | `$100400` | `$10042F` | 48 B | SCSP common control registers — volume, MIDI, timers, interrupts, DMA |
 | `$100600` | `$100EE3` | 2276 B | SCSP DSP — sound stack, coefficients, addresses, microprogram, work and output registers |
@@ -119,7 +119,7 @@ Byte-wide registers on odd cache-through addresses. To issue a command: wait for
 
 | Name | Value | Description |
 |---|---|---|
-| `SMPC_IREG0` | `$20100001` | SMPC input register 0 (a byte, as all SMPC registers): a command's first parameter; during INTBACK, bit 6 asks for the next part of the peripheral data and bit 7 stops it |
+| `SMPC_IREG0` | `$20100001` | SMPC input register 0 (a byte, as all SMPC registers): a command's first parameter; during INTBACK, inverting bit 7 asks for the next part of the peripheral data (continue) and writing 1 to bit 6 stops it (break) |
 | `SMPC_IREG1` | `$20100003` | SMPC input register 1: the second parameter (INTBACK: bit 3 return peripheral data, bits 4-7 the port modes) |
 | `SMPC_IREG2` | `$20100005` | SMPC input register 2: the third parameter (INTBACK: $F0). IREG3-IREG6 follow every 2 bytes |
 | `SMPC_COMREG` | `$2010001F` | SMPC command register: writing a command code starts it (set SMPC_SF to 1 first) |
@@ -152,14 +152,14 @@ Byte-wide registers on odd cache-through addresses. To issue a command: wait for
 | `D1EN` | `$25FE0030` | SCU DMA level 1 enable and start (as D0EN) |
 | `D1MD` | `$25FE0034` | SCU DMA level 1 mode (as D0MD) |
 | `DSTA` | `$25FE007C` | SCU DMA status (read): which levels (0-2, and the DSP's DMA) are running or waiting, and whether DMA is using the A-bus or the B-bus |
-| `T0C` | `$25FE0090` | SCU timer 0 compare (10 bits): timer 0 counts horizontal blank-ins from the vertical blank; its interrupt fires on the line where the count equals T0C |
+| `T0C` | `$25FE0090` | SCU timer 0 compare (10 bits): timer 0 is cleared at V-blank-out and counts the H-blank-ins after it; its interrupt fires on the line where the count equals T0C |
 | `T1S` | `$25FE0094` | SCU timer 1 reload value (9 bits): reloaded at every horizontal blank-in and counted down; its interrupt fires when it reaches 0, at a set point in the line |
 | `T1MD` | `$25FE0098` | SCU timer control: bit 0 enables the timers, bit 8 timer 1 mode (0: interrupt on every line, 1: only on the line where timer 0 matched) |
 | `IMS` | `$25FE00A0` | SCU interrupt mask, a bit per source (see *SCU interrupts* in the programming notes): 1 masks it |
-| `IST` | `$25FE00A4` | SCU interrupt status: a bit per source, set while it is pending; write 0 to a bit to clear it |
+| `IST` | `$25FE00A4` | SCU interrupt status: a bit per source, set while it is pending (the A-bus interrupts are bits 16-31). The SCU manual forbids writing it, because a request arriving at the same moment can be lost; emulators clear the bits written as 0 |
 | `ASR0` | `$25FE00B0` | A-bus set register 0: bus timing (wait states, burst) of the cartridge areas CS0 and CS1; the BIOS sets it |
 | `ASR1` | `$25FE00B4` | A-bus set register 1: bus timing of CS2 (the CD block) and the dummy area |
-| `AREF` | `$25FE00B8` | A-bus refresh: bit 4 enable, bits 3-0 refresh cycle |
+| `AREF` | `$25FE00B8` | A-bus refresh: bits 3-0 ARWT, the number of refresh wait cycles; bit 4 ARFEN (refresh enable) must not be changed |
 | `RSEL` | `$25FE00C4` | SDRAM select: bit 0 sets the high work RAM's SDRAM size (the BIOS sets 1) |
 
 ### VDP1
@@ -168,13 +168,13 @@ Byte-wide registers on odd cache-through addresses. To issue a command: wait for
 
 | Name | Value | Description |
 |---|---|---|
-| `TVMR` | `$25D00000` | VDP1 TV mode (write): bit 3 VBE (erase the framebuffer during the vertical blank), bits 2-0 framebuffer mode: bit 0 8 bits a pixel (1024x256), bit 1 rotation mode, bit 2 HDTV |
-| `FBCR` | `$25D00002` | VDP1 framebuffer change (write): bit 0 FCT change trigger and bit 1 FCM manual mode (FCM 0: swap and erase every field; FCM 1 with FCT 1: swap at the next field; FCM 1 with FCT 0: erase only), 2 DIL and 3 DIE (double-density interlace: which field's lines are drawn), 4 EOS (high-resolution odd/even sampling) |
+| `TVMR` | `$25D00000` | VDP1 TV mode (write): bit 3 VBE (erase the framebuffer during the vertical blank), bits 2-0 framebuffer mode: bit 0 8 bits a pixel (1024x256 in high resolution, 512x256 in rotation mode), bit 1 rotation mode, bit 2 HDTV |
+| `FBCR` | `$25D00002` | VDP1 framebuffer change (write): bit 0 FCT change trigger and bit 1 FCM manual mode (FCM 0: swap and erase every field; FCM 1 with FCT 1: swap at the next field; FCM 1 with FCT 0: erase only), 2 DIL and 3 DIE (double-density interlace: which field's lines are drawn), 4 EOS (with high-speed shrink on scaled and distorted sprites: 0 samples the even pixels, 1 the odd ones) |
 | `PTMR` | `$25D00004` | VDP1 plot trigger (write): bits 1-0: 0 idle, 1 start drawing the command list now, 2 start automatically after every framebuffer change |
 | `EWDR` | `$25D00006` | VDP1 erase/write data: the value the framebuffer is cleared to (a 16-bit colour, or two 8-bit pixels) |
-| `EWLR` | `$25D00008` | VDP1 erase area upper-left: bits 14-9 X / 8, bits 8-0 Y |
-| `EWRR` | `$25D0000A` | VDP1 erase area lower-right: bits 15-9 X / 8, bits 8-0 Y |
-| `ENDR` | `$25D0000C` | VDP1 draw forced termination: any write stops the drawing |
+| `EWLR` | `$25D00008` | VDP1 erase area upper-left: bits 14-9 X / 8 (X / 16 in the 8-bit modes), bits 8-0 Y |
+| `EWRR` | `$25D0000A` | VDP1 erase area lower-right: bits 15-9 (X + 1) / 8 ((X + 1) / 16 in the 8-bit modes), bits 8-0 Y |
+| `ENDR` | `$25D0000C` | VDP1 draw forced termination: write $0000 to stop the drawing |
 | `EDSR` | `$25D00010` | VDP1 transfer end status (read): bit 1 CEF the end command of the current list has been reached, bit 0 BEF the same for the previous frame |
 | `LOPR` | `$25D00012` | VDP1 last operation command address (read): the previous frame's last command table, VRAM offset / 8 |
 | `COPR` | `$25D00014` | VDP1 current operation command address (read): the command table being processed, VRAM offset / 8 |
@@ -186,11 +186,11 @@ Byte-wide registers on odd cache-through addresses. To issue a command: wait for
 
 | Name | Value | Description |
 |---|---|---|
-| `TVMD` | `$25F80000` | TV screen mode: bit 15 DISP (display on), 8 BDCLMD (the border shows the back screen colour instead of black), 7-6 LSMD interlace (0 none, 2 single-density, 3 double-density), 5-4 VRESO lines (0 224, 1 240, 2 256 on PAL), 2-0 HRESO width (0 320, 1 352, 2 640, 3 704; 4-7 the same widths for 31 kHz monitors). It takes effect at the next frame |
+| `TVMD` | `$25F80000` | TV screen mode: bit 15 DISP (display on), 8 BDCLMD (the border shows the back screen colour instead of black), 7-6 LSMD interlace (0 none, 2 single-density, 3 double-density), 5-4 VRESO lines (0 224, 1 240, 2 256 on PAL), 2-0 HRESO width (0 320, 1 352, 2 640, 3 704; 4 320 and 6 640 for a 31 kHz monitor, 5 352 and 7 704 for a hi-vision monitor: these four are 480 lines and non-interlaced only). It takes effect at the next frame |
 | `EXTEN` | `$25F80002` | External signal enable: bit 9 EXLTEN (latch the HV counter on the external signal: the light gun), 8 EXSYEN (external sync), 1 DASEL (display area select), 0 EXBGEN (external background) |
 | `TVSTAT` | `$25F80004` | Screen status (read): bit 9 EXLTFG (the HV counter has been latched), 8 EXSYFG, 3 VBLANK, 2 HBLANK, 1 ODD (the current field in interlace), 0 PAL |
 | `VRSIZE` | `$25F80006` | VRAM size: bit 15 VRAMSZ (0 4 Mbit, 1 8 Mbit), bits 3-0 the VDP2 version (read) |
-| `HCNT` | `$25F80008` | H counter (read): the horizontal position latched by the external signal (light gun) or by the SMPC, 10 bits |
+| `HCNT` | `$25F80008` | H counter (read): the horizontal position, 10 bits, latched by the external signal (the light gun) when EXTEN bit 9 EXLTEN is set, otherwise when EXTEN is read |
 | `VCNT` | `$25F8000A` | V counter (read): the line latched with HCNT |
 | `RAMCTL` | `$25F8000E` | RAM control: bit 15 CRKTE (rotation coefficients in colour RAM), 13-12 CRMD colour RAM mode (0 1024 colours of 15 bits, 1 2048 of 15 bits, 2 1024 of 24 bits), 9 VRBMD and 8 VRAMD (split bank B into B0/B1, bank A into A0/A1), 7-0 RDBS: what rotation screens read from each bank, 2 bits each for A0, A1, B0, B1 (0 nothing, 1 coefficient table, 2 pattern names, 3 character patterns) |
 | `CYCA0L` | `$25F80010` | VRAM cycle pattern of bank A0, timings T0-T3 (4 bits each, T0 in bits 15-12): what is read in each access slot: 0-3 pattern names of NBG0-NBG3, 4-7 character patterns of NBG0-NBG3, C-D vertical cell scroll table of NBG0/NBG1, E CPU access, F nothing |
@@ -302,7 +302,7 @@ Window 1 (WPSX1-WPEY1 at $25F800C8-$25F800CE) and the line window table addresse
 | `PRINA` | `$25F800F8` | Priority of NBG0 (bits 2-0) and NBG1 (10-8): 0 hides the screen, 7 is the front |
 | `PRINB` | `$25F800FA` | Priority of NBG2 (bits 2-0) and NBG3 (10-8) |
 | `PRIR` | `$25F800FC` | Priority of RBG0 (bits 2-0) |
-| `CCRSA` | `$25F80100` | Colour calculation ratio of sprite ratio registers 0 (bits 4-0) and 1 (12-8): 0 mixes 31/32 of the top screen with 1/32 of the one below, 31 mixes 1/32 with 31/32. CCRSB-CCRSD follow |
+| `CCRSA` | `$25F80100` | Colour calculation ratio of sprite ratio registers 0 (bits 4-0) and 1 (12-8): 0 mixes 31/32 of the top screen with 1/32 of the one below, 30 mixes 1/32 with 31/32, and 31 shows only the screen below. CCRSB-CCRSD follow |
 | `CCRNA` | `$25F80108` | Colour calculation ratio of NBG0 (bits 4-0) and NBG1 (12-8) |
 | `CCRNB` | `$25F8010A` | Colour calculation ratio of NBG2 (bits 4-0) and NBG3 (12-8) |
 | `CCRR` | `$25F8010C` | Colour calculation ratio of RBG0 (bits 4-0) |
@@ -366,7 +366,7 @@ The clock changes take a few frames: they stop the slave SH-2 and the 68000, res
 
 ### SCU interrupts
 
-The SCU raises the master SH-2's interrupts with the vector and level below. IMS masks them and IST shows the pending ones (the bits are the same in both); the SH-2's own interrupt mask (SR bits 4-7) must also be below the level, and the vectors are read from VBR + 4 x vector.
+The SCU raises the master SH-2's interrupts with the vector and level below. IMS masks them, a bit per source; IST shows the pending ones with the same bits, except that the A-bus interrupts are IST bits 16-31 (IMS bit 15 masks them all); the SH-2's own interrupt mask (SR bits 4-7) must also be below the level, and the vectors are read from VBR + 4 x vector.
 
 | Bit | Source | Vector | Level |
 |---|---|---|---|
@@ -384,7 +384,7 @@ The SCU raises the master SH-2's interrupts with the vector and level below. IMS
 | 11 | Level 0 DMA end | `4Bh` | 5 |
 | 12 | DMA illegal | `4Ch` | 3 |
 | 13 | Sprite drawing end (VDP1) | `4Dh` | 2 |
-| 15 | A-bus (cartridge) | `50h`-`5Fh` | 7, 4 or 1 |
+| 15 (IST 16-31) | A-bus (cartridge) | `50h`-`5Fh` | 7, 4 or 1 |
 
 ### VDP1 command tables
 
@@ -392,7 +392,7 @@ VDP1 starts at offset 0 of its VRAM and follows a list of 32-byte command tables
 
 ### Showing a picture with VDP2
 
-Turn a background on with BGON; choose its colours, cell size or bitmap with CHCTLA/CHCTLB, the pattern name format with PNCNx, the plane size and the map addresses with PLSZ, MPOFN and MPxxNx; and give it VRAM access slots in the CYCxx registers for its pattern names and character data (without them it shows garbage or nothing). Load the colours into colour RAM, set the priority (PRINA/PRINB: 0 hides a screen) and the back screen colour (BKTAU/BKTAL), and finally write TVMD with bit 15 set. VDP2 registers, VRAM and colour RAM take word or longword writes only.
+Turn a background on with BGON; choose its colours, cell size or bitmap with CHCTLA/CHCTLB, the pattern name format with PNCNx, the plane size and the map addresses with PLSZ, MPOFN and MPxxNx; and give it VRAM access slots in the CYCxx registers for its pattern names and character data (without them it shows garbage or nothing). Load the colours into colour RAM, set the priority (PRINA/PRINB: 0 hides a screen) and the back screen colour (BKTAU/BKTAL), and finally write TVMD with bit 15 set. VDP2 registers and colour RAM take word or longword writes only; VRAM also takes bytes.
 
 ## Hitachi SH-2 — master and slave CPUs
 
