@@ -618,6 +618,21 @@ checksums are filled in when assembly ends. `.tiles` converts the 4 colour image
 * `.section` and `.export` are accepted with a warning; ELF output is not ported yet.
 * Errors are reported all together with file, line and column, instead of stopping at the first one.
 
+## Releasing
+
+Set the version in `Cargo.toml` (`[workspace.package]` and the `necroassembler` dependency of
+`crates/necro-cli`), commit, then push a matching tag:
+
+```sh
+git tag -a v0.9.1 -m "necroassembler 0.9.1"
+git push origin v0.9.1
+```
+
+The Release workflow tests the code, builds the Python wheels (Linux x86-64 and ARM64, Windows,
+macOS Intel and Apple Silicon) and the source package, publishes them on PyPI and the crates on
+crates.io, and makes a GitHub release with the wheels. Running it by hand from the Actions tab
+builds and tests everything without publishing.
+
 ## License
 
 MIT
