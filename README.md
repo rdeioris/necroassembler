@@ -93,6 +93,9 @@ Without `files`, includes are read from disk (relative to the source, then `incl
 
 ## Browser (WebAssembly)
 
+The playground is online at https://rdeioris.github.io/necroassembler/, rebuilt from `master` on
+every push. To run it locally:
+
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.127
