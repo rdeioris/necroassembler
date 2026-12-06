@@ -15,4 +15,4 @@ name = "necro"
 path = "src/main.rs"
 
 [dependencies]
-necroassembler = { path = "../necroassembler", version = "0.9.0" }
+necroassembler = { path = "../necroassembler", version = "0.9.1" }
