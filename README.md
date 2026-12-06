@@ -5,7 +5,7 @@
 Assemblers for old CPUs and consoles, written in Rust, with bindings for Python and WebAssembly
 (so the same assembler runs in a browser).
 
-> **Version 0.9 is a rewrite.** The original pure-Python framework lives in [`legacy/`](legacy/).
+> **Version 0.9 is a rewrite.** The original pure-Python framework (0.8 and earlier) lives on the [`legacy`](https://github.com/rdeioris/necroassembler/tree/legacy) branch.
 > See [Migrating from the Python version](#migrating-from-the-python-version).
 
 | Target | Kind | Notes |
