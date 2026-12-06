@@ -74,8 +74,8 @@ necro --targets
 pip install necroassembler
 ```
 
-Wheels are published for Windows and Linux (x86-64); elsewhere pip builds it from source, which
-needs Rust. From a checkout: `pip install maturin`, then `cd crates/necro-py && maturin develop --release`.
+Wheels are published for Linux (x86-64 and ARM64), Windows and macOS (Intel and Apple Silicon);
+elsewhere pip builds it from source, which needs Rust. From a checkout: `pip install maturin`, then `cd crates/necro-py && maturin develop --release`.
 
 ```python
 >>> from necroassembler import assemble
