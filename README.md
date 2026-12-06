@@ -62,7 +62,7 @@ tests `--shm-size=1g`, as Dolphin keeps the emulated memory in `/dev/shm`).
 ## Command line
 
 ```sh
-cargo install --path crates/necro-cli
+cargo install necro-cli        # or, from a checkout: cargo install --path crates/necro-cli
 necro -t gameboy game.s -o game.gb
 necro -t nes -I include -D DEBUG=1 --symbols game.sym --listing game.lst game.s
 necro --targets
@@ -71,9 +71,11 @@ necro --targets
 ## Python
 
 ```sh
-pip install maturin
-cd crates/necro-py && maturin develop --release
+pip install necroassembler
 ```
+
+Wheels are published for Windows and Linux (x86-64); elsewhere pip builds it from source, which
+needs Rust. From a checkout: `pip install maturin`, then `cd crates/necro-py && maturin develop --release`.
 
 ```python
 >>> from necroassembler import assemble
