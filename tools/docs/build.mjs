@@ -67,6 +67,7 @@ function checkCpu(name) {
           const n = r.bytes.length - baseLen;
           if (f.size !== undefined && f.size !== n) errors.push(`${name}: '${f.example || f.syntax}' is ${n} bytes, the data says ${f.size}`);
           f.bytes = f.bytesText || String(n);
+          if (lines.length === 1) f.encoding = Array.from(r.bytes.slice(baseLen), (b) => b.toString(16).padStart(2, "0")).join("");
         }
       }
     }
@@ -236,6 +237,22 @@ if (!check) {
       }
     }
     const titles = Object.fromEntries(platforms.map((p) => [p, load("platform", p).title]));
+    // The cycle table behind the playground's listing: every single-line form with the bytes
+    // its example assembles to, and which CPUs each target's code runs on (the first by default).
+    const cycles = { cpus: {}, targets: {} };
+    for (const c of list("cpu")) {
+      const cpu = checkCpu(c);
+      const forms = [];
+      for (const g of cpu.groups) for (const ins of g.instructions) for (const f of ins.forms) {
+        if (f.encoding && f.cycles) forms.push([(ins.mnemonics || [ins.mnemonic]).join(", "), f.syntax || f.example, f.encoding, String(f.cycles), f.example || f.syntax]);
+      }
+      // the placeholders of the examples: names the setup defines (imm, zp, label…)
+      const placeholders = [...(cpu.setup || "").matchAll(/^\s*([A-Za-z_][\w]*)\s*(?:=|:)/gm)].map((m) => m[1]);
+      cycles.cpus[cpu.target || c] = { title: cpu.title, unit: cpu.cycleUnit || "Cycles", placeholders, forms };
+    }
+    for (const p of platforms) cycles.targets[p] = load("platform", p).cpus.map((c) => checkCpu(c.cpu).target || c.cpu);
+    for (const t of Object.keys(cycles.cpus)) cycles.targets[t] ??= [t];
+    writeFileSync(join(webDir, "cycles.json"), JSON.stringify(cycles) + "\n");
     writeFileSync(join(webDir, "index.json"), JSON.stringify({ titles, targets }, null, 1) + "\n");
   }
   console.log(`wrote web/reference (${docs.size} documents)`);

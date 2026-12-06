@@ -131,6 +131,10 @@ out. Cycle counts and memory maps come from the sources each document lists.
 The playground's **Reference** button shows the same documents, opened at the current target's
 section, with a search box that filters the instruction and register tables. The build also copies
 them to `web/reference` for it (`tools/build-web.sh` runs it when node is installed).
+In the editor, Ctrl+click a word (or press F1 on it) to open the reference at that instruction or
+register. The output's **Listing** view shows each line's address, bytes and cycle count: every
+instruction is matched to its documented form, and selecting lines in the editor adds their cycles
+up (variable terms such as a page crossing, `+p`, are kept as they are).
 
 ## Syntax
 

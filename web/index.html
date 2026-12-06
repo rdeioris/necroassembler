@@ -26,6 +26,10 @@
   #right { border-left:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
   #status { padding:8px 16px; border-bottom:1px solid var(--line); color:var(--dim); }
   #status.ok { color:var(--glow); } #status.fail { color:var(--err); }
+  #outbar { display:flex; gap:6px; align-items:center; padding:6px 16px; border-bottom:1px solid var(--line); color:var(--dim); font-size:12px; }
+  #outbar button { padding:2px 8px; font-size:12px; } #outbar button.on { color:var(--glow); border-color:var(--glow); }
+  #selcycles { margin-left:auto; color:var(--bone); }
+  #out .cyc { color:var(--glow); } #out .row { cursor:pointer; } #out .row:hover { background:var(--panel); }
   #diags { margin:0; padding:0 16px; list-style:none; }
   #diags li { padding:6px 0; border-bottom:1px solid var(--line); white-space:pre-wrap; cursor:pointer; }
   #diags li.error { color:var(--err); } #diags li.warning { color:var(--warn); }
@@ -113,6 +117,7 @@
   <textarea id="src" spellcheck="false" aria-label="Source"></textarea>
   <section id="right">
     <div id="status">loading…</div>
+    <div id="outbar"><button id="viewhex" class="on">Hex</button><button id="viewlist" title="Address, bytes and cycles of every line; select lines in the editor to add their cycles up">Listing</button><span id="selcycles"></span></div>
     <div id="files"></div>
     <ul id="diags"></ul>
     <pre id="out"></pre>
@@ -127,6 +132,7 @@ import { toolsFor, syntax, cpuOf, consoleOf } from "./tools/core.js";
 import { loadTools } from "./tools/index.js";
 import { render as renderMarkdown } from "./tools/markdown.js";
 import { wordAt, findRow } from "./tools/refsearch.js";
+import { mnemonicOf, matchForm, formCycles, sumCycles } from "./tools/cycles.js";
 
 const EXAMPLES = {
   "6502": "; MOS 6502\n.org $8000\nreset:\n    LDX #0\nloop:\n    LDA message,X\n    BEQ done\n    STA $0200,X\n    INX\n    BNE loop\ndone:\n    JMP done\nmessage:\n    .asciiz \"HELLO\"\n",
@@ -195,14 +201,92 @@ function run() {
     last = r.bytes;
     $("status").className = "ok";
     $("status").textContent = `${r.bytes.length} bytes, ${Object.keys(r.symbols).length} symbols`;
-    $("out").innerHTML = hexdump(r.bytes);
+    lineCycles = cyclesOf(r);
+    $("out").innerHTML = view === "listing" ? listing(r) : hexdump(r.bytes);
   } else {
     last = null;
+    lineCycles = [];
     $("status").className = "fail";
     $("status").textContent = `${diags.length} error${diags.length === 1 ? "" : "s"}`;
     $("out").innerHTML = "";
   }
   $("download").disabled = !last;
+  showSelectionCycles();
+}
+
+// ------------------------------------------------------------------- listing and cycles
+// Cycle counts come from web/reference/cycles.json (tools/docs/build.mjs): each instruction is
+// matched to its documented form by mnemonic, operand shape, size and bytes.
+let view = localStorage.getItem("necro.view") === "listing" ? "listing" : "hex";
+let cycleTable = null, lineCycles = [];
+fetch("reference/cycles.json").then((r) => (r.ok ? r.json() : null)).then((t) => { cycleTable = t; if (lastResult) run(); }).catch(() => {});
+
+/** The text of a source file the listing names. */
+function fileText(name) {
+  if (name === "main.s") return $("src").value;
+  const f = files.get(name);
+  return typeof f === "string" ? f : null;
+}
+
+/** [{file, line, address, length, cycles, unit}] for every listing entry. */
+function cyclesOf(r) {
+  const target = $("target").value;
+  const cpus = cycleTable?.targets[target] || [];
+  const comment = syntax(target).comment;
+  const linesOf = new Map(), states = new Map();
+  return (r.listing || []).map((e) => {
+    if (!linesOf.has(e.file)) {
+      const lines = (fileText(e.file) ?? "").split("\n");
+      // ARM code can switch to Thumb and back
+      let cpu = cpus[0];
+      const st = lines.map((l) => {
+        if (/^\s*\.(thumb|code\s+16)\b/i.test(l)) cpu = "thumb";
+        else if (/^\s*\.(arm|code\s+32)\b/i.test(l)) cpu = "arm";
+        return cpu;
+      });
+      linesOf.set(e.file, lines); states.set(e.file, st);
+    }
+    const text = linesOf.get(e.file)[e.line - 1] ?? "";
+    const cpu = states.get(e.file)[e.line - 1];
+    const table = cpu && cycleTable?.cpus[cpu];
+    let cycles = "";
+    const w = table && e.length ? mnemonicOf(text, comment) : null;
+    if (w) {
+      const m = matchForm(table, cpu, w.words, w.rests, r.bytes.subarray(e.offset, e.offset + e.length));
+      if (m) cycles = formCycles(m.form, m.word);
+    }
+    return { file: e.file, line: e.line, address: e.address, offset: e.offset, length: e.length, text, cycles, unit: table?.unit || "Cycles" };
+  });
+}
+
+function listing(r) {
+  const rows = lineCycles.slice(0, 5000).map((c, i) => {
+    const b = Array.from(r.bytes.subarray(c.offset, c.offset + Math.min(c.length, 6)), (x) => x.toString(16).padStart(2, "0")).join(" ") + (c.length > 6 ? " …" : "");
+    return `<span class="row" data-i="${i}"><span class="addr">${c.address.toString(16).toUpperCase().padStart(6, "0")}</span>  ${b.padEnd(19)} <span class="cyc">${esc(c.cycles).padEnd(12)}</span> ${esc(c.text.trim())}</span>`;
+  });
+  if (lineCycles.length > 5000) rows.push(`<span class="addr">… ${lineCycles.length - 5000} more lines</span>`);
+  const unit = lineCycles.find((c) => c.cycles)?.unit || "Cycles";
+  return `<span class="addr">${"Address".padEnd(8)}${"Bytes".padEnd(20)}${unit.padEnd(13)}Source</span>\n` + rows.join("\n");
+}
+
+/** The cycles of the lines selected in the editor (or of the line the cursor is on). */
+function showSelectionCycles() {
+  const ta = $("src"), el = $("selcycles");
+  const lineAt = (p) => ta.value.slice(0, p).split("\n").length;
+  const a = lineAt(ta.selectionStart), b = lineAt(Math.max(ta.selectionStart, ta.selectionEnd - (ta.selectionEnd > ta.selectionStart && ta.value[ta.selectionEnd - 1] === "\n" ? 1 : 0)));
+  const sel = lineCycles.filter((c) => c.file === "main.s" && c.line >= a && c.line <= b && c.cycles);
+  if (!sel.length) { el.textContent = ""; return; }
+  const total = sumCycles(sel.map((c) => c.cycles));
+  const unit = sel[0].unit.toLowerCase();
+  el.textContent = a === b ? `line ${a}: ${total} ${unit}` : `lines ${a}-${b}: ${total} ${unit} (${sel.length} instruction${sel.length === 1 ? "" : "s"})`;
+}
+
+function setView(v) {
+  view = v;
+  localStorage.setItem("necro.view", v);
+  $("viewhex").classList.toggle("on", v === "hex");
+  $("viewlist").classList.toggle("on", v === "listing");
+  if (lastResult?.ok) $("out").innerHTML = v === "listing" ? listing(lastResult) : hexdump(lastResult.bytes);
 }
 
 function download() {
@@ -466,6 +550,15 @@ $("src").addEventListener("keydown", (e) => {
   if (e.key === "Tab") { e.preventDefault(); document.execCommand("insertText", false, "\t"); }
 });
 $("run").disabled = false;
+$("viewhex").onclick = () => setView("hex");
+$("viewlist").onclick = () => setView("listing");
+setView(view);
+$("out").addEventListener("click", (e) => {
+  const row = e.target.closest(".row");
+  const c = row && lineCycles[+row.dataset.i];
+  if (c && c.file === "main.s") jumpTo(c.line, 1);
+});
+for (const ev of ["select", "keyup", "mouseup"]) $("src").addEventListener(ev, showSelectionCycles);
 run();
 </script>
 </body>

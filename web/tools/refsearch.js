@@ -24,7 +24,7 @@ export function candidates(word) {
     if (!b) continue;
     add(b);
     const c = b.slice(-2);
-    if (b.length > 3 && CONDITIONS.includes(c)) add(b.slice(0, -2));
+    if (b.length > 2 && CONDITIONS.includes(c)) add(b.slice(0, -2));
   }
   return out;
 }
@@ -45,7 +45,7 @@ export function rowNames(cell) {
 }
 const firstToken = (cell) => (cell.trim().split(/\s+/)[0] || "").toUpperCase();
 // A family written with a lower-case cc (DBcc, Bcc, Scc, Jcc) stands for its conditions: DBRA, BNE…
-const family = (cell, w) => cell.split(/[\s,/]+/).some((n) => {
+export const family = (cell, w) => cell.split(/[\s,/]+/).some((n) => {
   const m = /^([A-Z]+)cc$/.exec(n);
   return m && w.startsWith(m[1]) && /^[A-Z]{1,3}$/.test(w.slice(m[1].length));
 });
