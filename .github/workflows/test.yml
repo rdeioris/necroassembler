@@ -1,0 +1,45 @@
+# Tests every push and pull request: the Rust unit tests on Linux, Windows and macOS, and the
+# playground and hardware reference tests against the WebAssembly build.
+name: Tests
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p necroassembler -p necro-cli
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      # must match the wasm-bindgen version pinned in crates/necro-wasm/Cargo.toml
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.127
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sh tools/build-web.sh
+      - run: node tools/web/run_tests.mjs
+      # build-web.sh regenerated docs/reference: it must match what is committed
+      - name: The reference documents are up to date
+        run: git diff --exit-code -- docs/reference
