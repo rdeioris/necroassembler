@@ -374,7 +374,8 @@ A misaligned LH/LHU/LW/SH/SW raises an address error exception. Loads have a del
 | **SH** | `sh $t0, 4($a0)` | 4 | 1 | Store the low halfword |
 | **SW** | `sw $t0, 4($a0)` | 4 | 1 | Store a word |
 |  | `sw $t0, label` | 8 | 2 | lui $at + sw |
-| **SWL** | `swl $t0, 3($a0)` | 4 | 1 | Store the left (high) part of an unaligned word; the assembler has no SWR, so use USW for unaligned stores |
+| **SWL** | `swl $t0, 3($a0)` | 4 | 1 | Store the left (high) part of an unaligned word: with SWR, stores a word at any address |
+| **SWR** | `swr $t0, 0($a0)` | 4 | 1 | Store the right (low) part of an unaligned word — swl rt, 3(base) + swr rt, 0(base) store a word at an unaligned address |
 
 #### Arithmetic
 

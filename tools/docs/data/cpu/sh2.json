@@ -224,7 +224,6 @@
       },
       {
        "syntax": "mov.w #0x1234, r1",
-       "example": "mov.w #0x1234, r1\nnop",
        "cycles": "1",
        "bytesText": "2 (+2)",
        "notes": "the value from the literal pool"

@@ -410,11 +410,22 @@
     },
     {
      "mnemonic": "SWL",
-     "description": "Store the left (high) part of an unaligned word; the assembler has no SWR, so use USW for unaligned stores",
+     "description": "Store the left (high) part of an unaligned word: with SWR, stores a word at any address",
      "forms": [
       {
        "syntax": "swl $t0, 3($a0)",
        "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SWR",
+     "description": "Store the right (low) part of an unaligned word",
+     "forms": [
+      {
+       "syntax": "swr $t0, 0($a0)",
+       "cycles": "1",
+       "notes": "swl rt, 3(base) + swr rt, 0(base) store a word at an unaligned address"
       }
      ]
     }

@@ -26,6 +26,9 @@ use crate::parse::{split_commas, Operand};
 pub struct Sh2;
 
 const LITERALS: &str = "sh2_literals";
+/// Address of the last instruction that loads from the pending pool: the pool must start at
+/// least 4 bytes after it, since PC-relative loads only reach from PC + 4.
+const LAST_POOL_LOAD: &str = "sh2_last_pool_load";
 
 // ------------------------------------------------------------------------------- operands
 
@@ -379,12 +382,18 @@ fn flush_pool(ctx: &mut Ctx, span: Span) -> Result<()> {
         return Ok(());
     }
     ctx.pool.retain(|(n, _)| !n.starts_with("__sh2_"));
+    let reach_from = ctx.flags.remove(LAST_POOL_LOAD).map(|a| a + 4).unwrap_or(0);
     let longs: Vec<_> = ours.iter().filter(|(n, _)| n.starts_with("__sh2_l")).collect();
     let words: Vec<_> = ours.iter().filter(|(n, _)| n.starts_with("__sh2_w")).collect();
     if !longs.is_empty() {
         align(ctx, 4);
     } else if ctx.cursor() % 2 != 0 {
         ctx.emit_u8(0);
+    }
+    // a mov.w right before a pool of words cannot reach it: leave a gap (aligned longs always
+    // are in reach, since mov.l counts from PC + 4 rounded down to 4)
+    while longs.is_empty() && ctx.cursor() < reach_from {
+        ctx.emit_u16(0x0009); // NOP
     }
     for (name, v) in longs {
         let at = ctx.cursor();
@@ -434,6 +443,7 @@ fn encode(mnemonic: &str, ops: &[Operand], span: Span, ctx: &mut Ctx) -> Result<
                 Value { v: ctx.check_range(v, -32768, 65535, args[0].span)?, ..v }
             };
             let addr = literal(ctx, v, long, args[0].span)?;
+            ctx.flags.insert(LAST_POOL_LOAD, here);
             let field = pc_field(ctx, addr, here, long, args[0].span, true)?;
             ctx.emit_u16((if long { 0xD000 } else { 0x9000 }) | rn << 8 | field);
             return Ok(());
@@ -671,6 +681,15 @@ mod tests {
         assert_eq!(
             sh("mov.l #0x12345678,r1\nmov.l #0x12345678,r2\nmov.w #0x1234,r3\nrts\nnop\n.pool"),
             [0xD1, 0x02, 0xD2, 0x02, 0x93, 0x04, 0x00, 0x0B, 0x00, 0x09, 0x00, 0x09, 0x12, 0x34, 0x56, 0x78, 0x12, 0x34]
-        );
+        );        // a mov.w just before a pool of words: the pool moves past a NOP into reach (PC + 4)
+        assert_eq!(sh("mov.w #1000,r1"), [0x91, 0x00, 0x00, 0x09, 0x03, 0xE8]);
+        assert_eq!(sh("nop
+mov.w #1000,r1
+.pool
+nop"), [0x00, 0x09, 0x91, 0x00, 0x00, 0x09, 0x03, 0xE8, 0x00, 0x09]);
+        // a mov.l just before the pool needs no gap at either alignment
+        assert_eq!(sh("mov.l #1,r1"), [0xD1, 0x00, 0x00, 0x09, 0, 0, 0, 1]);
+        assert_eq!(sh("nop
+mov.l #1,r1"), [0x00, 0x09, 0xD1, 0x00, 0, 0, 0, 1]);
     }
 }

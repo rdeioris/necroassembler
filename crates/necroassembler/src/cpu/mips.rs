@@ -309,6 +309,7 @@ const MEM: &[(&str, u32, bool, bool)] = &[
     ("SH", 0x29, false, false),
     ("SWL", 0x2A, false, false),
     ("SW", 0x2B, false, false),
+    ("SWR", 0x2E, false, false),
     ("LWC2", 0x32, false, true),
     ("SWC2", 0x3A, false, true),
 ];
@@ -1008,6 +1009,9 @@ mod tests {
     fn basic() {
         assert_eq!(w("addu $v0, $v1, $a0"), 0x0064_1021);
         assert_eq!(w("addiu $sp, $sp, -16"), 0x27BD_FFF0);
+        // swl/swr: unaligned stores of the left and right parts of a word
+        assert_eq!(w("swl $t0, 3($a0)"), 0xA888_0003);
+        assert_eq!(w("swr $t0, 0($a0)"), 0xB888_0000);
         assert_eq!(w("lw $ra, 12($sp)"), 0x8FBF_000C);
         assert_eq!(w("sb $t0, ($a0)"), 0xA088_0000);
         assert_eq!(w("lui $t0, 0x1f80"), 0x3C08_1F80);

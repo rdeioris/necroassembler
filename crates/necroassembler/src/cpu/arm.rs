@@ -845,6 +845,12 @@ impl Off {
 }
 
 fn encode_arm(mnemonic: &str, ops: &[Operand], span: Span, ctx: &mut Ctx) -> Result<()> {
+    // the Thumb spellings of the signed loads work in ARM state too
+    let mnemonic = match mnemonic {
+        "LDSB" => "LDRSB",
+        "LDSH" => "LDRSH",
+        m => m,
+    };
     let (kind, cond, suffix) = parse_arm_mnemonic(mnemonic).ok_or_else(|| ctx.error(span, format!("unknown instruction '{}'", mnemonic)))?;
     if ctx.cursor() % 4 != 0 {
         return Err(ctx.error(span, "ARM instructions must be word aligned (use .align 2)"));
@@ -1588,6 +1594,10 @@ mod tests {
         assert_eq!(arm("str r0, [r1, -r2, lsl #2]"), ["e7010102"]);
         assert_eq!(arm("ldrh r0, [r1, #2]"), ["e1d100b2"]);
         assert_eq!(arm("ldreqsh r0, [r1, -r2]"), ["011100f2"]);
+        // the Thumb spellings of the signed loads
+        assert_eq!(arm("ldrsb r0, [r1, r2]
+ldsb r0, [r1, r2]
+ldsh r0, [r1, #2]"), ["e19100d2", "e19100d2", "e1d100f2"]);
         assert_eq!(arm("stmfd sp!, {r0-r3, lr}"), ["e92d400f"]);
         assert_eq!(arm("ldmia r0, {r1, r2}^"), ["e8d00006"]);
         assert_eq!(arm("push {r4, lr}\npop {r0}"), ["e92d4010", "e49d0004"]);

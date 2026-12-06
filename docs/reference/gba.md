@@ -319,7 +319,7 @@ Assembler target: `arm`.
 - ARM instructions must be word aligned and Thumb instructions halfword aligned: put `.align 2` before ARM code that follows Thumb code. `.word` emits 32 bits, `.hword`/`.short` 16 and `.byte` 8; `.align n` aligns to 2^n bytes and `.balign n` to n bytes. GNU housekeeping directives (`.global`, `.syntax`, `.type`, `.thumb_func`, `.text`, `.data`, ...) are accepted and ignored.
 - In ARM state every instruction takes a condition suffix (see *Condition codes*), and the data processing and multiply instructions take `S` to update the flags (compare instructions always do). Both suffix orders are accepted: `addeqs` and `addseq`, `ldreqb` and `ldrbeq`.
 - Data processing instructions accept a two-operand shorthand: `add r0, #4` is `add r0, r0, #4`.
-- `LDSB` and `LDSH` are the Thumb spellings of `LDRSB` and `LDRSH`: the assembler only accepts them in Thumb state.
+- `LDSB` and `LDSH`, the Thumb spellings of `LDRSB` and `LDRSH`, are accepted in ARM state too.
 - In the examples `imm` and `n` stand for constants and `label` for an address; the Syntax column uses Rd, Rn, Rm and Rs for registers and `shift` for LSL, LSR, ASR or ROR.
 
 ### Timing
@@ -539,8 +539,10 @@ LDR-type: 1S+1N+1I (+1S+1N when Rd is PC). STR-type: 2N. See *Load and store add
 |  | `LDRH Rd, label` | 4 | 1S+1N+1I |  | PC-relative, within ±255 bytes |
 | **LDRSB** | `LDRSB Rd, [Rn, #±imm]` | 4 | 1S+1N+1I | `-` | Load a byte, sign-extended — offset -255..255; the LDRH address forms work |
 |  | `LDRSB Rd, [Rn, ±Rm]` | 4 | 1S+1N+1I |  |  |
+|  | `LDSB r0, [r1, r2]` | 4 | 1S+1N+1I |  | the same as LDRSB |
 | **LDRSH** | `LDRSH Rd, [Rn, #±imm]` | 4 | 1S+1N+1I | `-` | Load a halfword, sign-extended — offset -255..255 |
 |  | `LDRSH Rd, [Rn, ±Rm]` | 4 | 1S+1N+1I |  |  |
+|  | `LDSH r0, [r1, r2]` | 4 | 1S+1N+1I |  | the same as LDRSH |
 | **STR** | `STR Rd, [Rn, #±imm]` | 4 | 2N | `-` | Store a 32-bit word (the address is forced to a multiple of 4) — offset -4095..4095; all LDR address forms work |
 |  | `STR Rd, [Rn, ±Rm, shift #n]` | 4 | 2N |  |  |
 |  | `STR Rd, [Rn, #±imm]!` | 4 | 2N |  | pre-indexed with write-back |
