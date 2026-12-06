@@ -139,6 +139,24 @@ register. The output's **Listing** view shows each line's address, bytes and cyc
 instruction is matched to its documented form, and selecting lines in the editor adds their cycles
 up (variable terms such as a page crossing, `+p`, are kept as they are).
 
+## Syntax colouring and editors
+
+The playground colours its editor and listing with
+[web/tools/highlight.js](web/tools/highlight.js): one set of rules for every CPU's dialect (its
+comments, numbers, registers and directives), with the assembler's own mnemonic list and the
+hardware register names of the target. The same rules generate TextMate grammars, which most
+editors (VS Code, Sublime Text, JetBrains IDEs through TextMate bundles, GitHub's Linguist) can use:
+
+```sh
+node tools/editors/build.mjs            # writes editors/vscode/syntaxes/<cpu>.tmLanguage.json
+node tools/editors/build.mjs --check    # fails if they are out of date
+node tools/editors/compare.mjs          # the grammars colour like the playground (npm ci --prefix editors/vscode first)
+```
+
+[editors/vscode](editors/vscode/README.md) is a Visual Studio Code extension with those grammars,
+one language per CPU picked from the file name (`game.nes.s`, `demo.amiga.s`), and hover help
+from the hardware reference.
+
 ## Syntax
 
 * Numbers: `123`, `$7F`, `0x7F`, `7Fh`, `%1010`, `0b1010`, `1010b`, `@17`, `0o17`, `'A'`.
@@ -639,6 +657,17 @@ The Release workflow tests the code, builds the Python wheels (Linux x86-64 and 
 macOS Intel and Apple Silicon) and the source package, publishes them on PyPI and the crates on
 crates.io, and makes a GitHub release with the wheels and zips of the `necro` command line tool. Running it by hand from the Actions tab
 builds and tests everything without publishing.
+
+The VS Code extension has a version of its own, in `editors/vscode/package.json`, and its own tag:
+
+```sh
+git tag -a vscode-v0.1.0 -m "necroassembler for VS Code 0.1.0"
+git push origin vscode-v0.1.0
+```
+
+The VS Code extension workflow builds and tests it, attaches the `.vsix` to a GitHub release and
+publishes it on the Visual Studio Marketplace and on Open VSX, when the `VSCE_PAT` and `OVSX_PAT`
+secrets are set.
 
 ## License
 

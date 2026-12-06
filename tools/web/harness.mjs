@@ -14,6 +14,9 @@ const pkg = join(root, "web", "pkg");
 const wasm = await import("file://" + join(pkg, "necro_wasm.js").replace(/\\/g, "/"));
 await wasm.default({ module_or_path: readFileSync(join(pkg, "necro_wasm_bg.wasm")) });
 
+/** The WASM module itself (mnemonics(), symbols(), targets()…). */
+export const necro = wasm;
+
 /** Assembles source for target; files: { name: string | Uint8Array }. */
 export function assemble(source, target, files = {}) {
   return wasm.assemble(source, target, files);

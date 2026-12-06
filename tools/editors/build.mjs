@@ -1,0 +1,183 @@
+// Generates the editor support in editors/vscode from the playground's syntax rules
+// (web/tools/highlight.js) and the assembler's own mnemonic and hardware register lists:
+//
+//   node tools/editors/build.mjs           writes the TextMate grammars, the language
+//                                          configurations and package.json's contributions, and
+//                                          copies the hardware reference for the hover help
+//   node tools/editors/build.mjs --check   fails if the committed files are out of date
+//
+// Needs the WASM build (sh tools/build-web.sh) and, for the hover help, web/reference/index.json
+// (node tools/docs/build.mjs).
+//
+// One language per CPU, named necro-<cpu>: the grammar knows the CPU's mnemonics, registers and
+// directives, and the hardware register names of every console that uses it.
+
+import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { CPUS, SCOPES, bareDirectives } from "../../web/tools/highlight.js";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const ext = join(root, "editors", "vscode");
+const pkg = join(root, "web", "pkg");
+const wasm = await import("file://" + join(pkg, "necro_wasm.js").replace(/\\/g, "/"));
+await wasm.default({ module_or_path: readFileSync(join(pkg, "necro_wasm_bg.wasm")) });
+const check = process.argv.includes("--check");
+
+const CONDITIONS = "EQ|NE|CS|HS|CC|LO|MI|PL|VS|VC|HI|LS|GE|LT|GT|LE|AL";
+/** Motorola statements without operands (anything after them is a comment), as in highlight.js. */
+const NO_OPERANDS_MN = ["NOP", "RTS", "RTE", "RTR", "RESET", "TRAPV", "ILLEGAL"];
+const NO_OPERANDS_DIR = ["EVEN", "ENDM", "ENDC", "ENDR", "ENDIF", "ELSE", "RSRESET", "END", "ENDMACRO", "ENDREPEAT", "LIST", "NOLIST", "PAGE", "CODE", "DATA", "BSS"];
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+/** An alternation of words, longest first so that a longer name wins. */
+const alt = (words) => [...new Set(words)].sort((a, b) => b.length - a.length || (a < b ? -1 : 1)).map(escapeRe).join("|");
+
+/** A capture group of `role` (a key of SCOPES) around `re`, which must not capture itself. */
+const g = (role, re) => ({ role, re });
+/** A TextMate match rule from strings and capture groups, numbering the groups. */
+function rule(...parts) {
+  let match = "", n = 0;
+  const captures = {};
+  for (const p of parts) {
+    if (typeof p === "string") { match += p; continue; }
+    n++;
+    captures[n] = { name: SCOPES[p.role] };
+    match += `(${p.re})`;
+  }
+  return { match, captures };
+}
+
+/** The TextMate grammar of a CPU. */
+function grammar(cpu) {
+  const s = CPUS[cpu];
+  const mnemonics = s.targets.flatMap((t) => wasm.mnemonics(t)).map((m) => m.replace(/\.$/, ""));
+  const symbols = s.targets.flatMap((t) => wasm.symbols(t).map((x) => x[0]));
+
+  const word = `(?:[A-Za-z_?${s.atWord ? "@" : ""}]|\\.(?=[A-Za-z_]))[\\w.@?$]*`;
+  const end = "(?![\\w.@?$'/])";
+  // a mnemonic, with what candidates() in refsearch.js strips: an ARM condition and S, a size
+  const suffix = cpu === "arm" ? `(?:(?:${CONDITIONS})?S?|S?(?:${CONDITIONS})?)(?:\\.[A-Za-z]+)?` : cpu === "ppc" ? "(?:\\.[A-Za-z]*)?[+-]?" : "(?:\\.[A-Za-z0-9]+)?";
+  const mn = `(?i:(?:${alt(mnemonics)})${suffix})`;
+  const dir = `(?:\\.[A-Za-z_][\\w.]*|(?i:${alt(bareDirectives(cpu))})${s.nasm ? "|%[A-Za-z_]\\w*" : ""})`;
+  // directives first: a CPU may also list DB or ORG among its mnemonics
+  const heads = () => ["(?:", g("directive", dir), end, "|", g("mnemonic", mn), end, "|", g("macro", word), ")"];
+
+  const patterns = [];
+  // comments
+  patterns.push({ name: "comment.block.necro", begin: "/\\*", end: "\\*/" });
+  patterns.push({ name: SCOPES.comment, match: "//.*$" });
+  if (s.motorola) patterns.push({ name: SCOPES.comment, match: "^\\s*\\*.*$" });
+  if (s.hashLineComment) patterns.push({ name: SCOPES.comment, match: "^\\s*#.*$" });
+  patterns.push({ name: SCOPES.comment, match: s.gnuSeparator ? "^\\s*;.*$" : ";.*$" });
+  if (s.comment !== ";") patterns.push({ name: SCOPES.comment, match: `${escapeRe(s.comment)}.*$` });
+
+  // `name equ 3`, `name = 3`
+  patterns.push(rule("^\\s*", g("label", word), "(?![\\w.@?$])\\s*(?:", g("op", "="), "|", g("directive", "(?i:\\.?equ|\\.?set|equr|reg|macro|rs\\.[bwl])"), end, ")"));
+  if (s.motorola) {
+    // a label in column 1, with or without a colon, then the statement; after a statement
+    // without operands, and after the operands, the rest of the line is a comment
+    const label = () => ["(?:", g("label", word), g("op", ":*"), ")?"];
+    patterns.push(rule("^", ...label(), "\\s+", g("mnemonic", `(?i:${alt(NO_OPERANDS_MN)})`), end, "(?:\\s+", g("comment", "\\S.*"), ")?$"));
+    patterns.push(rule("^", ...label(), "\\s+", g("directive", `(?i:\\.?(?:${alt(NO_OPERANDS_DIR)}))`), end, "(?:\\s+", g("comment", "\\S.*"), ")?$"));
+    patterns.push(rule("^", g("label", word), g("op", ":*"), "(?:\\s+", ...heads(), ")?\\s*"));
+    patterns.push(rule("^\\s+", ...heads(), "\\s*"));
+    patterns.push(rule("(?<=[\\w)'\"])\\s+(?=[A-Za-z0-9_.'\"$@\\\\%?!*]|[^,;\\s]\\S)", g("comment", ".*$")));
+  } else {
+    if (s.nasm) patterns.push(rule("^(?!(?:", mn, "|", dir, ")", end, ")", g("label", word), "(?=\\s|$)(?:\\s+", ...heads(), ")?\\s*"));
+    patterns.push(rule("^\\s*", g("label", `${word}|\\d+`), g("op", ":+"), "\\s*(?:", ...heads(), ")?\\s*"));
+    patterns.push(rule("^\\s*", ...heads(), "\\s*"));
+    if (s.gnuSeparator) patterns.push(rule(g("op", ";"), "\\s*", ...heads(), "\\s*"));
+  }
+
+  // operands
+  const before = s.atWord ? "(?<![\\w.$@?])" : "(?<![\\w.$?])", after = "(?![\\w.$@?'])";
+  patterns.push(rule(before, g("register", `(?i:${s.registers})`), after));
+  if (s.keywords) patterns.push(rule(before, g("keyword", `(?i:${s.keywords})`), after));
+  if (symbols.length) patterns.push(rule(before, g("hardware", `(?i:${alt(symbols)})`), after));
+  if (s.numericLabels) patterns.push(rule("\\b", g("label", "\\d+[bf]"), "\\b"));
+  if (s.motorola) patterns.push(rule(g("macro", "\\\\[0-9@]")));
+  patterns.push({ name: "string.quoted.double.necro", match: '"(?:[^"\\\\]|\\\\.)*"?' });
+  patterns.push({ name: "string.quoted.single.necro", match: "'(?:[^'\\\\]|\\\\.)*'?" });
+  const numbers = ["0[xX][0-9a-fA-F]+\\b", "0[bB][01]+\\b"];
+  if (s.dollarHex) numbers.push("\\$[0-9a-fA-F]+\\b");
+  if (s.percentBin) numbers.push("%[01]+\\b");
+  if (s.atOctal) numbers.push("@[0-7]+\\b");
+  if (s.suffixes) numbers.push("[0-9][0-9a-fA-F]*[hH]\\b", "[01]+[bB]\\b", "[0-7]+[oOqQ]\\b", "[0-9]+[dD]\\b");
+  numbers.push("[0-9]+\\b");
+  patterns.push(rule("(?<![\\w$])", g("number", numbers.join("|"))));
+  patterns.push(rule(before, g("ident", word)));
+  patterns.push({ name: SCOPES.op, match: "[-+*/%&|^~<>=!#,:()\\[\\]{}@]" });
+
+  return {
+    $schema: "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    name: `necroassembler ${s.title}`,
+    scopeName: `source.necro.${cpu}`,
+    comment: "Generated by tools/editors/build.mjs from web/tools/highlight.js and the assembler's mnemonic and register lists: do not edit.",
+    patterns,
+  };
+}
+
+/** The language configuration of a CPU: comments, brackets, what a word is. */
+function configuration(cpu) {
+  const s = CPUS[cpu];
+  const pairs = [["(", ")"], ["[", "]"], ["{", "}"]];
+  return {
+    comments: { lineComment: s.comment, blockComment: ["/*", "*/"] },
+    brackets: pairs,
+    autoClosingPairs: [...pairs, ["\"", "\""], ["'", "'"]].map(([open, close]) => ({ open, close, notIn: ["string", "comment"] })),
+    surroundingPairs: [...pairs, ["\"", "\""], ["'", "'"]],
+    wordPattern: s.nasm ? "%?[A-Za-z_.?$][\\w.@?$]*|-?\\d[\\w]*" : "[A-Za-z_.@?$][\\w.@?$/]*|-?[%$]?\\w+",
+  };
+}
+
+const json = (v) => JSON.stringify(v, null, 2) + "\n";
+const stale = [];
+function write(path, text) {
+  const full = join(ext, path);
+  if (check) {
+    if (!existsSync(full) || readFileSync(full, "utf8").replace(/\r\n/g, "\n") !== text) stale.push(path);
+    return;
+  }
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, text);
+}
+
+const languages = [], grammars = [];
+for (const cpu of Object.keys(CPUS)) {
+  const s = CPUS[cpu];
+  const id = `necro-${cpu}`;
+  write(`syntaxes/${cpu}.tmLanguage.json`, json(grammar(cpu)));
+  write(`language-configuration/${cpu}.json`, json(configuration(cpu)));
+  languages.push({
+    id,
+    aliases: [`${s.title} (necroassembler)`, id],
+    filenamePatterns: s.targets.flatMap((t) => [`*.${t}.s`, `*.${t}.asm`, `*.${t}.inc`]),
+    configuration: `./language-configuration/${cpu}.json`,
+  });
+  grammars.push({ language: id, scopeName: `source.necro.${cpu}`, path: `./syntaxes/${cpu}.tmLanguage.json` });
+}
+const manifest = JSON.parse(readFileSync(join(ext, "package.json"), "utf8"));
+manifest.contributes.languages = languages;
+manifest.contributes.grammars = grammars;
+manifest.activationEvents = languages.map((l) => `onLanguage:${l.id}`);
+write("package.json", json(manifest));
+
+if (check) {
+  if (stale.length) {
+    console.error(`editors/vscode is out of date (run node tools/editors/build.mjs): ${stale.join(", ")}`);
+    process.exit(1);
+  }
+  console.log("editors/vscode is up to date");
+} else {
+  // the hover help: the hardware reference and its lookup, as the playground uses them
+  const ref = join(ext, "reference");
+  mkdirSync(ref, { recursive: true });
+  for (const f of readdirSync(join(root, "docs", "reference")).filter((f) => f.endsWith(".md"))) copyFileSync(join(root, "docs", "reference", f), join(ref, f));
+  copyFileSync(join(root, "web", "tools", "refsearch.js"), join(ref, "refsearch.mjs"));
+  const index = join(root, "web", "reference", "index.json");
+  writeFileSync(join(ref, "languages.json"), json(Object.fromEntries(Object.keys(CPUS).map((cpu) => [`necro-${cpu}`, CPUS[cpu].targets]))));
+  if (existsSync(index)) copyFileSync(index, join(ref, "index.json"));
+  else console.warn("web/reference/index.json is missing (node tools/docs/build.mjs): the hover help will not work");
+  console.log(`wrote editors/vscode: ${languages.length} languages`);
+}

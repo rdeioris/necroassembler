@@ -1,0 +1,66 @@
+# Publishes the VS Code extension (editors/vscode): pushing a tag vscode-vX.Y.Z (matching the
+# version in editors/vscode/package.json) builds and tests it, attaches the .vsix to a GitHub
+# release and publishes it on the Visual Studio Marketplace (VSCE_PAT secret) and on Open VSX
+# (OVSX_PAT secret), each only when its secret is set. Run it by hand (Actions > VS Code
+# extension > Run workflow) to build the .vsix without publishing.
+name: VS Code extension
+
+on:
+  push:
+    tags: ["vscode-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extension:
+    runs-on: ubuntu-latest
+    env:
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      # must match the wasm-bindgen version pinned in crates/necro-wasm/Cargo.toml
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.127
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The tag matches the version in package.json
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(node -p "require('./editors/vscode/package.json').version")
+          test "vscode-v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME, package.json $version"; exit 1; }
+      - name: Build the WebAssembly module and the reference
+        run: sh tools/build-web.sh
+      - name: Build and test the grammars
+        run: |
+          npm ci --prefix editors/vscode
+          node tools/editors/build.mjs
+          node tools/editors/compare.mjs
+      - name: Package
+        working-directory: editors/vscode
+        run: npx --yes @vscode/vsce package --out necroassembler.vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix
+          path: editors/vscode/necroassembler.vsix
+      - name: Publish on the Visual Studio Marketplace
+        if: startsWith(github.ref, 'refs/tags/') && env.VSCE_PAT != ''
+        working-directory: editors/vscode
+        run: npx --yes @vscode/vsce publish --packagePath necroassembler.vsix
+      - name: Publish on Open VSX
+        if: startsWith(github.ref, 'refs/tags/') && env.OVSX_PAT != ''
+        working-directory: editors/vscode
+        run: npx --yes ovsx publish necroassembler.vsix
+      - name: GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: gh release create "$GITHUB_REF_NAME" editors/vscode/necroassembler.vsix --repo "$GITHUB_REPOSITORY" --title "VS Code extension ${GITHUB_REF_NAME#vscode-v}" --notes-file editors/vscode/CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}

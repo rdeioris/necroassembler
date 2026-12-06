@@ -1,0 +1,307 @@
+{
+  "name": "necroassembler",
+  "displayName": "necroassembler",
+  "description": "Syntax colouring and hardware reference for necroassembler sources: 6502, 65816, SPC700, Z80, Game Boy, 68000, ARM, MIPS, PowerPC, SH-2 and 8086 for retro consoles and computers",
+  "version": "0.1.0",
+  "publisher": "rdeioris",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rdeioris/necroassembler"
+  },
+  "homepage": "https://rdeioris.github.io/necroassembler/",
+  "bugs": {
+    "url": "https://github.com/rdeioris/necroassembler/issues"
+  },
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "assembly",
+    "asm",
+    "6502",
+    "z80",
+    "68000",
+    "retro",
+    "nes",
+    "amiga",
+    "gameboy"
+  ],
+  "main": "./extension.js",
+  "icon": "icon.png",
+  "scripts": {
+    "build": "node ../../tools/editors/build.mjs",
+    "test": "node ../../tools/editors/compare.mjs",
+    "vscode:prepublish": "node ../../tools/editors/build.mjs"
+  },
+  "activationEvents": [
+    "onLanguage:necro-6502",
+    "onLanguage:necro-8086",
+    "onLanguage:necro-65816",
+    "onLanguage:necro-68000",
+    "onLanguage:necro-spc700",
+    "onLanguage:necro-z80",
+    "onLanguage:necro-lr35902",
+    "onLanguage:necro-arm",
+    "onLanguage:necro-mips",
+    "onLanguage:necro-ppc",
+    "onLanguage:necro-sh2"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "necroassembler",
+      "properties": {
+        "necro.target": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "The necroassembler target whose hardware reference the hover help uses (`nes`, `amiga`, `gba`…). When empty it comes from the file name (`game.nes.s`), or from the language."
+        }
+      }
+    },
+    "languages": [
+      {
+        "id": "necro-6502",
+        "aliases": [
+          "6502 (necroassembler)",
+          "necro-6502"
+        ],
+        "filenamePatterns": [
+          "*.6502.s",
+          "*.6502.asm",
+          "*.6502.inc",
+          "*.nes.s",
+          "*.nes.asm",
+          "*.nes.inc"
+        ],
+        "configuration": "./language-configuration/6502.json"
+      },
+      {
+        "id": "necro-8086",
+        "aliases": [
+          "8086 (necroassembler)",
+          "necro-8086"
+        ],
+        "filenamePatterns": [
+          "*.8086.s",
+          "*.8086.asm",
+          "*.8086.inc",
+          "*.dos.s",
+          "*.dos.asm",
+          "*.dos.inc"
+        ],
+        "configuration": "./language-configuration/8086.json"
+      },
+      {
+        "id": "necro-65816",
+        "aliases": [
+          "65816 (necroassembler)",
+          "necro-65816"
+        ],
+        "filenamePatterns": [
+          "*.65816.s",
+          "*.65816.asm",
+          "*.65816.inc",
+          "*.snes.s",
+          "*.snes.asm",
+          "*.snes.inc"
+        ],
+        "configuration": "./language-configuration/65816.json"
+      },
+      {
+        "id": "necro-68000",
+        "aliases": [
+          "68000 (necroassembler)",
+          "necro-68000"
+        ],
+        "filenamePatterns": [
+          "*.68000.s",
+          "*.68000.asm",
+          "*.68000.inc",
+          "*.genesis.s",
+          "*.genesis.asm",
+          "*.genesis.inc",
+          "*.amiga.s",
+          "*.amiga.asm",
+          "*.amiga.inc"
+        ],
+        "configuration": "./language-configuration/68000.json"
+      },
+      {
+        "id": "necro-spc700",
+        "aliases": [
+          "SPC700 (necroassembler)",
+          "necro-spc700"
+        ],
+        "filenamePatterns": [
+          "*.spc700.s",
+          "*.spc700.asm",
+          "*.spc700.inc"
+        ],
+        "configuration": "./language-configuration/spc700.json"
+      },
+      {
+        "id": "necro-z80",
+        "aliases": [
+          "Z80 (necroassembler)",
+          "necro-z80"
+        ],
+        "filenamePatterns": [
+          "*.z80.s",
+          "*.z80.asm",
+          "*.z80.inc",
+          "*.sms.s",
+          "*.sms.asm",
+          "*.sms.inc"
+        ],
+        "configuration": "./language-configuration/z80.json"
+      },
+      {
+        "id": "necro-lr35902",
+        "aliases": [
+          "Game Boy (LR35902) (necroassembler)",
+          "necro-lr35902"
+        ],
+        "filenamePatterns": [
+          "*.lr35902.s",
+          "*.lr35902.asm",
+          "*.lr35902.inc",
+          "*.gameboy.s",
+          "*.gameboy.asm",
+          "*.gameboy.inc"
+        ],
+        "configuration": "./language-configuration/lr35902.json"
+      },
+      {
+        "id": "necro-arm",
+        "aliases": [
+          "ARM / Thumb (necroassembler)",
+          "necro-arm"
+        ],
+        "filenamePatterns": [
+          "*.arm.s",
+          "*.arm.asm",
+          "*.arm.inc",
+          "*.thumb.s",
+          "*.thumb.asm",
+          "*.thumb.inc",
+          "*.gba.s",
+          "*.gba.asm",
+          "*.gba.inc"
+        ],
+        "configuration": "./language-configuration/arm.json"
+      },
+      {
+        "id": "necro-mips",
+        "aliases": [
+          "MIPS (necroassembler)",
+          "necro-mips"
+        ],
+        "filenamePatterns": [
+          "*.mips.s",
+          "*.mips.asm",
+          "*.mips.inc",
+          "*.psx.s",
+          "*.psx.asm",
+          "*.psx.inc"
+        ],
+        "configuration": "./language-configuration/mips.json"
+      },
+      {
+        "id": "necro-ppc",
+        "aliases": [
+          "PowerPC (necroassembler)",
+          "necro-ppc"
+        ],
+        "filenamePatterns": [
+          "*.ppc.s",
+          "*.ppc.asm",
+          "*.ppc.inc",
+          "*.gamecube.s",
+          "*.gamecube.asm",
+          "*.gamecube.inc"
+        ],
+        "configuration": "./language-configuration/ppc.json"
+      },
+      {
+        "id": "necro-sh2",
+        "aliases": [
+          "SuperH SH-2 (necroassembler)",
+          "necro-sh2"
+        ],
+        "filenamePatterns": [
+          "*.sh2.s",
+          "*.sh2.asm",
+          "*.sh2.inc",
+          "*.saturn.s",
+          "*.saturn.asm",
+          "*.saturn.inc"
+        ],
+        "configuration": "./language-configuration/sh2.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "necro-6502",
+        "scopeName": "source.necro.6502",
+        "path": "./syntaxes/6502.tmLanguage.json"
+      },
+      {
+        "language": "necro-8086",
+        "scopeName": "source.necro.8086",
+        "path": "./syntaxes/8086.tmLanguage.json"
+      },
+      {
+        "language": "necro-65816",
+        "scopeName": "source.necro.65816",
+        "path": "./syntaxes/65816.tmLanguage.json"
+      },
+      {
+        "language": "necro-68000",
+        "scopeName": "source.necro.68000",
+        "path": "./syntaxes/68000.tmLanguage.json"
+      },
+      {
+        "language": "necro-spc700",
+        "scopeName": "source.necro.spc700",
+        "path": "./syntaxes/spc700.tmLanguage.json"
+      },
+      {
+        "language": "necro-z80",
+        "scopeName": "source.necro.z80",
+        "path": "./syntaxes/z80.tmLanguage.json"
+      },
+      {
+        "language": "necro-lr35902",
+        "scopeName": "source.necro.lr35902",
+        "path": "./syntaxes/lr35902.tmLanguage.json"
+      },
+      {
+        "language": "necro-arm",
+        "scopeName": "source.necro.arm",
+        "path": "./syntaxes/arm.tmLanguage.json"
+      },
+      {
+        "language": "necro-mips",
+        "scopeName": "source.necro.mips",
+        "path": "./syntaxes/mips.tmLanguage.json"
+      },
+      {
+        "language": "necro-ppc",
+        "scopeName": "source.necro.ppc",
+        "path": "./syntaxes/ppc.tmLanguage.json"
+      },
+      {
+        "language": "necro-sh2",
+        "scopeName": "source.necro.sh2",
+        "path": "./syntaxes/sh2.tmLanguage.json"
+      }
+    ]
+  },
+  "devDependencies": {
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.4.1"
+  }
+}

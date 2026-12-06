@@ -43,3 +43,8 @@ jobs:
       # build-web.sh regenerated docs/reference: it must match what is committed
       - name: The reference documents are up to date
         run: git diff --exit-code -- docs/reference
+      - name: The editor grammars are up to date and colour like the playground
+        run: |
+          node tools/editors/build.mjs --check
+          npm ci --prefix editors/vscode
+          node tools/editors/compare.mjs

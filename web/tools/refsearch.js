@@ -56,9 +56,13 @@ export const family = (cell, w) => cell.split(/[\s,/]+/).some((n) => {
  * (the target's own section) are tried first, then the whole document. Returns the index, or -1.
  */
 export function findRow(word, rows, from = 0) {
-  for (const c of candidates(word)) {
+  // a row named like any spelling first: `move.l` is MOVE, not the `MOVE.L USP,An` line of MOVE USP
+  const spellings = candidates(word);
+  for (const [lo, hi] of [[from, rows.length], [0, from]]) {
+    for (const c of spellings) for (let i = lo; i < hi; i++) if (rowNames(rows[i][0]).includes(c)) return i;
+  }
+  for (const c of spellings) {
     for (const [lo, hi] of [[from, rows.length], [0, from]]) {
-      for (let i = lo; i < hi; i++) if (rowNames(rows[i][0]).includes(c)) return i;
       for (let i = lo; i < hi; i++) if (firstToken(rows[i][1]) === c) return i;
       for (let i = lo; i < hi; i++) if (family(rows[i][0], c)) return i;
     }

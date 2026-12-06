@@ -23,6 +23,16 @@
   button:disabled { opacity:.4; cursor:default; }
   main { flex:1; display:grid; grid-template-columns: 1fr 1fr; min-height:0; }
   textarea { width:100%; height:100%; resize:none; border:0; outline:0; padding:14px 16px; background:var(--bg); color:var(--bone); font:inherit; tab-size:8; }
+  /* the editor: a transparent textarea over its coloured copy, so typing, undo and shortcuts stay the browser's */
+  #editor { position:relative; min-height:0; min-width:0; overflow:hidden; background:var(--bg); }
+  #editor textarea, #srchl { position:absolute; inset:0; margin:0; padding:14px 16px; border:0; font:inherit; tab-size:8; white-space:pre; overflow:auto; }
+  #editor textarea { background:transparent; color:transparent; caret-color:var(--bone); }
+  #editor textarea::selection { background:#7dff4f40; color:transparent; }
+  #srchl { overflow:hidden; color:var(--bone); pointer-events:none; }
+  .hl-mnemonic { color:#7dff4f; } .hl-directive { color:#f2c14e; } .hl-macro { color:#b9a3ff; }
+  .hl-label { color:#ffffff; } .hl-register { color:#6fc3ff; } .hl-keyword { color:#6fc3ff; }
+  .hl-hardware { color:#ff9fd8; } .hl-number { color:#ffb86c; } .hl-string { color:#c3e88d; }
+  .hl-comment { color:var(--dim); font-style:italic; } .hl-op { color:#c9c4ad; }
   #right { border-left:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
   #status { padding:8px 16px; border-bottom:1px solid var(--line); color:var(--dim); }
   #status.ok { color:var(--glow); } #status.fail { color:var(--err); }
@@ -114,7 +124,7 @@
   <a id="repo" href="https://github.com/rdeioris/necroassembler" target="_blank" rel="noopener" title="Source code on GitHub"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</a>
 </header>
 <main>
-  <textarea id="src" spellcheck="false" aria-label="Source"></textarea>
+  <div id="editor"><pre id="srchl" aria-hidden="true"></pre><textarea id="src" spellcheck="false" wrap="off" aria-label="Source"></textarea></div>
   <section id="right">
     <div id="status">loading…</div>
     <div id="outbar"><button id="viewhex" class="on">Hex</button><button id="viewlist" title="Address, bytes and cycles of every line; select lines in the editor to add their cycles up">Listing</button><span id="selcycles"></span></div>
@@ -127,12 +137,13 @@
 <div id="toolwin" hidden><header><h1 id="tooltitle"></h1><span class="tag" id="tooldesc"></span><div class="spacer"></div><button id="toolclose">Close</button></header><div id="toolbody"></div></div>
 <div id="toast"></div>
 <script type="module">
-import init, { assemble, targets } from "./pkg/necro_wasm.js";
+import init, { assemble, targets, mnemonics, symbols } from "./pkg/necro_wasm.js";
 import { toolsFor, syntax, cpuOf, consoleOf } from "./tools/core.js";
 import { loadTools } from "./tools/index.js";
 import { render as renderMarkdown } from "./tools/markdown.js";
 import { wordAt, findRow } from "./tools/refsearch.js";
 import { mnemonicOf, matchForm, formCycles, sumCycles } from "./tools/cycles.js";
+import { language, cpuFor, highlight } from "./tools/highlight.js";
 
 const EXAMPLES = {
   "6502": "; MOS 6502\n.org $8000\nreset:\n    LDX #0\nloop:\n    LDA message,X\n    BEQ done\n    STA $0200,X\n    INX\n    BNE loop\ndone:\n    JMP done\nmessage:\n    .asciiz \"HELLO\"\n",
@@ -185,7 +196,29 @@ function jumpTo(line, column) {
   ta.focus(); ta.setSelectionRange(pos, pos);
 }
 
+// ------------------------------------------------------------------- syntax colouring
+// tools/highlight.js colours the editor (a <pre> under the transparent textarea) and the listing
+// with the assembler's own mnemonics and the console's hardware register names.
+let langCache = { target: null, lang: null };
+function lang() {
+  const target = $("target").value;
+  if (langCache.target !== target) {
+    let l = null;
+    try { l = language(cpuFor(target), { mnemonics: mnemonics(target), symbols: symbols(target) }); } catch (e) { console.warn(e); }
+    langCache = { target, lang: l };
+  }
+  return langCache.lang;
+}
+function paint() {
+  const ta = $("src"), hl = $("srchl"), l = lang();
+  // the extra line keeps the copy as tall as the textarea's scrolling area
+  hl.innerHTML = (l ? highlight(ta.value, l) : esc(ta.value)) + "\n ";
+  hl.scrollTop = ta.scrollTop; hl.scrollLeft = ta.scrollLeft;
+}
+function paintSoon() { cancelAnimationFrame(paintSoon.frame); paintSoon.frame = requestAnimationFrame(paint); }
+
 function run() {
+  paint();
   const r = assemble($("src").value, $("target").value, Object.fromEntries(files));
   lastResult = r;
   const diags = r.ok ? r.warnings : r.diagnostics;
@@ -259,10 +292,16 @@ function cyclesOf(r) {
   });
 }
 
+/** A source line for the listing, coloured, without its indentation. */
+function colour(text) {
+  const l = lang();
+  return l ? highlight(text, l).replace(/^\s+/, "").replace(/\s+$/, "") : esc(text.trim());
+}
+
 function listing(r) {
   const rows = lineCycles.slice(0, 5000).map((c, i) => {
     const b = Array.from(r.bytes.subarray(c.offset, c.offset + Math.min(c.length, 6)), (x) => x.toString(16).padStart(2, "0")).join(" ") + (c.length > 6 ? " …" : "");
-    return `<span class="row" data-i="${i}"><span class="addr">${c.address.toString(16).toUpperCase().padStart(6, "0")}</span>  ${b.padEnd(19)} <span class="cyc">${esc(c.cycles).padEnd(12)}</span> ${esc(c.text.trim())}</span>`;
+    return `<span class="row" data-i="${i}"><span class="addr">${c.address.toString(16).toUpperCase().padStart(6, "0")}</span>  ${b.padEnd(19)} <span class="cyc">${esc(c.cycles).padEnd(12)}</span> ${colour(c.text)}</span>`;
   });
   if (lineCycles.length > 5000) rows.push(`<span class="addr">… ${lineCycles.length - 5000} more lines</span>`);
   const unit = lineCycles.find((c) => c.cycles)?.unit || "Cycles";
@@ -533,6 +572,8 @@ const savedTarget = localStorage.getItem("necro.target");
 $("target").value = savedTarget && [...$("target").options].some((o) => o.value === savedTarget) ? savedTarget : "nes";
 $("src").value = localStorage.getItem("necro.src") ?? EXAMPLES[$("target").value] ?? "";
 $("target").onchange = () => { $("src").value = EXAMPLES[$("target").value] || ""; saveState(); run(); };
+$("src").addEventListener("input", paintSoon);
+$("src").addEventListener("scroll", () => { $("srchl").scrollTop = $("src").scrollTop; $("srchl").scrollLeft = $("src").scrollLeft; });
 $("src").addEventListener("input", () => { clearTimeout(saveState.timer); saveState.timer = setTimeout(saveState, 500); });
 $("tools").onclick = showToolMenu;
 $("toolclose").onclick = closeTool;

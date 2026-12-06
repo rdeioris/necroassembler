@@ -48,7 +48,7 @@ test("docs: the editor finds the reference row for a word of source", () => {
   assertEqual(candidates("bra.s").join(" "), "BRA.S BRA");
   assertEqual(rowNames("lwz[u][x], add[o][.]").join(" "), "LWZ LWZX LWZU LWZUX ADD ADDO");
   const cases = [
-    ["nes", "lda", "LDA"], ["nes", "PPUCTRL", "PPUCTRL"], ["amiga", "BEAMCON0", "BEAMCON0"],
+    ["nes", "lda", "LDA"], ["nes", "PPUCTRL", "PPUCTRL"], ["amiga", "BEAMCON0", "BEAMCON0"], ["amiga", "move.l", "MOVE"],
     ["genesis", "move.l", "MOVE"], ["genesis", "dbra", null], ["gba", "addeq", "ADD"], ["gba", "ldrsb", "LDRSB"],
     ["gamecube", "lwz", "LWZ"], ["saturn", "mov.l", "MOV.L"], ["psx", "lui", "LUI"], ["dos", "rep", null],
   ];
