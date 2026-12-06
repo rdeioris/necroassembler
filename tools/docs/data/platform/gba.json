@@ -1,0 +1,455 @@
+{
+ "title": "Nintendo Game Boy Advance",
+ "summary": "The Game Boy Advance runs an ARM7TDMI at 16.78 MHz, with no cache: how fast code runs depends on where it is fetched from. 32 KiB of fast on-chip work RAM (IWRAM) sits on a 32-bit bus with no wait states; the 256 KiB on-board work RAM (EWRAM) and the cartridge ROM sit on 16-bit buses with wait states. The display controller drives a 240x160 LCD from 96 KiB of VRAM in three tiled and three bitmap modes, with 128 hardware sprites. The CPU runs both the 32-bit ARM and the 16-bit Thumb instruction sets, and the two are mixed freely in one program.",
+ "addressDigits": 8,
+ "hardware": [
+  {
+   "part": "CPU",
+   "details": "ARM7TDMI (ARMv4T) at 16.777216 MHz (2^24 Hz): 32-bit ARM and 16-bit Thumb instruction sets, three-stage pipeline, no cache. A Sharp LR35902 (the Game Boy CPU) is also on the chip, for Game Boy and Game Boy Color cartridges only. The `gba` target starts in ARM state at $08000000, where the BIOS jumps after the boot logo."
+  },
+  {
+   "part": "Memory",
+   "details": "BIOS ROM 16 KiB; IWRAM 32 KiB on a 32-bit bus, no wait states; EWRAM 256 KiB on a 16-bit bus, 2 wait states; VRAM 96 KiB, palette RAM 1 KiB and OAM 1 KiB inside the display controller."
+  },
+  {
+   "part": "Display",
+   "details": "240x160 pixels, 15-bit BGR colour (32768 colours). Modes 0-2: up to four tiled backgrounds of 8x8 tiles (16 or 256 colours), BG2 and BG3 with rotation and scaling in modes 1-2. Modes 3-5: bitmaps (240x160 at 15 bits; 240x160 at 8 bits with two pages; 160x128 at 15 bits with two pages). 128 sprites from 8x8 to 64x64 pixels, with rotation and scaling; two windows plus a sprite window, alpha blending, fades and mosaic."
+  },
+  {
+   "part": "Frame timing",
+   "details": "4 CPU cycles a dot. A scanline is 308 dots, 240 visible and 68 of horizontal blank: 1232 cycles (960 drawing, 272 blank). A frame is 228 lines, 160 visible and 68 of vertical blank: 280896 cycles, 59.727 Hz, of which 83776 cycles are in the vertical blank."
+  },
+  {
+   "part": "Sound",
+   "details": "The four Game Boy channels (two square waves with envelope, channel 1 with frequency sweep; a 32-sample wave channel; noise) plus two 8-bit PCM channels, DMA sound A and B, each fed through a 32-byte FIFO by DMA1 or DMA2 at the rate of timer 0 or 1."
+  },
+  {
+   "part": "DMA",
+   "details": "Four channels, DMA0 highest priority. DMA0 reaches internal memory only; DMA1 and DMA2 can feed the sound FIFOs; only DMA3 can read the cartridge ROM. The CPU stops while a DMA runs. Transfers start immediately, at vertical blank, at horizontal blank, or on a special event."
+  },
+  {
+   "part": "Timers",
+   "details": "Four 16-bit counters, clocked at 16.78 MHz divided by 1, 64, 256 or 1024, or counting the overflows of the previous timer (cascade); each can raise an interrupt on overflow. Timers 0 and 1 also pace DMA sound."
+  },
+  {
+   "part": "Input",
+   "details": "Ten buttons: A, B, Select, Start, the four directions, L and R, read from REG_KEYINPUT (0 = pressed). A serial port connects up to four consoles with the link cable."
+  },
+  {
+   "part": "Cartridge",
+   "details": "ROM up to 32 MiB on a 16-bit bus, visible three times (wait states 0, 1 and 2) at $08000000, $0A000000 and $0C000000; save memory (SRAM or Flash, up to 64 KiB) on an 8-bit bus at $0E000000, or EEPROM. This assembler's `.cartridge` writes the 192-byte header and computes its complement check; the BIOS also checks Nintendo's logo bitmap, which `.cartridge_logo \"file\"` copies from a 156-byte file. `.tiles` and `.tiles8` convert images to 4bpp and 8bpp tiles."
+  }
+ ],
+ "memoryMaps": [
+  {
+   "title": "Address space",
+   "notes": "The upper four bits of the address bus are unused: $10000000-$FFFFFFFF are not used. Reads from unused areas return open-bus values (usually the last prefetched opcode). Writes of a single byte to palette RAM and BG VRAM store the byte in both halves of the halfword; byte writes to OAM and OBJ VRAM are ignored.",
+   "regions": [
+    {
+     "start": "0x00000000",
+     "end": "0x00003FFF",
+     "name": "BIOS ROM",
+     "notes": "the reset and exception vectors and the SWI functions; readable only while code runs inside it"
+    },
+    {
+     "start": "0x00004000",
+     "end": "0x01FFFFFF",
+     "name": "Not used"
+    },
+    {
+     "start": "0x02000000",
+     "end": "0x0203FFFF",
+     "name": "EWRAM (on-board work RAM)",
+     "notes": "16-bit bus, 2 wait states (3 cycles a halfword, 6 a word); multiboot programs are loaded here"
+    },
+    {
+     "start": "0x02040000",
+     "end": "0x02FFFFFF",
+     "name": "Mirrors of EWRAM",
+     "notes": "every 256 KiB"
+    },
+    {
+     "start": "0x03000000",
+     "end": "0x03007EFF",
+     "name": "IWRAM (on-chip work RAM)",
+     "notes": "32-bit bus, no wait states; the User/System stack starts at $03007F00 and grows down"
+    },
+    {
+     "start": "0x03007F00",
+     "end": "0x03007F9F",
+     "name": "IWRAM: IRQ mode stack",
+     "notes": "SP_irq = $03007FA0 after reset"
+    },
+    {
+     "start": "0x03007FA0",
+     "end": "0x03007FDF",
+     "name": "IWRAM: Supervisor mode stack",
+     "notes": "SP_svc = $03007FE0, used by SWI calls"
+    },
+    {
+     "start": "0x03007FE0",
+     "end": "0x03007FEF",
+     "name": "IWRAM: BIOS area"
+    },
+    {
+     "start": "0x03007FF0",
+     "end": "0x03007FF3",
+     "name": "IWRAM: sound buffer pointer",
+     "notes": "for the BIOS sound functions"
+    },
+    {
+     "start": "0x03007FF4",
+     "end": "0x03007FF7",
+     "name": "IWRAM: BIOS area"
+    },
+    {
+     "start": "0x03007FF8",
+     "end": "0x03007FFB",
+     "name": "IWRAM: interrupt check flags",
+     "notes": "halfword at $03007FF8: an IRQ handler ORs the IF bits it handled here, for SWI IntrWait and VBlankIntrWait"
+    },
+    {
+     "start": "0x03007FFC",
+     "end": "0x03007FFF",
+     "name": "IWRAM: user IRQ handler address",
+     "notes": "INTR_VECTOR: the BIOS calls this ARM code on every interrupt"
+    },
+    {
+     "start": "0x03008000",
+     "end": "0x03FFFFFF",
+     "name": "Mirrors of IWRAM",
+     "notes": "every 32 KiB ($03FFFFFC mirrors INTR_VECTOR)"
+    },
+    {
+     "start": "0x04000000",
+     "end": "0x040003FF",
+     "name": "I/O registers",
+     "notes": "display, sound, DMA, timers, serial, keypad, interrupts and wait states"
+    },
+    {
+     "start": "0x04000400",
+     "end": "0x04FFFFFF",
+     "name": "Not used"
+    },
+    {
+     "start": "0x05000000",
+     "end": "0x050001FF",
+     "name": "BG palette RAM",
+     "notes": "256 entries of 15-bit BGR (bits 0-4 red, 5-9 green, 10-14 blue); entry 0 is the backdrop"
+    },
+    {
+     "start": "0x05000200",
+     "end": "0x050003FF",
+     "name": "OBJ palette RAM",
+     "notes": "256 entries for sprites; 16-colour sprites use 16 palettes of 16"
+    },
+    {
+     "start": "0x05000400",
+     "end": "0x05FFFFFF",
+     "name": "Mirrors of palette RAM"
+    },
+    {
+     "start": "0x06000000",
+     "end": "0x0600FFFF",
+     "name": "BG VRAM (64 KiB)",
+     "notes": "tiles and maps in modes 0-2 (16 KiB character blocks, 2 KiB screen blocks); the bitmap in modes 3-5 (up to $06013FFF)"
+    },
+    {
+     "start": "0x06010000",
+     "end": "0x06017FFF",
+     "name": "OBJ VRAM (32 KiB)",
+     "notes": "sprite tiles; in bitmap modes only $06014000-$06017FFF"
+    },
+    {
+     "start": "0x06018000",
+     "end": "0x06FFFFFF",
+     "name": "Mirrors of VRAM",
+     "notes": "in 128 KiB steps"
+    },
+    {
+     "start": "0x07000000",
+     "end": "0x070003FF",
+     "name": "OAM",
+     "notes": "128 sprite entries of 8 bytes; the fourth halfword of each, taken four at a time, forms 32 rotation/scaling parameter groups"
+    },
+    {
+     "start": "0x07000400",
+     "end": "0x07FFFFFF",
+     "name": "Mirrors of OAM"
+    },
+    {
+     "start": "0x08000000",
+     "end": "0x09FFFFFF",
+     "name": "Cartridge ROM, wait state 0",
+     "notes": "where the program runs; the header is at $08000000"
+    },
+    {
+     "start": "0x0A000000",
+     "end": "0x0BFFFFFF",
+     "name": "Cartridge ROM, wait state 1",
+     "notes": "the same ROM with WAITCNT's second timing"
+    },
+    {
+     "start": "0x0C000000",
+     "end": "0x0DFFFFFF",
+     "name": "Cartridge ROM, wait state 2",
+     "notes": "the same ROM with the third timing; EEPROM saves answer at the top of this area"
+    },
+    {
+     "start": "0x0E000000",
+     "end": "0x0E00FFFF",
+     "name": "Cartridge SRAM or Flash",
+     "notes": "8-bit bus: byte accesses only"
+    },
+    {
+     "start": "0x0E010000",
+     "end": "0x0FFFFFFF",
+     "name": "Not used"
+    }
+   ]
+  },
+  {
+   "title": "Cartridge header",
+   "addressDigits": 2,
+   "notes": "The first 192 bytes of the ROM, written by `.cartridge`; the code that follows starts at offset $C0 ($080000C0).",
+   "regions": [
+    {
+     "start": "0x00",
+     "end": "0x03",
+     "name": "Entry point",
+     "notes": "an ARM branch: `.cartridge` writes B $080000C0"
+    },
+    {
+     "start": "0x04",
+     "end": "0x9F",
+     "name": "Nintendo logo",
+     "notes": "156 bytes checked by the BIOS; `.cartridge_logo \"file\"`"
+    },
+    {
+     "start": "0xA0",
+     "end": "0xAB",
+     "name": "Game title",
+     "notes": "upper case ASCII, zero padded; `.cartridge_title`"
+    },
+    {
+     "start": "0xAC",
+     "end": "0xAF",
+     "name": "Game code",
+     "notes": "`.cartridge_game_code`, e.g. \"AXXE\""
+    },
+    {
+     "start": "0xB0",
+     "end": "0xB1",
+     "name": "Maker code",
+     "notes": "`.cartridge_maker`, e.g. \"01\""
+    },
+    {
+     "start": "0xB2",
+     "end": "0xB2",
+     "name": "Fixed value $96"
+    },
+    {
+     "start": "0xB3",
+     "end": "0xB3",
+     "name": "Main unit code",
+     "notes": "0 for the GBA"
+    },
+    {
+     "start": "0xB4",
+     "end": "0xB4",
+     "name": "Device type",
+     "notes": "0"
+    },
+    {
+     "start": "0xB5",
+     "end": "0xBB",
+     "name": "Reserved",
+     "notes": "zero"
+    },
+    {
+     "start": "0xBC",
+     "end": "0xBC",
+     "name": "Software version",
+     "notes": "`.cartridge_version`"
+    },
+    {
+     "start": "0xBD",
+     "end": "0xBD",
+     "name": "Complement check",
+     "notes": "-(sum of bytes $A0-$BC) - $19, computed when assembly ends; the BIOS refuses a wrong value"
+    },
+    {
+     "start": "0xBE",
+     "end": "0xBF",
+     "name": "Reserved",
+     "notes": "zero"
+    }
+   ]
+  },
+  {
+   "title": "Sprite attributes (one OAM entry)",
+   "addressDigits": 1,
+   "notes": "Entry n is at $07000000 + n × 8.",
+   "regions": [
+    {
+     "start": "0x0",
+     "end": "0x1",
+     "name": "Attribute 0",
+     "notes": "bits 0-7 Y, 8 rotation/scaling, 9 double size (with rotation) or hide (without), 10-11 mode (normal, semi-transparent, OBJ window), 12 mosaic, 13 256 colours, 14-15 shape (square, wide, tall)"
+    },
+    {
+     "start": "0x2",
+     "end": "0x3",
+     "name": "Attribute 1",
+     "notes": "bits 0-8 X, 9-13 rotation/scaling group (with rotation) or 12 horizontal flip and 13 vertical flip (without), 14-15 size (with the shape: 8 to 64 pixels)"
+    },
+    {
+     "start": "0x4",
+     "end": "0x5",
+     "name": "Attribute 2",
+     "notes": "bits 0-9 tile number, 10-11 priority, 12-15 palette (16-colour sprites)"
+    },
+    {
+     "start": "0x6",
+     "end": "0x7",
+     "name": "Rotation/scaling parameter",
+     "notes": "PA, PB, PC or PD (8.8 fixed point) of group n / 4, for entries n = 4g..4g+3"
+    }
+   ]
+  }
+ ],
+ "registerDigits": 8,
+ "registerGroups": [
+  {
+   "title": "Display",
+   "from": "0x04000000",
+   "to": "0x0400005F",
+   "notes": "The CPU may access VRAM, palette RAM and OAM at any time; it waits a cycle when the display controller is using them. To avoid tearing, change what is on screen during the vertical blank. The rotation/scaling (BG2PA-BG3Y), window (WIN0H-WINOUT) and other display registers have no predefined names: use `IO + offset`."
+  },
+  {
+   "title": "Sound",
+   "from": "0x04000060",
+   "to": "0x040000AF",
+   "notes": "Only channels 1 and 2 and the mixer have names. Channel 3 (wave: $04000070-$04000074, wave RAM at $04000090-$0400009F), channel 4 (noise: $04000078 and $0400007C), SOUNDBIAS ($04000088) and the DMA sound FIFOs A ($040000A0) and B ($040000A4) are reached as `IO + offset`. While REG_SOUNDCNT_X bit 7 is clear, the Game Boy sound registers read as 0 and ignore writes."
+  },
+  {
+   "title": "DMA",
+   "from": "0x040000B0",
+   "to": "0x040000DF",
+   "notes": "Each channel has a source (SAD), a destination (DAD) and a 32-bit control word (CNT: count in the low half, control in the high half). DMA1 ($040000BC) and DMA2 ($040000C8), used for sound, have no names. Writing the control word with bit 31 set starts or arms the transfer; the CPU stops while it runs."
+  },
+  {
+   "title": "Timers",
+   "from": "0x04000100",
+   "to": "0x0400010F",
+   "notes": "Timers 2 and 3 ($04000108, $0400010C) have no names. The serial port registers ($04000120-$0400015A) have none either."
+  },
+  {
+   "title": "Keypad",
+   "from": "0x04000130",
+   "to": "0x04000133"
+  },
+  {
+   "title": "Interrupts and system",
+   "from": "0x04000200",
+   "to": "0x040003FF",
+   "notes": "An interrupt is taken when REG_IME bit 0 is 1, the source's bit is 1 in REG_IE and in REG_IF, and the CPSR I bit is 0. The BIOS handler saves r0-r3, r12 and lr, then calls the ARM code whose address is at INTR_VECTOR in IRQ mode; that code acknowledges the interrupt by writing 1 to its bits of REG_IF (and ORing them into $03007FF8 when SWI IntrWait is used) and returns with `bx lr`."
+  },
+  {
+   "title": "Memory areas",
+   "from": "0x00000000",
+   "to": "0xFFFFFFFF",
+   "notes": "Base addresses of the memory regions (IO, the start of the I/O registers, is listed with the display registers since it equals REG_DISPCNT)."
+  }
+ ],
+ "requireRegisterDescriptions": true,
+ "registers": {
+  "EWRAM": "Start of the 256 KiB on-board work RAM (16-bit bus, 2 wait states)",
+  "IWRAM": "Start of the 32 KiB on-chip work RAM (32-bit bus, no wait states): the place for ARM code that must run fast",
+  "IO": "Start of the I/O registers (same address as REG_DISPCNT)",
+  "PALRAM": "Start of palette RAM: 256 BG colours, then 256 OBJ colours at +$200",
+  "VRAM": "Start of the 96 KiB of video RAM (OBJ tiles at +$10000)",
+  "OAM": "Start of sprite attribute memory: 128 entries of 8 bytes",
+  "ROM": "Start of the cartridge ROM (wait state 0): the header, then the program",
+  "SRAM": "Start of the cartridge save memory (SRAM or Flash, 8-bit bus)",
+  "INTR_VECTOR": "Word holding the address of the user IRQ handler (ARM code), called by the BIOS on every interrupt",
+  "REG_DISPCNT": "Display control: bits 0-2 BG mode (0-5), 3 CGB mode (read only), 4 frame select for the bitmap modes 4 and 5, 5 allow OAM access during HBlank, 6 OBJ tile mapping (0 two-dimensional, 1 one-dimensional), 7 forced blank (white screen, fast VRAM access), 8-11 show BG0-BG3, 12 show sprites, 13 window 0, 14 window 1, 15 OBJ window",
+  "REG_DISPSTAT": "Display status: bit 0 in VBlank (lines 160-226), 1 in HBlank, 2 VCOUNT matches the setting (all three read only), 3 VBlank IRQ enable, 4 HBlank IRQ enable, 5 V-counter IRQ enable, 8-15 the line for the V-counter match (0-227)",
+  "REG_VCOUNT": "Read: bits 0-7 the scanline being drawn (0-227; 160-227 are the vertical blank)",
+  "REG_BG0CNT": "BG0 control (modes 0 and 1): bits 0-1 priority (0 highest), 2-3 character base block (× 16 KiB), 6 mosaic, 7 colours (0: 16 colours × 16 palettes, 1: 256 colours), 8-12 screen base block (× 2 KiB), 14-15 size (256x256, 512x256, 256x512, 512x512)",
+  "REG_BG1CNT": "BG1 control (modes 0 and 1), as REG_BG0CNT",
+  "REG_BG2CNT": "BG2 control (modes 0-2), as REG_BG0CNT; bit 13 wraps a rotated background around instead of making the outside transparent, and with rotation the sizes are 128x128 to 1024x1024",
+  "REG_BG3CNT": "BG3 control (modes 0 and 2), as REG_BG2CNT",
+  "REG_BG0HOFS": "Write: BG0 horizontal scroll, bits 0-8 (0-511); tiled modes without rotation only",
+  "REG_BG0VOFS": "Write: BG0 vertical scroll, bits 0-8",
+  "REG_BG1HOFS": "Write: BG1 horizontal scroll, bits 0-8",
+  "REG_BG1VOFS": "Write: BG1 vertical scroll, bits 0-8",
+  "REG_BG2HOFS": "Write: BG2 horizontal scroll, bits 0-8 (mode 0 only; rotated backgrounds use the reference point registers)",
+  "REG_BG2VOFS": "Write: BG2 vertical scroll, bits 0-8 (mode 0 only)",
+  "REG_BG3HOFS": "Write: BG3 horizontal scroll, bits 0-8 (mode 0 only)",
+  "REG_BG3VOFS": "Write: BG3 vertical scroll, bits 0-8 (mode 0 only)",
+  "REG_MOSAIC": "Write: mosaic block size minus 1: bits 0-3 BG horizontal, 4-7 BG vertical, 8-11 OBJ horizontal, 12-15 OBJ vertical",
+  "REG_BLDCNT": "Colour effects: bits 0-5 first target (BG0, BG1, BG2, BG3, OBJ, backdrop), 6-7 effect (0 none, 1 alpha blend, 2 brighten, 3 darken), 8-13 second target for blending",
+  "REG_BLDALPHA": "Alpha blending coefficients in 16ths: bits 0-4 EVA for the first target, 8-12 EVB for the second (result = min(31, A × EVA + B × EVB))",
+  "REG_BLDY": "Write: bits 0-4 brightness coefficient EVY in 16ths, for brighten and darken",
+  "REG_SOUND1CNT_L": "Channel 1 sweep: bits 0-2 shift, 3 direction (0 up, 1 down), 4-6 sweep time in units of 7.8 ms (0 = off)",
+  "REG_SOUND1CNT_H": "Channel 1: bits 0-5 length (write only; (64 - n) / 256 s), 6-7 duty (12.5, 25, 50, 75%), 8-10 envelope step time (n / 64 s, 0 = off), 11 envelope direction (1 up), 12-15 initial volume",
+  "REG_SOUND1CNT_X": "Channel 1: bits 0-10 frequency value n (write only; 131072 / (2048 - n) Hz), 14 stop when the length expires, 15 write 1 to (re)start the sound",
+  "REG_SOUND2CNT_L": "Channel 2 duty, length and envelope, as REG_SOUND1CNT_H (channel 2 has no sweep)",
+  "REG_SOUND2CNT_H": "Channel 2 frequency and control, as REG_SOUND1CNT_X",
+  "REG_SOUNDCNT_L": "Game Boy channel mixer: bits 0-2 right volume, 4-6 left volume (0-7), 8-11 channels 1-4 to the right, 12-15 channels 1-4 to the left",
+  "REG_SOUNDCNT_H": "DMA sound mixing: bits 0-1 Game Boy channels volume (25, 50, 100%), 2 sound A volume (0 50%, 1 100%), 3 sound B volume, 8 A to the right, 9 A to the left, 10 A timer (0 timer 0, 1 timer 1), 11 write 1 to reset FIFO A, 12-15 the same for sound B",
+  "REG_SOUNDCNT_X": "Bit 7 master sound enable (0 turns off all sound and resets the Game Boy channel registers); bits 0-3 read: channels 1-4 playing",
+  "REG_DMA0SAD": "Write: DMA0 source address (27 bits: internal memory only)",
+  "REG_DMA0DAD": "Write: DMA0 destination address (27 bits)",
+  "REG_DMA0CNT": "DMA0 count and control (32 bits): bits 0-13 units to transfer (0 = $4000); 21-22 destination step (0 increment, 1 decrement, 2 fixed, 3 increment and reload on repeat), 23-24 source step (0 increment, 1 decrement, 2 fixed), 25 repeat at every start event, 26 32-bit units (else 16), 28-29 start (0 now, 1 VBlank, 2 HBlank, 3 prohibited for DMA0), 30 IRQ at the end, 31 enable",
+  "REG_DMA3SAD": "Write: DMA3 source address (28 bits: any memory, including the cartridge ROM)",
+  "REG_DMA3DAD": "Write: DMA3 destination address (28 bits)",
+  "REG_DMA3CNT": "DMA3 count and control: bits 0-15 units to transfer (0 = $10000), the control bits as REG_DMA0CNT plus 27 Game Pak DRQ; start timing 3 is video capture",
+  "REG_TM0CNT_L": "Timer 0 counter: reads the current count; writes the reload value, loaded when the timer starts and at every overflow (the period is $10000 - reload ticks)",
+  "REG_TM0CNT_H": "Timer 0 control: bits 0-1 prescaler (16.78 MHz divided by 1, 64, 256, 1024), 6 IRQ on overflow, 7 run",
+  "REG_TM1CNT_L": "Timer 1 counter / reload value, as REG_TM0CNT_L",
+  "REG_TM1CNT_H": "Timer 1 control, as REG_TM0CNT_H plus bit 2: count timer 0's overflows instead of the prescaled clock (cascade)",
+  "REG_KEYINPUT": "Read: buttons, 0 = pressed: bit 0 A, 1 B, 2 Select, 3 Start, 4 Right, 5 Left, 6 Up, 7 Down, 8 R, 9 L",
+  "REG_KEYCNT": "Keypad interrupt: bits 0-9 the buttons to watch (as REG_KEYINPUT), 14 IRQ enable, 15 condition (0 any of them pressed, 1 all of them pressed)",
+  "REG_IE": "Interrupt enable, 1 = enabled: bit 0 VBlank, 1 HBlank, 2 V-counter match, 3-6 timer 0-3 overflow, 7 serial, 8-11 DMA 0-3 end, 12 keypad, 13 cartridge",
+  "REG_IF": "Interrupt request flags, the same bits as REG_IE: read 1 = pending; write 1 to a bit to acknowledge it",
+  "REG_WAITCNT": "Cartridge wait states: bits 0-1 SRAM (4, 3, 2, 8 waits), 2-3 WS0 first access (4, 3, 2, 8), 4 WS0 second access (2, 1), 5-6 WS1 first access, 7 WS1 second access (4, 1), 8-9 WS2 first access, 10 WS2 second access (8, 1), 11-12 PHI pin output (keep 0), 14 prefetch buffer enable, 15 cartridge type (read only, 1 = Game Boy). 0 after reset; commercial games write $4317",
+  "REG_IME": "Interrupt master enable: bit 0, 0 disables all interrupts, 1 enables those set in REG_IE"
+ },
+ "notes": [
+  {
+   "title": "Memory access times",
+   "text": "Cycles for one access of each width (GBATEK), at the default WAITCNT for the cartridge. On a 16-bit bus a 32-bit access is two accesses, the second one sequential. VRAM, palette RAM and OAM take one more cycle when the display controller is using them at the same moment.\n\n| Region | Bus | 8-bit | 16-bit | 32-bit | Writes |\n|---|---|---|---|---|---|\n| BIOS ROM | 32 | 1 | 1 | 1 | none |\n| IWRAM | 32 | 1 | 1 | 1 | 8/16/32 |\n| I/O registers | 32 | 1 | 1 | 1 | 8/16/32 |\n| OAM | 32 | 1 | 1 | 1 | 16/32 |\n| EWRAM | 16 | 3 | 3 | 6 | 8/16/32 |\n| Palette RAM | 16 | 1 | 1 | 2 | 16/32 |\n| VRAM | 16 | 1 | 1 | 2 | 16/32 |\n| Cartridge ROM (N / S) | 16 | 5 / 3 | 5 / 3 | 8 / 6 | none (Flash: 16/32) |\n| Cartridge SRAM | 8 | 5 | - | - | 8 |\n\nIn the CPU's notation, one S or N cycle is one such access: in IWRAM every S, N and I cycle is 1 clock; in EWRAM a 16-bit S or N cycle is 3 clocks and a 32-bit one 6. Only the cartridge distinguishes them: an N cycle (first access) and an S cycle (second access) have separate wait states. The GBA forces a non-sequential access at every 128 KiB boundary of the ROM."
+  },
+  {
+   "title": "WAITCNT and cartridge timing",
+   "text": "REG_WAITCNT sets the cartridge wait states; an access takes 1 cycle plus the wait states. At reset it is 0: wait state 0 has 4 waits on a first access and 2 on a second, so a 16-bit ROM access is 5 cycles (N) or 3 (S) and a 32-bit one 8 (N+S) or 6 (S+S). Commercial cartridges are fast enough for $4317: wait state 0 at 3/1 waits (N = 4, S = 2 cycles), SRAM at 8, wait state 2 at 8/8 for EEPROM, and the prefetch buffer on. Write it at the start of the program:\n\n```\n    ldr r0, =REG_WAITCNT\n    ldr r1, =0x4317\n    strh r1, [r0]\n```\n\nThe prefetch buffer (bit 14) reads the next ROM halfwords while the CPU is busy with something else (internal cycles, IWRAM or I/O accesses), so code that runs from ROM can take fewer cycles than the S/N formulas predict; a load or store to the cartridge bus, or a branch, empties it."
+  },
+  {
+   "title": "ARM or Thumb",
+   "text": "Every instruction's code fetch is one S cycle in the memory the code runs from. In IWRAM (32-bit, no wait states) that is 1 clock for both ARM and Thumb, and an ARM instruction does more work (three operands, shifts for free, conditions, 16 registers): time-critical code goes in IWRAM as ARM. From the cartridge ROM an ARM instruction needs two 16-bit fetches, 6 clocks at the default WAITCNT (4 with $4317), where a Thumb instruction needs one, 3 clocks (2): the bulk of a program runs from ROM as Thumb. EWRAM, also 16-bit, favours Thumb in the same way. The BIOS calls the IRQ handler in ARM state, so the handler (or a small stub that switches with `bx`) is ARM code, usually in IWRAM.\n\nTo run code from IWRAM, assemble it for its run address and copy it there at start-up, for example with DMA3 or SWI $0C (CpuFastSet). `.logical IWRAM` ... `.endlogical` (also `.phase`/`.dephase`) makes the code between them use IWRAM addresses while its bytes stay in the ROM image."
+  },
+  {
+   "title": "Starting up",
+   "text": "The BIOS shows the logo, checks the header and jumps to $08000000 in ARM state and System mode, with interrupts off (REG_IME = 0) and the stacks set up (SP_usr $03007F00, SP_irq $03007FA0, SP_svc $03007FE0). `.cartridge` puts a branch to $080000C0 there, so the program starts right after the header. A minimal program switches to Thumb for the bulk of its code:\n\n```\n    .cartridge\n    .cartridge_title \"DEMO\"\n    add r0, pc, #1      @ address of the Thumb code + 1\n    bx r0\n    .thumb\nmain:\n    ldr r0, =REG_DISPCNT\n    ldr r1, =0x0403     @ mode 3, BG2 on\n    strh r1, [r0]\n    b main\n```"
+  },
+  {
+   "title": "BIOS functions",
+   "text": "SWI calls the BIOS. In Thumb state the function number is the SWI operand (`swi 6`); in ARM state the BIOS reads it from bits 23-16 (`swi 0x060000`). Arguments go in r0-r3; the BIOS destroys r0-r3. Some common functions:\n\n| SWI | Function | Use |\n|---|---|---|\n| $00 | SoftReset | restart the cartridge |\n| $01 | RegisterRamReset | clear the memories and I/O selected by r0 |\n| $02 | Halt | sleep until any enabled interrupt |\n| $04 | IntrWait | wait for the interrupts in r1 (r0 = 1: discard old flags); needs the handler to update $03007FF8 |\n| $05 | VBlankIntrWait | wait for the next vertical blank interrupt: the usual frame wait |\n| $06 | Div | r0 / r1: r0 = quotient, r1 = remainder, r3 = abs(quotient) |\n| $08 | Sqrt | r0 = square root of r0 |\n| $0A | ArcTan2 | r0 = angle of the vector (r0, r1), 0-$FFFF |\n| $0B | CpuSet | copy or fill memory, 16- or 32-bit units |\n| $0C | CpuFastSet | copy or fill memory in 32-byte blocks |\n| $0E | BgAffineSet | compute background rotation/scaling parameters |\n| $0F | ObjAffineSet | compute sprite rotation/scaling parameters |\n| $11 | LZ77UnCompWram | decompress LZ77 data, writing bytes (to WRAM) |\n| $12 | LZ77UnCompVram | decompress LZ77 data, writing halfwords (to VRAM) |\n| $14 | RLUnCompWram | decompress run-length data |"
+  }
+ ],
+ "cpus": [
+  {
+   "cpu": "arm",
+   "clock": "16.777216 MHz. A cycle is about 59.6 ns; the cost of S and N cycles depends on the memory region (see *Memory access times*)."
+  },
+  {
+   "cpu": "thumb",
+   "clock": "16.777216 MHz, the same CPU in Thumb state."
+  }
+ ],
+ "sources": [
+  "Martin Korth, *GBATEK*: *GBA Memory Map*, *GBA I/O Map*, *LCD*, *Sound*, *DMA*, *Timers*, *Keypad*, *Interrupt Control*, *System Control* and *BIOS Functions*: https://problemkaputt.de/gbatek.htm"
+ ]
+}

@@ -1,0 +1,616 @@
+{
+ "title": "Sega Saturn",
+ "summary": "The Saturn has two Hitachi SH-2 CPUs sharing one bus (the master runs the game, the slave is started on demand); the SCU, which connects them to the cartridge and CD (A-bus) and to the video and sound chips (B-bus) and adds DMA and a geometry DSP; two video processors (VDP1 draws sprites and polygons into a framebuffer, VDP2 shows up to five scrolling and rotating backgrounds and mixes VDP1's picture in); and the SCSP sound chip with its own 68EC000. The SMPC microcontroller resets the CPUs, changes the clock and reads the controllers.",
+ "addressDigits": 8,
+ "registerDigits": 8,
+ "hardware": [
+  {
+   "part": "CPUs",
+   "details": "Two Hitachi SH-2 (SH7604), master and slave, at 28.6364 MHz in the 352/704-pixel modes and 26.8741 MHz in the 320/640-pixel modes (NTSC; PAL 28.4375 / 26.6875 MHz); the SMPC commands CKCHG352 and CKCHG320 switch the clock. Each has a 4 KiB 4-way cache, a divide unit, a two-channel DMA controller and a free-running timer; they share the bus, the master having priority."
+  },
+  {
+   "part": "Frame timing",
+   "details": "A line is 427 dots (320 mode) or 455 dots (352 mode) of 4 CPU cycles: 1708 or 1820 SH-2 cycles, 15.73 kHz. NTSC: 263 lines a frame (59.83 Hz non-interlaced), 449,204 or 478,660 SH-2 cycles; 224 or 240 lines are displayed. PAL: 313 lines (49.92 Hz), 224, 240 or 256 displayed."
+  },
+  {
+   "part": "Memory",
+   "details": "2 MiB work RAM: 1 MiB SDRAM (high work RAM, $06000000) and 1 MiB DRAM (low work RAM, $00200000). 512 KiB BIOS ROM, 32 KiB battery-backed backup RAM, 512 KiB VDP1 VRAM and two 256 KiB framebuffers, 512 KiB VDP2 VRAM and 4 KiB colour RAM, 512 KiB sound RAM."
+  },
+  {
+   "part": "SCU",
+   "details": "System Control Unit: the bridge between the CPU bus, the A-bus and the B-bus; three DMA levels (level 0 up to 1 MiB, levels 1 and 2 up to 4 KiB a transfer, started by software, blanking, timers or sound), the interrupt controller of the master SH-2, two timers synchronised with the display, and a 32-bit fixed-point DSP at 14.3 MHz for geometry."
+  },
+  {
+   "part": "VDP1",
+   "details": "Sprite and polygon processor: draws textured quadrilaterals (normal, scaled and distorted sprites), flat and Gouraud-shaded polygons, polylines and lines with half-transparency, shadows and mesh, into one of two framebuffers (512x256 at 16 bits a pixel, or 1024x256 at 8 bits) while VDP2 displays the other. It runs a linked list of 32-byte command tables in its VRAM."
+  },
+  {
+   "part": "VDP2",
+   "details": "Background processor: four normal scroll screens NBG0-NBG3 (cells or bitmaps; NBG0 and NBG1 can be scaled and line-scrolled), the rotation screens RBG0 and RBG1 (affine, with per-line coefficients), a back screen and a line colour screen, combined with VDP1's framebuffer as the sprite layer by priority, colour calculation (blending), windows, shadows and colour offsets. 320 or 352 pixels wide (640 or 704 in high resolution), 224, 240 or 256 lines, interlaced up to 512."
+  },
+  {
+   "part": "Sound",
+   "details": "Yamaha SCSP (YMF292): 32 slots playing 8-bit or 16-bit PCM from sound RAM, with envelopes, LFOs and FM between slots, and a DSP for effects; 44.1 kHz stereo. Its CPU is a Motorola 68EC000 at 11.2896 MHz, with the 512 KiB sound RAM as its memory."
+  },
+  {
+   "part": "SMPC",
+   "details": "System Manager and Peripheral Control (a Hitachi 4-bit microcontroller): turns the slave SH-2, the 68000 and the CD block on and off, resets the system, changes the CPU clock, reads the controllers (INTBACK), keeps the real-time clock and the region, and reports the reset button. Its registers are bytes on the odd addresses $20100001-$2010007F."
+  },
+  {
+   "part": "CD block",
+   "details": "Double-speed CD-ROM drive with its own SH-1 controller at 20 MHz and a 512 KiB buffer, on A-bus CS2 ($25890000). The BIOS boots discs; this assembler writes a cartridge image instead (see below)."
+  },
+  {
+   "part": "Programs",
+   "details": "This assembler writes a 256-byte header laid out like a disc's IP.BIN (\"SEGA SEGASATURN \", product, version, date, areas, title, the stacks, the load address and size) followed by the program, assembled from $06004000 in the high work RAM, as a cartridge image: necroassembler's stand-in BIOS copies it to RAM and starts it, as the real BIOS starts a disc's first file. `.saturn_title`, `.saturn_product`, `.saturn_version`, `.saturn_date`, `.saturn_area`, `.saturn_stack` and `.saturn_slave_stack` fill the header."
+  }
+ ],
+ "memoryMaps": [
+  {
+   "title": "SH-2 address space",
+   "notes": "Both SH-2s see the same map. Accesses below $08000000 go through the CPU's cache; the same memory at $20000000-$27FFFFFF is the cache-through mirror, which I/O registers and data shared with the other CPU or with DMA must use. The SMPC and the backup RAM are 8-bit devices on the odd addresses.",
+   "regions": [
+    {
+     "start": "0x00000000",
+     "end": "0x000FFFFF",
+     "name": "BIOS ROM",
+     "notes": "512 KiB, mirrored twice"
+    },
+    {
+     "start": "0x00100000",
+     "end": "0x0017FFFF",
+     "name": "SMPC registers",
+     "notes": "64 byte-wide registers on the odd addresses, mirrored"
+    },
+    {
+     "start": "0x00180000",
+     "end": "0x001FFFFF",
+     "name": "Backup RAM",
+     "notes": "32 KiB on the odd addresses of $00180000-$0018FFFF, mirrored"
+    },
+    {
+     "start": "0x00200000",
+     "end": "0x003FFFFF",
+     "name": "Low work RAM",
+     "notes": "1 MiB DRAM, mirrored twice"
+    },
+    {
+     "start": "0x01000000",
+     "end": "0x017FFFFF",
+     "name": "MINIT",
+     "notes": "a word written here interrupts the slave SH-2 (its FRT input capture)"
+    },
+    {
+     "start": "0x01800000",
+     "end": "0x01FFFFFF",
+     "name": "SINIT",
+     "notes": "a word written here interrupts the master SH-2"
+    },
+    {
+     "start": "0x02000000",
+     "end": "0x03FFFFFF",
+     "name": "A-bus CS0: cartridge",
+     "notes": "ROM or RAM cartridges, up to 32 MiB"
+    },
+    {
+     "start": "0x04000000",
+     "end": "0x04FFFFFF",
+     "name": "A-bus CS1: cartridge",
+     "notes": "the cartridge ID byte is at $04FFFFFF"
+    },
+    {
+     "start": "0x05000000",
+     "end": "0x057FFFFF",
+     "name": "A-bus dummy area"
+    },
+    {
+     "start": "0x05800000",
+     "end": "0x058FFFFF",
+     "name": "A-bus CS2: CD block",
+     "notes": "its interface registers are at $05890000"
+    },
+    {
+     "start": "0x05A00000",
+     "end": "0x05AFFFFF",
+     "name": "Sound RAM",
+     "notes": "512 KiB, mirrored"
+    },
+    {
+     "start": "0x05B00000",
+     "end": "0x05BFFFFF",
+     "name": "SCSP registers",
+     "notes": "slots at +$000, common control at +$400, DSP from +$600"
+    },
+    {
+     "start": "0x05C00000",
+     "end": "0x05C7FFFF",
+     "name": "VDP1 VRAM"
+    },
+    {
+     "start": "0x05C80000",
+     "end": "0x05CFFFFF",
+     "name": "VDP1 framebuffer",
+     "notes": "256 KiB, mirrored: the buffer VDP1 is drawing into"
+    },
+    {
+     "start": "0x05D00000",
+     "end": "0x05D7FFFF",
+     "name": "VDP1 registers",
+     "notes": "$05D00000-$05D00017"
+    },
+    {
+     "start": "0x05E00000",
+     "end": "0x05EFFFFF",
+     "name": "VDP2 VRAM",
+     "notes": "512 KiB, mirrored"
+    },
+    {
+     "start": "0x05F00000",
+     "end": "0x05F7FFFF",
+     "name": "VDP2 colour RAM",
+     "notes": "4 KiB, mirrored; no byte writes"
+    },
+    {
+     "start": "0x05F80000",
+     "end": "0x05FBFFFF",
+     "name": "VDP2 registers",
+     "notes": "$05F80000-$05F8011F; no byte writes"
+    },
+    {
+     "start": "0x05FE0000",
+     "end": "0x05FEFFFF",
+     "name": "SCU registers",
+     "notes": "$05FE0000-$05FE00CF"
+    },
+    {
+     "start": "0x06000000",
+     "end": "0x07FFFFFF",
+     "name": "High work RAM",
+     "notes": "1 MiB SDRAM, mirrored; the BIOS uses $06000000-$06003FFF"
+    },
+    {
+     "start": "0x20000000",
+     "end": "0x3FFFFFFF",
+     "name": "Cache-through mirror of $00000000-$1FFFFFFF"
+    },
+    {
+     "start": "0x40000000",
+     "end": "0x5FFFFFFF",
+     "name": "Associative purge",
+     "notes": "a write to $40000000 + address invalidates the cache line holding that address"
+    },
+    {
+     "start": "0x60000000",
+     "end": "0x7FFFFFFF",
+     "name": "Cache address array"
+    },
+    {
+     "start": "0xC0000000",
+     "end": "0xC0000FFF",
+     "name": "Cache data array",
+     "notes": "in CCR's two-way mode, half of it is 2 KiB of fast on-chip RAM"
+    },
+    {
+     "start": "0xFFFF8000",
+     "end": "0xFFFFBFFF",
+     "name": "SDRAM mode setting",
+     "notes": "written by the BIOS to configure the high work RAM"
+    },
+    {
+     "start": "0xFFFFFE00",
+     "end": "0xFFFFFFFF",
+     "name": "SH-2 on-chip registers",
+     "notes": "see the next map"
+    }
+   ]
+  },
+  {
+   "title": "SH-2 on-chip registers",
+   "notes": "Each SH-2 has its own set. Access each register with its own size (byte, word or longword).",
+   "regions": [
+    {
+     "start": "0xFFFFFE00",
+     "end": "0xFFFFFE05",
+     "name": "SCI",
+     "notes": "serial port"
+    },
+    {
+     "start": "0xFFFFFE10",
+     "end": "0xFFFFFE19",
+     "name": "FRT",
+     "notes": "16-bit free-running timer with output compare and input capture (MINIT/SINIT)"
+    },
+    {
+     "start": "0xFFFFFE60",
+     "end": "0xFFFFFE69",
+     "name": "Interrupt priorities and vectors",
+     "notes": "IPRB and the vector numbers of the SCI and FRT"
+    },
+    {
+     "start": "0xFFFFFE71",
+     "end": "0xFFFFFE72",
+     "name": "DMA request select",
+     "notes": "DRCR0, DRCR1"
+    },
+    {
+     "start": "0xFFFFFE80",
+     "end": "0xFFFFFE83",
+     "name": "WDT",
+     "notes": "watchdog / interval timer"
+    },
+    {
+     "start": "0xFFFFFE91",
+     "end": "0xFFFFFE91",
+     "name": "SBYCR",
+     "notes": "standby control"
+    },
+    {
+     "start": "0xFFFFFE92",
+     "end": "0xFFFFFE92",
+     "name": "CCR",
+     "notes": "cache control: bit 0 enable, 1 no instruction replacement, 2 no data replacement, 3 two-way mode (2 KiB cache and 2 KiB RAM), 4 purge (write 1 to invalidate the whole cache), 7-6 the way the address array shows"
+    },
+    {
+     "start": "0xFFFFFEE0",
+     "end": "0xFFFFFEE5",
+     "name": "Interrupt control",
+     "notes": "ICR (NMI), IPRA (priorities of the divide unit, DMAC and WDT), the WDT vector"
+    },
+    {
+     "start": "0xFFFFFF00",
+     "end": "0xFFFFFF1F",
+     "name": "Divide unit",
+     "notes": "DVSR divisor at $FFFFFF00, DVDNT 32-bit dividend at $FFFFFF04 (writing it starts the division), DVCR at $FFFFFF08; the 64-bit dividend DVDNTH/DVDNTL at $FFFFFF10/$FFFFFF14 (writing DVDNTL starts it). A division takes 39 cycles; the quotient is in DVDNTL (and DVDNT), the remainder in DVDNTH, and reading them earlier waits"
+    },
+    {
+     "start": "0xFFFFFF40",
+     "end": "0xFFFFFF78",
+     "name": "UBC",
+     "notes": "user break controller"
+    },
+    {
+     "start": "0xFFFFFF80",
+     "end": "0xFFFFFFB3",
+     "name": "DMAC",
+     "notes": "two channels: SAR, DAR, TCR, CHCR at $FFFFFF80-$FFFFFF8F and $FFFFFF90-$FFFFFF9F, their vectors at $FFFFFFA0/$FFFFFFA8, DMAOR at $FFFFFFB0"
+    },
+    {
+     "start": "0xFFFFFFE0",
+     "end": "0xFFFFFFFB",
+     "name": "BSC",
+     "notes": "bus state controller: bus widths, wait states, refresh (set by the BIOS)"
+    }
+   ]
+  },
+  {
+   "title": "68000 address space",
+   "addressDigits": 6,
+   "notes": "The SCSP's 68EC000 sees only the sound RAM and the SCSP. Its reset vectors are the first 8 bytes of sound RAM: load the program while the 68000 is held off (SMPC SNDOFF), then start it with SNDON.",
+   "regions": [
+    {
+     "start": "0x000000",
+     "end": "0x07FFFF",
+     "name": "Sound RAM",
+     "notes": "512 KiB: the 68000's vectors, program and samples (the SH-2 sees it at $25A00000)"
+    },
+    {
+     "start": "0x080000",
+     "end": "0x0FFFFF",
+     "name": "Mirror of the sound RAM"
+    },
+    {
+     "start": "0x100000",
+     "end": "0x1003FF",
+     "name": "SCSP slot registers",
+     "notes": "32 slots of 32 bytes"
+    },
+    {
+     "start": "0x100400",
+     "end": "0x10042F",
+     "name": "SCSP common control registers",
+     "notes": "volume, MIDI, timers, interrupts, DMA"
+    },
+    {
+     "start": "0x100600",
+     "end": "0x100EE3",
+     "name": "SCSP DSP",
+     "notes": "sound stack, coefficients, addresses, microprogram, work and output registers"
+    }
+   ]
+  },
+  {
+   "title": "VDP2 VRAM and colour RAM",
+   "notes": "Each bank serves one access per slot of the cycle pattern registers (CYCxx): the reads a screen needs (pattern names, character patterns, bitmaps, tables) must be spread over the banks so that they fit. The CPU's accesses also take slots (code E).",
+   "regions": [
+    {
+     "start": "0x25E00000",
+     "end": "0x25E1FFFF",
+     "name": "Bank A0"
+    },
+    {
+     "start": "0x25E20000",
+     "end": "0x25E3FFFF",
+     "name": "Bank A1",
+     "notes": "one bank with A0 unless RAMCTL bit 8 splits them"
+    },
+    {
+     "start": "0x25E40000",
+     "end": "0x25E5FFFF",
+     "name": "Bank B0"
+    },
+    {
+     "start": "0x25E60000",
+     "end": "0x25E7FFFF",
+     "name": "Bank B1",
+     "notes": "one bank with B0 unless RAMCTL bit 9 splits them"
+    },
+    {
+     "start": "0x25F00000",
+     "end": "0x25F00FFF",
+     "name": "Colour RAM",
+     "notes": "2048 colours of 15 bits, or 1024 of 24 bits in mode 2; rotation coefficients can use the upper half"
+    }
+   ]
+  }
+ ],
+ "registerGroups": [
+  {
+   "title": "SMPC",
+   "from": "0x20100000",
+   "to": "0x201000FF",
+   "notes": "Byte-wide registers on odd cache-through addresses. To issue a command: wait for SMPC_SF to be 0, write 1 to SMPC_SF, write the parameters to IREG0-IREG6 and the command code to SMPC_COMREG, then wait for SMPC_SF to return to 0 and read the results from OREG0-OREG31 and SMPC_SR. The commands are listed under *SMPC commands* in the programming notes."
+  },
+  {
+   "title": "SCU",
+   "from": "0x25FE0000",
+   "to": "0x25FE00FF",
+   "notes": "32-bit registers: access them with longwords through the cache-through addresses (as the names are). DMA level 2 (D2R-D2MD at $25FE0040-$25FE0054) and the DSP registers ($25FE0080-$25FE008C) have no predefined names."
+  },
+  {
+   "title": "VDP1",
+   "from": "0x25D00000",
+   "to": "0x25D0001F",
+   "notes": "16-bit registers; TVMR-ENDR are write-only, EDSR-MODR read-only."
+  },
+  {
+   "title": "VDP2: display and VRAM",
+   "from": "0x25F80000",
+   "to": "0x25F8001F",
+   "notes": "16-bit registers, written with words or longwords (no byte writes). Most VDP2 settings are read once a frame or line: write them during the vertical blank."
+  },
+  {
+   "title": "VDP2: screens, characters and maps",
+   "from": "0x25F80020",
+   "to": "0x25F8006F"
+  },
+  {
+   "title": "VDP2: scroll, zoom and tables",
+   "from": "0x25F80070",
+   "to": "0x25F800BF",
+   "notes": "NBG0 and NBG1 have fractional scroll and zoom; NBG2 and NBG3 scroll by whole pixels. Table addresses are in VRAM words (offset / 2), split over a high and a low register. The rotation parameter table, the vertical cell scroll table and the line window tables have no predefined names."
+  },
+  {
+   "title": "VDP2: windows",
+   "from": "0x25F800C0",
+   "to": "0x25F800DF",
+   "notes": "Window 1 (WPSX1-WPEY1 at $25F800C8-$25F800CE) and the line window table addresses have no predefined names."
+  },
+  {
+   "title": "VDP2: sprites, priorities, colour calculation and offsets",
+   "from": "0x25F800E0",
+   "to": "0x25F8011F"
+  },
+  {
+   "title": "Memory areas",
+   "from": "0x00000000",
+   "to": "0xFFFFFFFF"
+  }
+ ],
+ "requireRegisterDescriptions": true,
+ "registers": {
+  "BIOS": "BIOS ROM, 512 KiB (cached address)",
+  "SMPC": "SMPC register area (cached address: use the SMPC_* names, which are cache-through)",
+  "BACKUP_RAM": "Battery-backed backup RAM: 32 KiB on the odd bytes of $00180000-$0018FFFF",
+  "WRAM_LOW": "Low work RAM: 1 MiB of DRAM, slower than the high work RAM",
+  "CART": "A-bus CS0: the cartridge port (ROM, or the RAM expansion carts), up to 32 MiB",
+  "WRAM_HIGH": "High work RAM: 1 MiB of SDRAM, the fastest memory for the SH-2s; this assembler's programs load at $06004000",
+  "CACHE_THROUGH": "Add to an address below $20000000 to access it without the SH-2's cache (I/O, and data shared with the other CPU or with DMA)",
+  "SOUND_RAM": "Sound RAM, 512 KiB, the 68000's memory (address 0 for the 68000); keep the 68000 stopped (SMPC SNDOFF) while loading its program",
+  "SCSP": "SCSP slot registers: 32 slots of 32 bytes (sample address, loop points, envelope, pitch, FM and volume of each voice)",
+  "SCSP_CONTROL": "SCSP common control registers: master volume and sound RAM size (+0), MIDI, timers A-C, interrupt enable/pending/reset for the 68000 (SCIEB/SCIPD/SCIRE) and for the SH-2 (MCIEB/MCIPD/MCIRE), sound RAM DMA",
+  "VDP1_VRAM": "VDP1 VRAM, 512 KiB: command tables (from offset 0), sprite textures, colour lookup tables and Gouraud tables",
+  "VDP1_FB": "VDP1 framebuffer, 256 KiB: the buffer not being displayed (the one VDP1 draws into)",
+  "VDP2_VRAM": "VDP2 VRAM, 512 KiB in four 128 KiB banks: A0 at +$00000, A1 at +$20000, B0 at +$40000, B1 at +$60000",
+  "VDP2_CRAM": "VDP2 colour RAM, 4 KiB: 2048 colours of 15 bits (or 1024 of 24 bits in mode 2); no byte writes",
+  "SMPC_IREG0": "SMPC input register 0 (a byte, as all SMPC registers): a command's first parameter; during INTBACK, bit 6 asks for the next part of the peripheral data and bit 7 stops it",
+  "SMPC_IREG1": "SMPC input register 1: the second parameter (INTBACK: bit 3 return peripheral data, bits 4-7 the port modes)",
+  "SMPC_IREG2": "SMPC input register 2: the third parameter (INTBACK: $F0). IREG3-IREG6 follow every 2 bytes",
+  "SMPC_COMREG": "SMPC command register: writing a command code starts it (set SMPC_SF to 1 first)",
+  "SMPC_OREG0": "SMPC output register 0: the first of 32 result bytes (OREG0-OREG31, every 2 bytes); INTBACK returns the status, the clock, the region and the peripheral data here",
+  "SMPC_SR": "SMPC status register: bit 7 set after an INTBACK, 6 this is the first part of the peripheral data, 5 more peripheral data remains, 4 the reset button is pressed, 3-0 the port modes",
+  "SMPC_SF": "SMPC status flag, bit 0: write 1 before writing a command; the SMPC clears it when the command is done (wait for 0 before the next one)",
+  "SMPC_PDR1": "Port 1 data register (bits 6-0), used in direct mode (SMPC_IOSEL bit 0 = 1): the pins set as outputs are driven, all are read",
+  "SMPC_PDR2": "Port 2 data register (bits 6-0), direct mode",
+  "SMPC_DDR1": "Port 1 data direction (bits 6-0): 1 = output",
+  "SMPC_DDR2": "Port 2 data direction (bits 6-0): 1 = output",
+  "SMPC_IOSEL": "Port mode: bit 0 port 1, bit 1 port 2; 1 = direct mode (the SH-2 drives and reads the pins through PDR/DDR), 0 = the SMPC reads the controllers for INTBACK",
+  "SMPC_EXLE": "External latch enable: bit 0 port 1, bit 1 port 2; a light gun's signal on the port latches the VDP2's HV counter",
+  "D0R": "SCU DMA level 0 read (source) address",
+  "D0W": "SCU DMA level 0 write (destination) address",
+  "D0C": "SCU DMA level 0 transfer byte count, 20 bits (0 = 1 MiB)",
+  "D0AD": "SCU DMA level 0 address add: bit 8 source add (0: +0, 1: +4 bytes), bits 2-0 destination add (0, 2, 4, 8, 16, 32, 64 or 128 bytes)",
+  "D0EN": "SCU DMA level 0 enable: bit 8 enable, bit 0 start (when the start factor is 7)",
+  "D0MD": "SCU DMA level 0 mode: bit 24 indirect mode (D0W points to a list of transfers), 16 update the read address, 8 update the write address, 2-0 start factor (0 V-blank-in, 1 V-blank-out, 2 H-blank-in, 3 timer 0, 4 timer 1, 5 sound request, 6 sprite drawing end, 7 the D0EN start bit)",
+  "D1R": "SCU DMA level 1 read address",
+  "D1W": "SCU DMA level 1 write address",
+  "D1C": "SCU DMA level 1 transfer byte count, 12 bits (0 = 4 KiB)",
+  "D1AD": "SCU DMA level 1 address add (as D0AD)",
+  "D1EN": "SCU DMA level 1 enable and start (as D0EN)",
+  "D1MD": "SCU DMA level 1 mode (as D0MD)",
+  "DSTA": "SCU DMA status (read): which levels (0-2, and the DSP's DMA) are running or waiting, and whether DMA is using the A-bus or the B-bus",
+  "T0C": "SCU timer 0 compare (10 bits): timer 0 counts horizontal blank-ins from the vertical blank; its interrupt fires on the line where the count equals T0C",
+  "T1S": "SCU timer 1 reload value (9 bits): reloaded at every horizontal blank-in and counted down; its interrupt fires when it reaches 0, at a set point in the line",
+  "T1MD": "SCU timer control: bit 0 enables the timers, bit 8 timer 1 mode (0: interrupt on every line, 1: only on the line where timer 0 matched)",
+  "IMS": "SCU interrupt mask, a bit per source (see *SCU interrupts* in the programming notes): 1 masks it",
+  "IST": "SCU interrupt status: a bit per source, set while it is pending; write 0 to a bit to clear it",
+  "ASR0": "A-bus set register 0: bus timing (wait states, burst) of the cartridge areas CS0 and CS1; the BIOS sets it",
+  "ASR1": "A-bus set register 1: bus timing of CS2 (the CD block) and the dummy area",
+  "AREF": "A-bus refresh: bit 4 enable, bits 3-0 refresh cycle",
+  "RSEL": "SDRAM select: bit 0 sets the high work RAM's SDRAM size (the BIOS sets 1)",
+  "TVMR": "VDP1 TV mode (write): bit 3 VBE (erase the framebuffer during the vertical blank), bits 2-0 framebuffer mode: bit 0 8 bits a pixel (1024x256), bit 1 rotation mode, bit 2 HDTV",
+  "FBCR": "VDP1 framebuffer change (write): bit 0 FCT change trigger and bit 1 FCM manual mode (FCM 0: swap and erase every field; FCM 1 with FCT 1: swap at the next field; FCM 1 with FCT 0: erase only), 2 DIL and 3 DIE (double-density interlace: which field's lines are drawn), 4 EOS (high-resolution odd/even sampling)",
+  "PTMR": "VDP1 plot trigger (write): bits 1-0: 0 idle, 1 start drawing the command list now, 2 start automatically after every framebuffer change",
+  "EWDR": "VDP1 erase/write data: the value the framebuffer is cleared to (a 16-bit colour, or two 8-bit pixels)",
+  "EWLR": "VDP1 erase area upper-left: bits 14-9 X / 8, bits 8-0 Y",
+  "EWRR": "VDP1 erase area lower-right: bits 15-9 X / 8, bits 8-0 Y",
+  "ENDR": "VDP1 draw forced termination: any write stops the drawing",
+  "EDSR": "VDP1 transfer end status (read): bit 1 CEF the end command of the current list has been reached, bit 0 BEF the same for the previous frame",
+  "LOPR": "VDP1 last operation command address (read): the previous frame's last command table, VRAM offset / 8",
+  "COPR": "VDP1 current operation command address (read): the command table being processed, VRAM offset / 8",
+  "MODR": "VDP1 mode status (read): bits 15-12 version, 8 PTM bit 1, 7 EOS, 6 DIE, 5 DIL, 4 FCM, 3 VBE, 2-0 TVM",
+  "TVMD": "TV screen mode: bit 15 DISP (display on), 8 BDCLMD (the border shows the back screen colour instead of black), 7-6 LSMD interlace (0 none, 2 single-density, 3 double-density), 5-4 VRESO lines (0 224, 1 240, 2 256 on PAL), 2-0 HRESO width (0 320, 1 352, 2 640, 3 704; 4-7 the same widths for 31 kHz monitors). It takes effect at the next frame",
+  "EXTEN": "External signal enable: bit 9 EXLTEN (latch the HV counter on the external signal: the light gun), 8 EXSYEN (external sync), 1 DASEL (display area select), 0 EXBGEN (external background)",
+  "TVSTAT": "Screen status (read): bit 9 EXLTFG (the HV counter has been latched), 8 EXSYFG, 3 VBLANK, 2 HBLANK, 1 ODD (the current field in interlace), 0 PAL",
+  "VRSIZE": "VRAM size: bit 15 VRAMSZ (0 4 Mbit, 1 8 Mbit), bits 3-0 the VDP2 version (read)",
+  "HCNT": "H counter (read): the horizontal position latched by the external signal (light gun) or by the SMPC, 10 bits",
+  "VCNT": "V counter (read): the line latched with HCNT",
+  "RAMCTL": "RAM control: bit 15 CRKTE (rotation coefficients in colour RAM), 13-12 CRMD colour RAM mode (0 1024 colours of 15 bits, 1 2048 of 15 bits, 2 1024 of 24 bits), 9 VRBMD and 8 VRAMD (split bank B into B0/B1, bank A into A0/A1), 7-0 RDBS: what rotation screens read from each bank, 2 bits each for A0, A1, B0, B1 (0 nothing, 1 coefficient table, 2 pattern names, 3 character patterns)",
+  "CYCA0L": "VRAM cycle pattern of bank A0, timings T0-T3 (4 bits each, T0 in bits 15-12): what is read in each access slot: 0-3 pattern names of NBG0-NBG3, 4-7 character patterns of NBG0-NBG3, C-D vertical cell scroll table of NBG0/NBG1, E CPU access, F nothing",
+  "CYCA0U": "VRAM cycle pattern of bank A0, timings T4-T7 (normal resolution only)",
+  "CYCA1L": "VRAM cycle pattern of bank A1, timings T0-T3",
+  "CYCA1U": "VRAM cycle pattern of bank A1, timings T4-T7",
+  "CYCB0L": "VRAM cycle pattern of bank B0, timings T0-T3",
+  "CYCB0U": "VRAM cycle pattern of bank B0, timings T4-T7",
+  "CYCB1L": "VRAM cycle pattern of bank B1, timings T0-T3",
+  "CYCB1U": "VRAM cycle pattern of bank B1, timings T4-T7",
+  "BGON": "Screen display enable: bits 0-5 show NBG0, NBG1, NBG2, NBG3, RBG0, RBG1; bits 8-12 transparency off for NBG0-NBG3 and RBG0 (colour 0 is drawn instead of transparent)",
+  "MZCTL": "Mosaic: bits 15-12 vertical size - 1, 11-8 horizontal size - 1, bits 0-4 enable for NBG0-NBG3 and RBG0",
+  "SFSEL": "Special function code select: bits 0-4 for NBG0-NBG3 and RBG0, 0 uses code A, 1 code B",
+  "SFCODE": "Special function codes: bits 15-8 code B, 7-0 code A; each bit enables the special function for a pair of character colour codes",
+  "CHCTLA": "Character control of NBG0 (bits 6-0) and NBG1 (13-8): bit 0/8 character size (0 1x1 cell, 1 2x2 cells), 1/9 bitmap instead of cells, 3-2/11-10 bitmap size (0 512x256, 1 512x512, 2 1024x256, 3 1024x512), 6-4/13-12 colours (0 16, 1 256, 2 2048, 3 32768 RGB, 4 16.7M RGB; NBG1 up to 3)",
+  "CHCTLB": "Character control of NBG2, NBG3 and RBG0: bit 0 NBG2 character size, 1 NBG2 colours (0 16, 1 256), 4 NBG3 character size, 5 NBG3 colours, 8 RBG0 character size, 9 RBG0 bitmap, 10 RBG0 bitmap size (0 512x256, 1 512x512), 14-12 RBG0 colours (as NBG0)",
+  "BMPNA": "Bitmap palette number of NBG0 (bits 5-0) and NBG1 (13-8): bits 2-0 palette number bits 6-4, bit 4 special colour calculation, bit 5 special priority",
+  "BMPNB": "Bitmap palette number of RBG0 (bits 5-0, as BMPNA)",
+  "PNCN0": "Pattern name control of NBG0: bit 15 one-word pattern names (otherwise two words), 14 character number supplement mode (0 10-bit numbers with flip bits, 1 12-bit numbers without), 9 special priority, 8 special colour calculation, 7-5 supplementary palette number, 4-0 supplementary character number (the bits a one-word name lacks)",
+  "PNCN1": "Pattern name control of NBG1 (as PNCN0)",
+  "PNCN2": "Pattern name control of NBG2 (as PNCN0)",
+  "PNCN3": "Pattern name control of NBG3 (as PNCN0)",
+  "PNCR": "Pattern name control of RBG0 (as PNCN0)",
+  "PLSZ": "Plane size, 2 bits per screen (0 1x1 page, 1 2x1, 3 2x2): NBG0 bits 1-0, NBG1 3-2, NBG2 5-4, NBG3 7-6, rotation parameter A 9-8, B 13-12; bits 11-10 / 15-14 the screen-over process of parameters A / B",
+  "MPOFN": "Map offset of NBG0-NBG3 (3 bits each at bits 2-0, 6-4, 10-8, 14-12): the high bits of the map (plane) addresses",
+  "MPOFR": "Map offset of rotation parameters A (bits 2-0) and B (6-4)",
+  "MPABN0": "NBG0 map: the numbers of plane A (bits 5-0) and plane B (13-8); with MPOFN they give the planes' VRAM addresses",
+  "MPCDN0": "NBG0 map: planes C (bits 5-0) and D (13-8)",
+  "MPABN1": "NBG1 map: planes A and B",
+  "MPCDN1": "NBG1 map: planes C and D",
+  "MPABN2": "NBG2 map: planes A and B",
+  "MPCDN2": "NBG2 map: planes C and D",
+  "MPABN3": "NBG3 map: planes A and B",
+  "MPCDN3": "NBG3 map: planes C and D",
+  "SCXIN0": "NBG0 horizontal scroll, integer part (11 bits)",
+  "SCXDN0": "NBG0 horizontal scroll, fraction (bits 15-8)",
+  "SCYIN0": "NBG0 vertical scroll, integer part (11 bits)",
+  "SCYDN0": "NBG0 vertical scroll, fraction",
+  "ZMXIN0": "NBG0 horizontal coordinate increment, integer part (3 bits): 1.0 is the normal size, larger values shrink the screen",
+  "ZMXDN0": "NBG0 horizontal coordinate increment, fraction (bits 15-8)",
+  "ZMYIN0": "NBG0 vertical coordinate increment, integer part",
+  "ZMYDN0": "NBG0 vertical coordinate increment, fraction",
+  "SCXIN1": "NBG1 horizontal scroll, integer part",
+  "SCXDN1": "NBG1 horizontal scroll, fraction",
+  "SCYIN1": "NBG1 vertical scroll, integer part",
+  "SCYDN1": "NBG1 vertical scroll, fraction",
+  "ZMXIN1": "NBG1 horizontal coordinate increment, integer part",
+  "ZMXDN1": "NBG1 horizontal coordinate increment, fraction",
+  "ZMYIN1": "NBG1 vertical coordinate increment, integer part",
+  "ZMYDN1": "NBG1 vertical coordinate increment, fraction",
+  "SCXN2": "NBG2 horizontal scroll (11 bits, no fraction or zoom)",
+  "SCYN2": "NBG2 vertical scroll",
+  "SCXN3": "NBG3 horizontal scroll",
+  "SCYN3": "NBG3 vertical scroll",
+  "ZMCTL": "Reduction enable: bit 0 NBG0 down to 1/2, bit 1 NBG0 down to 1/4, bits 8/9 the same for NBG1 (reduction costs VRAM access slots)",
+  "SCRCTL": "Line and vertical cell scroll control, NBG0 in bits 5-0 and NBG1 in 13-8: bit 0 vertical cell scroll, 1 line scroll X, 2 line scroll Y, 3 line zoom X, 5-4 line scroll interval (1, 2, 4 or 8 lines)",
+  "LSTA0U": "NBG0 line scroll table address, high bits (2-0)",
+  "LSTA0L": "NBG0 line scroll table address, low bits",
+  "LSTA1U": "NBG1 line scroll table address, high bits",
+  "LSTA1L": "NBG1 line scroll table address, low bits",
+  "LCTAU": "Line colour screen table address, high bits (2-0); bit 15 a colour per line (otherwise one colour)",
+  "LCTAL": "Line colour screen table address, low bits",
+  "BKTAU": "Back screen table address, high bits (2-0); bit 15 a colour per line (otherwise one colour: the 15-bit colour stored at that address)",
+  "BKTAL": "Back screen table address, low bits",
+  "WPSX0": "Window 0 horizontal start position",
+  "WPSY0": "Window 0 vertical start position",
+  "WPEX0": "Window 0 horizontal end position",
+  "WPEY0": "Window 0 vertical end position",
+  "WCTLA": "Window control of NBG0 (bits 7-0) and NBG1 (15-8): bit 0 window 0 area (0 inside, 1 outside), 1 window 0 enable, 2-3 the same for window 1, 4-5 for the sprite window, 7 logic of the enabled windows (0 OR, 1 AND)",
+  "WCTLB": "Window control of NBG2 (bits 7-0) and NBG3 (15-8)",
+  "WCTLC": "Window control of RBG0 (bits 7-0) and the sprite layer (15-8)",
+  "WCTLD": "Window control of the rotation parameter window (bits 7-0) and the colour calculation window (15-8)",
+  "SPCTL": "Sprite control: bits 3-0 sprite type (how VDP1's pixels split into priority, colour calculation and colour bits), 4 sprite window enable, 5 colour mode (0 palette only, 1 palette and RGB), 10-8 colour calculation number, 13-12 colour calculation condition",
+  "SDCTL": "Shadow control: bits 0-4 NBG0-NBG3 and RBG0, 5 the back screen take shadows; bit 8 transparent shadow",
+  "CRAOFA": "Colour RAM address offset of NBG0-NBG3 (3 bits each at 2-0, 6-4, 10-8, 14-12): added to the high bits of the colour number",
+  "CRAOFB": "Colour RAM address offset of RBG0 (bits 2-0) and the sprites (6-4)",
+  "LNCLEN": "Line colour screen enable: bits 0-5 for NBG0-NBG3, RBG0 and the sprites",
+  "SFPRMD": "Special priority mode, 2 bits per screen (NBG0 bits 1-0 to RBG0 9-8): 0 per screen, 1 per character, 2 per dot",
+  "CCCTL": "Colour calculation control: bits 0-6 enable for NBG0-NBG3, RBG0, the line colour screen and the sprites, 8 mode (0 by ratio, 1 add), 9 take the ratio from the second screen, 10 extended colour calculation, 15 gradation (blur) enable with 14-12 the screen",
+  "SFCCMD": "Special colour calculation mode, 2 bits per screen (NBG0 bits 1-0 to RBG0 9-8): per screen, per character, per dot, or by the colour data's MSB",
+  "PRISA": "Sprite priority numbers 0 (bits 2-0) and 1 (10-8)",
+  "PRISB": "Sprite priority numbers 2 and 3",
+  "PRISC": "Sprite priority numbers 4 and 5",
+  "PRISD": "Sprite priority numbers 6 and 7",
+  "PRINA": "Priority of NBG0 (bits 2-0) and NBG1 (10-8): 0 hides the screen, 7 is the front",
+  "PRINB": "Priority of NBG2 (bits 2-0) and NBG3 (10-8)",
+  "PRIR": "Priority of RBG0 (bits 2-0)",
+  "CCRSA": "Colour calculation ratio of sprite ratio registers 0 (bits 4-0) and 1 (12-8): 0 mixes 31/32 of the top screen with 1/32 of the one below, 31 mixes 1/32 with 31/32. CCRSB-CCRSD follow",
+  "CCRNA": "Colour calculation ratio of NBG0 (bits 4-0) and NBG1 (12-8)",
+  "CCRNB": "Colour calculation ratio of NBG2 (bits 4-0) and NBG3 (12-8)",
+  "CCRR": "Colour calculation ratio of RBG0 (bits 4-0)",
+  "CCRLB": "Colour calculation ratio of the line colour screen (bits 4-0) and the back screen (12-8)",
+  "CLOFEN": "Colour offset enable: bits 0-6 for NBG0-NBG3, RBG0, the back screen and the sprites",
+  "CLOFSL": "Colour offset select (same bits as CLOFEN): 0 uses offset A, 1 offset B",
+  "COAR": "Colour offset A, red: signed 9 bits (-256..+255) added to the final colour",
+  "COAG": "Colour offset A, green",
+  "COAB": "Colour offset A, blue",
+  "COBR": "Colour offset B, red",
+  "COBG": "Colour offset B, green",
+  "COBB": "Colour offset B, blue"
+ },
+ "notes": [
+  {
+   "title": "Caches and the two CPUs",
+   "text": "Each SH-2 caches its own accesses to addresses below $08000000 (4 KiB, 4-way, 16-byte lines; CCR bit 0 at $FFFFFE92 enables it), and nothing keeps the two caches coherent with each other or with DMA. Read and write I/O registers, and data that the other CPU, the SCU DMA or VDP1 also touches, through the cache-through mirror ($20000000 + address), or invalidate the stale lines first: write to $40000000 + address to purge one line, or set CCR bit 4 to purge the whole cache. The master signals the slave by writing a word to $21000000 (MINIT), and the slave the master through $21800000 (SINIT); both arrive as FRT input capture interrupts."
+  },
+  {
+   "title": "SMPC commands",
+   "text": "| Code | Command | Effect |\n|---|---|---|\n| `00h` | MSHON | Master SH-2 on |\n| `02h` | SSHON | Slave SH-2 on: released from reset, it starts in the BIOS |\n| `03h` | SSHOFF | Slave SH-2 off (held in reset) |\n| `06h` | SNDON | 68000 on: it starts from the vectors in sound RAM |\n| `07h` | SNDOFF | 68000 off |\n| `08h` | CDON | CD block on |\n| `09h` | CDOFF | CD block off |\n| `0Dh` | SYSRES | Reset the whole system |\n| `0Eh` | CKCHG352 | Change to the 352/704-pixel clock (28.6 MHz) |\n| `0Fh` | CKCHG320 | Change to the 320/640-pixel clock (26.8 MHz) |\n| `10h` | INTBACK | Read the status (region, clock, real-time clock, cartridge code) and the controllers; the results come in OREG0-OREG31, with the system manager interrupt when they are ready |\n| `16h` | SETTIME | Set the real-time clock from IREG0-IREG6 |\n| `17h` | SETSMEM | Write the 4 bytes of battery-backed SMPC memory |\n| `18h` | NMIREQ | Send an NMI to the master SH-2 |\n| `19h` | RESENAB | Enable the reset button's NMI |\n| `1Ah` | RESDISA | Disable the reset button's NMI |\n\nThe clock changes take a few frames: they stop the slave SH-2 and the 68000, reset the SCSP, VDP1, VDP2 and the SCU, and end with an NMI to the master SH-2, so do them first and set the video up afterwards."
+  },
+  {
+   "title": "SCU interrupts",
+   "text": "The SCU raises the master SH-2's interrupts with the vector and level below. IMS masks them and IST shows the pending ones (the bits are the same in both); the SH-2's own interrupt mask (SR bits 4-7) must also be below the level, and the vectors are read from VBR + 4 x vector.\n\n| Bit | Source | Vector | Level |\n|---|---|---|---|\n| 0 | V-blank-in | `40h` | 15 |\n| 1 | V-blank-out | `41h` | 14 |\n| 2 | H-blank-in | `42h` | 13 |\n| 3 | Timer 0 | `43h` | 12 |\n| 4 | Timer 1 | `44h` | 11 |\n| 5 | DSP end | `45h` | 10 |\n| 6 | Sound request (SCSP) | `46h` | 9 |\n| 7 | System manager (SMPC) | `47h` | 8 |\n| 8 | PAD interrupt | `48h` | 8 |\n| 9 | Level 2 DMA end | `49h` | 6 |\n| 10 | Level 1 DMA end | `4Ah` | 6 |\n| 11 | Level 0 DMA end | `4Bh` | 5 |\n| 12 | DMA illegal | `4Ch` | 3 |\n| 13 | Sprite drawing end (VDP1) | `4Dh` | 2 |\n| 15 | A-bus (cartridge) | `50h`-`5Fh` | 7, 4 or 1 |"
+  },
+  {
+   "title": "VDP1 command tables",
+   "text": "VDP1 starts at offset 0 of its VRAM and follows a list of 32-byte command tables. Each holds CMDCTRL (+0: bit 15 end of the list, 14-12 jump mode: next, assign, call or return, each with a skip variant, 5-4 character flip, 3-0 the command), CMDLINK (+2: the jump address / 8), CMDPMOD (+4: draw mode: colour mode, transparency, half-transparency, Gouraud, mesh, clipping), CMDCOLR (+6: colour bank, colour or lookup table address), CMDSRCA (+8: texture address / 8), CMDSIZE (+10: texture width / 8 and height), the vertices CMDXA-CMDYD (+12 to +27) and CMDGRDA (+28: Gouraud table address / 8). Commands: 0 normal sprite, 1 scaled sprite, 2 distorted sprite, 4 polygon, 5 polyline, 6 line, 8 user clipping, 9 system clipping, 10 local coordinates. A minimal list sets the system clipping and the local coordinates, draws, and ends with CMDCTRL = $8000; then write 1 to PTMR (or 2, to draw again after every frame change)."
+  },
+  {
+   "title": "Showing a picture with VDP2",
+   "text": "Turn a background on with BGON; choose its colours, cell size or bitmap with CHCTLA/CHCTLB, the pattern name format with PNCNx, the plane size and the map addresses with PLSZ, MPOFN and MPxxNx; and give it VRAM access slots in the CYCxx registers for its pattern names and character data (without them it shows garbage or nothing). Load the colours into colour RAM, set the priority (PRINA/PRINB: 0 hides a screen) and the back screen colour (BKTAU/BKTAL), and finally write TVMD with bit 15 set. VDP2 registers, VRAM and colour RAM take word or longword writes only."
+  }
+ ],
+ "cpus": [
+  {
+   "cpu": "sh2",
+   "role": "master and slave CPUs",
+   "clock": "28.6364 MHz (352/704-pixel modes) or 26.8741 MHz (320/640-pixel modes) on NTSC, 28.4375 or 26.6875 MHz on PAL; two of them, the master running the program."
+  },
+  {
+   "cpu": "68000",
+   "role": "SCSP sound CPU (68EC000)",
+   "clock": "11.2896 MHz (44.1 kHz x 256). The 68EC000 is a 68000 with a 24-bit address bus; here only the sound RAM and the SCSP are on it."
+  }
+ ],
+ "sources": [
+  "Sega, *Sega Saturn hardware manuals* (SCU User's Manual, VDP1 User's Manual, VDP2 User's Manual, SMPC User's Manual, SCSP User's Manual, Sega Saturn Overview Manual), English HTML edition: https://www.infochunk.com/saturn/segahtml_en/",
+  "Mednafen / Beetle Saturn emulator source: the address map in ss.c, SMPC commands and clock dividers in smpc.c, display timings in vdp2.c: https://github.com/libretro/beetle-saturn-libretro",
+  "Hitachi, *SH7604 Hardware Manual*: cache, divide unit, DMAC and on-chip register addresses"
+ ]
+}

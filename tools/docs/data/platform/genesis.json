@@ -1,0 +1,454 @@
+{
+ "title": "Sega Mega Drive / Genesis",
+ "summary": "The Mega Drive's main CPU is a 68000. It runs the game from the cartridge (up to 4 MiB in its address space) and drives the YM7101 VDP, whose 64 KiB of video RAM it reaches only through the VDP's data and control ports or by DMA. A Z80 with its own 8 KiB of RAM usually runs the sound driver: it reaches the YM2612 FM chip directly, the SN76489-style PSG inside the VDP, and the 68000's memory through a 32 KiB bank window. The 68000 can halt the Z80 and read and write its RAM.",
+ "addressDigits": 6,
+ "hardware": [
+  {
+   "part": "Main CPU",
+   "details": "Motorola 68000 at 7.670454 MHz (NTSC: master clock 53.693175 MHz / 7) or 7.600489 MHz (PAL: 53.203424 MHz / 7). ROM and work RAM need no wait states."
+  },
+  {
+   "part": "Sound CPU",
+   "details": "Zilog Z80 at 3.579545 MHz (NTSC, master / 15) or 3.546894 MHz (PAL), with 8 KiB of RAM. On a Master System cartridge (Power Base Converter) it becomes the main CPU."
+  },
+  {
+   "part": "Frame timing",
+   "details": "A scanline is 3420 master clocks: 488.57 68000 clocks, 228 Z80 clocks. NTSC: 262 lines, 59.92 Hz, 128005.7 68000 clocks a frame; with 224 visible lines the vertical blank is 38 lines (about 18560 68000 clocks). PAL: 313 lines, 49.70 Hz, 152922.9 68000 clocks a frame; the vertical blank is 89 lines with 224 visible lines, 73 with 240."
+  },
+  {
+   "part": "RAM",
+   "details": "64 KiB work RAM for the 68000 ($FF0000-$FFFFFF); 8 KiB Z80 RAM; 64 KiB VRAM, 128 bytes of colour RAM (CRAM) and 80 bytes of vertical scroll RAM (VSRAM) in the VDP."
+  },
+  {
+   "part": "Video",
+   "details": "Yamaha YM7101 VDP (an extension of the Master System's TMS9918-derived VDP, \"mode 5\"): 320x224 (H40) or 256x224 (H32) pixels, 320x240 on PAL (V30). Two scrolling tile planes (A and B) of up to 128x32 or 64x64 tiles, a fixed window plane replacing part of plane A, and 80 sprites (64 in H32), up to 20 a line (16 in H32), each 1x1 to 4x4 tiles. Tiles are 8x8 with 4 bits a pixel; 4 palettes of 16 colours (colour 0 transparent) from 512 (3 bits per component); optional shadow/highlight. DMA from 68000 memory to VRAM, CRAM and VSRAM, plus VRAM fill and copy."
+  },
+  {
+   "part": "Sound",
+   "details": "Yamaha YM2612 (OPN2): 6 FM channels of 4 operators, clocked at the 68000's clock; channel 6 can instead play 8-bit PCM written by the CPU (the DAC). Texas Instruments SN76489-compatible PSG in the VDP: 3 square waves and a noise channel, clocked at the Z80's clock."
+  },
+  {
+   "part": "Controllers",
+   "details": "Three 7-bit I/O ports (2 controllers, plus the EXT/modem port on early models), each with a data and a direction register. A 3-button pad is read in two halves selected by the TH line (bit 6)."
+  },
+  {
+   "part": "Interrupts",
+   "details": "68000: level 6 vertical blank (vector $78), level 4 horizontal interrupt (vector $70, every N lines), level 2 external (vector $68, from a controller port's TH line). Z80: the VDP's vertical blank interrupt on INT (use interrupt mode 1: RST $38)."
+  },
+  {
+   "part": "Cartridge",
+   "details": "ROM at $000000: the 68000 vector table, then the 256-byte header at $100 (\"SEGA MEGA DRIVE\" or \"SEGA GENESIS\" at $100, which TMSS consoles check). This assembler's `.cartridge` writes the header at $100, the `.cartridge_*` directives fill in its text fields, and the ROM end address and checksum are filled in when assembly ends. `.tiles` converts a 16-colour image to 4-bit VDP tiles."
+  },
+  {
+   "part": "TMSS",
+   "details": "From hardware version 1 (IO_VERSION bits 3-0 non-zero) the VDP stays locked until the 68000 writes the long `'SEGA'` ($53454741) to $A14000; the console's boot ROM also checks for \"SEGA\" at $100 of the cartridge."
+  }
+ ],
+ "memoryMaps": [
+  {
+   "title": "68000 address space",
+   "notes": "Addresses with no device behind them lock up the machine on some models instead of returning open bus. Word and long accesses must be at even addresses.",
+   "regions": [
+    {
+     "start": "0x000000",
+     "end": "0x0000FF",
+     "name": "Cartridge: 68000 vector table",
+     "notes": "reset SSP at $000000, reset PC at $000004, level 6 (vertical blank) at $78"
+    },
+    {
+     "start": "0x000100",
+     "end": "0x0001FF",
+     "name": "Cartridge: header",
+     "notes": "system name, copyright, titles, serial, checksum ($18E), I/O support, ROM and RAM ranges, region"
+    },
+    {
+     "start": "0x000200",
+     "end": "0x3FFFFF",
+     "name": "Cartridge ROM",
+     "notes": "battery-backed save RAM, when present, is usually mapped at $200000 (odd bytes)"
+    },
+    {
+     "start": "0x400000",
+     "end": "0x7FFFFF",
+     "name": "Expansion port",
+     "notes": "Mega CD"
+    },
+    {
+     "start": "0x800000",
+     "end": "0x9FFFFF",
+     "name": "Reserved",
+     "notes": "32X"
+    },
+    {
+     "start": "0xA00000",
+     "end": "0xA01FFF",
+     "name": "Z80 RAM",
+     "notes": "byte accesses only, after requesting the Z80 bus; mirrored at $A02000"
+    },
+    {
+     "start": "0xA04000",
+     "end": "0xA04003",
+     "name": "YM2612",
+     "notes": "same registers as $4000 in the Z80's map; request the Z80 bus first"
+    },
+    {
+     "start": "0xA06000",
+     "end": "0xA0FFFF",
+     "name": "Rest of the Z80 address space",
+     "notes": "bank register, PSG and VDP mirror; avoid from the 68000"
+    },
+    {
+     "start": "0xA10000",
+     "end": "0xA1001F",
+     "name": "I/O",
+     "notes": "version register, the three ports' data and control registers, serial registers ($A1000F-$A1001F)"
+    },
+    {
+     "start": "0xA11000",
+     "end": "0xA11001",
+     "name": "Memory mode",
+     "notes": "development DRAM mode; ignored on retail units"
+    },
+    {
+     "start": "0xA11100",
+     "end": "0xA11101",
+     "name": "Z80 bus request",
+     "notes": "Z80_BUSREQ"
+    },
+    {
+     "start": "0xA11200",
+     "end": "0xA11201",
+     "name": "Z80 reset",
+     "notes": "Z80_RESET"
+    },
+    {
+     "start": "0xA13000",
+     "end": "0xA130FF",
+     "name": "Cartridge registers (/TIME)",
+     "notes": "save RAM enable at $A130F1, bank registers of large cartridges at $A130F3-$A130FF"
+    },
+    {
+     "start": "0xA14000",
+     "end": "0xA14003",
+     "name": "TMSS lock",
+     "notes": "write 'SEGA' here before using the VDP"
+    },
+    {
+     "start": "0xA14100",
+     "end": "0xA14101",
+     "name": "TMSS boot ROM / cartridge switch"
+    },
+    {
+     "start": "0xC00000",
+     "end": "0xC00003",
+     "name": "VDP data port",
+     "notes": "VDP_DATA, mirrored at $C00002"
+    },
+    {
+     "start": "0xC00004",
+     "end": "0xC00007",
+     "name": "VDP control port",
+     "notes": "VDP_CTRL, mirrored at $C00006"
+    },
+    {
+     "start": "0xC00008",
+     "end": "0xC0000F",
+     "name": "VDP HV counter",
+     "notes": "VDP_HV"
+    },
+    {
+     "start": "0xC00010",
+     "end": "0xC00017",
+     "name": "PSG",
+     "notes": "write bytes at $C00011"
+    },
+    {
+     "start": "0xC00018",
+     "end": "0xC0001F",
+     "name": "VDP debug registers"
+    },
+    {
+     "start": "0xC00020",
+     "end": "0xDFFFFF",
+     "name": "Mirrors of the VDP",
+     "notes": "every $40 bytes; $C00020-$C0003F locks up"
+    },
+    {
+     "start": "0xE00000",
+     "end": "0xFEFFFF",
+     "name": "Mirrors of work RAM"
+    },
+    {
+     "start": "0xFF0000",
+     "end": "0xFFFFFF",
+     "name": "Work RAM",
+     "notes": "64 KiB; the stack usually starts at $000000 (wrapping to $FFFFFE) or $FFFE00"
+    }
+   ]
+  },
+  {
+   "title": "Z80 address space",
+   "addressDigits": 4,
+   "notes": "While the 68000 holds the Z80 bus (Z80_BUSREQ) or reset, the Z80 is stopped.",
+   "regions": [
+    {
+     "start": "0x0000",
+     "end": "0x1FFF",
+     "name": "Z80 RAM",
+     "notes": "8 KiB: the program starts at $0000 after reset; $0038 is the interrupt handler in mode 1"
+    },
+    {
+     "start": "0x2000",
+     "end": "0x3FFF",
+     "name": "Mirror of the RAM"
+    },
+    {
+     "start": "0x4000",
+     "end": "0x4003",
+     "name": "YM2612",
+     "notes": "$4000/$4001 address/data for channels 1-3 and the global registers (part I), $4002/$4003 for channels 4-6 (part II); reading $4000 returns the status: bit 7 busy, bits 1-0 timer B / timer A overflow"
+    },
+    {
+     "start": "0x4004",
+     "end": "0x5FFF",
+     "name": "Mirrors of the YM2612"
+    },
+    {
+     "start": "0x6000",
+     "end": "0x6000",
+     "name": "Bank register",
+     "notes": "nine writes of bit 0, low bit first, set 68000 address bits 15-23 of the bank window"
+    },
+    {
+     "start": "0x6001",
+     "end": "0x7EFF",
+     "name": "Unused",
+     "notes": "reads return $FF"
+    },
+    {
+     "start": "0x7F00",
+     "end": "0x7F1F",
+     "name": "VDP",
+     "notes": "the same ports as $C00000-$C0001F; the PSG is at $7F11"
+    },
+    {
+     "start": "0x7F20",
+     "end": "0x7FFF",
+     "name": "Unused",
+     "notes": "accessing it locks up"
+    },
+    {
+     "start": "0x8000",
+     "end": "0xFFFF",
+     "name": "68000 bank window",
+     "notes": "32 KiB of 68000 space at bank x $8000. Each access waits for the 68000 to give up its bus, which slows both CPUs; the window cannot reach the VDP or the Z80's own area"
+    }
+   ]
+  },
+  {
+   "title": "VDP video RAM (VRAM)",
+   "addressDigits": 4,
+   "notes": "64 KiB, reached through the data port after a command word on the control port (see the programming notes). The tables can go anywhere their address registers allow; this is a common layout for 320x224 with 64x32-tile planes. A tile is 32 bytes: 8 rows of 4 bytes, 4 bits a pixel, leftmost pixel in the high nibble.",
+   "regions": [
+    {
+     "start": "0x0000",
+     "end": "0xBFFF",
+     "name": "Tile patterns",
+     "notes": "1536 tiles; tile number n is at n x 32"
+    },
+    {
+     "start": "0xC000",
+     "end": "0xCFFF",
+     "name": "Plane A name table",
+     "notes": "register $02 (multiple of $2000): one word per tile, row by row: bit 15 priority, 14-13 palette, 12 vertical flip, 11 horizontal flip, 10-0 tile number"
+    },
+    {
+     "start": "0xD000",
+     "end": "0xDFFF",
+     "name": "Window name table",
+     "notes": "register $03 (multiple of $1000 in H40, $800 in H32); same entries, 64 tiles a row in H40, 32 in H32"
+    },
+    {
+     "start": "0xE000",
+     "end": "0xEFFF",
+     "name": "Plane B name table",
+     "notes": "register $04 (multiple of $2000)"
+    },
+    {
+     "start": "0xF000",
+     "end": "0xF27F",
+     "name": "Sprite attribute table",
+     "notes": "register $05 (multiple of $400 in H40, $200 in H32): 80 entries of 8 bytes (below)"
+    },
+    {
+     "start": "0xF400",
+     "end": "0xF7FF",
+     "name": "Horizontal scroll table",
+     "notes": "register $0D (multiple of $400): a pair of words (plane A, plane B) for the whole screen, each 8-line strip or each line, depending on register $0B"
+    },
+    {
+     "start": "0xF800",
+     "end": "0xFFFF",
+     "name": "Free"
+    }
+   ]
+  },
+  {
+   "title": "VDP colour RAM (CRAM) and vertical scroll RAM (VSRAM)",
+   "addressDigits": 2,
+   "notes": "Selected with the CRAM and VSRAM commands. A colour word is `0000 BBB0 GGG0 RRR0`. VSRAM holds 10-bit vertical scroll values, one pair (plane A, plane B) for the whole screen or for each 16-pixel column (register $0B bit 2).",
+   "regions": [
+    {
+     "start": "0x00",
+     "end": "0x1F",
+     "name": "CRAM: palette 0",
+     "notes": "16 colours; colour 0 of every palette is transparent, and register $07 picks the backdrop colour"
+    },
+    {
+     "start": "0x20",
+     "end": "0x3F",
+     "name": "CRAM: palette 1"
+    },
+    {
+     "start": "0x40",
+     "end": "0x5F",
+     "name": "CRAM: palette 2"
+    },
+    {
+     "start": "0x60",
+     "end": "0x7F",
+     "name": "CRAM: palette 3"
+    },
+    {
+     "start": "0x00",
+     "end": "0x4F",
+     "name": "VSRAM",
+     "notes": "40 words: plane A scroll, plane B scroll, for columns 0-19 (only the first pair in full-screen mode)"
+    }
+   ]
+  },
+  {
+   "title": "Sprite attribute entry",
+   "addressDigits": 1,
+   "notes": "8 bytes per sprite in VRAM. Sprites are drawn by following the link fields from sprite 0 until a link of 0; the first in the list is drawn on top. Positions have 128 added: a sprite at X = 128, Y = 128 is at the top left corner of the screen.",
+   "regions": [
+    {
+     "start": "0x0",
+     "end": "0x1",
+     "name": "Y position + 128",
+     "notes": "bits 9-0 (10-0 in double-resolution interlace)"
+    },
+    {
+     "start": "0x2",
+     "end": "0x2",
+     "name": "Size",
+     "notes": "bits 3-2 width - 1, bits 1-0 height - 1, in tiles"
+    },
+    {
+     "start": "0x3",
+     "end": "0x3",
+     "name": "Link",
+     "notes": "bits 6-0: the next sprite to draw; 0 ends the list"
+    },
+    {
+     "start": "0x4",
+     "end": "0x5",
+     "name": "Pattern",
+     "notes": "bit 15 priority, 14-13 palette, 12 vertical flip, 11 horizontal flip, 10-0 first tile; a sprite's tiles are numbered down each column, then across"
+    },
+    {
+     "start": "0x6",
+     "end": "0x7",
+     "name": "X position + 128",
+     "notes": "bits 8-0. A sprite at X = 0 hides the sprites after it in the list on the lines it covers (sprite masking)"
+    }
+   ]
+  }
+ ],
+ "registerGroups": [
+  {
+   "title": "Z80 area",
+   "from": "0xA00000",
+   "to": "0xA0FFFF",
+   "notes": "Request the Z80 bus (Z80_BUSREQ) before touching these, and use byte accesses only."
+  },
+  {
+   "title": "I/O and system control",
+   "from": "0xA10000",
+   "to": "0xA14FFF",
+   "notes": "The I/O registers are bytes at odd addresses. Z80_BUSREQ and Z80_RESET are words; only bit 8 (bit 0 of the even byte) matters."
+  },
+  {
+   "title": "VDP and PSG",
+   "from": "0xC00000",
+   "to": "0xC0001F",
+   "notes": "Write VDP_DATA and VDP_CTRL with word or long accesses (a long is two word accesses, high word first). A byte write is seen with the byte on both halves."
+  },
+  {
+   "title": "Work RAM",
+   "from": "0xFF0000",
+   "to": "0xFFFFFF"
+  }
+ ],
+ "requireRegisterDescriptions": true,
+ "registers": {
+  "Z80_RAM": "Start of the Z80's 8 KiB RAM as seen by the 68000 ($A00000-$A01FFF). Byte accesses only, and only while the Z80 bus is held (Z80_BUSREQ) or the Z80 is reset; load the sound driver here, then release reset",
+  "YM2612": "YM2612 FM chip from the 68000: $A04000/$A04001 address and data for part I (channels 1-3, the LFO, timers, key on/off at $28, DAC at $2A/$2B), $A04002/$A04003 for part II (channels 4-6). Reading $A04000: bit 7 busy (wait while set before the next write), bits 1-0 timer overflows. Request the Z80 bus first if the Z80 is running",
+  "IO_VERSION": "Read: bit 7 overseas model (0: Japan), 6 PAL (50 Hz) console, 5 no expansion unit (0: Mega CD attached), 3-0 hardware version (non-zero: TMSS, write 'SEGA' to TMSS before using the VDP)",
+  "IO_DATA1": "Controller port 1 data: bits 6-0 are the pins (bit 6 TH). Bits set to output in IO_CTRL1 drive the pin; reads return all pins. 3-button pad: write $40 (TH high) and read C B Right Left Down Up in bits 5-0; write $00 (TH low) and read Start A in bits 5-4 (bits 3-2 read 0, which identifies a pad). Buttons read 0 when pressed",
+  "IO_DATA2": "Controller port 2 data (as IO_DATA1)",
+  "IO_DATA3": "EXT (modem) port data, on early models (as IO_DATA1)",
+  "IO_CTRL1": "Controller port 1 direction: bits 6-0 set a pin to output (1) or input (0) ($40 for a pad: TH is an output); bit 7 enables the level 2 external interrupt from TH",
+  "IO_CTRL2": "Controller port 2 direction (as IO_CTRL1)",
+  "IO_CTRL3": "EXT port direction (as IO_CTRL1)",
+  "Z80_BUSREQ": "Z80 bus request (word). Write $0100 to stop the Z80 and take its bus, then wait until a read returns bit 8 = 0 (bit 0 of the byte at $A11100) before touching Z80 RAM or the YM2612. Write $0000 to give the bus back",
+  "Z80_RESET": "Z80 reset line (word): write $0000 to hold the Z80 (and the YM2612) in reset, $0100 to release it. The Z80 starts at $0000 when released; hold reset a few hundred 68000 clocks so the YM2612 resets too",
+  "TMSS": "TMSS lock: on consoles with IO_VERSION bits 3-0 non-zero, write the long $53454741 ('SEGA') here before any VDP access, or the 68000 locks up on the first one. Harmless on older consoles",
+  "VDP_DATA": "VDP data port (word): reads or writes VRAM, CRAM or VSRAM at the address set by the last command on VDP_CTRL, which then advances by register $0F. Writes go through a 4-word FIFO; also the fill value of a VRAM fill",
+  "VDP_CTRL": "VDP control port. Write a word $8000 + register x $100 + value to set a register ($00-$17), or a long command to set an address and access type (see the programming notes). Read: status: bit 9 FIFO empty, 8 FIFO full, 7 vertical interrupt pending, 6 sprite overflow, 5 sprite collision, 4 odd frame (interlace), 3 in vertical blank, 2 in horizontal blank, 1 DMA busy, 0 PAL",
+  "VDP_HV": "HV counter (read, word): high byte the line number (V counter, wraps in the blank), low byte the horizontal position / 2. Frozen while register $00 bit 1 is set",
+  "PSG": "SN76489-compatible PSG (write bytes). %1ccTdddd: latch channel cc (3 = noise) and type T (0 tone, 1 volume) with the low 4 data bits; %0-dddddd: the high 6 bits of a tone period. Tone frequency = Z80 clock / (32 x period); volume 0 is loudest, 15 off; noise control %11100fnn: f = 1 white noise (0 periodic), nn the rate (3: follow tone channel 2's period)",
+  "RAM": "Start of the 64 KiB of 68000 work RAM ($FF0000-$FFFFFF). Addresses in $FF8000-$FFFFFF fit in a sign-extended word, so `abs.W` addressing reaches them in one word less"
+ },
+ "notes": [
+  {
+   "title": "VDP registers",
+   "text": "Set with a word write to VDP_CTRL: `move.w #$8000+(reg<<8)+value,VDP_CTRL`.\n\n| Register | Bits | Function |\n|---|---|---|\n| $00 mode 1 | 5 L, 4 IE1, 2 (set to 1), 1 M3 | L blanks the leftmost 8 pixels; IE1 enables the horizontal interrupt (68000 level 4); M3 freezes the HV counter |\n| $01 mode 2 | 7 (0), 6 DISP, 5 IE0, 4 M1, 3 M2, 2 M5 | DISP shows the picture (0: backdrop only, and the VDP's memory is free for the CPU); IE0 enables the vertical interrupt (level 6); M1 allows DMA; M2 selects 30 rows (V30, PAL only) instead of 28; M5 = 1 selects Mega Drive mode (0: Master System mode 4) |\n| $02 plane A | 5-3 | Plane A name table address / $2000 |\n| $03 window | 5-1 | Window name table address / $800 (bit 1 must be 0 in H40) |\n| $04 plane B | 2-0 | Plane B name table address / $2000 |\n| $05 sprites | 6-0 | Sprite attribute table address / $200 (bit 0 must be 0 in H40) |\n| $06 | | Unused (sprite tile bank with 128 KiB of VRAM): write 0 |\n| $07 backdrop | 5-4 palette, 3-0 colour | Backdrop colour, shown where every layer is transparent and in the borders |\n| $08, $09 | | Unused (Master System mode scroll registers) |\n| $0A H interrupt | 7-0 | A horizontal interrupt every value + 1 lines (0: every line); the counter reloads from this register during the vertical blank |\n| $0B mode 3 | 3 IE2, 2 VSCR, 1-0 HSCR | IE2 enables the external interrupt (level 2). VSCR: 0 one vertical scroll for the whole screen, 1 one per 16-pixel column. HSCR: 00 one horizontal scroll for the whole screen, 10 one per 8-line strip, 11 one per line (01 is not supported: the first 8 lines' values repeat) |\n| $0C mode 4 | 7 RS0, 0 RS1, 3 S/TE, 2-1 LSM | RS0 and RS1 both 1: 40 tiles a line (H40, 320 pixels), both 0: 32 (H32, 256 pixels). S/TE enables shadow/highlight. LSM: 00 no interlace, 01 interlace, 11 double-resolution interlace (8x16 tiles, 448 or 480 lines) |\n| $0D H scroll | 5-0 | Horizontal scroll table address / $400 |\n| $0E | | Unused (plane bank with 128 KiB of VRAM): write 0 |\n| $0F increment | 7-0 | Added to the VRAM, CRAM or VSRAM address after each data port access (usually 2) |\n| $10 plane size | 5-4 height, 1-0 width | 00 32 tiles, 01 64, 11 128; at most 4096 tiles (64x64, 128x32 or 32x128) |\n| $11 window X | 7 RIGT, 4-0 | The window covers the columns right of (RIGT = 1) or left of (0) the split, in 16-pixel units; 0 with RIGT = 0 means no window columns |\n| $12 window Y | 7 DOWN, 4-0 | The window covers the lines below (DOWN = 1) or above (0) the split, in 8-line units |\n| $13, $14 DMA length | 7-0, 15-8 | Length in words (0 means 65536); counts down during the DMA |\n| $15, $16, $17 DMA source | $15: address bits 8-1, $16: bits 16-9, $17: bits 6-0 = address bits 23-17 | Source byte address (bit 0 dropped) of a 68000 transfer, which needs $17 bit 7 = 0. $17 bits 7-6 = 10 selects a VRAM fill, 11 a VRAM copy (then $15-$16 hold the source VRAM address) |"
+  },
+  {
+   "title": "Control port commands",
+   "text": "A command is a long (or two words) written to VDP_CTRL. It holds a 6-bit code CD5-CD0 and a 16-bit address A15-A0 as `CD1 CD0 A13 ... A0` in the first word and `0 0 0 0 0 0 0 0 CD5 CD4 CD3 CD2 0 0 A15 A14` in the second; in other words `((addr & $3FFF) << 16) | (addr >> 14) | code`. The codes, as values to OR in:\n\n| Access | Command |\n|---|---|\n| VRAM write | $40000000 |\n| CRAM write | $C0000000 |\n| VSRAM write | $40000010 |\n| VRAM read | $00000000 |\n| CRAM read | $00000020 |\n| VSRAM read | $00000010 |\n| DMA to VRAM, CRAM, VSRAM | the write command + $80 (CD5) |\n| VRAM copy | $000000C0 |\n\nFor a 68000-to-VDP DMA, set registers $13-$17, then write the DMA command; the DMA starts on the second word, and the 68000 is halted until it ends. For a VRAM fill, write the command, then the fill value to VDP_DATA. Reading VDP_CTRL resets a half-written command, so programs read it once before their first command."
+  },
+  {
+   "title": "DMA bandwidth",
+   "text": "DMA moves one byte (VRAM) or word (CRAM, VSRAM) per free VDP access slot. Per line: 205 bytes in H40 and 167 in H32 during the vertical blank or with the display off (register $01 bit 6 = 0), but only 18 (H40) and 16 (H32) during active display. With 224 lines, the vertical blank allows about 7524 bytes (H40) or 6118 (H32) a frame on NTSC, and 17622 / 14329 on PAL. A 68000 transfer halts the 68000 for its whole length; a VRAM fill or copy lets it run, but VDP accesses wait for the end (poll status bit 1). The source of a 68000 transfer cannot cross a 128 KiB boundary (only bits 16-1 count up). On some early consoles a DMA while the Z80 is reading 68000 memory corrupts the transfer, so sound drivers are usually paused with Z80_BUSREQ during DMA."
+  },
+  {
+   "title": "Starting up",
+   "text": "A cartridge program first writes 'SEGA' to TMSS when IO_VERSION bits 3-0 are non-zero, then reads VDP_CTRL once (to reset its command state), sets all the VDP registers, clears VRAM, CRAM and VSRAM, sets IO_CTRL1 and IO_CTRL2 to $40, and loads the Z80 driver: write $0100 to Z80_BUSREQ and Z80_RESET, copy bytes to Z80_RAM, write $0000 to Z80_RESET, wait, write $0100 to Z80_RESET and $0000 to Z80_BUSREQ. Interrupts are masked at reset (SR = $2700); `move.w #$2000,sr` enables them once the VDP is set up."
+  },
+  {
+   "title": "68000 on this machine",
+   "text": "The 68000 times apply without changes to ROM and work RAM. While the Z80 reads 68000 memory through its bank window, the 68000 is held off the bus. TAS on memory does not work: the console does not support the 68000's read-modify-write cycle, so the write is lost (it works on registers). Byte writes to Z80 RAM and I/O are fine, but VDP ports want words or longs."
+  }
+ ],
+ "cpus": [
+  {
+   "cpu": "68000",
+   "role": "main CPU",
+   "clock": "7.670454 MHz (NTSC), 7.600489 MHz (PAL)."
+  },
+  {
+   "cpu": "z80",
+   "role": "sound CPU",
+   "clock": "3.579545 MHz (NTSC), 3.546894 MHz (PAL). Accesses to the 68000 bank window ($8000-$FFFF) wait for the 68000's bus."
+  }
+ ],
+ "sources": [
+  "Sega, *Genesis Software Manual* (1989-1991), VDP, I/O and Z80 sections",
+  "Charles MacDonald, *Sega Genesis VDP documentation* (genvdp.txt) and *Sega Genesis hardware notes*",
+  "Plutiedev, *Memory map*, *VDP registers*, *VDP commands*, *DMA transfer*, *I/O ports* and *Using the Z80*: https://plutiedev.com/",
+  "Sega Retro, *Sega Mega Drive/DMA* (DMA bandwidth table): https://segaretro.org/Sega_Mega_Drive/DMA",
+  "SMS Power!, *SN76489* documentation: https://www.smspower.org/Development/SN76489"
+ ]
+}

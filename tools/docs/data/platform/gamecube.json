@@ -1,0 +1,474 @@
+{
+ "title": "Nintendo GameCube / Wii",
+ "summary": "The GameCube and the Wii share one architecture: an IBM PowerPC 750 with paired-single floating point (Gekko, Broadway), a GPU with embedded frame and texture memory that reads its commands from a FIFO in main RAM (Flipper, Hollywood), a video interface that shows a YUV frame buffer from RAM, a DSP for sound and a set of memory-mapped interfaces for the disc, the controllers and other devices. The Wii runs GameCube programs in a compatibility mode and adds a faster clock, a second 64 MiB of RAM (MEM2) and an ARM coprocessor (Starlet) that owns the new hardware. Programs are DOL executables loaded into RAM and run with the CPU's address translation on, through the block address translation (BAT) registers the boot code leaves set.",
+ "addressDigits": 8,
+ "hardware": [
+  {
+   "part": "CPU",
+   "details": "GameCube: IBM Gekko at 486 MHz. Wii: IBM Broadway at 729 MHz. Both are PowerPC 750CL cores (see the CPU section): 32 KiB instruction and 32 KiB data L1 cache, 256 KiB L2, paired singles. Broadway adds HID4 and four more BAT pairs."
+  },
+  {
+   "part": "Buses and clocks",
+   "details": "The CPU runs at 3 times the bus clock: 162 MHz on the GameCube (the GPU and MEM1 clock), 243 MHz on the Wii. The time base and decrementer count at a quarter of the bus clock: 40.5 MHz (GameCube), 60.75 MHz (Wii). The boot code stores the bus and CPU clocks at $800000F8 and $800000FC."
+  },
+  {
+   "part": "Main RAM",
+   "details": "MEM1: 24 MiB of 1T-SRAM at physical 0 on both. Wii: MEM2, 64 MiB of GDDR3 at physical $10000000; IOS (the Starlet's system software) keeps the top 12-16 MiB of it."
+  },
+  {
+   "part": "Auxiliary RAM",
+   "details": "GameCube: 16 MiB of DRAM (ARAM) that the CPU cannot address: it is filled and read by DMA through the DSP interface (DSP_AR_DMA_*) and used for sound samples and as a cache. The Wii has no ARAM."
+  },
+  {
+   "part": "GPU",
+   "details": "Flipper (GameCube, 162 MHz) / Hollywood (Wii, 243 MHz): fixed-function \"GX\" graphics with a transform unit, up to 8 texture coordinates and 16 TEV (texture environment) colour stages. It has 2 MiB of embedded frame buffer (EFB: colour and depth) and 1 MiB of texture cache. The CPU sends it commands through the write-gather pipe into a FIFO in RAM that the command processor (CP) reads. A finished picture is copied from the EFB to an external frame buffer (XFB) in RAM for the video interface."
+  },
+  {
+   "part": "Video",
+   "details": "The video interface (VI) scans an XFB in main RAM: YUV 4:2:2, one 32-bit word for two pixels (Y1 Cb Y2 Cr; black is $10801080), usually 640 pixels wide. Modes: NTSC 480i at 59.94 fields a second, PAL 576i at 50, MPAL, 240p/288p (non-interlaced, every field the same), 480p progressive with a component cable. The VI can scale the width horizontally."
+  },
+  {
+   "part": "Sound",
+   "details": "A 16-bit DSP (81 MHz on the GameCube) runs microcode that the program uploads, usually to mix voices from ARAM or RAM. The audio interface (AI) plays 16-bit stereo PCM from a buffer in RAM by DMA at 48 or 32 kHz, and on the GameCube mixes in the streamed audio from the disc drive."
+  },
+  {
+   "part": "Input/output",
+   "details": "DI: the disc drive. SI: four controller ports (GameCube controllers, also on the Wii). EXI: three serial channels for the memory cards (slots A and B), the boot ROM / real-time clock / SRAM (channel 0, device 1), the serial ports (broadband adapter) and debug hardware. Wii: the Wii Remotes (Bluetooth), USB, SD, NAND and Wi-Fi belong to the Starlet ARM926 running IOS; the PowerPC talks to IOS through the IPC registers at $CD000000."
+  },
+  {
+   "part": "Executable",
+   "details": "DOL: a 256-byte header followed by up to 7 text (code) and 11 data sections, each loaded at its own address, plus a BSS area to clear and the entry point. This assembler writes one text section, loaded at $80003100 unless `.org` (before the code) moves it; `.dol_entry label` sets the entry point (default: the first byte) and `.dol_bss start, size` the BSS area. Wii programs use the same format."
+  }
+ ],
+ "memoryMaps": [
+  {
+   "title": "Effective addresses (GameCube and Wii)",
+   "notes": "The addresses programs use, as the boot code leaves the BAT registers (see Programming notes): physical memory appears twice, cached at $8xxxxxxx and uncached at $Cxxxxxxx. Other addresses are unmapped and raise a DSI or ISI exception unless the program sets up more BATs or page tables. Add $80000000 or $C0000000 to a physical address; hardware (GPU, DMA, VI registers) always takes physical addresses.",
+   "regions": [
+    {
+     "start": "0x80000000",
+     "end": "0x800000FF",
+     "name": "MEM1: low memory, boot information",
+     "notes": "disc header copy, the boot magic $0D15EA5E at $80000020, the memory size at $80000028, the video mode at $800000CC (0 NTSC, 1 PAL, 2 MPAL), the clocks at $800000F8/$800000FC"
+    },
+    {
+     "start": "0x80000100",
+     "end": "0x80002FFF",
+     "name": "MEM1: exception vectors",
+     "notes": "256 bytes per vector from $80000100: reset $0100, machine check $0200, DSI $0300, ISI $0400, external interrupt $0500, alignment $0600, program $0700, FP unavailable $0800, decrementer $0900, system call $0C00, trace $0D00, performance monitor $0F00, instruction breakpoint $1300"
+    },
+    {
+     "start": "0x80003000",
+     "end": "0x800030FF",
+     "name": "MEM1: more boot information",
+     "notes": "used by the boot code and the Nintendo SDK"
+    },
+    {
+     "start": "0x80003100",
+     "end": "0x817FFFFF",
+     "name": "MEM1: free",
+     "notes": "this assembler's DOL loads at $80003100 by default; the stack goes wherever the program puts r1"
+    },
+    {
+     "start": "0x81800000",
+     "end": "0x8FFFFFFF",
+     "name": "Mapped by IBAT0/DBAT0, no memory"
+    },
+    {
+     "start": "0x90000000",
+     "end": "0x93FFFFFF",
+     "name": "Wii: MEM2, cached",
+     "notes": "IBAT4/DBAT4; the top 12-16 MiB belong to IOS"
+    },
+    {
+     "start": "0xC0000000",
+     "end": "0xC17FFFFF",
+     "name": "MEM1, uncached",
+     "notes": "DBAT1: cache-inhibited and guarded"
+    },
+    {
+     "start": "0xC8000000",
+     "end": "0xC83FFFFF",
+     "name": "EFB, direct access",
+     "notes": "the GPU's embedded frame buffer, a pixel at $C8000000 + y*4096 + x*4; slow, for reading a few pixels"
+    },
+    {
+     "start": "0xCC000000",
+     "end": "0xCC007FFF",
+     "name": "Hardware registers",
+     "notes": "CP, PE, VI, PI, MI, DSP, DI, SI, EXI, AI (next table)"
+    },
+    {
+     "start": "0xCC008000",
+     "end": "0xCC00801F",
+     "name": "Write-gather pipe (GX FIFO)",
+     "notes": "with WPAR = $0C008000 and HID2[WPE] = 1"
+    },
+    {
+     "start": "0xCD000000",
+     "end": "0xCD007FFF",
+     "name": "Wii: Hollywood registers",
+     "notes": "IPC with the Starlet, timer, interrupts, GPIO; the legacy DI, SI, EXI and AI move here; $CD800000 is the same block with Starlet permissions"
+    },
+    {
+     "start": "0xD0000000",
+     "end": "0xD3FFFFFF",
+     "name": "Wii: MEM2, uncached",
+     "notes": "DBAT5"
+    },
+    {
+     "start": "0xE0000000",
+     "end": "0xE0003FFF",
+     "name": "Locked cache (scratchpad)",
+     "notes": "16 KiB of the L1 data cache, once HID2[LCE] = 1 and a data BAT maps it (DBAT3 = $E00001FE / $E0000002 in libogc); filled with dcbz_l or the locked cache DMA"
+    },
+    {
+     "start": "0xFFF00000",
+     "end": "0xFFFFFFFF",
+     "name": "Boot ROM at reset",
+     "notes": "physical: the CPU starts at $FFF00100 with translation off; not mapped once the BATs are set up"
+    }
+   ]
+  },
+  {
+   "title": "Hardware register blocks",
+   "notes": "Through DBAT1 (uncached). On the Wii, in Wii mode, the DI, SI, EXI and AI blocks are at $CD006000-$CD006FFF instead (add $01000000 to the predefined names); the GameCube addresses only work in GameCube mode.",
+   "regions": [
+    {
+     "start": "0xCC000000",
+     "end": "0xCC000FFF",
+     "name": "CP: command processor",
+     "notes": "reads GX commands from the FIFO in RAM; 16-bit registers"
+    },
+    {
+     "start": "0xCC001000",
+     "end": "0xCC001FFF",
+     "name": "PE: pixel engine",
+     "notes": "blending and depth settings for direct EFB access, draw-done and token interrupts"
+    },
+    {
+     "start": "0xCC002000",
+     "end": "0xCC002FFF",
+     "name": "VI: video interface",
+     "notes": "video timing, frame buffer addresses, display interrupts"
+    },
+    {
+     "start": "0xCC003000",
+     "end": "0xCC003FFF",
+     "name": "PI: processor interface",
+     "notes": "interrupt cause and mask, the CPU side of the GX FIFO, reset"
+    },
+    {
+     "start": "0xCC004000",
+     "end": "0xCC004FFF",
+     "name": "MI: memory interface",
+     "notes": "MEM1 protection regions and counters"
+    },
+    {
+     "start": "0xCC005000",
+     "end": "0xCC005FFF",
+     "name": "DSP interface",
+     "notes": "DSP mailboxes and control, ARAM DMA, audio DMA"
+    },
+    {
+     "start": "0xCC006000",
+     "end": "0xCC0063FF",
+     "name": "DI: DVD interface",
+     "notes": "Wii: $CD006000"
+    },
+    {
+     "start": "0xCC006400",
+     "end": "0xCC0067FF",
+     "name": "SI: serial interface",
+     "notes": "controller ports; Wii: $CD006400"
+    },
+    {
+     "start": "0xCC006800",
+     "end": "0xCC006BFF",
+     "name": "EXI: external interface",
+     "notes": "memory cards, boot ROM, RTC, SRAM; Wii: $CD006800"
+    },
+    {
+     "start": "0xCC006C00",
+     "end": "0xCC006FFF",
+     "name": "AI: audio interface",
+     "notes": "streaming control, sample counter; Wii: $CD006C00"
+    },
+    {
+     "start": "0xCC008000",
+     "end": "0xCC00801F",
+     "name": "Write-gather pipe"
+    }
+   ]
+  },
+  {
+   "title": "Wii Hollywood registers (from the PowerPC)",
+   "notes": "A few of the 32-bit registers the PowerPC can use (WiiBrew, *Hardware/Hollywood Registers*); most of the block is for the Starlet. The assembler predefines no names for them.",
+   "regions": [
+    {
+     "start": "0xCD000000",
+     "end": "0xCD000003",
+     "name": "HW_IPC_PPCMSG",
+     "notes": "message (a pointer to an IOS request) from the PowerPC to the Starlet"
+    },
+    {
+     "start": "0xCD000004",
+     "end": "0xCD000007",
+     "name": "HW_IPC_PPCCTRL",
+     "notes": "IPC handshake and interrupt bits"
+    },
+    {
+     "start": "0xCD000008",
+     "end": "0xCD00000B",
+     "name": "HW_IPC_ARMMSG",
+     "notes": "message from the Starlet"
+    },
+    {
+     "start": "0xCD000010",
+     "end": "0xCD000013",
+     "name": "HW_TIMER",
+     "notes": "free-running counter"
+    },
+    {
+     "start": "0xCD000030",
+     "end": "0xCD000033",
+     "name": "HW_PPCIRQFLAG",
+     "notes": "Hollywood interrupts for the PowerPC (they reach it as PI cause bit 14)"
+    },
+    {
+     "start": "0xCD000034",
+     "end": "0xCD000037",
+     "name": "HW_PPCIRQMASK"
+    },
+    {
+     "start": "0xCD006000",
+     "end": "0xCD006FFF",
+     "name": "DI, SI, EXI, AI in Wii mode"
+    }
+   ]
+  },
+  {
+   "title": "DOL header",
+   "addressDigits": 3,
+   "notes": "All values big-endian 32-bit words; unused sections have offset, address and size 0. Section data follows the header (this assembler puts its single text section at file offset $100, padded to a multiple of 32 bytes). The loader copies each section to its address, clears the BSS and jumps to the entry point.",
+   "regions": [
+    {
+     "start": "0x000",
+     "end": "0x01B",
+     "name": "File offsets of text sections 0-6"
+    },
+    {
+     "start": "0x01C",
+     "end": "0x047",
+     "name": "File offsets of data sections 0-10"
+    },
+    {
+     "start": "0x048",
+     "end": "0x063",
+     "name": "Load addresses of text sections 0-6"
+    },
+    {
+     "start": "0x064",
+     "end": "0x08F",
+     "name": "Load addresses of data sections 0-10"
+    },
+    {
+     "start": "0x090",
+     "end": "0x0AB",
+     "name": "Sizes of text sections 0-6"
+    },
+    {
+     "start": "0x0AC",
+     "end": "0x0D7",
+     "name": "Sizes of data sections 0-10"
+    },
+    {
+     "start": "0x0D8",
+     "end": "0x0DB",
+     "name": "BSS address",
+     "notes": "`.dol_bss`"
+    },
+    {
+     "start": "0x0DC",
+     "end": "0x0DF",
+     "name": "BSS size"
+    },
+    {
+     "start": "0x0E0",
+     "end": "0x0E3",
+     "name": "Entry point",
+     "notes": "`.dol_entry`; default the start of the code"
+    },
+    {
+     "start": "0x0E4",
+     "end": "0x0FF",
+     "name": "Unused (0)"
+    }
+   ]
+  }
+ ],
+ "registerGroups": [
+  {
+   "title": "Memory",
+   "from": "0x80000000",
+   "to": "0xCBFFFFFF"
+  },
+  {
+   "title": "Command processor and pixel engine",
+   "from": "0xCC000000",
+   "to": "0xCC001FFF"
+  },
+  {
+   "title": "Video interface",
+   "from": "0xCC002000",
+   "to": "0xCC002FFF",
+   "notes": "16-bit registers are marked (16); the others are 32-bit. YAGCD marks VTR, VTO and VTE as double-buffered: a new value takes effect at the next field. A program usually writes the whole block from a table for the mode it wants; the values given are those for 640x480 interlaced NTSC (YAGCD; PAL50 values differ in VTR, DCR, HTR0/1, VTO/VTE and BBEI/BBOI)."
+  },
+  {
+   "title": "Processor interface",
+   "from": "0xCC003000",
+   "to": "0xCC003FFF"
+  },
+  {
+   "title": "Memory interface, DSP, ARAM and audio DMA",
+   "from": "0xCC004000",
+   "to": "0xCC005FFF",
+   "notes": "The DSP interface registers are 16-bit; the 32-bit ones named here are two halves (high half at the lower address) and can be written with one stw."
+  },
+  {
+   "title": "Disc, serial and external interfaces",
+   "from": "0xCC006000",
+   "to": "0xCC006BFF",
+   "notes": "On the Wii in Wii mode these are at the same offsets from $CD000000."
+  },
+  {
+   "title": "Audio interface",
+   "from": "0xCC006C00",
+   "to": "0xCC006FFF",
+   "notes": "On the Wii in Wii mode: $CD006C00."
+  },
+  {
+   "title": "Write-gather pipe",
+   "from": "0xCC008000",
+   "to": "0xCC008FFF"
+  },
+  {
+   "title": "Special purpose registers",
+   "digits": 3,
+   "from": "0",
+   "to": "1023",
+   "notes": "These values are SPR numbers for mfspr/mtspr (`mtspr HID2,r3`), not addresses: GQR0-GQR7 are 912-919, HID0 1008. All are supervisor registers of the 750CL; bit numbers here count from 0 at the least significant bit (the IBM manual counts from the most significant)."
+  }
+ ],
+ "requireRegisterDescriptions": true,
+ "registers": {
+  "MEM1": "MEM1 through the data cache (IBAT0/DBAT0): add a physical address. The DOL is loaded at MEM1 + $3100",
+  "MEM1_UNCACHED": "MEM1 without the cache (DBAT1): for frame buffers, FIFOs and DMA buffers that hardware reads or writes, as it does not see the CPU caches",
+  "CP": "Command processor (16-bit registers): +$00 status (FIFO overflow and underflow, read idle, command idle, breakpoint), +$02 control (bit 0 FIFO read enable, 1 breakpoint enable, 2 overflow and 3 underflow interrupts, 4 link the GP FIFO to the CPU FIFO, 5 breakpoint interrupt), +$04 clear, +$0E token, +$20/$22 FIFO base (low, high half), +$24/$26 end, +$28/$2A high watermark, +$2C/$2E low watermark, +$30/$32 read-write distance, +$34/$36 write pointer, +$38/$3A read pointer, +$3C/$3E breakpoint. Set the FIFO here and in PI_FIFO_* to the same buffer",
+  "PE": "Pixel engine (16-bit registers): +$00 Z config, +$02 alpha config, +$04 destination alpha, +$06 alpha mode, +$08 alpha read, +$0A interrupt control (bit 0 token interrupt enable, 1 finish interrupt enable, 2 token and 3 finish status: write 1 to clear), +$0E the last token reached (a token command in the FIFO tells the CPU how far the GPU has got)",
+  "VI": "Video interface block (the same address as VI_VTR)",
+  "VI_VTR": "(16) Vertical timing: bits 13-4 ACV, active video lines per field; 3-0 EQU, equalization pulse in half lines. NTSC $0F06 (240 lines), PAL50 $11F5 (287)",
+  "VI_DCR": "(16) Display configuration: bits 9-8 FMT (0 NTSC, 1 PAL, 2 MPAL, 3 debug), 7-6 LE1 and 5-4 LE0 display latches (light gun), 3 DLR 3D (stereo) mode, 2 NIN (0 interlaced, 1 non-interlaced: the top field every field), 1 RST reset the VI, 0 ENB enable. NTSC $0001, PAL $0101. Write the other registers with ENB = 0 or RST, then enable",
+  "VI_HTR0": "Horizontal timing 0: bits 30-24 HCS (sync start to colour burst start), 22-16 HCE (sync start to colour burst end), 9-0 HLW half-line width in samples (13.5 MHz). NTSC $476901AD",
+  "VI_HTR1": "Horizontal timing 1: bits 26-17 HBS (half line to blanking start), 16-7 HBE (sync start to blanking end), 6-0 HSY sync width. These place the active picture horizontally. NTSC $02EA5140",
+  "VI_VTO": "Odd field vertical timing: bits 25-16 PSB post-blanking, 9-0 PRB pre-blanking, in half lines. NTSC $00030018",
+  "VI_VTE": "Even field vertical timing (as VI_VTO). NTSC $00020019",
+  "VI_BBEI": "Burst blanking of fields 1 and 3: bits 31-21 BE3, 20-16 BS3, 15-5 BE1, 4-0 BS1 (end and start, in half lines). NTSC $410C410C",
+  "VI_BBOI": "Burst blanking of fields 2 and 4 (BE4, BS4, BE2, BS2). NTSC $40ED40ED",
+  "VI_TFBL": "Top field frame buffer: bit 28 POFF (1: bits 23-0 hold the physical address >> 5), 27-24 XOF horizontal offset of the first pixel in the first word, 23-0 the address (with POFF = 0, physical address bits 23-9). The usual value is $10000000 + (address >> 5), the XFB 32-byte aligned",
+  "VI_TFBR": "Top field frame buffer of the right eye, in 3D mode only",
+  "VI_BFBL": "Bottom field frame buffer (the POFF bit of VI_TFBL also applies). For an interlaced 640x480 picture: the XFB address + 1280 (one line further), so the fields show alternate lines",
+  "VI_BFBR": "Bottom field frame buffer of the right eye, 3D mode only",
+  "VI_DPV": "(16, read) Current vertical position: the line the VI is scanning, counted from 1",
+  "VI_DPH": "(16, read) Current horizontal position",
+  "VI_DI0": "Display interrupt 0: bit 31 INT status (write 0 to clear), 28 ENB enable, 25-16 VCT line and 9-0 HCT horizontal position at which it fires. Raises PI cause bit 8 (VI). Usually set to fire once a field (pre-retrace); NTSC $110701AE (line 263)",
+  "VI_DI1": "Display interrupt 1 (as VI_DI0); usually the post-retrace interrupt at line 1: $10010001",
+  "VI_DI2": "Display interrupt 2 (as VI_DI0)",
+  "VI_DI3": "Display interrupt 3 (as VI_DI0)",
+  "VI_HSW": "(16) Picture configuration: bits 14-8 WPL, 32-byte (16-pixel) reads per line; 7-0 STD, the stride from one line of a field to the next in 32-byte units. 640 pixels interlaced: $2850 (40 reads, 80 x 32 = 2560 bytes: two lines)",
+  "VI_HSR": "(16) Horizontal scaling: bit 12 HS_EN enable, 8-0 STP step in 1.8 fixed point (256 = 1:1). $0100: no scaling",
+  "VI_VISEL": "(16) Video output status: bit 0 = 1 when a component (progressive scan) cable is connected",
+  "PI": "Processor interface block (the same address as PI_INTSR)",
+  "PI_INTSR": "Interrupt cause: bit 0 GP error, 1 reset switch, 2 DI, 3 SI, 4 EXI, 5 AI, 6 DSP, 7 MI, 8 VI, 9 PE token, 10 PE finish, 11 CP FIFO, 12 debugger, 13 high speed port, 14 Wii IPC (Hollywood), 16 reset switch state (1 = not pressed). A set, unmasked cause raises the external interrupt ($00500) when MSR[EE] = 1. Writing 1s clears the bits that are latched here (the reset switch); the others are cleared in their device (VI_DI0, AI_CR, the DSP control register...)",
+  "PI_INTMR": "Interrupt mask: the same bits 0-14 as PI_INTSR, 1 = enabled",
+  "PI_FIFO_BASE": "Start of the CPU's GX FIFO in RAM (physical, 32-byte aligned): the write-gather pipe's 32-byte bursts are written from here",
+  "PI_FIFO_END": "End of the CPU's GX FIFO (physical): the write pointer wraps back to PI_FIFO_BASE here",
+  "PI_FIFO_WP": "Write pointer of the CPU's GX FIFO: where the next burst goes (physical); set it to PI_FIFO_BASE when setting up",
+  "MI": "Memory interface: protection of four MEM1 regions with an interrupt on access, and access counters. Programs rarely use it",
+  "DSP": "DSP interface (16-bit registers): +$00/$02 mailbox to the DSP (bit 15 of +$00 = not yet read), +$04/$06 mailbox from the DSP (bit 15 = new mail), +$0A control and status (bit 0 reset, 1 interrupt to the DSP, 2 halt, 3 AI DMA interrupt and 4 its mask, 5 ARAM DMA interrupt and 6 its mask, 7 DSP interrupt and 8 its mask, 9 ARAM DMA busy, 11 DSP initializing; write 1 to an interrupt bit to clear it), +$12 ARAM size, +$20-$2A ARAM DMA, +$30-$3A audio DMA",
+  "DSP_AR_DMA_MMADDR": "ARAM DMA main memory address (physical, 32-byte aligned)",
+  "DSP_AR_DMA_ARADDR": "ARAM DMA ARAM address (32-byte aligned)",
+  "DSP_AR_DMA_CNT": "ARAM DMA count: bit 31 direction (0 main memory to ARAM, 1 ARAM to main memory), the length in bytes (a multiple of 32). Writing the low half starts the transfer; bit 9 of the DSP control register is set until it ends, then bit 5 (ARAM interrupt)",
+  "DSP_AI_DMA_START": "Audio DMA start address: the sample buffer in RAM (physical, 32-byte aligned) of 16-bit big-endian stereo samples",
+  "DSP_AI_DMA_CNT": "(16) Audio DMA control: bit 15 play, 14-0 length in 32-byte blocks. At the end of the buffer the DMA starts again from the current start address and length and raises the AI DMA interrupt (DSP control bit 3), so writing a new address and length while it plays queues the next buffer. +$3A (16, read) counts the blocks left",
+  "DI": "DVD interface (Wii: $CD006000): +$00 status (interrupts), +$04 cover, +$08/$0C/$10 command buffer, +$14 DMA address, +$18 length, +$1C control (bit 0 start, 1 DMA mode, 2 write), +$20 immediate data, +$24 configuration",
+  "SI": "Serial interface, the four controller ports (Wii: $CD006400): channel n has an output buffer at +n*12 (the command sent at each poll: $00400300 reads a standard controller with the motor off) and its input at +n*12+4 and +n*12+8 (buttons, sticks, triggers); +$30 SIPOLL polling lines and channel enables, +$34 SICOMCSR communication control, +$38 SISR status, +$3C SIEXILK, +$80-$FF buffer for other commands",
+  "EXI": "External interface (Wii: $CD006800): channels 0, 1 and 2 at +$00, +$14 and +$28, each with CSR (clock, device select, interrupts), MAR (DMA address), LENGTH, CR (bit 0 start, 1 DMA, 3-2 read/write, 5-4 immediate length - 1) and DATA (immediate data). Channel 0: memory card slot A, device 1 the boot ROM, RTC and SRAM, device 2 serial port 1; channel 1: slot B; channel 2: debug port",
+  "AI": "Audio interface block (the same address as AI_CR)",
+  "AI_CR": "Audio control: bit 6 AIDFR, DMA sample rate (0 48 kHz, 1 32 kHz); 5 SCRESET, write 1 to reset the sample counter (+$08); 4 AIINTVLD; 3 AIINT, interrupt status (write 1 to clear); 2 AIINTMSK; 1 AISFR, disc stream sample rate (1 48 kHz, 0 32 kHz); 0 PSTAT, play the disc stream and count samples. +$0C sets the sample count at which AIINT fires",
+  "AI_VR": "Volume of the streamed disc audio: bits 7-0 and 15-8 the two channels, $00 silent to $FF full; does not affect DMA audio",
+  "GX_FIFO": "Write-gather pipe: bytes, halfwords, words and floats stored here are collected and written 32 bytes at a time to the GX FIFO at PI_FIFO_WP, which the command processor reads. Needs HID2[WPE] = 1 and WPAR = $0C008000",
+  "GQR0": "Quantization register 0, used by psq_l/psq_st with I = 0: load type and scale in bits 18-16 and 29-24, store type and scale in bits 2-0 and 13-8 (see the table in the CPU section). 0 means plain single-precision floats",
+  "GQR1": "Quantization register 1 (as GQR0)",
+  "GQR2": "Quantization register 2 (as GQR0)",
+  "GQR3": "Quantization register 3 (as GQR0)",
+  "GQR4": "Quantization register 4 (as GQR0)",
+  "GQR5": "Quantization register 5 (as GQR0)",
+  "GQR6": "Quantization register 6 (as GQR0)",
+  "GQR7": "Quantization register 7 (as GQR0)",
+  "HID2": "Gekko/Broadway extensions: bit 31 LSQE, quantized loads and stores enabled (a Gekko bit set by Dolphin's boot code; the 750CL manual marks it reserved), 30 WPE write-gather pipe, 29 PSE paired singles, 28 LCE locked cache (16 KiB of the data cache, dcbz_l and the DMA), 27-24 DMAQL (read) locked cache DMA commands queued, 23-20 sticky errors (dcbz_l hit, DMA to the normal cache, DMA miss, queue overflow), 19-16 their interrupt enables. Set it to $E0000000 for paired singles and the pipe; invalidate the instruction cache after setting PSE or LCE",
+  "WPAR": "Write pipe address: bits 31-5 the physical address that is gathered ($0C008000 for the GX FIFO), bit 0 BNE (read: data still in the buffer). Writing it empties the buffer",
+  "DMA_U": "Locked cache DMA, upper: bits 31-5 the main memory address (physical, 32-byte aligned), 4-0 the high bits of the length in 32-byte lines",
+  "DMA_L": "Locked cache DMA, lower: bits 31-5 the locked cache address, 4 LD (1 memory to the locked cache, 0 the other way), 3-2 the low bits of the length (lines, 0 = 128: up to 4 KiB), 1 T (trigger: queue this command), 0 F (flush the queue). Poll HID2[DMAQL] for the end",
+  "HID0": "Hardware implementation 0: $00800000 DOZE, $00400000 NAP, $00200000 SLEEP, $00100000 DPM dynamic power management, $00010000 NHR, $8000 ICE and $4000 DCE instruction and data cache enable, $2000 ILOCK and $1000 DLOCK cache lock, $0800 ICFI and $0400 DCFI flash invalidate, $0200 SPD, $0080 SGE store gathering, $0040 DCFA, $0020 BTIC enable, $0008 ABE, $0004 BHT branch history table, $0001 NOOPTI. Dolphin's emulated boot code leaves $0011C464 (GameCube) or $0011C664 (Wii)",
+  "HID1": "(read) Hardware implementation 1: bits 31-27 the PLL configuration, which sets the ratio of the CPU clock to the bus clock",
+  "IABR": "Instruction address breakpoint: bits 31-2 the word address, bit 1 BE enable, bit 0 TE (compare when it equals MSR[IR]). A match raises exception $01300 before the instruction runs",
+  "HID4": "Broadway only (an illegal SPR on the Gekko): bit 31 always 1, 30-29 L2 fetch mode, 28-27 bus pipeline depth, 26 second L2 castout buffer, 25 SBE eight BAT pairs instead of four, 24 PS1_CTL and 19 PS2_CTL (both 1 for paired singles), 22 data bus parking, 21 L2 miss under miss, 20 L2 castout before flash invalidate. Dolphin's emulated Wii boot code leaves $83900000",
+  "DABR": "Data address breakpoint: bits 31-3 the double-word address, bit 2 BT (compare when it equals MSR[DR]), 1 DW break on writes, 0 DR break on reads. A match raises a DSI exception ($00300)",
+  "L2CR": "L2 cache control: bit 31 L2E enable, 30 L2CE machine check on double-bit ECC errors, 22 L2DO data only, 21 L2I global invalidate (with L2E = 0; then wait for bit 0 L2IP to clear), 19 L2WT write-through, 18 L2TS test support",
+  "ICTC": "Instruction cache throttling: bits 8-1 FI, clocks between instruction fetches; bit 0 E enable. Slows the CPU to save power"
+ },
+ "notes": [
+  {
+   "title": "What a DOL starts with",
+   "text": "The boot code (the IPL or a loader such as the Homebrew Channel; Dolphin when it boots a DOL directly) leaves the CPU in supervisor mode with address translation on (MSR IR, DR and FP set, EE clear: no interrupts) and these BATs (the values of Dolphin's boot emulation, which follow the real boot code): IBAT0 and DBAT0 = $80001FFF / $00000002 (256 MiB at $80000000 to physical 0, cached), DBAT1 = $C0001FFF / $0000002A (256 MiB at $C0000000 to physical 0, cache-inhibited and guarded: MEM1, the EFB and the hardware registers). On the Wii also IBAT4 and DBAT4 = $90001FFF / $10000002 (MEM2 cached) and DBAT5 = $D0001FFF / $1000002A (MEM2 uncached), with HID4[SBE] = 1. The upper BAT word is BEPI (bits 31-17, the effective address), BL (bits 12-2, the block length: $7FF for 256 MiB), Vs, Vp; the lower word is BRPN (the physical address), WIMG (bits 6-3: write-through, cache-inhibited, coherent, guarded) and PP (bits 1-0, 2 = read/write). Dolphin sets HID2 = $E0000000 (paired singles, quantized loads, write-gather pipe on) and starts with every GQR at 0; do not rely on the GQRs, the stack pointer or the rest of the state: set r1, HID2, the GQRs you use and MSR[FP] yourself, as the Wii example does."
+  },
+  {
+   "title": "Caches and hardware",
+   "text": "The GPU, the DMA engines and the video interface read and write RAM directly and do not see the CPU's data cache. Data written through cached addresses ($8xxxxxxx) must be written back with dcbst or dcbf (one per 32-byte line) and a sync before hardware reads it; data that hardware wrote must be invalidated with dcbi (or dcbf) before the CPU reads it through the cache. The alternative is to use the uncached mirror ($Cxxxxxxx, slower for the CPU). After writing code: dcbst, sync, icbi, isync. Hardware register accesses are uncached and guarded through DBAT1; use eieio or sync where the order of accesses to different devices matters."
+  },
+  {
+   "title": "Sending commands to the GPU",
+   "text": "Set HID2[WPE], write $0C008000 to WPAR, point PI_FIFO_BASE, PI_FIFO_END and PI_FIFO_WP at a 32-byte aligned buffer in RAM, and set the command processor's FIFO registers (CP +$20 to +$3A) to the same buffer with the CP linked to the CPU FIFO (CP control bits 0 and 4). Then every store to GX_FIFO, of any size, goes into the gather buffer, and each full 32 bytes are written to RAM as one burst; the CP reads them as they arrive. A command is an opcode byte followed by its data: $61 loads a BP register (rasterizer, TEV, pixel engine), $08 a CP register, $10 transform unit registers, $80-$B8 draw primitives with their vertices. At the end of a frame write 32 zero bytes (no-operations) so the last commands leave the gather buffer, and use a token or draw-done command (PE interrupt bits) to know when the GPU has finished. The picture is then copied from the EFB to an XFB in RAM (a BP copy command) for the video interface."
+  },
+  {
+   "title": "Setting up the video",
+   "text": "Write the VI registers in order with the values for the mode (the register list gives those for 640x480i NTSC), with VI_DCR enabling last. The XFB is 640 x 2 bytes = 1280 bytes a line, 600 KiB for 480 lines, 32-byte aligned (512-byte aligned when POFF is not used). For interlaced video VI_TFBL points at line 0 and VI_BFBL at line 1, with a stride of two lines in VI_HSW. Wait for the next field by polling VI_DPV or by enabling VI_DI0 and waiting for its INT bit (or the VI cause in PI_INTSR), and change the frame buffer addresses then, to swap between two XFBs without tearing. A 240p mode is the same with VI_DCR NIN = 1 and both fields reading the same lines. NTSC shows 59.94 fields a second, PAL50 50."
+  },
+  {
+   "title": "Paired singles",
+   "text": "Paired singles work only with HID2[PSE] = 1 (and, on Broadway, HID4[PS1_CTL] and HID4[PS2_CTL] = 1, which the Wii boot code sets) and MSR[FP] = 1; quantized loads and stores also use HID2[LSQE] on the Gekko (Dolphin sets HID2 = $E0000000, which has all three). Without them the instructions are illegal (program exception). Load a pair of vertex coordinates stored as signed 16-bit 8.8 fixed point with a GQR whose load type is 7 and scale 8 (GQRn = $08070000 for loads only), work on both halves with ps_madd and friends, and store results as floats with a GQR of 0. Scalar floating point code also works on these consoles: lfs loads both halves, and fadds and friends write ps1 too."
+  },
+  {
+   "title": "Wii differences",
+   "text": "In Wii mode the legacy DI, SI, EXI and AI registers are at $CD006000-$CD006FFF (the predefined names + $01000000); the CP, PE, VI, PI, MI and DSP blocks stay at $CC000000. The Starlet ARM processor runs IOS, which owns the NAND, USB, SD card, Bluetooth (Wii Remotes) and the disc drive in Wii mode; the PowerPC sends it requests through the IPC registers at $CD000000, so using these devices means implementing the IOS protocol. GameCube controllers on the Wii's ports are read through SI as on the GameCube. MEM2 ($90000000 cached, $D0000000 uncached) is free except its top 12-16 MiB, which IOS uses. The Wii has no ARAM."
+  },
+  {
+   "title": "Testing with Dolphin",
+   "text": "The project tests programs with the Dolphin emulator. Dolphin decides whether a DOL is a Wii program by looking for an `mtspr` to HID4 (an SPR only Broadway has) in its code: a Wii program that never touches HID4 is run as a GameCube one, which is why the Wii example reads and writes HID4 at start-up. Dolphin is not cycle-exact: it does not model the 750CL pipeline or caches and runs code at an approximate rate, so timing loops, cache-flush mistakes (a missing dcbst before the GPU reads data) and races with hardware may not show up in it; test those on hardware. With its default \"Store XFB Copies to Texture Only\" graphics setting Dolphin shows the GPU's EFB copies rather than the XFB in RAM, so a picture the CPU writes into the XFB itself may not appear until that setting is turned off. Dolphin does not emulate the MMU's page tables unless its MMU option is on (the BATs work), and it treats the locked cache area at $E0000000 as ordinary memory."
+  }
+ ],
+ "cpus": [
+  {
+   "cpu": "ppc",
+   "role": "Gekko (GameCube) and Broadway (Wii) CPU",
+   "clock": "486 MHz (GameCube), 729 MHz (Wii); bus at a third of that."
+  }
+ ],
+ "sources": [
+  "*Yet Another GameCube Documentation* (YAGCD), chapters 4-5 (memory map, hardware registers: VI, PI, DSP, AI, EXI, SI, DI): https://www.gc-forever.com/yagcd/",
+  "WiiBrew, *Memory map*, *Hardware*, *Hardware/Hollywood Registers*, *Hardware/Serial Interface*: https://wiibrew.org/wiki/",
+  "Dolphin emulator source: Source/Core/Core/HW/VideoInterface.h/.cpp, ProcessorInterface.h/.cpp, AudioInterface.cpp, Boot/Boot_BS2Emu.cpp (BATs, HID values and low-memory values left at boot): https://github.com/dolphin-emu/dolphin",
+  "devkitPro libogc, libogc/cache_asm.S (locked cache set-up and DMA): https://github.com/devkitPro/libogc"
+ ]
+}

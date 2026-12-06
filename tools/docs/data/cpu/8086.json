@@ -1,0 +1,2351 @@
+{
+ "title": "Intel 8086 / 8088",
+ "target": "8086",
+ "summary": "16-bit CPU with a 20-bit (1 MiB) address space reached through four 64 KiB segments: every address is segment × 16 + offset. The 8086 has a 16-bit data bus and a 6-byte instruction prefetch queue; the 8088, used in the IBM PC and XT, is the same CPU with an 8-bit data bus and a 4-byte queue. Arithmetic works on bytes and words; memory operands use a ModR/M byte that combines BX or BP with SI or DI and a displacement.",
+ "setup": "imm = 0x12\nimm16 = 0x1234\naddr = 0x1234\ndisp = 4\nport = 0x60\nlabel:",
+ "cycleUnit": "Clocks",
+ "flagsTitle": "Flags",
+ "registers": [
+  {
+   "name": "AX (AH, AL)",
+   "size": "16 (8+8)",
+   "use": "Accumulator: MUL/DIV, IN/OUT, string loads and stores, shorter encodings with immediates"
+  },
+  {
+   "name": "BX (BH, BL)",
+   "size": "16 (8+8)",
+   "use": "Base: can address memory ([bx]), XLAT's table"
+  },
+  {
+   "name": "CX (CH, CL)",
+   "size": "16 (8+8)",
+   "use": "Count: LOOP, JCXZ and REP use CX; shifts by a variable count use CL"
+  },
+  {
+   "name": "DX (DH, DL)",
+   "size": "16 (8+8)",
+   "use": "Data: the high word of MUL/DIV, the port number of IN/OUT dx"
+  },
+  {
+   "name": "SI",
+   "size": "16",
+   "use": "Source index: addresses memory; the source of string instructions (DS:SI)"
+  },
+  {
+   "name": "DI",
+   "size": "16",
+   "use": "Destination index: addresses memory; the destination of string instructions (ES:DI)"
+  },
+  {
+   "name": "BP",
+   "size": "16",
+   "use": "Base pointer: addresses memory in the stack segment ([bp+4]), for stack frames"
+  },
+  {
+   "name": "SP",
+   "size": "16",
+   "use": "Stack pointer, in SS; the stack grows down by words"
+  },
+  {
+   "name": "CS",
+   "size": "16",
+   "use": "Code segment: instructions are fetched from CS:IP"
+  },
+  {
+   "name": "DS",
+   "size": "16",
+   "use": "Data segment: the default for memory operands"
+  },
+  {
+   "name": "SS",
+   "size": "16",
+   "use": "Stack segment: PUSH, POP, CALL and addresses using BP"
+  },
+  {
+   "name": "ES",
+   "size": "16",
+   "use": "Extra segment: the destination of string instructions"
+  },
+  {
+   "name": "IP",
+   "size": "16",
+   "use": "Instruction pointer"
+  },
+  {
+   "name": "FLAGS",
+   "size": "16",
+   "use": "- - - - O D I T S Z - A - P - C"
+  }
+ ],
+ "flags": [
+  {
+   "name": "O",
+   "title": "Overflow",
+   "meaning": "Signed overflow"
+  },
+  {
+   "name": "D",
+   "title": "Direction",
+   "meaning": "0: string instructions increment SI/DI, 1: decrement"
+  },
+  {
+   "name": "I",
+   "title": "Interrupt enable",
+   "meaning": "1 accepts maskable hardware interrupts (INTR)"
+  },
+  {
+   "name": "T",
+   "title": "Trap",
+   "meaning": "1 raises INT 1 after every instruction (single step)"
+  },
+  {
+   "name": "S",
+   "title": "Sign",
+   "meaning": "The top bit of the result"
+  },
+  {
+   "name": "Z",
+   "title": "Zero",
+   "meaning": "The result is 0"
+  },
+  {
+   "name": "A",
+   "title": "Auxiliary carry",
+   "meaning": "Carry or borrow out of bit 3 (for BCD adjustments)"
+  },
+  {
+   "name": "P",
+   "title": "Parity",
+   "meaning": "1 when the low byte of the result has an even number of 1 bits"
+  },
+  {
+   "name": "C",
+   "title": "Carry",
+   "meaning": "Unsigned carry or borrow; the bit shifted out"
+  }
+ ],
+ "syntaxNotes": [
+  "NASM syntax: destination first (`mov ax, bx`), memory operands in brackets (`[bx+si+4]`), hexadecimal as `0x12` or `12h`, binary as `1010b`. `;` starts a comment.",
+  "`byte`, `word` or `dword` gives the size of a memory operand when no register does: `mov byte [bx], 0`, `inc word [di]`, `call far [bx]` (`dword`/`far` pointers are offset then segment).",
+  "A segment override goes inside the brackets (`[es:di]`), before them (`es:[di]`), or as a prefix mnemonic (`es`) before the instruction. Addresses that use BP default to SS, all others to DS.",
+  "`jmp short`, `jmp near` and `jmp far` (or `seg:off`) choose the jump; a plain `jmp label` is short when the target is known to be within -128..127 bytes. The conditional jumps, LOOP and JCXZ only exist in the short form on the 8086: to go further, jump around a `jmp` with the inverted condition.",
+  "Immediate operands of ADD, OR, ADC, SBB, AND, SUB, XOR and CMP on words use the 3-byte sign-extended encoding when the value is in -128..127, as NASM does. Shifts and rotates take a count of 1 or CL only (immediate counts came with the 80186). PUSH takes no immediate.",
+  "String instructions are written with their size: `movsb`, `movsw`, `cmpsb`... A prefix may share the line: `rep stosw`, `repne scasb`, `es movsb`.",
+  "NASM directives are written without a dot: `db`, `dw`, `dd`, `resb`, `resw`, `resd`, `times`, `org`, `align`, `incbin`, `bits 16` (or `use16`) and `cpu 8086` are accepted (they are not instructions and are not listed below).",
+  "In the Syntax column reg/reg8/reg16 are registers, acc is AL or AX, sreg a segment register, mem any memory operand, imm an immediate and label an address. The examples use the placeholders `imm`, `imm16`, `addr`, `disp`, `port` and `label`. Byte counts with a range depend on the addressing mode: no displacement, an 8-bit or a 16-bit one (see *Effective address calculation*), plus 1 for a segment override prefix."
+ ],
+ "timing": [
+  "Clock counts are those of Intel's tables for the 8086 and assume the instruction is already in the prefetch queue, the bus is free and memory has no wait states.",
+  "**EA**: the time to compute the effective address of a memory operand, from 5 to 12 clocks depending on the addressing mode, plus 2 with a segment override (see *Effective address calculation*). Forms with a memory operand add it.",
+  "**[n]**: the instruction makes n word transfers to or from memory (stack accesses included). Each costs 4 more clocks on the 8088, whose bus moves a byte at a time, and on the 8086 when the word is at an odd address. Byte transfers never cost extra. For example `push ax` takes 11 clocks on an 8086 (even SP) and 15 on an 8088.",
+  "**16/4**: a conditional jump takes 16 clocks when it jumps and 4 when it does not; the jump also empties the prefetch queue.",
+  "**n** in the string instructions is the number of repetitions (the starting CX), and in shifts the count in CL. A repeated string instruction can be interrupted between elements and resumes afterwards; with several prefixes (`rep es movsb`) the 8086 resumes with only the last one, so avoid combining REP with a segment override while interrupts are enabled.",
+  "Instruction fetch is not in these figures. The 8088 needs 4 clocks to fetch each instruction byte, so short, fast instructions are limited by fetching: as a rule of thumb an 8088 needs at least 4 clocks per instruction byte, plus the [n] transfers. After any jump the queue starts empty.",
+  "Hardware interrupts: an INTR takes 61 clocks [7] before the first instruction of the handler, an NMI 50 [5]. The IBM PC's DRAM refresh (DMA channel 0, started by timer channel 1 every 15 µs) also steals bus cycles."
+ ],
+ "tables": [
+  {
+   "title": "Effective address calculation",
+   "notes": "The clocks to add for a memory operand (Intel's EA table), its default segment and its displacement bytes. Add 2 clocks and 1 byte for a segment override. `[bp]` with no displacement does not exist: the assembler encodes it as `[bp+0]`, and a lone `[disp]` uses the direct-address encoding.",
+   "columns": [
+    "Operand",
+    "EA clocks",
+    "Default segment",
+    "Displacement"
+   ],
+   "rows": [
+    [
+     "`[disp16]`",
+     "6",
+     "DS",
+     "2 bytes"
+    ],
+    [
+     "`[bx]`, `[si]`, `[di]`",
+     "5",
+     "DS",
+     "none"
+    ],
+    [
+     "`[bp]` (= `[bp+0]`)",
+     "9",
+     "SS",
+     "1 byte"
+    ],
+    [
+     "`[bx+disp]`, `[si+disp]`, `[di+disp]`",
+     "9",
+     "DS",
+     "1 byte for -128..127, else 2"
+    ],
+    [
+     "`[bp+disp]`",
+     "9",
+     "SS",
+     "1 or 2"
+    ],
+    [
+     "`[bx+si]`",
+     "7",
+     "DS",
+     "none"
+    ],
+    [
+     "`[bx+di]`",
+     "8",
+     "DS",
+     "none"
+    ],
+    [
+     "`[bp+si]`",
+     "8",
+     "SS",
+     "none"
+    ],
+    [
+     "`[bp+di]`",
+     "7",
+     "SS",
+     "none"
+    ],
+    [
+     "`[bx+si+disp]`",
+     "11",
+     "DS",
+     "1 or 2"
+    ],
+    [
+     "`[bx+di+disp]`",
+     "12",
+     "DS",
+     "1 or 2"
+    ],
+    [
+     "`[bp+si+disp]`",
+     "12",
+     "SS",
+     "1 or 2"
+    ],
+    [
+     "`[bp+di+disp]`",
+     "11",
+     "SS",
+     "1 or 2"
+    ]
+   ]
+  }
+ ],
+ "ignore": [
+  "DB",
+  "DW",
+  "DD",
+  "RESB",
+  "RESW",
+  "RESD",
+  "TIMES",
+  "ORG",
+  "BITS",
+  "CPU",
+  "ALIGN",
+  "INCBIN",
+  "USE16"
+ ],
+ "groups": [
+  {
+   "title": "Data transfer",
+   "instructions": [
+    {
+     "mnemonic": "MOV",
+     "description": "Copy the source to the destination",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "mov reg, reg",
+       "example": "mov ax, bx",
+       "cycles": "2"
+      },
+      {
+       "syntax": "mov reg, mem",
+       "example": "mov ax, [bx+si+disp]",
+       "cycles": "8+EA [1]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "mov mem, reg",
+       "example": "mov [bx+si+disp], ax",
+       "cycles": "9+EA [1]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "mov acc, [addr]",
+       "example": "mov ax, [addr]",
+       "cycles": "10 [1]",
+       "notes": "AL or AX from a direct address: the short form"
+      },
+      {
+       "syntax": "mov [addr], acc",
+       "example": "mov [addr], ax",
+       "cycles": "10 [1]"
+      },
+      {
+       "syntax": "mov reg, imm",
+       "example": "mov cx, imm16",
+       "cycles": "4",
+       "bytesText": "2-3"
+      },
+      {
+       "syntax": "mov mem, imm",
+       "example": "mov word [bx+disp], imm16",
+       "cycles": "10+EA [1]",
+       "bytesText": "3-6",
+       "notes": "say `byte` or `word`"
+      },
+      {
+       "syntax": "mov sreg, reg16",
+       "example": "mov ds, ax",
+       "cycles": "2",
+       "notes": "loading SS blocks interrupts for the next instruction: load SP right after it"
+      },
+      {
+       "syntax": "mov sreg, mem16",
+       "example": "mov es, [bx]",
+       "cycles": "8+EA [1]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "mov reg16, sreg",
+       "example": "mov ax, ds",
+       "cycles": "2"
+      },
+      {
+       "syntax": "mov mem16, sreg",
+       "example": "mov [bx], ds",
+       "cycles": "9+EA [1]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "XCHG",
+     "description": "Exchange the two operands",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "xchg ax, reg16",
+       "example": "xchg ax, bx",
+       "cycles": "3",
+       "notes": "one byte (XCHG AX, AX is NOP)"
+      },
+      {
+       "syntax": "xchg reg, reg",
+       "example": "xchg al, bl",
+       "cycles": "4"
+      },
+      {
+       "syntax": "xchg mem, reg",
+       "example": "xchg [bx], ax",
+       "cycles": "17+EA [2]",
+       "bytesText": "2-4",
+       "notes": "also xchg reg, mem"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PUSH",
+     "description": "SP = SP - 2, then [SS:SP] = source",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "push reg16",
+       "example": "push ax",
+       "cycles": "11 [1]"
+      },
+      {
+       "syntax": "push sreg",
+       "example": "push ds",
+       "cycles": "10 [1]",
+       "notes": "PUSH CS is allowed"
+      },
+      {
+       "syntax": "push mem16",
+       "example": "push word [bx]",
+       "cycles": "16+EA [2]",
+       "bytesText": "2-4",
+       "notes": "the 8086 cannot push an immediate (an 80186 instruction)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "POP",
+     "description": "Destination = [SS:SP], then SP = SP + 2",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "pop reg16",
+       "example": "pop ax",
+       "cycles": "8 [1]"
+      },
+      {
+       "syntax": "pop sreg",
+       "example": "pop es",
+       "cycles": "8 [1]",
+       "notes": "POP CS does not exist"
+      },
+      {
+       "syntax": "pop mem16",
+       "example": "pop word [bx]",
+       "cycles": "17+EA [2]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PUSHF",
+     "mnemonics": [
+      "PUSHF",
+      "PUSHFW"
+     ],
+     "description": "Push the flags register",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "pushf",
+       "cycles": "10 [1]"
+      }
+     ]
+    },
+    {
+     "mnemonic": "POPF",
+     "mnemonics": [
+      "POPF",
+      "POPFW"
+     ],
+     "description": "Pop the flags register",
+     "flags": "all",
+     "forms": [
+      {
+       "syntax": "popf",
+       "cycles": "8 [1]"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LAHF",
+     "description": "AH = the low byte of FLAGS (S Z - A - P - C)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "lahf",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SAHF",
+     "description": "The low byte of FLAGS = AH",
+     "flags": "S Z A P C",
+     "forms": [
+      {
+       "syntax": "sahf",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LEA",
+     "description": "reg16 = the offset of the memory operand (no memory access)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "lea reg16, mem",
+       "example": "lea si, [bx+di+disp]",
+       "cycles": "2+EA",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDS",
+     "description": "Load a far pointer: reg16 = [mem], DS = [mem+2]",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "lds reg16, mem",
+       "example": "lds si, [bx]",
+       "cycles": "16+EA [2]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LES",
+     "description": "Load a far pointer: reg16 = [mem], ES = [mem+2]",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "les reg16, mem",
+       "example": "les di, [bx]",
+       "cycles": "16+EA [2]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "XLAT",
+     "mnemonics": [
+      "XLAT",
+      "XLATB"
+     ],
+     "description": "AL = [DS:BX+AL] (table lookup)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "xlat",
+       "cycles": "11"
+      },
+      {
+       "syntax": "xlatb",
+       "cycles": "11"
+      }
+     ]
+    },
+    {
+     "mnemonic": "IN",
+     "description": "Read an I/O port into AL or AX",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "in al, imm8",
+       "example": "in al, port",
+       "cycles": "10",
+       "notes": "port 0-255"
+      },
+      {
+       "syntax": "in ax, imm8",
+       "example": "in ax, port",
+       "cycles": "10 [1]"
+      },
+      {
+       "syntax": "in al, dx",
+       "example": "in al, dx",
+       "cycles": "8",
+       "notes": "port 0-65535 in DX"
+      },
+      {
+       "syntax": "in ax, dx",
+       "example": "in ax, dx",
+       "cycles": "8 [1]"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OUT",
+     "description": "Write AL or AX to an I/O port",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "out imm8, al",
+       "example": "out port, al",
+       "cycles": "10"
+      },
+      {
+       "syntax": "out imm8, ax",
+       "example": "out port, ax",
+       "cycles": "10 [1]"
+      },
+      {
+       "syntax": "out dx, al",
+       "example": "out dx, al",
+       "cycles": "8"
+      },
+      {
+       "syntax": "out dx, ax",
+       "example": "out dx, ax",
+       "cycles": "8 [1]"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Arithmetic",
+   "instructions": [
+    {
+     "mnemonic": "ADD",
+     "description": "dest = dest + src",
+     "flags": "O S Z A P C",
+     "forms": [
+      {
+       "syntax": "add reg, reg",
+       "example": "add ax, bx",
+       "cycles": "3"
+      },
+      {
+       "syntax": "add reg, mem",
+       "example": "add ax, [bx+si+disp]",
+       "cycles": "9+EA [1]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "add mem, reg",
+       "example": "add [bx+si+disp], ax",
+       "cycles": "16+EA [2]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "add reg, imm",
+       "example": "add bx, imm16",
+       "cycles": "4",
+       "bytesText": "3-4",
+       "notes": "a word register with an immediate in -128..127 uses the 3-byte sign-extended form"
+      },
+      {
+       "syntax": "add mem, imm",
+       "example": "add word [bx+disp], imm16",
+       "cycles": "17+EA [2]",
+       "bytesText": "3-6",
+       "notes": "say `byte` or `word`"
+      },
+      {
+       "syntax": "add acc, imm",
+       "example": "add al, imm",
+       "cycles": "4",
+       "bytesText": "2-3",
+       "notes": "AL or AX: one byte shorter"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADC",
+     "description": "dest = dest + src + CF",
+     "flags": "O S Z A P C",
+     "forms": [
+      {
+       "syntax": "adc reg, reg",
+       "example": "adc ax, bx",
+       "cycles": "3"
+      },
+      {
+       "syntax": "adc reg, mem",
+       "example": "adc ax, [bx+si+disp]",
+       "cycles": "9+EA [1]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "adc mem, reg",
+       "example": "adc [bx+si+disp], ax",
+       "cycles": "16+EA [2]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "adc reg, imm",
+       "example": "adc bx, imm16",
+       "cycles": "4",
+       "bytesText": "3-4",
+       "notes": "a word register with an immediate in -128..127 uses the 3-byte sign-extended form"
+      },
+      {
+       "syntax": "adc mem, imm",
+       "example": "adc word [bx+disp], imm16",
+       "cycles": "17+EA [2]",
+       "bytesText": "3-6",
+       "notes": "say `byte` or `word`"
+      },
+      {
+       "syntax": "adc acc, imm",
+       "example": "adc al, imm",
+       "cycles": "4",
+       "bytesText": "2-3",
+       "notes": "AL or AX: one byte shorter"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SUB",
+     "description": "dest = dest - src",
+     "flags": "O S Z A P C",
+     "forms": [
+      {
+       "syntax": "sub reg, reg",
+       "example": "sub ax, bx",
+       "cycles": "3"
+      },
+      {
+       "syntax": "sub reg, mem",
+       "example": "sub ax, [bx+si+disp]",
+       "cycles": "9+EA [1]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "sub mem, reg",
+       "example": "sub [bx+si+disp], ax",
+       "cycles": "16+EA [2]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "sub reg, imm",
+       "example": "sub bx, imm16",
+       "cycles": "4",
+       "bytesText": "3-4",
+       "notes": "a word register with an immediate in -128..127 uses the 3-byte sign-extended form"
+      },
+      {
+       "syntax": "sub mem, imm",
+       "example": "sub word [bx+disp], imm16",
+       "cycles": "17+EA [2]",
+       "bytesText": "3-6",
+       "notes": "say `byte` or `word`"
+      },
+      {
+       "syntax": "sub acc, imm",
+       "example": "sub al, imm",
+       "cycles": "4",
+       "bytesText": "2-3",
+       "notes": "AL or AX: one byte shorter"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SBB",
+     "description": "dest = dest - src - CF",
+     "flags": "O S Z A P C",
+     "forms": [
+      {
+       "syntax": "sbb reg, reg",
+       "example": "sbb ax, bx",
+       "cycles": "3"
+      },
+      {
+       "syntax": "sbb reg, mem",
+       "example": "sbb ax, [bx+si+disp]",
+       "cycles": "9+EA [1]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "sbb mem, reg",
+       "example": "sbb [bx+si+disp], ax",
+       "cycles": "16+EA [2]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "sbb reg, imm",
+       "example": "sbb bx, imm16",
+       "cycles": "4",
+       "bytesText": "3-4",
+       "notes": "a word register with an immediate in -128..127 uses the 3-byte sign-extended form"
+      },
+      {
+       "syntax": "sbb mem, imm",
+       "example": "sbb word [bx+disp], imm16",
+       "cycles": "17+EA [2]",
+       "bytesText": "3-6",
+       "notes": "say `byte` or `word`"
+      },
+      {
+       "syntax": "sbb acc, imm",
+       "example": "sbb al, imm",
+       "cycles": "4",
+       "bytesText": "2-3",
+       "notes": "AL or AX: one byte shorter"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMP",
+     "description": "Set the flags for dest - src",
+     "flags": "O S Z A P C",
+     "forms": [
+      {
+       "syntax": "cmp reg, reg",
+       "example": "cmp ax, bx",
+       "cycles": "3"
+      },
+      {
+       "syntax": "cmp reg, mem",
+       "example": "cmp ax, [bx+si+disp]",
+       "cycles": "9+EA [1]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "cmp mem, reg",
+       "example": "cmp [bx+si+disp], ax",
+       "cycles": "9+EA [1]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "cmp reg, imm",
+       "example": "cmp bx, imm16",
+       "cycles": "4",
+       "bytesText": "3-4",
+       "notes": "a word register with an immediate in -128..127 uses the 3-byte sign-extended form"
+      },
+      {
+       "syntax": "cmp mem, imm",
+       "example": "cmp word [bx+disp], imm16",
+       "cycles": "10+EA [1]",
+       "bytesText": "3-6",
+       "notes": "say `byte` or `word`"
+      },
+      {
+       "syntax": "cmp acc, imm",
+       "example": "cmp al, imm",
+       "cycles": "4",
+       "bytesText": "2-3",
+       "notes": "AL or AX: one byte shorter"
+      }
+     ]
+    },
+    {
+     "mnemonic": "INC",
+     "description": "dest = dest + 1",
+     "flags": "O S Z A P (C unchanged)",
+     "forms": [
+      {
+       "syntax": "inc reg16",
+       "example": "inc ax",
+       "cycles": "2",
+       "notes": "one byte"
+      },
+      {
+       "syntax": "inc reg8",
+       "example": "inc al",
+       "cycles": "3"
+      },
+      {
+       "syntax": "inc mem",
+       "example": "inc word [bx]",
+       "cycles": "15+EA [2]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DEC",
+     "description": "dest = dest - 1",
+     "flags": "O S Z A P (C unchanged)",
+     "forms": [
+      {
+       "syntax": "dec reg16",
+       "example": "dec ax",
+       "cycles": "2",
+       "notes": "one byte"
+      },
+      {
+       "syntax": "dec reg8",
+       "example": "dec al",
+       "cycles": "3"
+      },
+      {
+       "syntax": "dec mem",
+       "example": "dec word [bx]",
+       "cycles": "15+EA [2]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NEG",
+     "description": "dest = 0 - dest",
+     "flags": "O S Z A P C (C = 1 unless dest was 0)",
+     "forms": [
+      {
+       "syntax": "neg reg",
+       "example": "neg ax",
+       "cycles": "3"
+      },
+      {
+       "syntax": "neg mem",
+       "example": "neg word [bx]",
+       "cycles": "16+EA [2]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MUL",
+     "description": "Unsigned multiply: AX = AL × src (byte), DX:AX = AX × src (word)",
+     "flags": "O C (others undefined)",
+     "forms": [
+      {
+       "syntax": "mul reg8",
+       "example": "mul bl",
+       "cycles": "70-77"
+      },
+      {
+       "syntax": "mul reg16",
+       "example": "mul cx",
+       "cycles": "118-133"
+      },
+      {
+       "syntax": "mul mem8",
+       "example": "mul byte [bx]",
+       "cycles": "(76-83)+EA",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "mul mem16",
+       "example": "mul word [bx]",
+       "cycles": "(124-139)+EA [1]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "IMUL",
+     "description": "Signed multiply: AX = AL × src (byte), DX:AX = AX × src (word)",
+     "flags": "O C (others undefined)",
+     "forms": [
+      {
+       "syntax": "imul reg8",
+       "example": "imul bl",
+       "cycles": "80-98"
+      },
+      {
+       "syntax": "imul reg16",
+       "example": "imul cx",
+       "cycles": "128-154"
+      },
+      {
+       "syntax": "imul mem8",
+       "example": "imul byte [bx]",
+       "cycles": "(86-104)+EA",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "imul mem16",
+       "example": "imul word [bx]",
+       "cycles": "(134-160)+EA [1]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DIV",
+     "description": "Unsigned divide: AL = AX / src, AH = remainder (byte); AX = DX:AX / src, DX = remainder (word). A zero divisor or a quotient too large raises INT 0",
+     "flags": "undefined",
+     "forms": [
+      {
+       "syntax": "div reg8",
+       "example": "div bl",
+       "cycles": "80-90"
+      },
+      {
+       "syntax": "div reg16",
+       "example": "div cx",
+       "cycles": "144-162"
+      },
+      {
+       "syntax": "div mem8",
+       "example": "div byte [bx]",
+       "cycles": "(86-96)+EA",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "div mem16",
+       "example": "div word [bx]",
+       "cycles": "(150-168)+EA [1]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "IDIV",
+     "description": "Signed divide, like DIV (the remainder has the dividend's sign)",
+     "flags": "undefined",
+     "forms": [
+      {
+       "syntax": "idiv reg8",
+       "example": "idiv bl",
+       "cycles": "101-112"
+      },
+      {
+       "syntax": "idiv reg16",
+       "example": "idiv cx",
+       "cycles": "165-184"
+      },
+      {
+       "syntax": "idiv mem8",
+       "example": "idiv byte [bx]",
+       "cycles": "(107-118)+EA",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "idiv mem16",
+       "example": "idiv word [bx]",
+       "cycles": "(171-190)+EA [1]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CBW",
+     "description": "Sign-extend AL into AX",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "cbw",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CWD",
+     "description": "Sign-extend AX into DX:AX",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "cwd",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DAA",
+     "description": "Decimal adjust AL after a packed BCD addition",
+     "flags": "S Z A P C (O undefined)",
+     "forms": [
+      {
+       "syntax": "daa",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DAS",
+     "description": "Decimal adjust AL after a packed BCD subtraction",
+     "flags": "S Z A P C (O undefined)",
+     "forms": [
+      {
+       "syntax": "das",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "AAA",
+     "description": "ASCII adjust AL after an unpacked BCD addition (carry into AH)",
+     "flags": "A C (others undefined)",
+     "forms": [
+      {
+       "syntax": "aaa",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "AAS",
+     "description": "ASCII adjust AL after an unpacked BCD subtraction (borrow from AH)",
+     "flags": "A C (others undefined)",
+     "forms": [
+      {
+       "syntax": "aas",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "AAM",
+     "description": "ASCII adjust after multiply: AH = AL / base, AL = AL mod base",
+     "flags": "S Z P (others undefined)",
+     "forms": [
+      {
+       "syntax": "aam",
+       "cycles": "83",
+       "notes": "base 10"
+      },
+      {
+       "syntax": "aam imm8",
+       "example": "aam 16",
+       "cycles": "83",
+       "notes": "any base (undocumented on the 8086, works on every Intel CPU)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "AAD",
+     "description": "ASCII adjust before divide: AL = AH × base + AL, AH = 0",
+     "flags": "S Z P (others undefined)",
+     "forms": [
+      {
+       "syntax": "aad",
+       "cycles": "60",
+       "notes": "base 10"
+      },
+      {
+       "syntax": "aad imm8",
+       "example": "aad 16",
+       "cycles": "60"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Logic",
+   "instructions": [
+    {
+     "mnemonic": "AND",
+     "description": "dest = dest AND src",
+     "flags": "O=0 S Z P C=0 (A undefined)",
+     "forms": [
+      {
+       "syntax": "and reg, reg",
+       "example": "and ax, bx",
+       "cycles": "3"
+      },
+      {
+       "syntax": "and reg, mem",
+       "example": "and ax, [bx+si+disp]",
+       "cycles": "9+EA [1]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "and mem, reg",
+       "example": "and [bx+si+disp], ax",
+       "cycles": "16+EA [2]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "and reg, imm",
+       "example": "and bx, imm16",
+       "cycles": "4",
+       "bytesText": "3-4",
+       "notes": "a word register with an immediate in -128..127 uses the 3-byte sign-extended form"
+      },
+      {
+       "syntax": "and mem, imm",
+       "example": "and word [bx+disp], imm16",
+       "cycles": "17+EA [2]",
+       "bytesText": "3-6",
+       "notes": "say `byte` or `word`"
+      },
+      {
+       "syntax": "and acc, imm",
+       "example": "and al, imm",
+       "cycles": "4",
+       "bytesText": "2-3",
+       "notes": "AL or AX: one byte shorter"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OR",
+     "description": "dest = dest OR src",
+     "flags": "O=0 S Z P C=0 (A undefined)",
+     "forms": [
+      {
+       "syntax": "or reg, reg",
+       "example": "or ax, bx",
+       "cycles": "3"
+      },
+      {
+       "syntax": "or reg, mem",
+       "example": "or ax, [bx+si+disp]",
+       "cycles": "9+EA [1]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "or mem, reg",
+       "example": "or [bx+si+disp], ax",
+       "cycles": "16+EA [2]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "or reg, imm",
+       "example": "or bx, imm16",
+       "cycles": "4",
+       "bytesText": "3-4",
+       "notes": "a word register with an immediate in -128..127 uses the 3-byte sign-extended form"
+      },
+      {
+       "syntax": "or mem, imm",
+       "example": "or word [bx+disp], imm16",
+       "cycles": "17+EA [2]",
+       "bytesText": "3-6",
+       "notes": "say `byte` or `word`"
+      },
+      {
+       "syntax": "or acc, imm",
+       "example": "or al, imm",
+       "cycles": "4",
+       "bytesText": "2-3",
+       "notes": "AL or AX: one byte shorter"
+      }
+     ]
+    },
+    {
+     "mnemonic": "XOR",
+     "description": "dest = dest XOR src",
+     "flags": "O=0 S Z P C=0 (A undefined)",
+     "forms": [
+      {
+       "syntax": "xor reg, reg",
+       "example": "xor ax, bx",
+       "cycles": "3"
+      },
+      {
+       "syntax": "xor reg, mem",
+       "example": "xor ax, [bx+si+disp]",
+       "cycles": "9+EA [1]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "xor mem, reg",
+       "example": "xor [bx+si+disp], ax",
+       "cycles": "16+EA [2]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "xor reg, imm",
+       "example": "xor bx, imm16",
+       "cycles": "4",
+       "bytesText": "3-4",
+       "notes": "a word register with an immediate in -128..127 uses the 3-byte sign-extended form"
+      },
+      {
+       "syntax": "xor mem, imm",
+       "example": "xor word [bx+disp], imm16",
+       "cycles": "17+EA [2]",
+       "bytesText": "3-6",
+       "notes": "say `byte` or `word`"
+      },
+      {
+       "syntax": "xor acc, imm",
+       "example": "xor al, imm",
+       "cycles": "4",
+       "bytesText": "2-3",
+       "notes": "AL or AX: one byte shorter"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TEST",
+     "description": "Set the flags for dest AND src",
+     "flags": "O=0 S Z P C=0 (A undefined)",
+     "forms": [
+      {
+       "syntax": "test reg, reg",
+       "example": "test ax, bx",
+       "cycles": "3"
+      },
+      {
+       "syntax": "test reg, mem",
+       "example": "test ax, [bx+si+disp]",
+       "cycles": "9+EA [1]",
+       "bytesText": "2-4",
+       "notes": "also test mem, reg"
+      },
+      {
+       "syntax": "test acc, imm",
+       "example": "test al, imm",
+       "cycles": "4",
+       "bytesText": "2-3"
+      },
+      {
+       "syntax": "test reg, imm",
+       "example": "test bx, imm16",
+       "cycles": "5",
+       "bytesText": "3-4"
+      },
+      {
+       "syntax": "test mem, imm",
+       "example": "test byte [bx+disp], imm",
+       "cycles": "11+EA",
+       "bytesText": "3-6",
+       "notes": "Intel's table lists no transfer penalty for this form"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NOT",
+     "description": "dest = NOT dest",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "not reg",
+       "example": "not ax",
+       "cycles": "3"
+      },
+      {
+       "syntax": "not mem",
+       "example": "not word [bx]",
+       "cycles": "16+EA [2]",
+       "bytesText": "2-4"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Shifts and rotates",
+   "instructions": [
+    {
+     "mnemonic": "SHL, SAL",
+     "mnemonics": [
+      "SHL",
+      "SAL"
+     ],
+     "description": "Shift left; the bit shifted out goes to CF",
+     "flags": "O S Z P C (A undefined; O only defined for a count of 1)",
+     "forms": [
+      {
+       "syntax": "shl reg, 1",
+       "example": "shl ax, 1",
+       "cycles": "2"
+      },
+      {
+       "syntax": "shl reg, cl",
+       "example": "shl ax, cl",
+       "cycles": "8+4n",
+       "notes": "n = the count in CL"
+      },
+      {
+       "syntax": "shl mem, 1",
+       "example": "shl word [bx], 1",
+       "cycles": "15+EA [2]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "shl mem, cl",
+       "example": "shl word [bx], cl",
+       "cycles": "20+EA+4n [2]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SHR",
+     "description": "Logical shift right, zeros in",
+     "flags": "O S Z P C (A undefined; O only defined for a count of 1)",
+     "forms": [
+      {
+       "syntax": "shr reg, 1",
+       "example": "shr ax, 1",
+       "cycles": "2"
+      },
+      {
+       "syntax": "shr reg, cl",
+       "example": "shr ax, cl",
+       "cycles": "8+4n",
+       "notes": "n = the count in CL"
+      },
+      {
+       "syntax": "shr mem, 1",
+       "example": "shr word [bx], 1",
+       "cycles": "15+EA [2]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "shr mem, cl",
+       "example": "shr word [bx], cl",
+       "cycles": "20+EA+4n [2]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SAR",
+     "description": "Arithmetic shift right: copies of the sign bit in",
+     "flags": "O S Z P C (A undefined; O only defined for a count of 1)",
+     "forms": [
+      {
+       "syntax": "sar reg, 1",
+       "example": "sar ax, 1",
+       "cycles": "2"
+      },
+      {
+       "syntax": "sar reg, cl",
+       "example": "sar ax, cl",
+       "cycles": "8+4n",
+       "notes": "n = the count in CL"
+      },
+      {
+       "syntax": "sar mem, 1",
+       "example": "sar word [bx], 1",
+       "cycles": "15+EA [2]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "sar mem, cl",
+       "example": "sar word [bx], cl",
+       "cycles": "20+EA+4n [2]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ROL",
+     "description": "Rotate left (bit 7/15 to bit 0 and CF)",
+     "flags": "O C (O only defined for a count of 1)",
+     "forms": [
+      {
+       "syntax": "rol reg, 1",
+       "example": "rol ax, 1",
+       "cycles": "2"
+      },
+      {
+       "syntax": "rol reg, cl",
+       "example": "rol ax, cl",
+       "cycles": "8+4n",
+       "notes": "n = the count in CL"
+      },
+      {
+       "syntax": "rol mem, 1",
+       "example": "rol word [bx], 1",
+       "cycles": "15+EA [2]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "rol mem, cl",
+       "example": "rol word [bx], cl",
+       "cycles": "20+EA+4n [2]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ROR",
+     "description": "Rotate right (bit 0 to the top bit and CF)",
+     "flags": "O C (O only defined for a count of 1)",
+     "forms": [
+      {
+       "syntax": "ror reg, 1",
+       "example": "ror ax, 1",
+       "cycles": "2"
+      },
+      {
+       "syntax": "ror reg, cl",
+       "example": "ror ax, cl",
+       "cycles": "8+4n",
+       "notes": "n = the count in CL"
+      },
+      {
+       "syntax": "ror mem, 1",
+       "example": "ror word [bx], 1",
+       "cycles": "15+EA [2]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "ror mem, cl",
+       "example": "ror word [bx], cl",
+       "cycles": "20+EA+4n [2]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RCL",
+     "description": "Rotate left through CF (9- or 17-bit rotate)",
+     "flags": "O C (O only defined for a count of 1)",
+     "forms": [
+      {
+       "syntax": "rcl reg, 1",
+       "example": "rcl ax, 1",
+       "cycles": "2"
+      },
+      {
+       "syntax": "rcl reg, cl",
+       "example": "rcl ax, cl",
+       "cycles": "8+4n",
+       "notes": "n = the count in CL"
+      },
+      {
+       "syntax": "rcl mem, 1",
+       "example": "rcl word [bx], 1",
+       "cycles": "15+EA [2]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "rcl mem, cl",
+       "example": "rcl word [bx], cl",
+       "cycles": "20+EA+4n [2]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RCR",
+     "description": "Rotate right through CF",
+     "flags": "O C (O only defined for a count of 1)",
+     "forms": [
+      {
+       "syntax": "rcr reg, 1",
+       "example": "rcr ax, 1",
+       "cycles": "2"
+      },
+      {
+       "syntax": "rcr reg, cl",
+       "example": "rcr ax, cl",
+       "cycles": "8+4n",
+       "notes": "n = the count in CL"
+      },
+      {
+       "syntax": "rcr mem, 1",
+       "example": "rcr word [bx], 1",
+       "cycles": "15+EA [2]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "rcr mem, cl",
+       "example": "rcr word [bx], cl",
+       "cycles": "20+EA+4n [2]",
+       "bytesText": "2-4"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "String instructions",
+   "notes": "Each step moves or compares one byte (B) or word (W) and advances SI and/or DI by 1 or 2, forward when DF = 0 (CLD) and backward when DF = 1 (STD). n = the number of repetitions.",
+   "instructions": [
+    {
+     "mnemonic": "MOVSB, MOVSW",
+     "mnemonics": [
+      "MOVSB",
+      "MOVSW"
+     ],
+     "description": "Copy [DS:SI] to [ES:DI], then SI and DI step by 1 (byte) or 2 (word): forward with DF = 0, backward with DF = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "movsb",
+       "cycles": "18"
+      },
+      {
+       "syntax": "movsw",
+       "cycles": "18 [2]"
+      },
+      {
+       "syntax": "rep movsb",
+       "cycles": "9+17n",
+       "notes": "the prefix's 2 clocks included"
+      },
+      {
+       "syntax": "rep movsw",
+       "cycles": "9+17n [2n]"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMPSB, CMPSW",
+     "mnemonics": [
+      "CMPSB",
+      "CMPSW"
+     ],
+     "description": "Compare [DS:SI] with [ES:DI] (flags for source - destination), then step SI and DI",
+     "flags": "O S Z A P C",
+     "forms": [
+      {
+       "syntax": "cmpsb",
+       "cycles": "22"
+      },
+      {
+       "syntax": "cmpsw",
+       "cycles": "22 [2]"
+      },
+      {
+       "syntax": "repe cmpsb",
+       "cycles": "9+22n",
+       "notes": "the prefix's 2 clocks included"
+      },
+      {
+       "syntax": "repe cmpsw",
+       "cycles": "9+22n [2n]"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SCASB, SCASW",
+     "mnemonics": [
+      "SCASB",
+      "SCASW"
+     ],
+     "description": "Compare AL or AX with [ES:DI] (flags for accumulator - memory), then step DI",
+     "flags": "O S Z A P C",
+     "forms": [
+      {
+       "syntax": "scasb",
+       "cycles": "15"
+      },
+      {
+       "syntax": "scasw",
+       "cycles": "15 [1]"
+      },
+      {
+       "syntax": "repne scasb",
+       "cycles": "9+15n",
+       "notes": "the prefix's 2 clocks included"
+      },
+      {
+       "syntax": "repne scasw",
+       "cycles": "9+15n [n]"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LODSB, LODSW",
+     "mnemonics": [
+      "LODSB",
+      "LODSW"
+     ],
+     "description": "Load AL or AX from [DS:SI], then step SI",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "lodsb",
+       "cycles": "12"
+      },
+      {
+       "syntax": "lodsw",
+       "cycles": "12 [1]"
+      },
+      {
+       "syntax": "rep lodsb",
+       "cycles": "9+13n",
+       "notes": "the prefix's 2 clocks included"
+      },
+      {
+       "syntax": "rep lodsw",
+       "cycles": "9+13n [n]"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STOSB, STOSW",
+     "mnemonics": [
+      "STOSB",
+      "STOSW"
+     ],
+     "description": "Store AL or AX to [ES:DI], then step DI",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "stosb",
+       "cycles": "11"
+      },
+      {
+       "syntax": "stosw",
+       "cycles": "11 [1]"
+      },
+      {
+       "syntax": "rep stosb",
+       "cycles": "9+10n",
+       "notes": "the prefix's 2 clocks included"
+      },
+      {
+       "syntax": "rep stosw",
+       "cycles": "9+10n [n]"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Prefixes",
+   "instructions": [
+    {
+     "mnemonic": "REP, REPE, REPZ",
+     "mnemonics": [
+      "REP",
+      "REPE",
+      "REPZ"
+     ],
+     "description": "Repeat the following string instruction while CX ≠ 0, decrementing CX each time; with CMPS and SCAS also stop when ZF = 0 (REPE/REPZ). One prefix byte ($F3)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "rep",
+       "cycles": "2",
+       "notes": "usually on the same line: rep movsb"
+      },
+      {
+       "syntax": "repe cmpsb",
+       "cycles": "9+22n"
+      }
+     ]
+    },
+    {
+     "mnemonic": "REPNE, REPNZ",
+     "mnemonics": [
+      "REPNE",
+      "REPNZ"
+     ],
+     "description": "Repeat CMPS or SCAS while CX ≠ 0 and ZF = 0 (stop at the first match). One prefix byte ($F2)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "repne",
+       "cycles": "2"
+      },
+      {
+       "syntax": "repne scasb",
+       "cycles": "9+15n"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LOCK",
+     "description": "Assert the bus lock for the following instruction (multiprocessor semaphores)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "lock",
+       "cycles": "2"
+      },
+      {
+       "syntax": "lock xchg mem, reg",
+       "example": "lock xchg [bx], ax",
+       "cycles": "2+17+EA [2]",
+       "bytesText": "3-5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ES, CS, SS, DS",
+     "mnemonics": [
+      "ES",
+      "CS",
+      "SS",
+      "DS"
+     ],
+     "description": "Segment override prefix: the next instruction's memory operand uses this segment instead of its default. Normally written inside the operand",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "mov ax, [es:bx]",
+       "cycles": "2",
+       "notes": "the 2 clocks are part of the EA time (+2); `es:[bx]` is accepted too"
+      },
+      {
+       "syntax": "es",
+       "cycles": "2",
+       "notes": "alone on a line, it applies to the next instruction"
+      },
+      {
+       "syntax": "es movsb",
+       "cycles": "2+18",
+       "notes": "string instructions: overrides the source segment (DS:SI); ES:DI cannot be overridden"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Control transfer",
+   "notes": "Two figures separated by / are the times when the jump is taken and when it is not.",
+   "instructions": [
+    {
+     "mnemonic": "JMP",
+     "description": "Jump",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jmp short label",
+       "example": "jmp short label",
+       "cycles": "15",
+       "notes": "-128..127 bytes"
+      },
+      {
+       "syntax": "jmp near label",
+       "example": "jmp near label",
+       "cycles": "15",
+       "notes": "anywhere in the segment"
+      },
+      {
+       "syntax": "jmp label",
+       "example": "jmp label",
+       "cycles": "15",
+       "bytesText": "2-3",
+       "notes": "the assembler picks short when the target is known to be in range"
+      },
+      {
+       "syntax": "jmp seg:off",
+       "example": "jmp 0xf000:0xfff0",
+       "cycles": "15",
+       "notes": "far: loads CS and IP"
+      },
+      {
+       "syntax": "jmp reg16",
+       "example": "jmp bx",
+       "cycles": "11"
+      },
+      {
+       "syntax": "jmp mem16",
+       "example": "jmp word [bx]",
+       "cycles": "18+EA [1]",
+       "bytesText": "2-4",
+       "notes": "near, through a pointer"
+      },
+      {
+       "syntax": "jmp far mem32",
+       "example": "jmp far [bx]",
+       "cycles": "24+EA [2]",
+       "bytesText": "2-4",
+       "notes": "far, through an offset:segment pointer"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CALL",
+     "description": "Push the return address and jump",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "call label",
+       "example": "call label",
+       "cycles": "19 [1]"
+      },
+      {
+       "syntax": "call seg:off",
+       "example": "call 0xf000:0xfff0",
+       "cycles": "28 [2]",
+       "notes": "far: pushes CS, then IP"
+      },
+      {
+       "syntax": "call reg16",
+       "example": "call bx",
+       "cycles": "16 [1]"
+      },
+      {
+       "syntax": "call mem16",
+       "example": "call word [bx]",
+       "cycles": "21+EA [2]",
+       "bytesText": "2-4"
+      },
+      {
+       "syntax": "call far mem32",
+       "example": "call far [bx]",
+       "cycles": "37+EA [4]",
+       "bytesText": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RET, RETN",
+     "mnemonics": [
+      "RET",
+      "RETN"
+     ],
+     "description": "Near return: pop IP",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "ret",
+       "cycles": "8 [1]"
+      },
+      {
+       "syntax": "ret imm16",
+       "example": "ret 4",
+       "cycles": "12 [1]",
+       "notes": "then SP = SP + imm16 (drops arguments)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RETF",
+     "description": "Far return: pop IP, then CS",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "retf",
+       "cycles": "18 [2]"
+      },
+      {
+       "syntax": "retf imm16",
+       "example": "retf 4",
+       "cycles": "17 [2]"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JO",
+     "mnemonics": [
+      "JO"
+     ],
+     "description": "Jump if overflow: OF = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jo label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JNO",
+     "mnemonics": [
+      "JNO"
+     ],
+     "description": "Jump if no overflow: OF = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jno label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JB, JC, JNAE",
+     "mnemonics": [
+      "JB",
+      "JC",
+      "JNAE"
+     ],
+     "description": "Jump if below (unsigned) / carry: CF = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jb label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JAE, JNB, JNC",
+     "mnemonics": [
+      "JAE",
+      "JNB",
+      "JNC"
+     ],
+     "description": "Jump if above or equal (unsigned) / no carry: CF = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jae label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JE, JZ",
+     "mnemonics": [
+      "JE",
+      "JZ"
+     ],
+     "description": "Jump if equal / zero: ZF = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "je label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JNE, JNZ",
+     "mnemonics": [
+      "JNE",
+      "JNZ"
+     ],
+     "description": "Jump if not equal / not zero: ZF = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jne label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JBE, JNA",
+     "mnemonics": [
+      "JBE",
+      "JNA"
+     ],
+     "description": "Jump if below or equal (unsigned): CF = 1 or ZF = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jbe label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JA, JNBE",
+     "mnemonics": [
+      "JA",
+      "JNBE"
+     ],
+     "description": "Jump if above (unsigned): CF = 0 and ZF = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "ja label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JS",
+     "mnemonics": [
+      "JS"
+     ],
+     "description": "Jump if sign (negative): SF = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "js label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JNS",
+     "mnemonics": [
+      "JNS"
+     ],
+     "description": "Jump if no sign: SF = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jns label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JP, JPE",
+     "mnemonics": [
+      "JP",
+      "JPE"
+     ],
+     "description": "Jump if parity even: PF = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jp label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JNP, JPO",
+     "mnemonics": [
+      "JNP",
+      "JPO"
+     ],
+     "description": "Jump if parity odd: PF = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jnp label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JL, JNGE",
+     "mnemonics": [
+      "JL",
+      "JNGE"
+     ],
+     "description": "Jump if less (signed): SF ≠ OF",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jl label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JGE, JNL",
+     "mnemonics": [
+      "JGE",
+      "JNL"
+     ],
+     "description": "Jump if greater or equal (signed): SF = OF",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jge label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JLE, JNG",
+     "mnemonics": [
+      "JLE",
+      "JNG"
+     ],
+     "description": "Jump if less or equal (signed): ZF = 1 or SF ≠ OF",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jle label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JG, JNLE",
+     "mnemonics": [
+      "JG",
+      "JNLE"
+     ],
+     "description": "Jump if greater (signed): ZF = 0 and SF = OF",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jg label",
+       "cycles": "16/4",
+       "notes": "short only: -128..127 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JCXZ",
+     "description": "Jump if CX = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jcxz label",
+       "cycles": "18/6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LOOP",
+     "description": "CX = CX - 1; jump if CX ≠ 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "loop label",
+       "cycles": "17/5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LOOPE, LOOPZ",
+     "mnemonics": [
+      "LOOPE",
+      "LOOPZ"
+     ],
+     "description": "CX = CX - 1; jump if CX ≠ 0 and ZF = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "loope label",
+       "cycles": "18/6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LOOPNE, LOOPNZ",
+     "mnemonics": [
+      "LOOPNE",
+      "LOOPNZ"
+     ],
+     "description": "CX = CX - 1; jump if CX ≠ 0 and ZF = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "loopne label",
+       "cycles": "19/5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "INT",
+     "description": "Software interrupt: push FLAGS, CS and IP, clear IF and TF, jump through the vector at 0000:n×4",
+     "flags": "I=0 T=0",
+     "forms": [
+      {
+       "syntax": "int imm8",
+       "example": "int 0x21",
+       "cycles": "51 [5]"
+      },
+      {
+       "syntax": "int 3",
+       "cycles": "51 [5]",
+       "notes": "assembled as the 2-byte CD 03; write INT3 for the 1-byte breakpoint"
+      }
+     ]
+    },
+    {
+     "mnemonic": "INT3",
+     "description": "Breakpoint interrupt (vector 3), one byte ($CC)",
+     "flags": "I=0 T=0",
+     "forms": [
+      {
+       "syntax": "int3",
+       "cycles": "52 [5]"
+      }
+     ]
+    },
+    {
+     "mnemonic": "INTO",
+     "description": "Interrupt 4 if OF = 1",
+     "flags": "I=0 T=0 (when taken)",
+     "forms": [
+      {
+       "syntax": "into",
+       "cycles": "53/4 [5]"
+      }
+     ]
+    },
+    {
+     "mnemonic": "IRET",
+     "mnemonics": [
+      "IRET",
+      "IRETW"
+     ],
+     "description": "Return from an interrupt: pop IP, CS and FLAGS",
+     "flags": "all",
+     "forms": [
+      {
+       "syntax": "iret",
+       "cycles": "24 [3]"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Processor control",
+   "instructions": [
+    {
+     "mnemonic": "CLC",
+     "description": "CF = 0",
+     "flags": "C=0",
+     "forms": [
+      {
+       "syntax": "clc",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STC",
+     "description": "CF = 1",
+     "flags": "C=1",
+     "forms": [
+      {
+       "syntax": "stc",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMC",
+     "description": "CF = NOT CF",
+     "flags": "C",
+     "forms": [
+      {
+       "syntax": "cmc",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CLD",
+     "description": "DF = 0: string instructions go forward",
+     "flags": "D=0",
+     "forms": [
+      {
+       "syntax": "cld",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STD",
+     "description": "DF = 1: string instructions go backward",
+     "flags": "D=1",
+     "forms": [
+      {
+       "syntax": "std",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CLI",
+     "description": "IF = 0: mask hardware interrupts (not NMI)",
+     "flags": "I=0",
+     "forms": [
+      {
+       "syntax": "cli",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STI",
+     "description": "IF = 1: accept hardware interrupts after the next instruction",
+     "flags": "I=1",
+     "forms": [
+      {
+       "syntax": "sti",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "HLT",
+     "description": "Halt until an interrupt (or reset)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "hlt",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "WAIT",
+     "mnemonics": [
+      "WAIT",
+      "FWAIT"
+     ],
+     "description": "Wait until the TEST pin is low (the 8087 coprocessor is idle)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "wait",
+       "cycles": "3+5n",
+       "notes": "n = 5-clock polls while TEST is high"
+      },
+      {
+       "syntax": "fwait",
+       "cycles": "3+5n"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NOP",
+     "description": "No operation (XCHG AX, AX)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "nop",
+       "cycles": "3"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "sources": [
+  "Intel, *The 8086 Family User's Manual* (October 1979), section 2.7: Table 2-20 *Effective Address Calculation Time* and Table 2-21 *Instruction Set Reference Data*"
+ ]
+}

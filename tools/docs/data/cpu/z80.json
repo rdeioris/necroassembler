@@ -1,0 +1,1595 @@
+{
+ "title": "Zilog Z80",
+ "target": "z80",
+ "summary": "8-bit CPU with a 16-bit address bus, a superset of the Intel 8080: the registers A F B C D E H L (paired as AF, BC, DE, HL), an alternate copy of all of them swapped in by EX AF,AF' and EXX, two 16-bit index registers IX and IY with signed 8-bit displacements, block copy, compare and I/O instructions, a separate 256-port I/O space (IN/OUT), and three interrupt modes. Instructions are 1 to 4 bytes: the prefixes $CB (bit operations), $ED (extended instructions) and $DD/$FD (IX/IY in place of HL) select further opcode tables.",
+ "setup": "n = $12\nnn = $1234\nd = 5\nlabel:",
+ "cycleUnit": "T-states",
+ "flagsTitle": "Flags (S Z H P/V N C)",
+ "registers": [
+  {
+   "name": "A",
+   "size": "8",
+   "use": "Accumulator: the destination of 8-bit arithmetic and logic"
+  },
+  {
+   "name": "F",
+   "size": "8",
+   "use": "Flags: S Z - H - P/V N C (bits 5 and 3 are undocumented copies of result bits)"
+  },
+  {
+   "name": "B C D E H L",
+   "size": "8",
+   "use": "General registers, paired as BC, DE and HL; B is the DJNZ and block I/O counter, C the port for IN r,(C) / OUT (C),r"
+  },
+  {
+   "name": "BC DE",
+   "size": "16",
+   "use": "Register pairs; BC is the byte counter and DE the destination of the block instructions"
+  },
+  {
+   "name": "HL",
+   "size": "16",
+   "use": "The main pointer: (HL) is the memory operand of most instructions; also the 16-bit accumulator"
+  },
+  {
+   "name": "AF' BC' DE' HL'",
+   "size": "16",
+   "use": "Alternate registers: EX AF,AF' swaps AF, EXX swaps BC, DE and HL with them"
+  },
+  {
+   "name": "IX IY",
+   "size": "16",
+   "use": "Index registers: (IX+d) and (IY+d) address memory with a signed 8-bit displacement; most HL instructions also work on IX/IY with a $DD/$FD prefix"
+  },
+  {
+   "name": "IXH IXL IYH IYL",
+   "size": "8",
+   "use": "Halves of IX and IY, usable like H and L (undocumented; also written HX LX HY LY)"
+  },
+  {
+   "name": "SP",
+   "size": "16",
+   "use": "Stack pointer; the stack grows down"
+  },
+  {
+   "name": "PC",
+   "size": "16",
+   "use": "Program counter"
+  },
+  {
+   "name": "I",
+   "size": "8",
+   "use": "Interrupt vector base: the high byte of the vector table address in interrupt mode 2"
+  },
+  {
+   "name": "R",
+   "size": "8",
+   "use": "Memory refresh counter: bits 6-0 count opcode fetches (a prefixed instruction counts 2), bit 7 only changes by LD R,A"
+  },
+  {
+   "name": "IFF1 IFF2",
+   "size": "1",
+   "use": "Interrupt enable flip-flops: EI sets both, DI clears both; an NMI copies IFF1 to IFF2 and clears IFF1, RETN copies IFF2 back"
+  }
+ ],
+ "flags": [
+  {
+   "name": "S",
+   "title": "Sign",
+   "meaning": "Bit 7 of F: bit 7 of the result"
+  },
+  {
+   "name": "Z",
+   "title": "Zero",
+   "meaning": "Bit 6: the result is 0 (for BIT: the tested bit is 0)"
+  },
+  {
+   "name": "H",
+   "title": "Half carry",
+   "meaning": "Bit 4: carry from bit 3 to bit 4 (bit 11 to 12 in 16-bit arithmetic); used by DAA"
+  },
+  {
+   "name": "P/V",
+   "title": "Parity / overflow",
+   "meaning": "Bit 2: signed overflow for arithmetic (V), even parity of the result for logic, rotates and IN (P); the block instructions set it while BC is not 0"
+  },
+  {
+   "name": "N",
+   "title": "Subtract",
+   "meaning": "Bit 1: the last arithmetic instruction was a subtraction (used by DAA)"
+  },
+  {
+   "name": "C",
+   "title": "Carry",
+   "meaning": "Bit 0: carry out of an addition, borrow from a subtraction or compare, the bit shifted out"
+  }
+ ],
+ "syntaxNotes": [
+  "In the examples `n` stands for an 8-bit expression, `nn` for a 16-bit expression or address, `d` for a signed displacement (-128 to 127) and `label` for a jump target; the first operand of BIT/RES/SET is a bit number 0-7.",
+  "Forms written with `B` take any of A, B, C, D, E, H and L (same size and time); forms written with `BC` or `IX` take the registers listed in the notes. `(HL)` is the byte at address HL; `(IX)` is the same as `(IX+0)` and `(IX-d)` gives a negative displacement.",
+  "Square brackets work as well as parentheses for memory operands: `LD A,[IX+d]`.",
+  "Numbers can be written `$1F`, `1FH` or `%1010`. The alternate accumulator is written `AF'` (`EX AF,AF` is also accepted).",
+  "The 8-bit ALU instructions accept the accumulator with or without `A,`: `SUB A,B` and `SUB B` are the same instruction.",
+  "`JP (HL)`, `JP (IX)` and `JP (IY)` jump to the address in the register, they do not read memory; `JP HL` is accepted too.",
+  "Undocumented instructions the assembler accepts: IXH/IXL/IYH/IYL (or HX/LX/HY/LY) wherever H and L work in 8-bit loads, ALU, INC and DEC (they cannot be mixed with H, L or a memory operand in one instruction); `SLL` (also `SL1`), which shifts left and sets bit 0; `IN F,(C)` (also `IN (C)`), which sets the flags and discards the byte; `OUT (C),0`; and the index-register rotate, shift, RES and SET forms with a register as the last operand, which also copy the result into that register. They work on every Zilog NMOS Z80 and its clones.",
+  "The Flags column lists S Z H P/V N C in that order: a letter means the flag is set from the result (`V` overflow, `P` parity), `0` or `1` means it is always cleared or set, `-` unchanged, `?` undefined, and `*` that the description says what happens."
+ ],
+ "timing": [
+  "Times are in T-states (clock cycles). An instruction is made of machine cycles: an opcode fetch (M1) takes 4 T-states, a memory read or write 3, an I/O read or write 4, and some instructions add internal cycles. Each prefix ($CB, $ED, $DD, $FD) is a further 4-T-state opcode fetch, included in the times.",
+  "The times assume no wait states. A machine that stretches memory or I/O cycles (for example with an extra wait state on every M1 cycle) lengthens them: see the platform's notes.",
+  "**a/b**: a conditional jump, call or return, and DJNZ, take *a* when the condition is true (the jump is taken) and *b* when it is false. JP cc,nn takes 10 either way.",
+  "**21/16**: a repeating block instruction (LDIR, CPIR, INIR, OTIR and the decrementing forms) takes 21 T-states for every byte that repeats (BC, or B for I/O, not yet 0 after the step; the instruction re-executes itself) and 16 for the last byte. LDIR copying N bytes takes 21 x N - 5 T-states. Interrupts can be taken between repetitions.",
+  "Interrupt response: a non-maskable interrupt takes 11 T-states and calls $0066. A maskable interrupt in mode 1 takes 13 T-states and calls $0038; mode 2 takes 19 T-states and calls the address read from the table at I x 256 + the byte on the data bus; mode 0 executes the instruction on the data bus (13 T-states for an RST). Taking an interrupt clears IFF1 and IFF2.",
+  "EI enables interrupts only after the instruction that follows it, so `EI` followed by `RETI`/`RET` returns before another interrupt can be taken. HALT executes NOPs (4 T-states each) until an interrupt or reset."
+ ],
+ "groups": [
+  {
+   "title": "8-bit loads",
+   "instructions": [
+    {
+     "mnemonic": "LD",
+     "description": "Load an 8-bit register or memory byte",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "LD A,B",
+       "cycles": "4",
+       "notes": "any registers A B C D E H L on both sides"
+      },
+      {
+       "syntax": "LD B,n",
+       "cycles": "7"
+      },
+      {
+       "syntax": "LD B,(HL)",
+       "cycles": "7"
+      },
+      {
+       "syntax": "LD B,(IX+d)",
+       "cycles": "19",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "LD (HL),B",
+       "cycles": "7"
+      },
+      {
+       "syntax": "LD (IX+d),B",
+       "cycles": "19",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "LD (HL),n",
+       "cycles": "10"
+      },
+      {
+       "syntax": "LD (IX+d),n",
+       "cycles": "19",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "LD A,(BC)",
+       "cycles": "7",
+       "notes": "also (DE)"
+      },
+      {
+       "syntax": "LD (BC),A",
+       "cycles": "7",
+       "notes": "also (DE)"
+      },
+      {
+       "syntax": "LD A,(nn)",
+       "cycles": "13"
+      },
+      {
+       "syntax": "LD (nn),A",
+       "cycles": "13"
+      },
+      {
+       "syntax": "LD I,A",
+       "cycles": "9"
+      },
+      {
+       "syntax": "LD R,A",
+       "cycles": "9"
+      },
+      {
+       "syntax": "LD B,IXH",
+       "cycles": "8",
+       "notes": "undocumented; IXH IXL IYH IYL with A B C D E or the other half of the same register"
+      },
+      {
+       "syntax": "LD IXH,B",
+       "cycles": "8",
+       "notes": "undocumented; also IXL, IYH, IYL"
+      },
+      {
+       "syntax": "LD IXH,n",
+       "cycles": "11",
+       "notes": "undocumented; also IXL, IYH, IYL"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LD",
+     "description": "Load A from the interrupt vector or refresh register",
+     "flags": "S Z 0 * 0 -",
+     "forms": [
+      {
+       "syntax": "LD A,I",
+       "cycles": "9",
+       "notes": "P/V = IFF2 (whether interrupts were enabled)"
+      },
+      {
+       "syntax": "LD A,R",
+       "cycles": "9",
+       "notes": "P/V = IFF2"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "16-bit loads and the stack",
+   "instructions": [
+    {
+     "mnemonic": "LD",
+     "description": "Load a register pair",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "LD BC,nn",
+       "cycles": "10",
+       "notes": "also DE, HL, SP"
+      },
+      {
+       "syntax": "LD IX,nn",
+       "cycles": "14",
+       "notes": "also IY"
+      },
+      {
+       "syntax": "LD HL,(nn)",
+       "cycles": "16"
+      },
+      {
+       "syntax": "LD BC,(nn)",
+       "cycles": "20",
+       "notes": "also DE, SP ($ED prefix)"
+      },
+      {
+       "syntax": "LD IX,(nn)",
+       "cycles": "20",
+       "notes": "also IY"
+      },
+      {
+       "syntax": "LD (nn),HL",
+       "cycles": "16"
+      },
+      {
+       "syntax": "LD (nn),BC",
+       "cycles": "20",
+       "notes": "also DE, SP ($ED prefix)"
+      },
+      {
+       "syntax": "LD (nn),IX",
+       "cycles": "20",
+       "notes": "also IY"
+      },
+      {
+       "syntax": "LD SP,HL",
+       "cycles": "6"
+      },
+      {
+       "syntax": "LD SP,IX",
+       "cycles": "10",
+       "notes": "also IY"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PUSH",
+     "description": "Push a register pair: SP -= 2, then store it",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PUSH BC",
+       "cycles": "11",
+       "notes": "also DE, HL, AF"
+      },
+      {
+       "syntax": "PUSH IX",
+       "cycles": "15",
+       "notes": "also IY"
+      }
+     ]
+    },
+    {
+     "mnemonic": "POP",
+     "description": "Pop a register pair: load it, then SP += 2",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "POP BC",
+       "cycles": "10",
+       "notes": "also DE, HL; POP AF loads all the flags"
+      },
+      {
+       "syntax": "POP IX",
+       "cycles": "14",
+       "notes": "also IY"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Exchanges",
+   "instructions": [
+    {
+     "mnemonic": "EX",
+     "description": "Exchange registers",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "EX DE,HL",
+       "cycles": "4"
+      },
+      {
+       "syntax": "EX AF,AF'",
+       "cycles": "4",
+       "notes": "swaps with the alternate AF (the flags change with it)"
+      },
+      {
+       "syntax": "EX (SP),HL",
+       "cycles": "19",
+       "notes": "swaps HL with the word on top of the stack"
+      },
+      {
+       "syntax": "EX (SP),IX",
+       "cycles": "23",
+       "notes": "also IY"
+      }
+     ]
+    },
+    {
+     "mnemonic": "EXX",
+     "description": "Exchange BC, DE and HL with BC', DE' and HL'",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "EXX",
+       "cycles": "4"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Block transfer and search",
+   "notes": "HL is the source, DE the destination and BC the byte count. The I forms increment HL and DE, the D forms decrement them; the R forms repeat until BC is 0 (and CPIR/CPDR also stop when A matches). With BC = 0 at the start, the repeating forms run 65536 times.",
+   "instructions": [
+    {
+     "mnemonic": "LDI",
+     "description": "(DE) = (HL), HL++, DE++, BC--",
+     "flags": "- - 0 * 0 -",
+     "forms": [
+      {
+       "syntax": "LDI",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDIR",
+     "description": "LDI until BC = 0",
+     "flags": "- - 0 0 0 -",
+     "forms": [
+      {
+       "syntax": "LDIR",
+       "cycles": "21/16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDD",
+     "description": "(DE) = (HL), HL--, DE--, BC--",
+     "flags": "- - 0 * 0 -",
+     "forms": [
+      {
+       "syntax": "LDD",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDDR",
+     "description": "LDD until BC = 0",
+     "flags": "- - 0 0 0 -",
+     "forms": [
+      {
+       "syntax": "LDDR",
+       "cycles": "21/16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CPI",
+     "description": "Compare A with (HL), HL++, BC--; P/V = (BC not 0)",
+     "flags": "S Z H * 1 -",
+     "forms": [
+      {
+       "syntax": "CPI",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CPIR",
+     "description": "CPI until BC = 0 or A = (HL)",
+     "flags": "S Z H * 1 -",
+     "forms": [
+      {
+       "syntax": "CPIR",
+       "cycles": "21/16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CPD",
+     "description": "Compare A with (HL), HL--, BC--; P/V = (BC not 0)",
+     "flags": "S Z H * 1 -",
+     "forms": [
+      {
+       "syntax": "CPD",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CPDR",
+     "description": "CPD until BC = 0 or A = (HL)",
+     "flags": "S Z H * 1 -",
+     "forms": [
+      {
+       "syntax": "CPDR",
+       "cycles": "21/16"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "8-bit arithmetic and logic",
+   "notes": "In every ALU instruction the first operand and the destination is A.",
+   "instructions": [
+    {
+     "mnemonic": "ADD",
+     "description": "A = A + operand",
+     "flags": "S Z H V 0 C",
+     "forms": [
+      {
+       "syntax": "ADD A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "ADD A,n",
+       "cycles": "7"
+      },
+      {
+       "syntax": "ADD A,(HL)",
+       "cycles": "7"
+      },
+      {
+       "syntax": "ADD A,(IX+d)",
+       "cycles": "19",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "ADD A,IXH",
+       "cycles": "8",
+       "notes": "undocumented; also IXL, IYH, IYL"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADC",
+     "description": "A = A + operand + carry",
+     "flags": "S Z H V 0 C",
+     "forms": [
+      {
+       "syntax": "ADC A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "ADC A,n",
+       "cycles": "7"
+      },
+      {
+       "syntax": "ADC A,(HL)",
+       "cycles": "7"
+      },
+      {
+       "syntax": "ADC A,(IX+d)",
+       "cycles": "19",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "ADC A,IXH",
+       "cycles": "8",
+       "notes": "undocumented; also IXL, IYH, IYL"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SUB",
+     "description": "A = A - operand",
+     "flags": "S Z H V 1 C",
+     "forms": [
+      {
+       "syntax": "SUB A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "SUB A,n",
+       "cycles": "7"
+      },
+      {
+       "syntax": "SUB A,(HL)",
+       "cycles": "7"
+      },
+      {
+       "syntax": "SUB A,(IX+d)",
+       "cycles": "19",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "SUB A,IXH",
+       "cycles": "8",
+       "notes": "undocumented; also IXL, IYH, IYL"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SBC",
+     "description": "A = A - operand - carry",
+     "flags": "S Z H V 1 C",
+     "forms": [
+      {
+       "syntax": "SBC A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "SBC A,n",
+       "cycles": "7"
+      },
+      {
+       "syntax": "SBC A,(HL)",
+       "cycles": "7"
+      },
+      {
+       "syntax": "SBC A,(IX+d)",
+       "cycles": "19",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "SBC A,IXH",
+       "cycles": "8",
+       "notes": "undocumented; also IXL, IYH, IYL"
+      }
+     ]
+    },
+    {
+     "mnemonic": "AND",
+     "description": "A = A AND operand",
+     "flags": "S Z 1 P 0 0",
+     "forms": [
+      {
+       "syntax": "AND A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "AND A,n",
+       "cycles": "7"
+      },
+      {
+       "syntax": "AND A,(HL)",
+       "cycles": "7"
+      },
+      {
+       "syntax": "AND A,(IX+d)",
+       "cycles": "19",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "AND A,IXH",
+       "cycles": "8",
+       "notes": "undocumented; also IXL, IYH, IYL"
+      }
+     ]
+    },
+    {
+     "mnemonic": "XOR",
+     "description": "A = A XOR operand (`XOR A` clears A in 1 byte)",
+     "flags": "S Z 0 P 0 0",
+     "forms": [
+      {
+       "syntax": "XOR A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "XOR A,n",
+       "cycles": "7"
+      },
+      {
+       "syntax": "XOR A,(HL)",
+       "cycles": "7"
+      },
+      {
+       "syntax": "XOR A,(IX+d)",
+       "cycles": "19",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "XOR A,IXH",
+       "cycles": "8",
+       "notes": "undocumented; also IXL, IYH, IYL"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OR",
+     "description": "A = A OR operand",
+     "flags": "S Z 0 P 0 0",
+     "forms": [
+      {
+       "syntax": "OR A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "OR A,n",
+       "cycles": "7"
+      },
+      {
+       "syntax": "OR A,(HL)",
+       "cycles": "7"
+      },
+      {
+       "syntax": "OR A,(IX+d)",
+       "cycles": "19",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "OR A,IXH",
+       "cycles": "8",
+       "notes": "undocumented; also IXL, IYH, IYL"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CP",
+     "description": "Compare: flags of A - operand, A unchanged",
+     "flags": "S Z H V 1 C",
+     "forms": [
+      {
+       "syntax": "CP A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "CP A,n",
+       "cycles": "7"
+      },
+      {
+       "syntax": "CP A,(HL)",
+       "cycles": "7"
+      },
+      {
+       "syntax": "CP A,(IX+d)",
+       "cycles": "19",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "CP A,IXH",
+       "cycles": "8",
+       "notes": "undocumented; also IXL, IYH, IYL"
+      }
+     ]
+    },
+    {
+     "mnemonic": "INC",
+     "description": "Increment an 8-bit register or memory byte",
+     "flags": "S Z H V 0 -",
+     "forms": [
+      {
+       "syntax": "INC B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "INC (HL)",
+       "cycles": "11"
+      },
+      {
+       "syntax": "INC (IX+d)",
+       "cycles": "23",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "INC IXH",
+       "cycles": "8",
+       "notes": "undocumented; also IXL, IYH, IYL"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DEC",
+     "description": "Decrement an 8-bit register or memory byte",
+     "flags": "S Z H V 1 -",
+     "forms": [
+      {
+       "syntax": "DEC B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "DEC (HL)",
+       "cycles": "11"
+      },
+      {
+       "syntax": "DEC (IX+d)",
+       "cycles": "23",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "DEC IXH",
+       "cycles": "8",
+       "notes": "undocumented; also IXL, IYH, IYL"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "General purpose and CPU control",
+   "instructions": [
+    {
+     "mnemonic": "DAA",
+     "description": "Decimal adjust A after a BCD addition or subtraction (uses N, H and C)",
+     "flags": "S Z H P - C",
+     "forms": [
+      {
+       "syntax": "DAA",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CPL",
+     "description": "A = NOT A",
+     "flags": "- - 1 - 1 -",
+     "forms": [
+      {
+       "syntax": "CPL",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NEG",
+     "description": "A = 0 - A",
+     "flags": "S Z H V 1 C",
+     "forms": [
+      {
+       "syntax": "NEG",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CCF",
+     "description": "Complement the carry flag; H = the old carry",
+     "flags": "- - * - 0 C",
+     "forms": [
+      {
+       "syntax": "CCF",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SCF",
+     "description": "Set the carry flag",
+     "flags": "- - 0 - 0 1",
+     "forms": [
+      {
+       "syntax": "SCF",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NOP",
+     "description": "No operation",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "NOP",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "HALT",
+     "description": "Execute NOPs until an interrupt or reset",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "HALT",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DI",
+     "description": "Disable maskable interrupts (IFF1 = IFF2 = 0)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "DI",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "EI",
+     "description": "Enable maskable interrupts after the next instruction",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "EI",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "IM",
+     "description": "Select interrupt mode 0, 1 or 2",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "IM 1",
+       "cycles": "8",
+       "notes": "also IM 0, IM 2"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "16-bit arithmetic",
+   "instructions": [
+    {
+     "mnemonic": "ADD",
+     "description": "HL = HL + register pair",
+     "flags": "- - H - 0 C",
+     "forms": [
+      {
+       "syntax": "ADD HL,BC",
+       "cycles": "11",
+       "notes": "also DE, HL, SP; H is the carry from bit 11"
+      },
+      {
+       "syntax": "ADD IX,BC",
+       "cycles": "15",
+       "notes": "IX with BC, DE, IX, SP; IY with BC, DE, IY, SP"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADC",
+     "description": "HL = HL + register pair + carry",
+     "flags": "S Z H V 0 C",
+     "forms": [
+      {
+       "syntax": "ADC HL,BC",
+       "cycles": "15",
+       "notes": "also DE, HL, SP"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SBC",
+     "description": "HL = HL - register pair - carry",
+     "flags": "S Z H V 1 C",
+     "forms": [
+      {
+       "syntax": "SBC HL,BC",
+       "cycles": "15",
+       "notes": "also DE, HL, SP"
+      }
+     ]
+    },
+    {
+     "mnemonic": "INC",
+     "description": "Increment a register pair",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "INC BC",
+       "cycles": "6",
+       "notes": "also DE, HL, SP"
+      },
+      {
+       "syntax": "INC IX",
+       "cycles": "10",
+       "notes": "also IY"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DEC",
+     "description": "Decrement a register pair",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "DEC BC",
+       "cycles": "6",
+       "notes": "also DE, HL, SP"
+      },
+      {
+       "syntax": "DEC IX",
+       "cycles": "10",
+       "notes": "also IY"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Rotates and shifts",
+   "notes": "The one-byte accumulator rotates leave S, Z and P/V alone; the $CB-prefixed forms set them from the result.",
+   "instructions": [
+    {
+     "mnemonic": "RLCA",
+     "description": "Rotate A left; bit 7 to carry and bit 0",
+     "flags": "- - 0 - 0 C",
+     "forms": [
+      {
+       "syntax": "RLCA",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RLA",
+     "description": "Rotate A left through carry",
+     "flags": "- - 0 - 0 C",
+     "forms": [
+      {
+       "syntax": "RLA",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RRCA",
+     "description": "Rotate A right; bit 0 to carry and bit 7",
+     "flags": "- - 0 - 0 C",
+     "forms": [
+      {
+       "syntax": "RRCA",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RRA",
+     "description": "Rotate A right through carry",
+     "flags": "- - 0 - 0 C",
+     "forms": [
+      {
+       "syntax": "RRA",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RLC",
+     "description": "Rotate left; bit 7 to carry and bit 0",
+     "flags": "S Z 0 P 0 C",
+     "forms": [
+      {
+       "syntax": "RLC B",
+       "cycles": "8",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "RLC (HL)",
+       "cycles": "15"
+      },
+      {
+       "syntax": "RLC (IX+d)",
+       "cycles": "23",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "RLC (IX+d),B",
+       "cycles": "23",
+       "notes": "undocumented: also copies the result to the register (A B C D E H L)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RRC",
+     "description": "Rotate right; bit 0 to carry and bit 7",
+     "flags": "S Z 0 P 0 C",
+     "forms": [
+      {
+       "syntax": "RRC B",
+       "cycles": "8",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "RRC (HL)",
+       "cycles": "15"
+      },
+      {
+       "syntax": "RRC (IX+d)",
+       "cycles": "23",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "RRC (IX+d),B",
+       "cycles": "23",
+       "notes": "undocumented: also copies the result to the register (A B C D E H L)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RL",
+     "description": "Rotate left through carry",
+     "flags": "S Z 0 P 0 C",
+     "forms": [
+      {
+       "syntax": "RL B",
+       "cycles": "8",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "RL (HL)",
+       "cycles": "15"
+      },
+      {
+       "syntax": "RL (IX+d)",
+       "cycles": "23",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "RL (IX+d),B",
+       "cycles": "23",
+       "notes": "undocumented: also copies the result to the register (A B C D E H L)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RR",
+     "description": "Rotate right through carry",
+     "flags": "S Z 0 P 0 C",
+     "forms": [
+      {
+       "syntax": "RR B",
+       "cycles": "8",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "RR (HL)",
+       "cycles": "15"
+      },
+      {
+       "syntax": "RR (IX+d)",
+       "cycles": "23",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "RR (IX+d),B",
+       "cycles": "23",
+       "notes": "undocumented: also copies the result to the register (A B C D E H L)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SLA",
+     "description": "Shift left; bit 7 to carry, 0 into bit 0",
+     "flags": "S Z 0 P 0 C",
+     "forms": [
+      {
+       "syntax": "SLA B",
+       "cycles": "8",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "SLA (HL)",
+       "cycles": "15"
+      },
+      {
+       "syntax": "SLA (IX+d)",
+       "cycles": "23",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "SLA (IX+d),B",
+       "cycles": "23",
+       "notes": "undocumented: also copies the result to the register (A B C D E H L)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SRA",
+     "description": "Arithmetic shift right; bit 0 to carry, bit 7 kept",
+     "flags": "S Z 0 P 0 C",
+     "forms": [
+      {
+       "syntax": "SRA B",
+       "cycles": "8",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "SRA (HL)",
+       "cycles": "15"
+      },
+      {
+       "syntax": "SRA (IX+d)",
+       "cycles": "23",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "SRA (IX+d),B",
+       "cycles": "23",
+       "notes": "undocumented: also copies the result to the register (A B C D E H L)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SRL",
+     "description": "Logical shift right; bit 0 to carry, 0 into bit 7",
+     "flags": "S Z 0 P 0 C",
+     "forms": [
+      {
+       "syntax": "SRL B",
+       "cycles": "8",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "SRL (HL)",
+       "cycles": "15"
+      },
+      {
+       "syntax": "SRL (IX+d)",
+       "cycles": "23",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "SRL (IX+d),B",
+       "cycles": "23",
+       "notes": "undocumented: also copies the result to the register (A B C D E H L)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SLL",
+     "mnemonics": [
+      "SLL",
+      "SL1"
+     ],
+     "description": "Undocumented: shift left; bit 7 to carry, 1 into bit 0",
+     "flags": "S Z 0 P 0 C",
+     "forms": [
+      {
+       "syntax": "SLL B",
+       "cycles": "8",
+       "notes": "any of A B C D E H L; also written `SL1`"
+      },
+      {
+       "syntax": "SLL (HL)",
+       "cycles": "15"
+      },
+      {
+       "syntax": "SLL (IX+d)",
+       "cycles": "23",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "SLL (IX+d),B",
+       "cycles": "23",
+       "notes": "undocumented: also copies the result to the register (A B C D E H L)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RLD",
+     "description": "Rotate the BCD digits left: (HL) high nibble to A low nibble, A low nibble to (HL) low nibble, (HL) low to (HL) high",
+     "flags": "S Z 0 P 0 -",
+     "forms": [
+      {
+       "syntax": "RLD",
+       "cycles": "18"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RRD",
+     "description": "Rotate the BCD digits right: (HL) low nibble to A low nibble, A low nibble to (HL) high nibble, (HL) high to (HL) low",
+     "flags": "S Z 0 P 0 -",
+     "forms": [
+      {
+       "syntax": "RRD",
+       "cycles": "18"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Bit operations",
+   "instructions": [
+    {
+     "mnemonic": "BIT",
+     "description": "Test bit b: Z = NOT bit",
+     "flags": "? Z 1 ? 0 -",
+     "forms": [
+      {
+       "syntax": "BIT 7,B",
+       "cycles": "8",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "BIT 7,(HL)",
+       "cycles": "12"
+      },
+      {
+       "syntax": "BIT 7,(IX+d)",
+       "cycles": "20",
+       "notes": "also (IY+d)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RES",
+     "description": "Clear bit b",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "RES 7,B",
+       "cycles": "8",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "RES 7,(HL)",
+       "cycles": "15"
+      },
+      {
+       "syntax": "RES 7,(IX+d)",
+       "cycles": "23",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "RES 7,(IX+d),B",
+       "cycles": "23",
+       "notes": "undocumented: also copies the result to the register (A B C D E H L)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SET",
+     "description": "Set bit b",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "SET 7,B",
+       "cycles": "8",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "SET 7,(HL)",
+       "cycles": "15"
+      },
+      {
+       "syntax": "SET 7,(IX+d)",
+       "cycles": "23",
+       "notes": "also (IY+d)"
+      },
+      {
+       "syntax": "SET 7,(IX+d),B",
+       "cycles": "23",
+       "notes": "undocumented: also copies the result to the register (A B C D E H L)"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Jumps",
+   "notes": "JP, CALL and RET take the conditions NZ, Z, NC, C, PO (parity odd / no overflow), PE (parity even / overflow), P (plus) and M (minus); JR only NZ, Z, NC and C.",
+   "instructions": [
+    {
+     "mnemonic": "JP",
+     "description": "Jump",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "JP nn",
+       "cycles": "10"
+      },
+      {
+       "syntax": "JP NZ,nn",
+       "cycles": "10",
+       "notes": "also Z, NC, C, PO, PE, P, M"
+      },
+      {
+       "syntax": "JP (HL)",
+       "cycles": "4",
+       "notes": "PC = HL; also written `JP HL`"
+      },
+      {
+       "syntax": "JP (IX)",
+       "cycles": "8",
+       "notes": "PC = IX; also (IY)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JR",
+     "description": "Jump relative: PC + 2 + d, -126 to +129 bytes from the instruction",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "JR label",
+       "cycles": "12"
+      },
+      {
+       "syntax": "JR NZ,label",
+       "cycles": "12/7",
+       "notes": "also Z, NC, C"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DJNZ",
+     "description": "Decrement B and jump relative if it is not 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "DJNZ label",
+       "cycles": "13/8"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Calls and returns",
+   "instructions": [
+    {
+     "mnemonic": "CALL",
+     "description": "Push the address of the next instruction and jump",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "CALL nn",
+       "cycles": "17"
+      },
+      {
+       "syntax": "CALL NZ,nn",
+       "cycles": "17/10",
+       "notes": "also Z, NC, C, PO, PE, P, M"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RET",
+     "description": "Return: pop PC",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "RET",
+       "cycles": "10"
+      },
+      {
+       "syntax": "RET NZ",
+       "cycles": "11/5",
+       "notes": "also Z, NC, C, PO, PE, P, M"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RETI",
+     "description": "Return from a maskable interrupt (signals Z80 peripherals that the handler is done)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "RETI",
+       "cycles": "14"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RETN",
+     "description": "Return from a non-maskable interrupt: also copies IFF2 to IFF1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "RETN",
+       "cycles": "14"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RST",
+     "description": "Call one of the eight restart addresses $00, $08, ... $38 in 1 byte",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "RST $38",
+       "cycles": "11"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Input and output",
+   "notes": "The Z80 puts a 16-bit address on the bus for I/O: `IN A,(n)` and `OUT (n),A` send A in the high byte, the (C) forms send B. Most machines decode only the low byte, which is the port number shown here. The block I/O instructions count with B alone. Zilog documents only their Z and N flags; on real chips the others change too (see *The Undocumented Z80 Documented*), so treat them as undefined.",
+   "instructions": [
+    {
+     "mnemonic": "IN",
+     "description": "Read a port",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "IN A,(n)",
+       "cycles": "11"
+      }
+     ]
+    },
+    {
+     "mnemonic": "IN",
+     "description": "Read the port in C and set the flags",
+     "flags": "S Z 0 P 0 -",
+     "forms": [
+      {
+       "syntax": "IN B,(C)",
+       "cycles": "12",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "IN F,(C)",
+       "cycles": "12",
+       "notes": "undocumented: sets the flags and discards the byte; also written `IN (C)`"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OUT",
+     "description": "Write a port",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "OUT (n),A",
+       "cycles": "11"
+      },
+      {
+       "syntax": "OUT (C),B",
+       "cycles": "12",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "OUT (C),0",
+       "cycles": "12",
+       "notes": "undocumented: writes 0 (255 on CMOS Z80s)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "INI",
+     "description": "(HL) = in (C), HL++, B--; Z = (B is 0)",
+     "flags": "? Z ? ? 1 ?",
+     "forms": [
+      {
+       "syntax": "INI",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "INIR",
+     "description": "INI until B = 0",
+     "flags": "? 1 ? ? 1 ?",
+     "forms": [
+      {
+       "syntax": "INIR",
+       "cycles": "21/16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "IND",
+     "description": "(HL) = in (C), HL--, B--; Z = (B is 0)",
+     "flags": "? Z ? ? 1 ?",
+     "forms": [
+      {
+       "syntax": "IND",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "INDR",
+     "description": "IND until B = 0",
+     "flags": "? 1 ? ? 1 ?",
+     "forms": [
+      {
+       "syntax": "INDR",
+       "cycles": "21/16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OUTI",
+     "description": "B--, out (C) = (HL), HL++; Z = (B is 0)",
+     "flags": "? Z ? ? 1 ?",
+     "forms": [
+      {
+       "syntax": "OUTI",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OTIR",
+     "description": "OUTI until B = 0",
+     "flags": "? 1 ? ? 1 ?",
+     "forms": [
+      {
+       "syntax": "OTIR",
+       "cycles": "21/16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OUTD",
+     "description": "B--, out (C) = (HL), HL--; Z = (B is 0)",
+     "flags": "? Z ? ? 1 ?",
+     "forms": [
+      {
+       "syntax": "OUTD",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OTDR",
+     "description": "OUTD until B = 0",
+     "flags": "? 1 ? ? 1 ?",
+     "forms": [
+      {
+       "syntax": "OTDR",
+       "cycles": "21/16"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "sources": [
+  "Zilog, *Z80 CPU User Manual* UM0080 (instruction set, T-state counts and interrupt response): https://www.zilog.com/docs/z80/um0080.pdf",
+  "ClrHome, *Z80 Opcode Table* (sizes, timings and flags of every documented and undocumented opcode): https://clrhome.org/table/",
+  "Sean Young, *The Undocumented Z80 Documented* (IXH/IXL, SLL, IN F,(C), OUT (C),0, DDCB/FDCB copy forms, block-instruction flags): http://www.z80.info/zip/z80-documented.pdf"
+ ]
+}

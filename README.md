@@ -114,6 +114,15 @@ the editor. Project files are kept in the browser and passed to the assembler fo
 `.include`. [web/tools/README.md](web/tools/README.md) explains how the tools are built;
 `node tools/web/run_tests.mjs` checks that what they emit assembles.
 
+## Hardware reference
+
+[docs/reference](docs/reference/README.md) has one document per target: the hardware, its memory
+maps, the register names the assembler predefines, and every instruction of its CPUs with the syntax
+the assembler accepts, its size and its clock cycles. The documents are generated from the data in
+`tools/docs/data` by `node tools/docs/build.mjs`, which assembles every example (so the syntax and
+the sizes are the assembler's own) and fails if the assembler knows an instruction the data leaves
+out. Cycle counts and memory maps come from the sources each document lists.
+
 ## Syntax
 
 * Numbers: `123`, `$7F`, `0x7F`, `7Fh`, `%1010`, `0b1010`, `1010b`, `@17`, `0o17`, `'A'`.

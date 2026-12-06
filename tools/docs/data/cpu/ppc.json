@@ -1,0 +1,4564 @@
+{
+ "title": "IBM PowerPC 750CL (Gekko / Broadway)",
+ "target": "ppc",
+ "summary": "32-bit big-endian RISC CPU of the PowerPC 750 (G3) family: 32 general purpose registers, 32 64-bit floating point registers, and every instruction 4 bytes long. It is superscalar: it fetches four instructions a cycle and dispatches up to two (plus a branch) to six units: two integer units (IU1, which also multiplies and divides, and IU2), the floating point unit (FPU), the load/store unit (LSU), the system register unit (SRU) and the branch processing unit (BPU). The Gekko (GameCube) and Broadway (Wii) add the paired-single extension: each floating point register can hold two single-precision values processed together, with load and store instructions that convert 8- and 16-bit integers through the quantization registers (GQRs). L1 caches: 32 KiB instruction and 32 KiB data (8-way, 32-byte lines), of which 16 KiB of the data cache can become a locked scratchpad with a DMA engine; 256 KiB unified L2.",
+ "setup": "label:",
+ "cycleUnit": "Cycles",
+ "flagsTitle": "Unit",
+ "registers": [
+  {
+   "name": "r0-r31",
+   "size": "32",
+   "use": "General purpose registers (also `0`-`31`). r1 (`sp`) is the stack pointer by convention, r2 (`rtoc`) and r13 the small-data pointers of the Nintendo/EABI ABI. As the base of an address (`d(rA)`, the rA of addi/addis) r0 reads as 0"
+  },
+  {
+   "name": "f0-f31",
+   "size": "64 (2x32)",
+   "use": "Floating point registers: one double, or with paired singles two singles ps0 and ps1"
+  },
+  {
+   "name": "CR",
+   "size": "32",
+   "use": "Condition register: eight 4-bit fields cr0-cr7, each LT GT EQ SO. cr0 is set by integer `.` instructions, cr1 by floating point `.` instructions; compares write any field"
+  },
+  {
+   "name": "XER",
+   "size": "32",
+   "use": "SO (summary overflow, sticky), OV (overflow), CA (carry) and the byte count of lswx/stswx"
+  },
+  {
+   "name": "LR",
+   "size": "32",
+   "use": "Link register: return address of bl, target of blr"
+  },
+  {
+   "name": "CTR",
+   "size": "32",
+   "use": "Count register: loop counter of bdnz, target of bctr"
+  },
+  {
+   "name": "FPSCR",
+   "size": "32",
+   "use": "Floating point status and control: exception flags and enables, rounding mode"
+  },
+  {
+   "name": "MSR",
+   "size": "32",
+   "use": "Machine state: EE ($8000: external interrupts and the decrementer), PR ($4000: user mode), FP ($2000: FPU enabled), ME ($1000: machine check), IP ($0040: exception vectors at $FFF00000 instead of 0), IR ($0020) and DR ($0010): instruction and data address translation, RI, LE"
+  },
+  {
+   "name": "SRR0, SRR1",
+   "size": "32",
+   "use": "Address and MSR saved by an exception, restored by rfi"
+  },
+  {
+   "name": "SPRG0-SPRG3",
+   "size": "32",
+   "use": "Scratch registers for exception handlers"
+  },
+  {
+   "name": "DEC",
+   "size": "32",
+   "use": "Decrementer: counts down at the time base rate and interrupts (vector $00900) when it goes negative, with MSR[EE] = 1"
+  },
+  {
+   "name": "TBL, TBU",
+   "size": "32+32",
+   "use": "Time base: 64-bit counter at a quarter of the bus clock (40.5 MHz on the GameCube, 60.75 MHz on the Wii)"
+  },
+  {
+   "name": "IBAT0-3, DBAT0-3",
+   "size": "64 each",
+   "use": "Block address translation: maps blocks of 128 KiB to 256 MiB of effective addresses to physical addresses with cache attributes. Broadway has four more pairs (IBAT4-7, DBAT4-7, SPRs 560-575) when HID4[SBE] = 1"
+  },
+  {
+   "name": "GQR0-GQR7",
+   "size": "32",
+   "use": "Graphics quantization registers of the paired-single loads and stores"
+  },
+  {
+   "name": "HID0, HID1, HID2, HID4",
+   "size": "32",
+   "use": "Hardware implementation registers: caches, branch prediction, paired singles, locked cache, write-gather pipe"
+  },
+  {
+   "name": "PC",
+   "size": "32",
+   "use": "Program counter (not directly accessible); always a multiple of 4"
+  }
+ ],
+ "flags": [
+  {
+   "name": "LT",
+   "title": "Less than (bit 0 of a CR field)",
+   "meaning": "Integer result or comparison negative / less; floating point: less than"
+  },
+  {
+   "name": "GT",
+   "title": "Greater than (bit 1)",
+   "meaning": "Result positive / greater"
+  },
+  {
+   "name": "EQ",
+   "title": "Equal (bit 2)",
+   "meaning": "Result zero / equal; stwcx.: the store was done"
+  },
+  {
+   "name": "SO",
+   "title": "Summary overflow (bit 3)",
+   "meaning": "Copy of XER[SO]; for floating point compares UN, unordered (a NaN)"
+  },
+  {
+   "name": "XER[SO]",
+   "title": "Summary overflow",
+   "meaning": "Set with OV by `o` instructions, stays set until cleared by mtxer or mcrxr"
+  },
+  {
+   "name": "XER[OV]",
+   "title": "Overflow",
+   "meaning": "Signed overflow of the last `o` instruction"
+  },
+  {
+   "name": "XER[CA]",
+   "title": "Carry",
+   "meaning": "Carry out of addc, adde, addic, subfc..., and the srawi/sraw rounding bit"
+  }
+ ],
+ "syntaxNotes": [
+  "GNU as syntax. Registers are written `r0`-`r31`, `f0`-`f31`, `cr0`-`cr7` (with or without `%`) or as plain numbers (`addi 3,1,8`); `sp` is r1 and `rtoc` r2. Operands are destination first.",
+  "A CR bit operand is an expression in which `cr0`-`cr7` are 0-7 and `lt`, `gt`, `eq`, `so`, `un` are 0-3: `4*cr1+eq` is bit 6.",
+  "`[o]` and `[.]` in a mnemonic mark its variants: `addo.` is `add` that also sets XER[OV]/SO and CR0. Every variant listed is a separate mnemonic of the same size and timing.",
+  "`x@l`, `x@h` and `x@ha` are the low half, high half and adjusted high half (for a sign-extended low half) of a value: `lis r3,x@ha` then `addi r3,r3,x@l` or `lwz r4,x@l(r3)` reaches any 32-bit address.",
+  "Branch operands are target addresses; a `+` or `-` written against a conditional branch mnemonic (`bne+ loop`) is the static prediction hint.",
+  "Every instruction is 4 bytes and must be word aligned. `#` starts a comment; `.long` is 32 bits, `.short` 16, `.float` and `.double` IEEE single and double, `.align n` aligns to 2^n bytes."
+ ],
+ "timing": [
+  "The 750CL is pipelined and superscalar, so an instruction has no fixed cycle count: the numbers are those of the IBM 750CL User's Manual (section 6.7, *Instruction Latency Summary*), in processor clocks, for operands in registers and data in the L1 cache. Independent instructions overlap: up to two instructions (plus a folded branch) are dispatched and two completed per cycle.",
+  "A single number n is the cycles the instruction occupies its unit before the result can be used. Integer instructions take 1 and can run in both integer units at once (Unit `IU`); `IU1` instructions (multiply, divide) only run in IU1.",
+  "**2-5**: integer multiplies stop early when the operands do not need the full 32x32-bit product (the multiplier's early exit), so the time depends on the values.",
+  "**a/b** (floating point and paired singles): the result is ready after a cycles, and the FPU accepts the next instruction after b cycles. The manual gives the cycles in each of the three FPU stages (multiply, add, normalize): 1-1-1 is 3/1 (single precision and paired-single operations, adds, moves, compares), 2-1-1 is 4/2 (double-precision multiplies and multiply-adds, the estimates fres/frsqrte). A single number (divides, mtfsf...) is not pipelined: the FPU is busy for all of it.",
+  "**a/b** (loads and stores): a is the latency until the loaded value can be used (2 for integer and floating point loads, 3 for paired-single quantized loads), b the cycles before the LSU can take the next one. For cache operations b is the throughput of back-to-back cache operations. **2+n**: load/store multiple and string instructions, n = number of words.",
+  "A data cache miss adds the time to fetch the 32-byte line from the L2 (a few cycles) or from main memory over the 60x bus, which runs at a third of the CPU clock (162 MHz on the GameCube, 243 MHz on the Wii); misses do not block later loads that hit (the cache is non-blocking). Misaligned accesses take extra cycles; the alignment exception ($00600) is raised only when a floating point load or store (or a paired-single one with type 0, float), lmw, stmw, lwarx, stwcx., eciwx or ecowx is not word aligned, and for dcbz/dcbz_l in write-through or cache-inhibited memory.",
+  "**F**: the branch is folded: the BPU removes it from the instruction stream, so a branch that is not taken, or taken and correctly predicted, costs no execution cycle. A taken branch whose target is in the branch target instruction cache (BTIC, 64 entries) continues with no gap; otherwise there is one idle fetch cycle. **C**: a branch that writes LR or CTR (bl, bdnz, bclrl...) cannot be folded: it takes a place in the completion queue (no execution unit). A mispredicted branch flushes the instructions fetched after it; the manual gives no fixed penalty, as it depends on where the right target is fetched from.",
+  "Conditional branches are predicted by a 512-entry branch history table when HID0[BHT] = 1, otherwise statically (backward taken, forward not taken, reversed by the `+`/`-` hint). A `bclr` right after `mtlr`, or `bcctr` after `mtctr`, waits for the move: set LR or CTR a few instructions earlier. A branch on a CR field written just before it waits for the compare.",
+  "SRU instructions (CR logical, SPR moves, sync, isync...) run one at a time and many are serializing: they wait until all earlier instructions are done, so they cost more than their cycle count in a busy pipeline.",
+  "Emulators such as Dolphin do not model this pipeline or the caches: code runs at an approximate fixed number of cycles per instruction, so measure timing on hardware."
+ ],
+ "tables": [
+  {
+   "title": "Quantization registers (GQR0-GQR7)",
+   "notes": "SPRs 912-919. psq_l/psq_st name one with their I operand. The load fields convert memory to floats, the store fields floats to memory. Bit numbers here count from 0 at the least significant bit (the IBM manual numbers from the other end). With type 0 (float) the scale is ignored, so a GQR of 0 makes psq_l/psq_st plain paired single-precision loads and stores.",
+   "columns": [
+    "Bits",
+    "Field",
+    "Meaning"
+   ],
+   "rows": [
+    [
+     "29-24",
+     "LD_SCALE",
+     "Load scale S, 6-bit two's complement: the value loaded is integer x 2^-S (S = 8 turns 8.8 fixed point into floats)"
+    ],
+    [
+     "18-16",
+     "LD_TYPE",
+     "Type in memory for loads: 0 single-precision float (4 bytes a value), 4 unsigned 8-bit, 5 unsigned 16-bit, 6 signed 8-bit, 7 signed 16-bit; 1-3 reserved"
+    ],
+    [
+     "13-8",
+     "ST_SCALE",
+     "Store scale S: the integer stored is float x 2^S, rounded towards zero and clamped to the type's range"
+    ],
+    [
+     "2-0",
+     "ST_TYPE",
+     "Type in memory for stores (same codes)"
+    ],
+    [
+     "others",
+     "-",
+     "Reserved, 0"
+    ]
+   ]
+  },
+  {
+   "title": "Branch conditions (BO operand)",
+   "notes": "The 5-bit BO operand of bc, bclr and bcctr; the simplified mnemonics fill it in. y (the lowest bit) is the prediction hint the assembler sets for `+`/`-`.",
+   "columns": [
+    "BO",
+    "Branch if",
+    "Simplified mnemonics"
+   ],
+   "rows": [
+    [
+     "0 (0000y)",
+     "--CTR != 0 and the CR bit is 0",
+     "bdnzf"
+    ],
+    [
+     "2 (0001y)",
+     "--CTR = 0 and the CR bit is 0",
+     "bdzf"
+    ],
+    [
+     "4 (001zy)",
+     "the CR bit is 0",
+     "bf, bge, ble, bne, bns, bnu, bnl, bng"
+    ],
+    [
+     "8 (0100y)",
+     "--CTR != 0 and the CR bit is 1",
+     "bdnzt"
+    ],
+    [
+     "10 (0101y)",
+     "--CTR = 0 and the CR bit is 1",
+     "bdzt"
+    ],
+    [
+     "12 (011zy)",
+     "the CR bit is 1",
+     "bt, blt, bgt, beq, bso, bun"
+    ],
+    [
+     "16 (1z00y)",
+     "--CTR != 0",
+     "bdnz"
+    ],
+    [
+     "18 (1z01y)",
+     "--CTR = 0",
+     "bdz"
+    ],
+    [
+     "20 (1z1zz)",
+     "always",
+     "b...lr / b...ctr without a condition: blr, bctr"
+    ]
+   ]
+  }
+ ],
+ "groups": [
+  {
+   "title": "Integer arithmetic",
+   "notes": "Every integer instruction except multiply and divide runs in either integer unit (IU1 or IU2), so two can execute in the same cycle. Multiply and divide only run in IU1. `[o]` sets XER[OV] (and the sticky XER[SO]) on signed overflow; `[.]` sets CR0 from the result. In `d(rA)` and as the rA of `addi`/`addis`, register 0 reads as the value 0, not r0.",
+   "instructions": [
+    {
+     "mnemonic": "add[o][.]",
+     "mnemonics": [
+      "add",
+      "add.",
+      "addo",
+      "addo."
+     ],
+     "flags": "IU",
+     "description": "rD = rA + rB",
+     "forms": [
+      {
+       "syntax": "add r3,r4,r5",
+       "cycles": "1"
+      },
+      {
+       "syntax": "add. r3,r4,r5",
+       "cycles": "1",
+       "notes": "also sets CR0"
+      },
+      {
+       "syntax": "addo r3,r4,r5",
+       "cycles": "1",
+       "notes": "also sets XER[OV] and XER[SO]"
+      }
+     ]
+    },
+    {
+     "mnemonic": "addc[o][.]",
+     "mnemonics": [
+      "addc",
+      "addc.",
+      "addco",
+      "addco."
+     ],
+     "flags": "IU",
+     "description": "rD = rA + rB; XER[CA] = carry out",
+     "forms": [
+      {
+       "syntax": "addc r3,r4,r5",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "adde[o][.]",
+     "mnemonics": [
+      "adde",
+      "adde.",
+      "addeo",
+      "addeo."
+     ],
+     "flags": "IU",
+     "description": "rD = rA + rB + XER[CA]; XER[CA] = carry out (multi-word addition)",
+     "forms": [
+      {
+       "syntax": "adde r3,r4,r5",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "addi",
+     "mnemonics": [
+      "addi",
+      "li",
+      "la",
+      "subi"
+     ],
+     "flags": "IU",
+     "description": "rD = (rA or 0) + signed 16-bit immediate",
+     "forms": [
+      {
+       "syntax": "addi r3,r4,-8",
+       "cycles": "1"
+      },
+      {
+       "syntax": "li r3,-1",
+       "cycles": "1",
+       "notes": "load a signed 16-bit value: addi rD,0,value"
+      },
+      {
+       "syntax": "la r3,8(r1)",
+       "cycles": "1",
+       "notes": "load the address d(rA): addi rD,rA,d"
+      },
+      {
+       "syntax": "subi r3,r4,8",
+       "cycles": "1",
+       "notes": "addi rD,rA,-value"
+      },
+      {
+       "syntax": "addi r3,r3,label@l",
+       "cycles": "1",
+       "notes": "with `lis rD,label@ha` before it, loads a 32-bit address"
+      }
+     ]
+    },
+    {
+     "mnemonic": "addis",
+     "mnemonics": [
+      "addis",
+      "lis",
+      "subis"
+     ],
+     "flags": "IU",
+     "description": "rD = (rA or 0) + (immediate << 16)",
+     "forms": [
+      {
+       "syntax": "addis r3,r4,0x1234",
+       "cycles": "1"
+      },
+      {
+       "syntax": "lis r3,0x8000",
+       "cycles": "1",
+       "notes": "load the high half and clear the low half: addis rD,0,value"
+      },
+      {
+       "syntax": "lis r3,label@ha",
+       "cycles": "1",
+       "notes": "`@ha` is the high half adjusted for a sign-extended low half"
+      },
+      {
+       "syntax": "subis r3,r4,1",
+       "cycles": "1",
+       "notes": "addis rD,rA,-value"
+      }
+     ]
+    },
+    {
+     "mnemonic": "addic",
+     "mnemonics": [
+      "addic",
+      "subic"
+     ],
+     "flags": "IU",
+     "description": "rD = rA + signed immediate; sets XER[CA]",
+     "forms": [
+      {
+       "syntax": "addic r3,r4,1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "subic r3,r4,1",
+       "cycles": "1",
+       "notes": "addic rD,rA,-value"
+      }
+     ]
+    },
+    {
+     "mnemonic": "addic.",
+     "mnemonics": [
+      "addic.",
+      "subic."
+     ],
+     "flags": "IU",
+     "description": "rD = rA + signed immediate; sets XER[CA] and CR0 (the only immediate add that sets CR0)",
+     "forms": [
+      {
+       "syntax": "addic. r3,r4,-1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "subic. r3,r3,1",
+       "cycles": "1",
+       "notes": "addic. rD,rA,-value: a loop counter that sets CR0"
+      }
+     ]
+    },
+    {
+     "mnemonic": "addme[o][.]",
+     "mnemonics": [
+      "addme",
+      "addme.",
+      "addmeo",
+      "addmeo."
+     ],
+     "flags": "IU",
+     "description": "rD = rA + XER[CA] - 1",
+     "forms": [
+      {
+       "syntax": "addme r3,r4",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "addze[o][.]",
+     "mnemonics": [
+      "addze",
+      "addze.",
+      "addzeo",
+      "addzeo."
+     ],
+     "flags": "IU",
+     "description": "rD = rA + XER[CA]",
+     "forms": [
+      {
+       "syntax": "addze r3,r4",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "subf[o][.]",
+     "mnemonics": [
+      "subf",
+      "subf.",
+      "subfo",
+      "subfo.",
+      "sub",
+      "sub.",
+      "subo",
+      "subo."
+     ],
+     "flags": "IU",
+     "description": "rD = rB - rA (subtract from)",
+     "forms": [
+      {
+       "syntax": "subf r3,r4,r5",
+       "cycles": "1"
+      },
+      {
+       "syntax": "sub r3,r5,r4",
+       "cycles": "1",
+       "notes": "rD = rA - rB with the operands in the usual order: subf rD,rB,rA"
+      }
+     ]
+    },
+    {
+     "mnemonic": "subfc[o][.]",
+     "mnemonics": [
+      "subfc",
+      "subfc.",
+      "subfco",
+      "subfco.",
+      "subc",
+      "subc.",
+      "subco",
+      "subco."
+     ],
+     "flags": "IU",
+     "description": "rD = rB - rA; XER[CA] = carry (1 when there is no borrow)",
+     "forms": [
+      {
+       "syntax": "subfc r3,r4,r5",
+       "cycles": "1"
+      },
+      {
+       "syntax": "subc r3,r5,r4",
+       "cycles": "1",
+       "notes": "subfc rD,rB,rA"
+      }
+     ]
+    },
+    {
+     "mnemonic": "subfe[o][.]",
+     "mnemonics": [
+      "subfe",
+      "subfe.",
+      "subfeo",
+      "subfeo."
+     ],
+     "flags": "IU",
+     "description": "rD = NOT rA + rB + XER[CA] (multi-word subtraction)",
+     "forms": [
+      {
+       "syntax": "subfe r3,r4,r5",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "subfic",
+     "mnemonics": [
+      "subfic"
+     ],
+     "flags": "IU",
+     "description": "rD = signed immediate - rA; sets XER[CA]",
+     "forms": [
+      {
+       "syntax": "subfic r3,r4,100",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "subfme[o][.]",
+     "mnemonics": [
+      "subfme",
+      "subfme.",
+      "subfmeo",
+      "subfmeo."
+     ],
+     "flags": "IU",
+     "description": "rD = NOT rA + XER[CA] - 1",
+     "forms": [
+      {
+       "syntax": "subfme r3,r4",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "subfze[o][.]",
+     "mnemonics": [
+      "subfze",
+      "subfze.",
+      "subfzeo",
+      "subfzeo."
+     ],
+     "flags": "IU",
+     "description": "rD = NOT rA + XER[CA]",
+     "forms": [
+      {
+       "syntax": "subfze r3,r4",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "neg[o][.]",
+     "mnemonics": [
+      "neg",
+      "neg.",
+      "nego",
+      "nego."
+     ],
+     "flags": "IU",
+     "description": "rD = -rA",
+     "forms": [
+      {
+       "syntax": "neg r3,r4",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mulli",
+     "mnemonics": [
+      "mulli"
+     ],
+     "flags": "IU1",
+     "description": "rD = low 32 bits of rA x signed 16-bit immediate",
+     "forms": [
+      {
+       "syntax": "mulli r3,r4,10",
+       "cycles": "2-3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mullw[o][.]",
+     "mnemonics": [
+      "mullw",
+      "mullw.",
+      "mullwo",
+      "mullwo."
+     ],
+     "flags": "IU1",
+     "description": "rD = low 32 bits of rA x rB",
+     "forms": [
+      {
+       "syntax": "mullw r3,r4,r5",
+       "cycles": "2-5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mulhw[.]",
+     "mnemonics": [
+      "mulhw",
+      "mulhw."
+     ],
+     "flags": "IU1",
+     "description": "rD = high 32 bits of the signed 64-bit product rA x rB",
+     "forms": [
+      {
+       "syntax": "mulhw r3,r4,r5",
+       "cycles": "2-5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mulhwu[.]",
+     "mnemonics": [
+      "mulhwu",
+      "mulhwu."
+     ],
+     "flags": "IU1",
+     "description": "rD = high 32 bits of the unsigned 64-bit product rA x rB",
+     "forms": [
+      {
+       "syntax": "mulhwu r3,r4,r5",
+       "cycles": "2-6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "divw[o][.]",
+     "mnemonics": [
+      "divw",
+      "divw.",
+      "divwo",
+      "divwo."
+     ],
+     "flags": "IU1",
+     "description": "rD = rA / rB, signed, rounded towards zero (no remainder: compute it with mullw and subf). Dividing by 0 or $80000000 by -1 leaves rD undefined",
+     "forms": [
+      {
+       "syntax": "divw r3,r4,r5",
+       "cycles": "19"
+      }
+     ]
+    },
+    {
+     "mnemonic": "divwu[o][.]",
+     "mnemonics": [
+      "divwu",
+      "divwu.",
+      "divwuo",
+      "divwuo."
+     ],
+     "flags": "IU1",
+     "description": "rD = rA / rB, unsigned",
+     "forms": [
+      {
+       "syntax": "divwu r3,r4,r5",
+       "cycles": "19"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Compare",
+   "notes": "A compare writes LT, GT and EQ of a CR field (cr0 when it is left out) and copies XER[SO] into its SO bit. The `L` operand of the full forms must be 0 on this 32-bit CPU.",
+   "instructions": [
+    {
+     "mnemonic": "cmp",
+     "mnemonics": [
+      "cmp",
+      "cmpw"
+     ],
+     "flags": "IU",
+     "description": "Signed compare of rA with rB",
+     "forms": [
+      {
+       "syntax": "cmpw r3,r4",
+       "cycles": "1",
+       "notes": "cmp cr0,0,rA,rB"
+      },
+      {
+       "syntax": "cmpw cr1,r3,r4",
+       "cycles": "1"
+      },
+      {
+       "syntax": "cmp cr0,0,r3,r4",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "cmpi",
+     "mnemonics": [
+      "cmpi",
+      "cmpwi"
+     ],
+     "flags": "IU",
+     "description": "Signed compare of rA with a signed 16-bit immediate",
+     "forms": [
+      {
+       "syntax": "cmpwi r3,0",
+       "cycles": "1"
+      },
+      {
+       "syntax": "cmpwi cr7,r3,-1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "cmpi cr0,0,r3,100",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "cmpl",
+     "mnemonics": [
+      "cmpl",
+      "cmplw"
+     ],
+     "flags": "IU",
+     "description": "Unsigned compare of rA with rB",
+     "forms": [
+      {
+       "syntax": "cmplw r3,r4",
+       "cycles": "1"
+      },
+      {
+       "syntax": "cmpl cr1,0,r3,r4",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "cmpli",
+     "mnemonics": [
+      "cmpli",
+      "cmplwi"
+     ],
+     "flags": "IU",
+     "description": "Unsigned compare of rA with an unsigned 16-bit immediate",
+     "forms": [
+      {
+       "syntax": "cmplwi r3,0xffff",
+       "cycles": "1"
+      },
+      {
+       "syntax": "cmpli cr1,0,r3,10",
+       "cycles": "1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Logical",
+   "notes": "The immediate forms take an unsigned 16-bit value (`ori`/`xori` on the low half, `oris`/`xoris`/`andis.` on the high half). `andi.` and `andis.` exist only with the dot: they always set CR0.",
+   "instructions": [
+    {
+     "mnemonic": "and[.]",
+     "mnemonics": [
+      "and",
+      "and."
+     ],
+     "flags": "IU",
+     "description": "rA = rS AND rB",
+     "forms": [
+      {
+       "syntax": "and r3,r4,r5",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "andc[.]",
+     "mnemonics": [
+      "andc",
+      "andc."
+     ],
+     "flags": "IU",
+     "description": "rA = rS AND NOT rB",
+     "forms": [
+      {
+       "syntax": "andc r3,r4,r5",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "andi.",
+     "mnemonics": [
+      "andi."
+     ],
+     "flags": "IU",
+     "description": "rA = rS AND unsigned immediate; sets CR0",
+     "forms": [
+      {
+       "syntax": "andi. r3,r4,0x00ff",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "andis.",
+     "mnemonics": [
+      "andis."
+     ],
+     "flags": "IU",
+     "description": "rA = rS AND (immediate << 16); sets CR0",
+     "forms": [
+      {
+       "syntax": "andis. r3,r4,0x8000",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "or[.]",
+     "mnemonics": [
+      "or",
+      "or.",
+      "mr",
+      "mr."
+     ],
+     "flags": "IU",
+     "description": "rA = rS OR rB",
+     "forms": [
+      {
+       "syntax": "or r3,r4,r5",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mr r3,r4",
+       "cycles": "1",
+       "notes": "copy a register: or rA,rS,rS"
+      }
+     ]
+    },
+    {
+     "mnemonic": "orc[.]",
+     "mnemonics": [
+      "orc",
+      "orc."
+     ],
+     "flags": "IU",
+     "description": "rA = rS OR NOT rB",
+     "forms": [
+      {
+       "syntax": "orc r3,r4,r5",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ori",
+     "mnemonics": [
+      "ori",
+      "nop"
+     ],
+     "flags": "IU",
+     "description": "rA = rS OR unsigned immediate",
+     "forms": [
+      {
+       "syntax": "ori r3,r3,0x5678",
+       "cycles": "1"
+      },
+      {
+       "syntax": "nop",
+       "cycles": "1",
+       "notes": "ori 0,0,0: still takes a dispatch slot and an integer unit"
+      }
+     ]
+    },
+    {
+     "mnemonic": "oris",
+     "mnemonics": [
+      "oris"
+     ],
+     "flags": "IU",
+     "description": "rA = rS OR (immediate << 16)",
+     "forms": [
+      {
+       "syntax": "oris r3,r4,0x1234",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "xor[.]",
+     "mnemonics": [
+      "xor",
+      "xor."
+     ],
+     "flags": "IU",
+     "description": "rA = rS XOR rB",
+     "forms": [
+      {
+       "syntax": "xor r3,r4,r5",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "xori",
+     "mnemonics": [
+      "xori"
+     ],
+     "flags": "IU",
+     "description": "rA = rS XOR unsigned immediate",
+     "forms": [
+      {
+       "syntax": "xori r3,r4,1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "xoris",
+     "mnemonics": [
+      "xoris"
+     ],
+     "flags": "IU",
+     "description": "rA = rS XOR (immediate << 16)",
+     "forms": [
+      {
+       "syntax": "xoris r3,r4,0x8000",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "nand[.]",
+     "mnemonics": [
+      "nand",
+      "nand."
+     ],
+     "flags": "IU",
+     "description": "rA = NOT (rS AND rB)",
+     "forms": [
+      {
+       "syntax": "nand r3,r4,r5",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "nor[.]",
+     "mnemonics": [
+      "nor",
+      "nor.",
+      "not",
+      "not."
+     ],
+     "flags": "IU",
+     "description": "rA = NOT (rS OR rB)",
+     "forms": [
+      {
+       "syntax": "nor r3,r4,r5",
+       "cycles": "1"
+      },
+      {
+       "syntax": "not r3,r4",
+       "cycles": "1",
+       "notes": "nor rA,rS,rS"
+      }
+     ]
+    },
+    {
+     "mnemonic": "eqv[.]",
+     "mnemonics": [
+      "eqv",
+      "eqv."
+     ],
+     "flags": "IU",
+     "description": "rA = NOT (rS XOR rB)",
+     "forms": [
+      {
+       "syntax": "eqv r3,r4,r5",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "extsb[.]",
+     "mnemonics": [
+      "extsb",
+      "extsb."
+     ],
+     "flags": "IU",
+     "description": "rA = low byte of rS, sign-extended",
+     "forms": [
+      {
+       "syntax": "extsb r3,r4",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "extsh[.]",
+     "mnemonics": [
+      "extsh",
+      "extsh."
+     ],
+     "flags": "IU",
+     "description": "rA = low half of rS, sign-extended",
+     "forms": [
+      {
+       "syntax": "extsh r3,r4",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "cntlzw[.]",
+     "mnemonics": [
+      "cntlzw",
+      "cntlzw."
+     ],
+     "flags": "IU",
+     "description": "rA = number of leading zero bits of rS (0-32)",
+     "forms": [
+      {
+       "syntax": "cntlzw r3,r4",
+       "cycles": "1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Rotate and shift",
+   "notes": "PowerPC numbers bits from 0 (the most significant) to 31. `rlwinm` rotates left and ANDs with a mask of ones from bit MB to bit ME (wrapping round when MB > ME); the assembler also takes the mask as a 32-bit value instead of MB, ME (`rlwinm r3,r4,8,0xff`). The shift and field mnemonics are all rotates: their expansion is given with each. Every form has a `.` variant that sets CR0.",
+   "instructions": [
+    {
+     "mnemonic": "rlwinm[.]",
+     "mnemonics": [
+      "rlwinm",
+      "rlwinm.",
+      "rotlwi",
+      "rotlwi.",
+      "rotrwi",
+      "rotrwi.",
+      "slwi",
+      "slwi.",
+      "srwi",
+      "srwi.",
+      "extlwi",
+      "extlwi.",
+      "extrwi",
+      "extrwi.",
+      "clrlwi",
+      "clrlwi.",
+      "clrrwi",
+      "clrrwi.",
+      "clrlslwi",
+      "clrlslwi."
+     ],
+     "flags": "IU",
+     "description": "rA = rotate_left(rS, SH) AND mask(MB, ME)",
+     "forms": [
+      {
+       "syntax": "rlwinm r3,r4,8,24,31",
+       "cycles": "1"
+      },
+      {
+       "syntax": "rlwinm r3,r4,8,0xff",
+       "cycles": "1",
+       "notes": "the mask as a value"
+      },
+      {
+       "syntax": "rotlwi r3,r4,8",
+       "cycles": "1",
+       "notes": "rlwinm rA,rS,n,0,31"
+      },
+      {
+       "syntax": "rotrwi r3,r4,8",
+       "cycles": "1",
+       "notes": "rlwinm rA,rS,32-n,0,31"
+      },
+      {
+       "syntax": "slwi r3,r4,2",
+       "cycles": "1",
+       "notes": "shift left: rlwinm rA,rS,n,0,31-n"
+      },
+      {
+       "syntax": "srwi r3,r4,2",
+       "cycles": "1",
+       "notes": "logical shift right: rlwinm rA,rS,32-n,n,31"
+      },
+      {
+       "syntax": "extlwi r3,r4,8,16",
+       "cycles": "1",
+       "notes": "n bits from bit b, left-justified: rlwinm rA,rS,b,0,n-1"
+      },
+      {
+       "syntax": "extrwi r3,r4,8,16",
+       "cycles": "1",
+       "notes": "n bits from bit b, right-justified: rlwinm rA,rS,b+n,32-n,31"
+      },
+      {
+       "syntax": "clrlwi r3,r4,16",
+       "cycles": "1",
+       "notes": "clear the n high bits: rlwinm rA,rS,0,n,31"
+      },
+      {
+       "syntax": "clrrwi r3,r4,5",
+       "cycles": "1",
+       "notes": "clear the n low bits (align down): rlwinm rA,rS,0,0,31-n"
+      },
+      {
+       "syntax": "clrlslwi r3,r4,16,2",
+       "cycles": "1",
+       "notes": "clear the b high bits, then shift left by n (scale an index): rlwinm rA,rS,n,b-n,31-n"
+      }
+     ]
+    },
+    {
+     "mnemonic": "rlwimi[.]",
+     "mnemonics": [
+      "rlwimi",
+      "rlwimi.",
+      "inslwi",
+      "inslwi.",
+      "insrwi",
+      "insrwi."
+     ],
+     "flags": "IU",
+     "description": "rA = (rotate_left(rS, SH) AND mask) OR (rA AND NOT mask): inserts a bit field into rA",
+     "forms": [
+      {
+       "syntax": "rlwimi r3,r4,16,8,15",
+       "cycles": "1"
+      },
+      {
+       "syntax": "inslwi r3,r4,8,16",
+       "cycles": "1",
+       "notes": "insert the n high bits of rS at bit b: rlwimi rA,rS,32-b,b,b+n-1"
+      },
+      {
+       "syntax": "insrwi r3,r4,8,16",
+       "cycles": "1",
+       "notes": "insert the n low bits of rS at bit b: rlwimi rA,rS,32-(b+n),b,b+n-1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "rlwnm[.]",
+     "mnemonics": [
+      "rlwnm",
+      "rlwnm.",
+      "rotlw",
+      "rotlw."
+     ],
+     "flags": "IU",
+     "description": "rA = rotate_left(rS, rB AND 31) AND mask(MB, ME)",
+     "forms": [
+      {
+       "syntax": "rlwnm r3,r4,r5,0,31",
+       "cycles": "1"
+      },
+      {
+       "syntax": "rotlw r3,r4,r5",
+       "cycles": "1",
+       "notes": "rlwnm rA,rS,rB,0,31"
+      }
+     ]
+    },
+    {
+     "mnemonic": "slw[.]",
+     "mnemonics": [
+      "slw",
+      "slw."
+     ],
+     "flags": "IU",
+     "description": "rA = rS << (rB AND 63); 0 when the count is 32 or more",
+     "forms": [
+      {
+       "syntax": "slw r3,r4,r5",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "srw[.]",
+     "mnemonics": [
+      "srw",
+      "srw."
+     ],
+     "flags": "IU",
+     "description": "rA = rS >> (rB AND 63), logical; 0 when the count is 32 or more",
+     "forms": [
+      {
+       "syntax": "srw r3,r4,r5",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "sraw[.]",
+     "mnemonics": [
+      "sraw",
+      "sraw."
+     ],
+     "flags": "IU",
+     "description": "rA = rS >> (rB AND 63), arithmetic (all sign bits when the count is 32 or more); XER[CA] = 1 when rS is negative and 1 bits were shifted out",
+     "forms": [
+      {
+       "syntax": "sraw r3,r4,r5",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "srawi[.]",
+     "mnemonics": [
+      "srawi",
+      "srawi."
+     ],
+     "flags": "IU",
+     "description": "rA = rS >> n, arithmetic; sets XER[CA] as sraw. srawi then addze divides by 2^n rounding towards zero",
+     "forms": [
+      {
+       "syntax": "srawi r3,r4,4",
+       "cycles": "1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Traps",
+   "notes": "A trap raises the program exception (vector $00700) when the comparison of rA with rB (or with a signed immediate) matches any condition set in the 5-bit TO operand: 16 less than, 8 greater than, 4 equal, 2 unsigned less than, 1 unsigned greater than. The simplified mnemonics name the condition: lt, le, eq, ge, gt, nl, ne, ng (signed) and llt, lle, lge, lgt, lnl, lng (unsigned); `u` is unconditional.",
+   "instructions": [
+    {
+     "mnemonic": "tw",
+     "mnemonics": [
+      "tw",
+      "trap",
+      "twu",
+      "twlt",
+      "twle",
+      "tweq",
+      "twge",
+      "twgt",
+      "twnl",
+      "twne",
+      "twng",
+      "twllt",
+      "twlle",
+      "twlge",
+      "twlgt",
+      "twlnl",
+      "twlng"
+     ],
+     "flags": "IU",
+     "description": "Trap if rA compared with rB matches TO",
+     "forms": [
+      {
+       "syntax": "tw 4,r3,r4",
+       "cycles": "2"
+      },
+      {
+       "syntax": "tweq r3,r4",
+       "cycles": "2",
+       "notes": "tw 4,rA,rB"
+      },
+      {
+       "syntax": "twlgt r3,r4",
+       "cycles": "2",
+       "notes": "tw 1,rA,rB"
+      },
+      {
+       "syntax": "trap",
+       "cycles": "2",
+       "notes": "always: tw 31,0,0"
+      },
+      {
+       "syntax": "twu r3,r4",
+       "cycles": "2",
+       "notes": "tw 31,rA,rB"
+      }
+     ]
+    },
+    {
+     "mnemonic": "twi",
+     "mnemonics": [
+      "twi",
+      "twui",
+      "twlti",
+      "twlei",
+      "tweqi",
+      "twgei",
+      "twgti",
+      "twnli",
+      "twnei",
+      "twngi",
+      "twllti",
+      "twllei",
+      "twlgei",
+      "twlgti",
+      "twlnli",
+      "twlngi"
+     ],
+     "flags": "IU",
+     "description": "Trap if rA compared with a signed immediate matches TO",
+     "forms": [
+      {
+       "syntax": "twi 8,r3,100",
+       "cycles": "2"
+      },
+      {
+       "syntax": "twgti r3,100",
+       "cycles": "2",
+       "notes": "twi 8,rA,value"
+      },
+      {
+       "syntax": "twllti r3,16",
+       "cycles": "2",
+       "notes": "twi 2,rA,value"
+      },
+      {
+       "syntax": "twui r3,0",
+       "cycles": "2",
+       "notes": "twi 31,rA,value"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Integer loads and stores",
+   "notes": "Every load and store has four forms: `d(rA)` with a signed 16-bit offset, `u` (update: rA is set to the address afterwards), `x` (indexed: the address is rA + rB) and `ux`. rA = 0 means address 0 + d (or + rB) in the plain forms; in the update forms rA cannot be r0, and for loads not the loaded register either (the assembler checks). Timing a/b: a is the latency until the loaded value can be used, b the cycles before the next load or store can start, for a cache hit; see the timing notes for misses.",
+   "instructions": [
+    {
+     "mnemonic": "lbz[u][x]",
+     "mnemonics": [
+      "lbz",
+      "lbzu",
+      "lbzx",
+      "lbzux"
+     ],
+     "flags": "LSU",
+     "description": "Load a byte, zero-extended",
+     "forms": [
+      {
+       "syntax": "lbz r3,8(r4)",
+       "cycles": "2/1"
+      },
+      {
+       "syntax": "lbzu r3,8(r4)",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + 8"
+      },
+      {
+       "syntax": "lbzx r3,r4,r5",
+       "cycles": "2/1",
+       "notes": "address r4 + r5"
+      },
+      {
+       "syntax": "lbzux r3,r4,r5",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + r5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "lhz[u][x]",
+     "mnemonics": [
+      "lhz",
+      "lhzu",
+      "lhzx",
+      "lhzux"
+     ],
+     "flags": "LSU",
+     "description": "Load a halfword, zero-extended",
+     "forms": [
+      {
+       "syntax": "lhz r3,8(r4)",
+       "cycles": "2/1"
+      },
+      {
+       "syntax": "lhzu r3,8(r4)",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + 8"
+      },
+      {
+       "syntax": "lhzx r3,r4,r5",
+       "cycles": "2/1",
+       "notes": "address r4 + r5"
+      },
+      {
+       "syntax": "lhzux r3,r4,r5",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + r5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "lha[u][x]",
+     "mnemonics": [
+      "lha",
+      "lhau",
+      "lhax",
+      "lhaux"
+     ],
+     "flags": "LSU",
+     "description": "Load a halfword, sign-extended",
+     "forms": [
+      {
+       "syntax": "lha r3,8(r4)",
+       "cycles": "2/1"
+      },
+      {
+       "syntax": "lhau r3,8(r4)",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + 8"
+      },
+      {
+       "syntax": "lhax r3,r4,r5",
+       "cycles": "2/1",
+       "notes": "address r4 + r5"
+      },
+      {
+       "syntax": "lhaux r3,r4,r5",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + r5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "lwz[u][x]",
+     "mnemonics": [
+      "lwz",
+      "lwzu",
+      "lwzx",
+      "lwzux"
+     ],
+     "flags": "LSU",
+     "description": "Load a word",
+     "forms": [
+      {
+       "syntax": "lwz r3,8(r4)",
+       "cycles": "2/1"
+      },
+      {
+       "syntax": "lwzu r3,8(r4)",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + 8"
+      },
+      {
+       "syntax": "lwzx r3,r4,r5",
+       "cycles": "2/1",
+       "notes": "address r4 + r5"
+      },
+      {
+       "syntax": "lwzux r3,r4,r5",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + r5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "stb[u][x]",
+     "mnemonics": [
+      "stb",
+      "stbu",
+      "stbx",
+      "stbux"
+     ],
+     "flags": "LSU",
+     "description": "Store the low byte of rS",
+     "forms": [
+      {
+       "syntax": "stb r3,8(r4)",
+       "cycles": "2/1"
+      },
+      {
+       "syntax": "stbu r3,8(r4)",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + 8"
+      },
+      {
+       "syntax": "stbx r3,r4,r5",
+       "cycles": "2/1",
+       "notes": "address r4 + r5"
+      },
+      {
+       "syntax": "stbux r3,r4,r5",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + r5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "sth[u][x]",
+     "mnemonics": [
+      "sth",
+      "sthu",
+      "sthx",
+      "sthux"
+     ],
+     "flags": "LSU",
+     "description": "Store the low halfword of rS",
+     "forms": [
+      {
+       "syntax": "sth r3,8(r4)",
+       "cycles": "2/1"
+      },
+      {
+       "syntax": "sthu r3,8(r4)",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + 8"
+      },
+      {
+       "syntax": "sthx r3,r4,r5",
+       "cycles": "2/1",
+       "notes": "address r4 + r5"
+      },
+      {
+       "syntax": "sthux r3,r4,r5",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + r5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "stw[u][x]",
+     "mnemonics": [
+      "stw",
+      "stwu",
+      "stwx",
+      "stwux"
+     ],
+     "flags": "LSU",
+     "description": "Store a word. `stwu r1,-n(r1)` makes a stack frame and stores the back chain in one instruction",
+     "forms": [
+      {
+       "syntax": "stw r3,8(r4)",
+       "cycles": "2/1"
+      },
+      {
+       "syntax": "stwu r3,8(r4)",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + 8"
+      },
+      {
+       "syntax": "stwx r3,r4,r5",
+       "cycles": "2/1",
+       "notes": "address r4 + r5"
+      },
+      {
+       "syntax": "stwux r3,r4,r5",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + r5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "lhbrx",
+     "mnemonics": [
+      "lhbrx"
+     ],
+     "flags": "LSU",
+     "description": "Load a halfword byte-reversed (little-endian), zero-extended",
+     "forms": [
+      {
+       "syntax": "lhbrx r3,r4,r5",
+       "cycles": "2/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "lwbrx",
+     "mnemonics": [
+      "lwbrx"
+     ],
+     "flags": "LSU",
+     "description": "Load a word byte-reversed (little-endian)",
+     "forms": [
+      {
+       "syntax": "lwbrx r3,r4,r5",
+       "cycles": "2/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "sthbrx",
+     "mnemonics": [
+      "sthbrx"
+     ],
+     "flags": "LSU",
+     "description": "Store a halfword byte-reversed",
+     "forms": [
+      {
+       "syntax": "sthbrx r3,r4,r5",
+       "cycles": "2/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "stwbrx",
+     "mnemonics": [
+      "stwbrx"
+     ],
+     "flags": "LSU",
+     "description": "Store a word byte-reversed",
+     "forms": [
+      {
+       "syntax": "stwbrx r3,r4,r5",
+       "cycles": "2/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "lmw",
+     "mnemonics": [
+      "lmw"
+     ],
+     "flags": "LSU",
+     "description": "Load rD..r31 from consecutive words (the address must be word aligned; rA cannot be one of the loaded registers)",
+     "forms": [
+      {
+       "syntax": "lmw r28,-16(r1)",
+       "cycles": "2+n",
+       "notes": "n words"
+      }
+     ]
+    },
+    {
+     "mnemonic": "stmw",
+     "mnemonics": [
+      "stmw"
+     ],
+     "flags": "LSU",
+     "description": "Store rS..r31 to consecutive words",
+     "forms": [
+      {
+       "syntax": "stmw r28,-16(r1)",
+       "cycles": "2+n"
+      }
+     ]
+    },
+    {
+     "mnemonic": "lswi",
+     "mnemonics": [
+      "lswi"
+     ],
+     "flags": "LSU",
+     "description": "Load n bytes (1-32) into rD, rD+1... (wrapping from r31 to r0), 4 bytes a register, from address (rA or 0)",
+     "forms": [
+      {
+       "syntax": "lswi r5,r3,8",
+       "cycles": "2+n",
+       "notes": "n words"
+      }
+     ]
+    },
+    {
+     "mnemonic": "lswx",
+     "mnemonics": [
+      "lswx"
+     ],
+     "flags": "LSU",
+     "description": "Load XER[25-31] bytes from rA + rB into rD, rD+1...",
+     "forms": [
+      {
+       "syntax": "lswx r5,r3,r4",
+       "cycles": "2+n"
+      }
+     ]
+    },
+    {
+     "mnemonic": "stswi",
+     "mnemonics": [
+      "stswi"
+     ],
+     "flags": "LSU",
+     "description": "Store n bytes (1-32) from rS, rS+1...",
+     "forms": [
+      {
+       "syntax": "stswi r5,r3,8",
+       "cycles": "2+n"
+      }
+     ]
+    },
+    {
+     "mnemonic": "stswx",
+     "mnemonics": [
+      "stswx"
+     ],
+     "flags": "LSU",
+     "description": "Store XER[25-31] bytes from rS, rS+1... to rA + rB",
+     "forms": [
+      {
+       "syntax": "stswx r5,r3,r4",
+       "cycles": "2+n"
+      }
+     ]
+    },
+    {
+     "mnemonic": "lwarx",
+     "mnemonics": [
+      "lwarx"
+     ],
+     "flags": "LSU",
+     "description": "Load a word and reserve its address, for an atomic read-modify-write ended by stwcx.",
+     "forms": [
+      {
+       "syntax": "lwarx r3,0,r4",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "stwcx.",
+     "mnemonics": [
+      "stwcx."
+     ],
+     "flags": "LSU",
+     "description": "Store a word if the reservation still holds; CR0[EQ] = 1 when the store was done",
+     "forms": [
+      {
+       "syntax": "stwcx. r3,0,r4",
+       "cycles": "8/8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "eciwx",
+     "mnemonics": [
+      "eciwx"
+     ],
+     "flags": "LSU",
+     "description": "External control in: load a word from the device selected by the EAR register (unused on these consoles)",
+     "forms": [
+      {
+       "syntax": "eciwx r3,r4,r5",
+       "cycles": "2/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ecowx",
+     "mnemonics": [
+      "ecowx"
+     ],
+     "flags": "LSU",
+     "description": "External control out: store a word to the device selected by EAR",
+     "forms": [
+      {
+       "syntax": "ecowx r3,r4,r5",
+       "cycles": "2/1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Floating point loads and stores",
+   "notes": "Same four addressing forms as the integer loads. `lfs` converts a single to double precision and, on the 750CL, sets both halves of the paired-single register (ps0 = ps1 = the value); `stfs` rounds ps0 to single precision. The FPU must be enabled (MSR[FP] = 1).",
+   "instructions": [
+    {
+     "mnemonic": "lfs[u][x]",
+     "mnemonics": [
+      "lfs",
+      "lfsu",
+      "lfsx",
+      "lfsux"
+     ],
+     "flags": "LSU",
+     "description": "Load a single-precision float into fD",
+     "forms": [
+      {
+       "syntax": "lfs f1,8(r4)",
+       "cycles": "2/1"
+      },
+      {
+       "syntax": "lfsu f1,8(r4)",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + 8"
+      },
+      {
+       "syntax": "lfsx f1,r4,r5",
+       "cycles": "2/1",
+       "notes": "address r4 + r5"
+      },
+      {
+       "syntax": "lfsux f1,r4,r5",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + r5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "lfd[u][x]",
+     "mnemonics": [
+      "lfd",
+      "lfdu",
+      "lfdx",
+      "lfdux"
+     ],
+     "flags": "LSU",
+     "description": "Load a double-precision float into fD (ps0)",
+     "forms": [
+      {
+       "syntax": "lfd f1,8(r4)",
+       "cycles": "2/1"
+      },
+      {
+       "syntax": "lfdu f1,8(r4)",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + 8"
+      },
+      {
+       "syntax": "lfdx f1,r4,r5",
+       "cycles": "2/1",
+       "notes": "address r4 + r5"
+      },
+      {
+       "syntax": "lfdux f1,r4,r5",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + r5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "stfs[u][x]",
+     "mnemonics": [
+      "stfs",
+      "stfsu",
+      "stfsx",
+      "stfsux"
+     ],
+     "flags": "LSU",
+     "description": "Store fS (ps0) as a single-precision float",
+     "forms": [
+      {
+       "syntax": "stfs f1,8(r4)",
+       "cycles": "2/1"
+      },
+      {
+       "syntax": "stfsu f1,8(r4)",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + 8"
+      },
+      {
+       "syntax": "stfsx f1,r4,r5",
+       "cycles": "2/1",
+       "notes": "address r4 + r5"
+      },
+      {
+       "syntax": "stfsux f1,r4,r5",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + r5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "stfd[u][x]",
+     "mnemonics": [
+      "stfd",
+      "stfdu",
+      "stfdx",
+      "stfdux"
+     ],
+     "flags": "LSU",
+     "description": "Store fS (ps0) as a double-precision float",
+     "forms": [
+      {
+       "syntax": "stfd f1,8(r4)",
+       "cycles": "2/1"
+      },
+      {
+       "syntax": "stfdu f1,8(r4)",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + 8"
+      },
+      {
+       "syntax": "stfdx f1,r4,r5",
+       "cycles": "2/1",
+       "notes": "address r4 + r5"
+      },
+      {
+       "syntax": "stfdux f1,r4,r5",
+       "cycles": "2/1",
+       "notes": "then r4 = r4 + r5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "stfiwx",
+     "mnemonics": [
+      "stfiwx"
+     ],
+     "flags": "LSU",
+     "description": "Store the low 32 bits of fS as an integer word (after fctiw / fctiwz)",
+     "forms": [
+      {
+       "syntax": "stfiwx f1,r4,r5",
+       "cycles": "2/1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Floating point arithmetic",
+   "notes": "Instructions ending in `s` round the result to single precision (it is still kept as a double in the register; on the 750CL ps1 gets a copy of the result). `[.]` copies FPSCR[FX, FEX, VX, OX] into CR1. Timing a/b: the result is ready after a cycles and the FPU accepts a new instruction every b cycles; a single number is not pipelined and blocks the FPU for that long.",
+   "instructions": [
+    {
+     "mnemonic": "fadd[.]",
+     "mnemonics": [
+      "fadd",
+      "fadd."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA + fB, double precision",
+     "forms": [
+      {
+       "syntax": "fadd f1,f2,f3",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fadds[.]",
+     "mnemonics": [
+      "fadds",
+      "fadds."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA + fB, single precision",
+     "forms": [
+      {
+       "syntax": "fadds f1,f2,f3",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fsub[.]",
+     "mnemonics": [
+      "fsub",
+      "fsub."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA - fB, double precision",
+     "forms": [
+      {
+       "syntax": "fsub f1,f2,f3",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fsubs[.]",
+     "mnemonics": [
+      "fsubs",
+      "fsubs."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA - fB, single precision",
+     "forms": [
+      {
+       "syntax": "fsubs f1,f2,f3",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fmul[.]",
+     "mnemonics": [
+      "fmul",
+      "fmul."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA x fC, double precision (note the operand is fC)",
+     "forms": [
+      {
+       "syntax": "fmul f1,f2,f3",
+       "cycles": "4/2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fmuls[.]",
+     "mnemonics": [
+      "fmuls",
+      "fmuls."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA x fC, single precision",
+     "forms": [
+      {
+       "syntax": "fmuls f1,f2,f3",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fdiv[.]",
+     "mnemonics": [
+      "fdiv",
+      "fdiv."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA / fB, double precision",
+     "forms": [
+      {
+       "syntax": "fdiv f1,f2,f3",
+       "cycles": "31"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fdivs[.]",
+     "mnemonics": [
+      "fdivs",
+      "fdivs."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA / fB, single precision",
+     "forms": [
+      {
+       "syntax": "fdivs f1,f2,f3",
+       "cycles": "17"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fmadd[.]",
+     "mnemonics": [
+      "fmadd",
+      "fmadd."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA x fC + fB, double precision, rounded once",
+     "forms": [
+      {
+       "syntax": "fmadd f1,f2,f3,f4",
+       "cycles": "4/2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fmadds[.]",
+     "mnemonics": [
+      "fmadds",
+      "fmadds."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA x fC + fB, single precision",
+     "forms": [
+      {
+       "syntax": "fmadds f1,f2,f3,f4",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fmsub[.]",
+     "mnemonics": [
+      "fmsub",
+      "fmsub."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA x fC - fB, double precision",
+     "forms": [
+      {
+       "syntax": "fmsub f1,f2,f3,f4",
+       "cycles": "4/2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fmsubs[.]",
+     "mnemonics": [
+      "fmsubs",
+      "fmsubs."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA x fC - fB, single precision",
+     "forms": [
+      {
+       "syntax": "fmsubs f1,f2,f3,f4",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fnmadd[.]",
+     "mnemonics": [
+      "fnmadd",
+      "fnmadd."
+     ],
+     "flags": "FPU",
+     "description": "fD = -(fA x fC + fB), double precision",
+     "forms": [
+      {
+       "syntax": "fnmadd f1,f2,f3,f4",
+       "cycles": "4/2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fnmadds[.]",
+     "mnemonics": [
+      "fnmadds",
+      "fnmadds."
+     ],
+     "flags": "FPU",
+     "description": "fD = -(fA x fC + fB), single precision",
+     "forms": [
+      {
+       "syntax": "fnmadds f1,f2,f3,f4",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fnmsub[.]",
+     "mnemonics": [
+      "fnmsub",
+      "fnmsub."
+     ],
+     "flags": "FPU",
+     "description": "fD = -(fA x fC - fB), double precision",
+     "forms": [
+      {
+       "syntax": "fnmsub f1,f2,f3,f4",
+       "cycles": "4/2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fnmsubs[.]",
+     "mnemonics": [
+      "fnmsubs",
+      "fnmsubs."
+     ],
+     "flags": "FPU",
+     "description": "fD = -(fA x fC - fB), single precision",
+     "forms": [
+      {
+       "syntax": "fnmsubs f1,f2,f3,f4",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fres[.]",
+     "mnemonics": [
+      "fres",
+      "fres."
+     ],
+     "flags": "FPU",
+     "description": "fD = estimate of 1 / fB, single precision, accurate to 1 part in 4096",
+     "forms": [
+      {
+       "syntax": "fres f1,f2",
+       "cycles": "4/2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "frsqrte[.]",
+     "mnemonics": [
+      "frsqrte",
+      "frsqrte."
+     ],
+     "flags": "FPU",
+     "description": "fD = estimate of 1 / sqrt(fB), accurate to 1 part in 4096 on the 750CL (refine with Newton-Raphson steps for more). There is no square root instruction",
+     "forms": [
+      {
+       "syntax": "frsqrte f1,f2",
+       "cycles": "4/2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fsel[.]",
+     "mnemonics": [
+      "fsel",
+      "fsel."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA >= 0 ? fC : fB (no branch; a NaN in fA selects fB)",
+     "forms": [
+      {
+       "syntax": "fsel f1,f2,f3,f4",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "frsp[.]",
+     "mnemonics": [
+      "frsp",
+      "frsp."
+     ],
+     "flags": "FPU",
+     "description": "fD = fB rounded to single precision",
+     "forms": [
+      {
+       "syntax": "frsp f1,f2",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fctiw[.]",
+     "mnemonics": [
+      "fctiw",
+      "fctiw."
+     ],
+     "flags": "FPU",
+     "description": "Convert fB to a signed 32-bit integer in the low word of fD, rounding as FPSCR[RN] says",
+     "forms": [
+      {
+       "syntax": "fctiw f1,f2",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fctiwz[.]",
+     "mnemonics": [
+      "fctiwz",
+      "fctiwz."
+     ],
+     "flags": "FPU",
+     "description": "Convert fB to a signed 32-bit integer in the low word of fD, rounding towards zero (C casts); store it with stfiwx",
+     "forms": [
+      {
+       "syntax": "fctiwz f1,f2",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fmr[.]",
+     "mnemonics": [
+      "fmr",
+      "fmr."
+     ],
+     "flags": "FPU",
+     "description": "fD = fB (copies ps0 only)",
+     "forms": [
+      {
+       "syntax": "fmr f1,f2",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fneg[.]",
+     "mnemonics": [
+      "fneg",
+      "fneg."
+     ],
+     "flags": "FPU",
+     "description": "fD = -fB",
+     "forms": [
+      {
+       "syntax": "fneg f1,f2",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fabs[.]",
+     "mnemonics": [
+      "fabs",
+      "fabs."
+     ],
+     "flags": "FPU",
+     "description": "fD = |fB|",
+     "forms": [
+      {
+       "syntax": "fabs f1,f2",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fnabs[.]",
+     "mnemonics": [
+      "fnabs",
+      "fnabs."
+     ],
+     "flags": "FPU",
+     "description": "fD = -|fB|",
+     "forms": [
+      {
+       "syntax": "fnabs f1,f2",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fcmpu",
+     "mnemonics": [
+      "fcmpu"
+     ],
+     "flags": "FPU",
+     "description": "Compare fA with fB into a CR field: LT, GT, EQ, or UN (unordered) when either is a NaN",
+     "forms": [
+      {
+       "syntax": "fcmpu cr0,f1,f2",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "fcmpo",
+     "mnemonics": [
+      "fcmpo"
+     ],
+     "flags": "FPU",
+     "description": "Ordered compare: as fcmpu, but a quiet NaN also raises the invalid operation flag",
+     "forms": [
+      {
+       "syntax": "fcmpo cr1,f1,f2",
+       "cycles": "3/1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Floating point status and control",
+   "notes": "FPSCR holds the exception flags, the exception enables and the rounding mode RN (bits 30-31: 0 nearest, 1 towards zero, 2 towards +infinity, 3 towards -infinity). In these instructions the FPSCR bit numbers count from 0 at the most significant bit, as in the PowerPC manuals.",
+   "instructions": [
+    {
+     "mnemonic": "mffs[.]",
+     "mnemonics": [
+      "mffs",
+      "mffs."
+     ],
+     "flags": "FPU",
+     "description": "Low word of fD = FPSCR",
+     "forms": [
+      {
+       "syntax": "mffs f1",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mtfsf[.]",
+     "mnemonics": [
+      "mtfsf",
+      "mtfsf."
+     ],
+     "flags": "FPU",
+     "description": "Copy the low word of fB into the FPSCR fields selected by an 8-bit mask (bit 7 = field 0)",
+     "forms": [
+      {
+       "syntax": "mtfsf 0xff,f1",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mtfsfi[.]",
+     "mnemonics": [
+      "mtfsfi",
+      "mtfsfi."
+     ],
+     "flags": "FPU",
+     "description": "Set FPSCR field crfD (0-7) to a 4-bit immediate",
+     "forms": [
+      {
+       "syntax": "mtfsfi 7,0",
+       "cycles": "3",
+       "notes": "field 7 = 0: round to nearest, exceptions off"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mtfsb0[.]",
+     "mnemonics": [
+      "mtfsb0",
+      "mtfsb0."
+     ],
+     "flags": "FPU",
+     "description": "Clear FPSCR bit n",
+     "forms": [
+      {
+       "syntax": "mtfsb0 31",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mtfsb1[.]",
+     "mnemonics": [
+      "mtfsb1",
+      "mtfsb1."
+     ],
+     "flags": "FPU",
+     "description": "Set FPSCR bit n",
+     "forms": [
+      {
+       "syntax": "mtfsb1 30",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mcrfs",
+     "mnemonics": [
+      "mcrfs"
+     ],
+     "flags": "FPU",
+     "description": "Copy FPSCR field crfS to CR field crfD, clearing the exception bits copied",
+     "forms": [
+      {
+       "syntax": "mcrfs cr1,cr0",
+       "cycles": "3/1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Paired singles (Gekko / Broadway)",
+   "notes": "With HID2[PSE] = 1 (and, on Broadway, HID4[PS1_CTL] and HID4[PS2_CTL]), every floating point register holds two single-precision values, ps0 and ps1, and these instructions work on both at once in the same FPU pipeline: two single-precision multiply-adds every cycle. The scalar instructions use ps0. `psq_l`/`psq_st` move pairs between memory and the registers through a quantization register (GQR, see the table above) that can convert 8- or 16-bit integers with a scale; their operands are `fD, d(rA), W, I` (or `fD, rA, rB, W, I` for the indexed forms) with a signed 12-bit offset d, W = 1 to move ps0 only (a load then sets ps1 = 1.0) and I the GQR number 0-7. The rA = 0 rule of the other loads also applies. All take `[.]` (sets CR1) except the compares and the loads and stores.",
+   "instructions": [
+    {
+     "mnemonic": "psq_l, psq_lu",
+     "mnemonics": [
+      "psq_l",
+      "psq_lu"
+     ],
+     "flags": "LSU",
+     "description": "Load a pair (or one value) from memory, converted as GQR I's load fields say",
+     "forms": [
+      {
+       "syntax": "psq_l f1,0(r3),0,0",
+       "cycles": "3/1",
+       "notes": "two values with GQR0"
+      },
+      {
+       "syntax": "psq_l f1,8(r3),1,2",
+       "cycles": "3/1",
+       "notes": "one value (W = 1) with GQR2; ps1 = 1.0"
+      },
+      {
+       "syntax": "psq_lu f1,8(r3),0,1",
+       "cycles": "3/1",
+       "notes": "then r3 = r3 + 8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "psq_lx, psq_lux",
+     "mnemonics": [
+      "psq_lx",
+      "psq_lux"
+     ],
+     "flags": "LSU",
+     "description": "Load a pair from rA + rB",
+     "forms": [
+      {
+       "syntax": "psq_lx f1,r3,r4,0,0",
+       "cycles": "3/1"
+      },
+      {
+       "syntax": "psq_lux f1,r3,r4,0,0",
+       "cycles": "3/1",
+       "notes": "then r3 = r3 + r4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "psq_st, psq_stu",
+     "mnemonics": [
+      "psq_st",
+      "psq_stu"
+     ],
+     "flags": "LSU",
+     "description": "Store ps0 and ps1 (or ps0 only, W = 1), converted as GQR I's store fields say",
+     "forms": [
+      {
+       "syntax": "psq_st f1,0(r3),0,0",
+       "cycles": "2/1"
+      },
+      {
+       "syntax": "psq_stu f1,8(r3),0,3",
+       "cycles": "2/1",
+       "notes": "then r3 = r3 + 8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "psq_stx, psq_stux",
+     "mnemonics": [
+      "psq_stx",
+      "psq_stux"
+     ],
+     "flags": "LSU",
+     "description": "Store a pair to rA + rB",
+     "forms": [
+      {
+       "syntax": "psq_stx f1,r3,r4,0,0",
+       "cycles": "2/1"
+      },
+      {
+       "syntax": "psq_stux f1,r3,r4,0,0",
+       "cycles": "2/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_add[.]",
+     "mnemonics": [
+      "ps_add",
+      "ps_add."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA + fB, both halves",
+     "forms": [
+      {
+       "syntax": "ps_add f1,f2,f3",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_sub[.]",
+     "mnemonics": [
+      "ps_sub",
+      "ps_sub."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA - fB, both halves",
+     "forms": [
+      {
+       "syntax": "ps_sub f1,f2,f3",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_mul[.]",
+     "mnemonics": [
+      "ps_mul",
+      "ps_mul."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA x fC, both halves",
+     "forms": [
+      {
+       "syntax": "ps_mul f1,f2,f3",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_div[.]",
+     "mnemonics": [
+      "ps_div",
+      "ps_div."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA / fB, both halves",
+     "forms": [
+      {
+       "syntax": "ps_div f1,f2,f3",
+       "cycles": "17"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_madd[.]",
+     "mnemonics": [
+      "ps_madd",
+      "ps_madd."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA x fC + fB, both halves",
+     "forms": [
+      {
+       "syntax": "ps_madd f1,f2,f3,f4",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_msub[.]",
+     "mnemonics": [
+      "ps_msub",
+      "ps_msub."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA x fC - fB, both halves",
+     "forms": [
+      {
+       "syntax": "ps_msub f1,f2,f3,f4",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_nmadd[.]",
+     "mnemonics": [
+      "ps_nmadd",
+      "ps_nmadd."
+     ],
+     "flags": "FPU",
+     "description": "fD = -(fA x fC + fB), both halves",
+     "forms": [
+      {
+       "syntax": "ps_nmadd f1,f2,f3,f4",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_nmsub[.]",
+     "mnemonics": [
+      "ps_nmsub",
+      "ps_nmsub."
+     ],
+     "flags": "FPU",
+     "description": "fD = -(fA x fC - fB), both halves",
+     "forms": [
+      {
+       "syntax": "ps_nmsub f1,f2,f3,f4",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_muls0[.]",
+     "mnemonics": [
+      "ps_muls0",
+      "ps_muls0."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA x fC.ps0 (both halves of fA scaled by the first value of fC)",
+     "forms": [
+      {
+       "syntax": "ps_muls0 f1,f2,f3",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_muls1[.]",
+     "mnemonics": [
+      "ps_muls1",
+      "ps_muls1."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA x fC.ps1",
+     "forms": [
+      {
+       "syntax": "ps_muls1 f1,f2,f3",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_madds0[.]",
+     "mnemonics": [
+      "ps_madds0",
+      "ps_madds0."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA x fC.ps0 + fB",
+     "forms": [
+      {
+       "syntax": "ps_madds0 f1,f2,f3,f4",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_madds1[.]",
+     "mnemonics": [
+      "ps_madds1",
+      "ps_madds1."
+     ],
+     "flags": "FPU",
+     "description": "fD = fA x fC.ps1 + fB",
+     "forms": [
+      {
+       "syntax": "ps_madds1 f1,f2,f3,f4",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_sum0[.]",
+     "mnemonics": [
+      "ps_sum0",
+      "ps_sum0."
+     ],
+     "flags": "FPU",
+     "description": "fD.ps0 = fA.ps0 + fB.ps1, fD.ps1 = fC.ps1 (horizontal add, for dot products)",
+     "forms": [
+      {
+       "syntax": "ps_sum0 f1,f2,f3,f4",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_sum1[.]",
+     "mnemonics": [
+      "ps_sum1",
+      "ps_sum1."
+     ],
+     "flags": "FPU",
+     "description": "fD.ps0 = fC.ps0, fD.ps1 = fA.ps0 + fB.ps1",
+     "forms": [
+      {
+       "syntax": "ps_sum1 f1,f2,f3,f4",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_sel[.]",
+     "mnemonics": [
+      "ps_sel",
+      "ps_sel."
+     ],
+     "flags": "FPU",
+     "description": "Each half: fD = fA >= 0 ? fC : fB",
+     "forms": [
+      {
+       "syntax": "ps_sel f1,f2,f3,f4",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_res[.]",
+     "mnemonics": [
+      "ps_res",
+      "ps_res."
+     ],
+     "flags": "FPU",
+     "description": "Each half: estimate of 1 / fB, accurate to 1 part in 4096",
+     "forms": [
+      {
+       "syntax": "ps_res f1,f2",
+       "cycles": "4/2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_rsqrte[.]",
+     "mnemonics": [
+      "ps_rsqrte",
+      "ps_rsqrte."
+     ],
+     "flags": "FPU",
+     "description": "Each half: estimate of 1 / sqrt(fB), accurate to 1 part in 4096",
+     "forms": [
+      {
+       "syntax": "ps_rsqrte f1,f2",
+       "cycles": "4/2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_merge00[.]",
+     "mnemonics": [
+      "ps_merge00",
+      "ps_merge00."
+     ],
+     "flags": "FPU",
+     "description": "fD = (fA.ps0, fB.ps0)",
+     "forms": [
+      {
+       "syntax": "ps_merge00 f1,f2,f3",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_merge01[.]",
+     "mnemonics": [
+      "ps_merge01",
+      "ps_merge01."
+     ],
+     "flags": "FPU",
+     "description": "fD = (fA.ps0, fB.ps1)",
+     "forms": [
+      {
+       "syntax": "ps_merge01 f1,f2,f3",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_merge10[.]",
+     "mnemonics": [
+      "ps_merge10",
+      "ps_merge10."
+     ],
+     "flags": "FPU",
+     "description": "fD = (fA.ps1, fB.ps0): swaps the halves when fA = fB",
+     "forms": [
+      {
+       "syntax": "ps_merge10 f1,f2,f3",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_merge11[.]",
+     "mnemonics": [
+      "ps_merge11",
+      "ps_merge11."
+     ],
+     "flags": "FPU",
+     "description": "fD = (fA.ps1, fB.ps1)",
+     "forms": [
+      {
+       "syntax": "ps_merge11 f1,f2,f3",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_mr[.]",
+     "mnemonics": [
+      "ps_mr",
+      "ps_mr."
+     ],
+     "flags": "FPU",
+     "description": "fD = fB, both halves",
+     "forms": [
+      {
+       "syntax": "ps_mr f1,f2",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_neg[.]",
+     "mnemonics": [
+      "ps_neg",
+      "ps_neg."
+     ],
+     "flags": "FPU",
+     "description": "fD = -fB, both halves",
+     "forms": [
+      {
+       "syntax": "ps_neg f1,f2",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_abs[.]",
+     "mnemonics": [
+      "ps_abs",
+      "ps_abs."
+     ],
+     "flags": "FPU",
+     "description": "fD = |fB|, both halves",
+     "forms": [
+      {
+       "syntax": "ps_abs f1,f2",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_nabs[.]",
+     "mnemonics": [
+      "ps_nabs",
+      "ps_nabs."
+     ],
+     "flags": "FPU",
+     "description": "fD = -|fB|, both halves",
+     "forms": [
+      {
+       "syntax": "ps_nabs f1,f2",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_cmpu0, ps_cmpo0",
+     "mnemonics": [
+      "ps_cmpu0",
+      "ps_cmpo0"
+     ],
+     "flags": "FPU",
+     "description": "Compare fA.ps0 with fB.ps0 into a CR field, unordered or ordered (as fcmpu / fcmpo)",
+     "forms": [
+      {
+       "syntax": "ps_cmpu0 cr0,f1,f2",
+       "cycles": "3/1"
+      },
+      {
+       "syntax": "ps_cmpo0 cr1,f1,f2",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ps_cmpu1, ps_cmpo1",
+     "mnemonics": [
+      "ps_cmpu1",
+      "ps_cmpo1"
+     ],
+     "flags": "FPU",
+     "description": "Compare fA.ps1 with fB.ps1 into a CR field",
+     "forms": [
+      {
+       "syntax": "ps_cmpu1 cr0,f1,f2",
+       "cycles": "3/1"
+      },
+      {
+       "syntax": "ps_cmpo1 cr1,f1,f2",
+       "cycles": "3/1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Branches",
+   "notes": "Branch targets are addresses (labels); the assembler works out the displacement: ±32 MiB for `b`, ±32 KiB for the conditional forms. `l` saves the address of the next instruction in LR (a call), `a` makes the target an absolute address. `bclr` (`blr`) branches to LR and `bcctr` (`bctr`) to CTR. A conditional branch takes `BO, BI`: BI is the CR bit tested (`4*crN + lt/gt/eq/so`) and BO what to do with it and with CTR (see the table above). Timing: F = folded, C = completion slot (see the timing notes).",
+   "instructions": [
+    {
+     "mnemonic": "b[l][a]",
+     "mnemonics": [
+      "b",
+      "bl",
+      "ba",
+      "bla"
+     ],
+     "flags": "BPU",
+     "description": "Branch",
+     "forms": [
+      {
+       "syntax": "b label",
+       "cycles": "F"
+      },
+      {
+       "syntax": "bl label",
+       "cycles": "C",
+       "notes": "call: LR = return address"
+      },
+      {
+       "syntax": "ba 0x100",
+       "cycles": "F",
+       "notes": "absolute target"
+      },
+      {
+       "syntax": "bla 0x100",
+       "cycles": "C"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bc[l][a]",
+     "mnemonics": [
+      "bc",
+      "bcl",
+      "bca",
+      "bcla"
+     ],
+     "flags": "BPU",
+     "description": "Branch conditionally: bc BO,BI,target",
+     "forms": [
+      {
+       "syntax": "bc 12,2,label",
+       "cycles": "F",
+       "notes": "branch if CR0[EQ] is set (beq)"
+      },
+      {
+       "syntax": "bc 16,0,label",
+       "cycles": "C",
+       "notes": "decrement CTR, branch if it is not 0 (bdnz)"
+      },
+      {
+       "syntax": "bcl 20,31,label",
+       "cycles": "C",
+       "notes": "always, saving LR: reads the current address"
+      },
+      {
+       "syntax": "bca 12,2,0x100",
+       "cycles": "F"
+      },
+      {
+       "syntax": "bcla 12,2,0x100",
+       "cycles": "C"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bclr[l]",
+     "mnemonics": [
+      "bclr",
+      "bclrl",
+      "blr",
+      "blrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch conditionally to LR: bclr BO,BI",
+     "forms": [
+      {
+       "syntax": "bclr 12,2",
+       "cycles": "F"
+      },
+      {
+       "syntax": "blr",
+       "cycles": "F",
+       "notes": "return: bclr 20,0"
+      },
+      {
+       "syntax": "blrl",
+       "cycles": "C",
+       "notes": "call the address in LR, saving the return address in LR"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bcctr[l]",
+     "mnemonics": [
+      "bcctr",
+      "bcctrl",
+      "bctr",
+      "bctrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch conditionally to CTR: bcctr BO,BI (BO cannot decrement CTR)",
+     "forms": [
+      {
+       "syntax": "bcctr 12,2",
+       "cycles": "F"
+      },
+      {
+       "syntax": "bctr",
+       "cycles": "F",
+       "notes": "jump to CTR (jump tables, pointers): bcctr 20,0"
+      },
+      {
+       "syntax": "bctrl",
+       "cycles": "C",
+       "notes": "call the address in CTR: bcctrl 20,0"
+      }
+     ]
+    },
+    {
+     "mnemonic": "blt[l][a], bltlr[l], bltctr[l]",
+     "mnemonics": [
+      "blt",
+      "bltl",
+      "blta",
+      "bltla",
+      "bltlr",
+      "bltlrl",
+      "bltctr",
+      "bltctrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch if less than; an optional CR field comes first (default cr0)",
+     "forms": [
+      {
+       "syntax": "blt label",
+       "cycles": "F",
+       "notes": "bc 12,0,target (CR0)"
+      },
+      {
+       "syntax": "blt cr1,label",
+       "cycles": "F",
+       "notes": "bc 12,4*crN+0,target"
+      },
+      {
+       "syntax": "bltlr",
+       "cycles": "F",
+       "notes": "return if lt: bclr 12,0"
+      },
+      {
+       "syntax": "bltctr cr2",
+       "cycles": "F",
+       "notes": "bcctr 12,4*crN+0"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ble[l][a], blelr[l], blectr[l]",
+     "mnemonics": [
+      "ble",
+      "blel",
+      "blea",
+      "blela",
+      "blelr",
+      "blelrl",
+      "blectr",
+      "blectrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch if less than or equal (not greater); an optional CR field comes first (default cr0)",
+     "forms": [
+      {
+       "syntax": "ble label",
+       "cycles": "F",
+       "notes": "bc 4,1,target (CR0)"
+      },
+      {
+       "syntax": "ble cr1,label",
+       "cycles": "F",
+       "notes": "bc 4,4*crN+1,target"
+      },
+      {
+       "syntax": "blelr",
+       "cycles": "F",
+       "notes": "return if le: bclr 4,1"
+      },
+      {
+       "syntax": "blectr cr2",
+       "cycles": "F",
+       "notes": "bcctr 4,4*crN+1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "beq[l][a], beqlr[l], beqctr[l]",
+     "mnemonics": [
+      "beq",
+      "beql",
+      "beqa",
+      "beqla",
+      "beqlr",
+      "beqlrl",
+      "beqctr",
+      "beqctrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch if equal; an optional CR field comes first (default cr0)",
+     "forms": [
+      {
+       "syntax": "beq label",
+       "cycles": "F",
+       "notes": "bc 12,2,target (CR0)"
+      },
+      {
+       "syntax": "beq cr1,label",
+       "cycles": "F",
+       "notes": "bc 12,4*crN+2,target"
+      },
+      {
+       "syntax": "beq+ label",
+       "cycles": "F",
+       "notes": "`+`/`-` against the mnemonic: predict taken / not taken (sets the y bit of BO)"
+      },
+      {
+       "syntax": "beql label",
+       "cycles": "C",
+       "notes": "and LR = return address; every condition has the l, a, la, lrl and ctrl forms"
+      },
+      {
+       "syntax": "beqa 0x100",
+       "cycles": "F",
+       "notes": "absolute target"
+      },
+      {
+       "syntax": "beqlr",
+       "cycles": "F",
+       "notes": "return if eq: bclr 12,2"
+      },
+      {
+       "syntax": "beqctr cr2",
+       "cycles": "F",
+       "notes": "bcctr 12,4*crN+2"
+      },
+      {
+       "syntax": "beqlrl",
+       "cycles": "C"
+      },
+      {
+       "syntax": "beqctrl",
+       "cycles": "C"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bge[l][a], bgelr[l], bgectr[l]",
+     "mnemonics": [
+      "bge",
+      "bgel",
+      "bgea",
+      "bgela",
+      "bgelr",
+      "bgelrl",
+      "bgectr",
+      "bgectrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch if greater than or equal (not less); an optional CR field comes first (default cr0)",
+     "forms": [
+      {
+       "syntax": "bge label",
+       "cycles": "F",
+       "notes": "bc 4,0,target (CR0)"
+      },
+      {
+       "syntax": "bge cr1,label",
+       "cycles": "F",
+       "notes": "bc 4,4*crN+0,target"
+      },
+      {
+       "syntax": "bgelr",
+       "cycles": "F",
+       "notes": "return if ge: bclr 4,0"
+      },
+      {
+       "syntax": "bgectr cr2",
+       "cycles": "F",
+       "notes": "bcctr 4,4*crN+0"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bgt[l][a], bgtlr[l], bgtctr[l]",
+     "mnemonics": [
+      "bgt",
+      "bgtl",
+      "bgta",
+      "bgtla",
+      "bgtlr",
+      "bgtlrl",
+      "bgtctr",
+      "bgtctrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch if greater than; an optional CR field comes first (default cr0)",
+     "forms": [
+      {
+       "syntax": "bgt label",
+       "cycles": "F",
+       "notes": "bc 12,1,target (CR0)"
+      },
+      {
+       "syntax": "bgt cr1,label",
+       "cycles": "F",
+       "notes": "bc 12,4*crN+1,target"
+      },
+      {
+       "syntax": "bgtlr",
+       "cycles": "F",
+       "notes": "return if gt: bclr 12,1"
+      },
+      {
+       "syntax": "bgtctr cr2",
+       "cycles": "F",
+       "notes": "bcctr 12,4*crN+1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bnl[l][a], bnllr[l], bnlctr[l]",
+     "mnemonics": [
+      "bnl",
+      "bnll",
+      "bnla",
+      "bnlla",
+      "bnllr",
+      "bnllrl",
+      "bnlctr",
+      "bnlctrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch if not less (same as ge); an optional CR field comes first (default cr0)",
+     "forms": [
+      {
+       "syntax": "bnl label",
+       "cycles": "F",
+       "notes": "bc 4,0,target (CR0)"
+      },
+      {
+       "syntax": "bnl cr1,label",
+       "cycles": "F",
+       "notes": "bc 4,4*crN+0,target"
+      },
+      {
+       "syntax": "bnllr",
+       "cycles": "F",
+       "notes": "return if nl: bclr 4,0"
+      },
+      {
+       "syntax": "bnlctr cr2",
+       "cycles": "F",
+       "notes": "bcctr 4,4*crN+0"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bne[l][a], bnelr[l], bnectr[l]",
+     "mnemonics": [
+      "bne",
+      "bnel",
+      "bnea",
+      "bnela",
+      "bnelr",
+      "bnelrl",
+      "bnectr",
+      "bnectrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch if not equal; an optional CR field comes first (default cr0)",
+     "forms": [
+      {
+       "syntax": "bne label",
+       "cycles": "F",
+       "notes": "bc 4,2,target (CR0)"
+      },
+      {
+       "syntax": "bne cr1,label",
+       "cycles": "F",
+       "notes": "bc 4,4*crN+2,target"
+      },
+      {
+       "syntax": "bnelr",
+       "cycles": "F",
+       "notes": "return if ne: bclr 4,2"
+      },
+      {
+       "syntax": "bnectr cr2",
+       "cycles": "F",
+       "notes": "bcctr 4,4*crN+2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bng[l][a], bnglr[l], bngctr[l]",
+     "mnemonics": [
+      "bng",
+      "bngl",
+      "bnga",
+      "bngla",
+      "bnglr",
+      "bnglrl",
+      "bngctr",
+      "bngctrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch if not greater (same as le); an optional CR field comes first (default cr0)",
+     "forms": [
+      {
+       "syntax": "bng label",
+       "cycles": "F",
+       "notes": "bc 4,1,target (CR0)"
+      },
+      {
+       "syntax": "bng cr1,label",
+       "cycles": "F",
+       "notes": "bc 4,4*crN+1,target"
+      },
+      {
+       "syntax": "bnglr",
+       "cycles": "F",
+       "notes": "return if ng: bclr 4,1"
+      },
+      {
+       "syntax": "bngctr cr2",
+       "cycles": "F",
+       "notes": "bcctr 4,4*crN+1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bso[l][a], bsolr[l], bsoctr[l]",
+     "mnemonics": [
+      "bso",
+      "bsol",
+      "bsoa",
+      "bsola",
+      "bsolr",
+      "bsolrl",
+      "bsoctr",
+      "bsoctrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch if summary overflow; an optional CR field comes first (default cr0)",
+     "forms": [
+      {
+       "syntax": "bso label",
+       "cycles": "F",
+       "notes": "bc 12,3,target (CR0)"
+      },
+      {
+       "syntax": "bso cr1,label",
+       "cycles": "F",
+       "notes": "bc 12,4*crN+3,target"
+      },
+      {
+       "syntax": "bsolr",
+       "cycles": "F",
+       "notes": "return if so: bclr 12,3"
+      },
+      {
+       "syntax": "bsoctr cr2",
+       "cycles": "F",
+       "notes": "bcctr 12,4*crN+3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bns[l][a], bnslr[l], bnsctr[l]",
+     "mnemonics": [
+      "bns",
+      "bnsl",
+      "bnsa",
+      "bnsla",
+      "bnslr",
+      "bnslrl",
+      "bnsctr",
+      "bnsctrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch if not summary overflow; an optional CR field comes first (default cr0)",
+     "forms": [
+      {
+       "syntax": "bns label",
+       "cycles": "F",
+       "notes": "bc 4,3,target (CR0)"
+      },
+      {
+       "syntax": "bns cr1,label",
+       "cycles": "F",
+       "notes": "bc 4,4*crN+3,target"
+      },
+      {
+       "syntax": "bnslr",
+       "cycles": "F",
+       "notes": "return if ns: bclr 4,3"
+      },
+      {
+       "syntax": "bnsctr cr2",
+       "cycles": "F",
+       "notes": "bcctr 4,4*crN+3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bun[l][a], bunlr[l], bunctr[l]",
+     "mnemonics": [
+      "bun",
+      "bunl",
+      "buna",
+      "bunla",
+      "bunlr",
+      "bunlrl",
+      "bunctr",
+      "bunctrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch if unordered (a floating point compare with a NaN; same bit as so); an optional CR field comes first (default cr0)",
+     "forms": [
+      {
+       "syntax": "bun label",
+       "cycles": "F",
+       "notes": "bc 12,3,target (CR0)"
+      },
+      {
+       "syntax": "bun cr1,label",
+       "cycles": "F",
+       "notes": "bc 12,4*crN+3,target"
+      },
+      {
+       "syntax": "bunlr",
+       "cycles": "F",
+       "notes": "return if un: bclr 12,3"
+      },
+      {
+       "syntax": "bunctr cr2",
+       "cycles": "F",
+       "notes": "bcctr 12,4*crN+3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bnu[l][a], bnulr[l], bnuctr[l]",
+     "mnemonics": [
+      "bnu",
+      "bnul",
+      "bnua",
+      "bnula",
+      "bnulr",
+      "bnulrl",
+      "bnuctr",
+      "bnuctrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch if not unordered; an optional CR field comes first (default cr0)",
+     "forms": [
+      {
+       "syntax": "bnu label",
+       "cycles": "F",
+       "notes": "bc 4,3,target (CR0)"
+      },
+      {
+       "syntax": "bnu cr1,label",
+       "cycles": "F",
+       "notes": "bc 4,4*crN+3,target"
+      },
+      {
+       "syntax": "bnulr",
+       "cycles": "F",
+       "notes": "return if nu: bclr 4,3"
+      },
+      {
+       "syntax": "bnuctr cr2",
+       "cycles": "F",
+       "notes": "bcctr 4,4*crN+3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bdnz[l][a], bdnzlr[l]",
+     "mnemonics": [
+      "bdnz",
+      "bdnzl",
+      "bdnza",
+      "bdnzla",
+      "bdnzlr",
+      "bdnzlrl"
+     ],
+     "flags": "BPU",
+     "description": "Decrement CTR, branch if CTR is not 0: the loop instruction (load CTR with mtctr first)",
+     "forms": [
+      {
+       "syntax": "bdnz label",
+       "cycles": "C",
+       "notes": "bc 16,0,target"
+      },
+      {
+       "syntax": "bdnz- label",
+       "cycles": "C",
+       "notes": "with a prediction hint"
+      },
+      {
+       "syntax": "bdnzl label",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdnza 0x100",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdnzlr",
+       "cycles": "C",
+       "notes": "bclr 16,0"
+      },
+      {
+       "syntax": "bdnzlrl",
+       "cycles": "C"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bdz[l][a], bdzlr[l]",
+     "mnemonics": [
+      "bdz",
+      "bdzl",
+      "bdza",
+      "bdzla",
+      "bdzlr",
+      "bdzlrl"
+     ],
+     "flags": "BPU",
+     "description": "Decrement CTR, branch if CTR is 0",
+     "forms": [
+      {
+       "syntax": "bdz label",
+       "cycles": "C",
+       "notes": "bc 18,0,target"
+      },
+      {
+       "syntax": "bdzl label",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdza 0x100",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdzlr",
+       "cycles": "C",
+       "notes": "bclr 18,0"
+      },
+      {
+       "syntax": "bdzlrl",
+       "cycles": "C"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bdnzt[l][a], bdnztlr[l]",
+     "mnemonics": [
+      "bdnzt",
+      "bdnztl",
+      "bdnzta",
+      "bdnztla",
+      "bdnztlr",
+      "bdnztlrl"
+     ],
+     "flags": "BPU",
+     "description": "Decrement CTR, branch if CTR is not 0 and CR bit BI is set",
+     "forms": [
+      {
+       "syntax": "bdnzt eq,label",
+       "cycles": "C",
+       "notes": "bc 8,BI,target"
+      },
+      {
+       "syntax": "bdnzt 4*cr1+gt,label",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdnztl eq,label",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdnzta eq,0x100",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdnztlr eq",
+       "cycles": "C",
+       "notes": "bclr 8,BI"
+      },
+      {
+       "syntax": "bdnztlrl eq",
+       "cycles": "C"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bdnzf[l][a], bdnzflr[l]",
+     "mnemonics": [
+      "bdnzf",
+      "bdnzfl",
+      "bdnzfa",
+      "bdnzfla",
+      "bdnzflr",
+      "bdnzflrl"
+     ],
+     "flags": "BPU",
+     "description": "Decrement CTR, branch if CTR is not 0 and CR bit BI is clear",
+     "forms": [
+      {
+       "syntax": "bdnzf eq,label",
+       "cycles": "C",
+       "notes": "bc 0,BI,target"
+      },
+      {
+       "syntax": "bdnzf 4*cr1+gt,label",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdnzfl eq,label",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdnzfa eq,0x100",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdnzflr eq",
+       "cycles": "C",
+       "notes": "bclr 0,BI"
+      },
+      {
+       "syntax": "bdnzflrl eq",
+       "cycles": "C"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bdzt[l][a], bdztlr[l]",
+     "mnemonics": [
+      "bdzt",
+      "bdztl",
+      "bdzta",
+      "bdztla",
+      "bdztlr",
+      "bdztlrl"
+     ],
+     "flags": "BPU",
+     "description": "Decrement CTR, branch if CTR is 0 and CR bit BI is set",
+     "forms": [
+      {
+       "syntax": "bdzt eq,label",
+       "cycles": "C",
+       "notes": "bc 10,BI,target"
+      },
+      {
+       "syntax": "bdzt 4*cr1+gt,label",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdztl eq,label",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdzta eq,0x100",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdztlr eq",
+       "cycles": "C",
+       "notes": "bclr 10,BI"
+      },
+      {
+       "syntax": "bdztlrl eq",
+       "cycles": "C"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bdzf[l][a], bdzflr[l]",
+     "mnemonics": [
+      "bdzf",
+      "bdzfl",
+      "bdzfa",
+      "bdzfla",
+      "bdzflr",
+      "bdzflrl"
+     ],
+     "flags": "BPU",
+     "description": "Decrement CTR, branch if CTR is 0 and CR bit BI is clear",
+     "forms": [
+      {
+       "syntax": "bdzf eq,label",
+       "cycles": "C",
+       "notes": "bc 2,BI,target"
+      },
+      {
+       "syntax": "bdzf 4*cr1+gt,label",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdzfl eq,label",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdzfa eq,0x100",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bdzflr eq",
+       "cycles": "C",
+       "notes": "bclr 2,BI"
+      },
+      {
+       "syntax": "bdzflrl eq",
+       "cycles": "C"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bt[l][a], btlr[l], btctr[l]",
+     "mnemonics": [
+      "bt",
+      "btl",
+      "bta",
+      "btla",
+      "btlr",
+      "btlrl",
+      "btctr",
+      "btctrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch if CR bit BI is set",
+     "forms": [
+      {
+       "syntax": "bt 4*cr1+eq,label",
+       "cycles": "F",
+       "notes": "bc 12,BI,target"
+      },
+      {
+       "syntax": "btl gt,label",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bta so,0x100",
+       "cycles": "F"
+      },
+      {
+       "syntax": "btlr lt",
+       "cycles": "F",
+       "notes": "bclr 12,BI"
+      },
+      {
+       "syntax": "btlrl lt",
+       "cycles": "C"
+      },
+      {
+       "syntax": "btctr eq",
+       "cycles": "F",
+       "notes": "bcctr 12,BI"
+      },
+      {
+       "syntax": "btctrl eq",
+       "cycles": "C"
+      }
+     ]
+    },
+    {
+     "mnemonic": "bf[l][a], bflr[l], bfctr[l]",
+     "mnemonics": [
+      "bf",
+      "bfl",
+      "bfa",
+      "bfla",
+      "bflr",
+      "bflrl",
+      "bfctr",
+      "bfctrl"
+     ],
+     "flags": "BPU",
+     "description": "Branch if CR bit BI is clear",
+     "forms": [
+      {
+       "syntax": "bf 4*cr1+eq,label",
+       "cycles": "F",
+       "notes": "bc 4,BI,target"
+      },
+      {
+       "syntax": "bfl gt,label",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bfa so,0x100",
+       "cycles": "F"
+      },
+      {
+       "syntax": "bflr lt",
+       "cycles": "F",
+       "notes": "bclr 4,BI"
+      },
+      {
+       "syntax": "bflrl lt",
+       "cycles": "C"
+      },
+      {
+       "syntax": "bfctr eq",
+       "cycles": "F",
+       "notes": "bcctr 4,BI"
+      },
+      {
+       "syntax": "bfctrl eq",
+       "cycles": "C"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Condition register",
+   "notes": "The CR logical instructions combine single CR bits (operands are bit numbers 0-31: `4*crN + lt/gt/eq/so`), so several conditions can be tested by one branch. They run in the system register unit, which executes one instruction at a time.",
+   "instructions": [
+    {
+     "mnemonic": "crand",
+     "mnemonics": [
+      "crand"
+     ],
+     "flags": "SRU",
+     "description": "crbD = crbA AND crbB",
+     "forms": [
+      {
+       "syntax": "crand 4*cr1+eq,4*cr1+gt,eq",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "crandc",
+     "mnemonics": [
+      "crandc"
+     ],
+     "flags": "SRU",
+     "description": "crbD = crbA AND NOT crbB",
+     "forms": [
+      {
+       "syntax": "crandc 4*cr1+eq,4*cr1+gt,eq",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "cror",
+     "mnemonics": [
+      "cror",
+      "crmove"
+     ],
+     "flags": "SRU",
+     "description": "crbD = crbA OR crbB",
+     "forms": [
+      {
+       "syntax": "cror 4*cr1+eq,4*cr1+gt,eq",
+       "cycles": "1"
+      },
+      {
+       "syntax": "crmove 4*cr1+eq,gt",
+       "cycles": "1",
+       "notes": "cror crbD,crbA,crbA"
+      }
+     ]
+    },
+    {
+     "mnemonic": "crorc",
+     "mnemonics": [
+      "crorc"
+     ],
+     "flags": "SRU",
+     "description": "crbD = crbA OR NOT crbB",
+     "forms": [
+      {
+       "syntax": "crorc 4*cr1+eq,4*cr1+gt,eq",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "crxor",
+     "mnemonics": [
+      "crxor",
+      "crclr"
+     ],
+     "flags": "SRU",
+     "description": "crbD = crbA XOR crbB",
+     "forms": [
+      {
+       "syntax": "crxor 4*cr1+eq,4*cr1+gt,eq",
+       "cycles": "1"
+      },
+      {
+       "syntax": "crclr so",
+       "cycles": "1",
+       "notes": "crxor crbD,crbD,crbD"
+      }
+     ]
+    },
+    {
+     "mnemonic": "crnand",
+     "mnemonics": [
+      "crnand"
+     ],
+     "flags": "SRU",
+     "description": "crbD = NOT (crbA AND crbB)",
+     "forms": [
+      {
+       "syntax": "crnand 4*cr1+eq,4*cr1+gt,eq",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "crnor",
+     "mnemonics": [
+      "crnor",
+      "crnot"
+     ],
+     "flags": "SRU",
+     "description": "crbD = NOT (crbA OR crbB)",
+     "forms": [
+      {
+       "syntax": "crnor 4*cr1+eq,4*cr1+gt,eq",
+       "cycles": "1"
+      },
+      {
+       "syntax": "crnot 4*cr7+lt,eq",
+       "cycles": "1",
+       "notes": "crnor crbD,crbA,crbA"
+      }
+     ]
+    },
+    {
+     "mnemonic": "creqv",
+     "mnemonics": [
+      "creqv",
+      "crset"
+     ],
+     "flags": "SRU",
+     "description": "crbD = NOT (crbA XOR crbB)",
+     "forms": [
+      {
+       "syntax": "creqv 4*cr1+eq,4*cr1+gt,eq",
+       "cycles": "1"
+      },
+      {
+       "syntax": "crset 4*cr6+eq",
+       "cycles": "1",
+       "notes": "creqv crbD,crbD,crbD"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mcrf",
+     "mnemonics": [
+      "mcrf"
+     ],
+     "flags": "SRU",
+     "description": "CR field crfD = CR field crfS",
+     "forms": [
+      {
+       "syntax": "mcrf cr1,cr0",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mcrxr",
+     "mnemonics": [
+      "mcrxr"
+     ],
+     "flags": "SRU",
+     "description": "CR field crfD = XER[SO, OV, CA, 0]; clears them in XER",
+     "forms": [
+      {
+       "syntax": "mcrxr cr1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mfcr",
+     "mnemonics": [
+      "mfcr"
+     ],
+     "flags": "SRU",
+     "description": "rD = CR",
+     "forms": [
+      {
+       "syntax": "mfcr r3",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mtcrf",
+     "mnemonics": [
+      "mtcrf",
+      "mtcr"
+     ],
+     "flags": "SRU",
+     "description": "Copy rS into the CR fields selected by an 8-bit mask (bit 7 = cr0)",
+     "forms": [
+      {
+       "syntax": "mtcrf 0x80,r3",
+       "cycles": "1",
+       "notes": "cr0 only"
+      },
+      {
+       "syntax": "mtcr r3",
+       "cycles": "1",
+       "notes": "all of CR: mtcrf 0xff,rS"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Special purpose registers",
+   "notes": "`mfspr`/`mtspr` take the SPR number (on the gamecube target the 750CL-specific ones are predefined names: `mtspr HID2,r3`). The named mnemonics below are the common registers. Most SPRs are supervisor-only, but programs on these consoles run in supervisor mode. The SPRs in the gamecube register list are described in the platform section.",
+   "instructions": [
+    {
+     "mnemonic": "mfspr",
+     "mnemonics": [
+      "mfspr",
+      "mfxer",
+      "mflr",
+      "mfctr",
+      "mfdsisr",
+      "mfdar",
+      "mfdec",
+      "mfsdr1",
+      "mfsrr0",
+      "mfsrr1",
+      "mfsprg0",
+      "mfsprg1",
+      "mfsprg2",
+      "mfsprg3",
+      "mfear",
+      "mfpvr",
+      "mfsprg",
+      "mfibatu",
+      "mfibatl",
+      "mfdbatu",
+      "mfdbatl"
+     ],
+     "flags": "SRU",
+     "description": "rD = special purpose register",
+     "forms": [
+      {
+       "syntax": "mfspr r3,1008",
+       "cycles": "1",
+       "notes": "any SPR by number (1008 = HID0)"
+      },
+      {
+       "syntax": "mflr r0",
+       "cycles": "1",
+       "notes": "mfspr rD,8"
+      },
+      {
+       "syntax": "mfctr r3",
+       "cycles": "1",
+       "notes": "mfspr rD,9"
+      },
+      {
+       "syntax": "mfxer r3",
+       "cycles": "1",
+       "notes": "mfspr rD,1"
+      },
+      {
+       "syntax": "mfsrr0 r3",
+       "cycles": "1",
+       "notes": "also mfsrr1, mfdsisr, mfdar, mfdec, mfsdr1, mfear, mfsprg0..3"
+      },
+      {
+       "syntax": "mfsprg r3,2",
+       "cycles": "1",
+       "notes": "SPRG0-3 by number"
+      },
+      {
+       "syntax": "mfpvr r3",
+       "cycles": "1",
+       "notes": "processor version: $0008xxxx for the Gekko/Broadway family"
+      },
+      {
+       "syntax": "mfibatu r3,0",
+       "cycles": "3",
+       "notes": "BAT registers by number 0-3: also mfibatl, mfdbatu, mfdbatl"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mtspr",
+     "mnemonics": [
+      "mtspr",
+      "mtxer",
+      "mtlr",
+      "mtctr",
+      "mtdsisr",
+      "mtdar",
+      "mtdec",
+      "mtsdr1",
+      "mtsrr0",
+      "mtsrr1",
+      "mtsprg0",
+      "mtsprg1",
+      "mtsprg2",
+      "mtsprg3",
+      "mtear",
+      "mtsprg",
+      "mttbl",
+      "mttbu",
+      "mtibatu",
+      "mtibatl",
+      "mtdbatu",
+      "mtdbatl"
+     ],
+     "flags": "SRU",
+     "description": "Special purpose register = rS",
+     "forms": [
+      {
+       "syntax": "mtspr 920,r3",
+       "cycles": "2",
+       "notes": "any SPR by number (920 = HID2)"
+      },
+      {
+       "syntax": "mtlr r0",
+       "cycles": "2",
+       "notes": "mtspr 8,rS"
+      },
+      {
+       "syntax": "mtctr r3",
+       "cycles": "2",
+       "notes": "mtspr 9,rS: the loop count for bdnz"
+      },
+      {
+       "syntax": "mtxer r3",
+       "cycles": "2"
+      },
+      {
+       "syntax": "mtsrr0 r3",
+       "cycles": "2",
+       "notes": "also mtsrr1, mtdsisr, mtdar, mtdec, mtsdr1, mtear, mtsprg0..3"
+      },
+      {
+       "syntax": "mtsprg 2,r3",
+       "cycles": "2",
+       "notes": "SPRG0-3 by number"
+      },
+      {
+       "syntax": "mttbl r3",
+       "cycles": "1",
+       "notes": "time base, low word (also mttbu); write TBL = 0 first to avoid a carry"
+      },
+      {
+       "syntax": "mtdbatu 3,r3",
+       "cycles": "2",
+       "notes": "BAT registers 0-3: also mtibatu, mtibatl, mtdbatl. Follow BAT changes with isync"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mftb",
+     "mnemonics": [
+      "mftb",
+      "mftbu"
+     ],
+     "flags": "SRU",
+     "description": "Read the time base, a 64-bit counter that counts at a quarter of the bus clock",
+     "forms": [
+      {
+       "syntax": "mftb r3",
+       "cycles": "1",
+       "notes": "low word (TBL, 268)"
+      },
+      {
+       "syntax": "mftbu r3",
+       "cycles": "1",
+       "notes": "high word (TBU, 269); read TBU, TBL, TBU again to catch a carry"
+      },
+      {
+       "syntax": "mftb r3,269",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mfmsr",
+     "mnemonics": [
+      "mfmsr"
+     ],
+     "flags": "SRU",
+     "description": "rD = MSR",
+     "forms": [
+      {
+       "syntax": "mfmsr r3",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mtmsr",
+     "mnemonics": [
+      "mtmsr"
+     ],
+     "flags": "SRU",
+     "description": "MSR = rS (interrupts EE, FPU FP, translation IR/DR...)",
+     "forms": [
+      {
+       "syntax": "mtmsr r3",
+       "cycles": "1",
+       "notes": "follow with isync when it changes translation"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mfsr",
+     "mnemonics": [
+      "mfsr"
+     ],
+     "flags": "SRU",
+     "description": "rD = segment register n (0-15)",
+     "forms": [
+      {
+       "syntax": "mfsr r3,0",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mtsr",
+     "mnemonics": [
+      "mtsr"
+     ],
+     "flags": "SRU",
+     "description": "Segment register n = rS",
+     "forms": [
+      {
+       "syntax": "mtsr 0,r3",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mfsrin",
+     "mnemonics": [
+      "mfsrin"
+     ],
+     "flags": "SRU",
+     "description": "rD = the segment register selected by the top 4 bits of rB",
+     "forms": [
+      {
+       "syntax": "mfsrin r3,r4",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "mtsrin",
+     "mnemonics": [
+      "mtsrin"
+     ],
+     "flags": "SRU",
+     "description": "The segment register selected by the top 4 bits of rB = rS",
+     "forms": [
+      {
+       "syntax": "mtsrin r3,r4",
+       "cycles": "2"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "System, cache and synchronization",
+   "instructions": [
+    {
+     "mnemonic": "sc",
+     "mnemonics": [
+      "sc"
+     ],
+     "flags": "SRU",
+     "description": "System call: the system call exception (vector $00C00)",
+     "forms": [
+      {
+       "syntax": "sc",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "rfi",
+     "mnemonics": [
+      "rfi"
+     ],
+     "flags": "SRU",
+     "description": "Return from interrupt: MSR = SRR1, continue at SRR0",
+     "forms": [
+      {
+       "syntax": "rfi",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "isync",
+     "mnemonics": [
+      "isync"
+     ],
+     "flags": "SRU",
+     "description": "Wait for all earlier instructions, then refetch: after mtmsr, BAT or HID changes and code modification",
+     "forms": [
+      {
+       "syntax": "isync",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "sync",
+     "mnemonics": [
+      "sync"
+     ],
+     "flags": "SRU",
+     "description": "Wait until all earlier memory accesses are done (before reading hardware that a store just started)",
+     "forms": [
+      {
+       "syntax": "sync",
+       "cycles": "3",
+       "notes": "longer while stores are queued"
+      }
+     ]
+    },
+    {
+     "mnemonic": "eieio",
+     "mnemonics": [
+      "eieio"
+     ],
+     "flags": "SRU",
+     "description": "Keep the order of loads and stores to cache-inhibited memory (hardware registers)",
+     "forms": [
+      {
+       "syntax": "eieio",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "dcbf",
+     "mnemonics": [
+      "dcbf"
+     ],
+     "flags": "LSU",
+     "description": "Data cache block flush: write the 32-byte line at rA + rB to memory if modified, then invalidate it",
+     "forms": [
+      {
+       "syntax": "dcbf r3,r4",
+       "cycles": "3/5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "dcbst",
+     "mnemonics": [
+      "dcbst"
+     ],
+     "flags": "LSU",
+     "description": "Data cache block store: write the line to memory if modified, keep it in the cache (before the GPU or a DMA reads it)",
+     "forms": [
+      {
+       "syntax": "dcbst 0,r3",
+       "cycles": "3/5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "dcbi",
+     "mnemonics": [
+      "dcbi"
+     ],
+     "flags": "LSU",
+     "description": "Data cache block invalidate: discard the line without writing it (after a DMA wrote memory)",
+     "forms": [
+      {
+       "syntax": "dcbi 0,r3",
+       "cycles": "3/3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "dcbt",
+     "mnemonics": [
+      "dcbt"
+     ],
+     "flags": "LSU",
+     "description": "Data cache block touch: prefetch the line for reading",
+     "forms": [
+      {
+       "syntax": "dcbt 0,r3",
+       "cycles": "2/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "dcbtst",
+     "mnemonics": [
+      "dcbtst"
+     ],
+     "flags": "LSU",
+     "description": "Prefetch the line for writing",
+     "forms": [
+      {
+       "syntax": "dcbtst 0,r3",
+       "cycles": "2/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "dcbz",
+     "mnemonics": [
+      "dcbz"
+     ],
+     "flags": "LSU",
+     "description": "Data cache block zero: set the 32-byte line to zero in the cache without reading memory. Raises the alignment exception in cache-inhibited memory (the $Cxxxxxxx mirror)",
+     "forms": [
+      {
+       "syntax": "dcbz 0,r3",
+       "cycles": "3/6",
+       "notes": "at least 11 cycles a line for memory marked coherent (M = 1)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "dcbz_l",
+     "mnemonics": [
+      "dcbz_l"
+     ],
+     "flags": "LSU",
+     "description": "Allocate the line at rA + rB in the locked cache and zero it (Gekko/Broadway; needs HID2[LCE] = 1)",
+     "forms": [
+      {
+       "syntax": "dcbz_l 0,r3",
+       "cycles": "3/6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "icbi",
+     "mnemonics": [
+      "icbi"
+     ],
+     "flags": "LSU",
+     "description": "Instruction cache block invalidate: after writing code, dcbst the lines, sync, icbi them, then isync",
+     "forms": [
+      {
+       "syntax": "icbi 0,r3",
+       "cycles": "3/4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "tlbie",
+     "mnemonics": [
+      "tlbie"
+     ],
+     "flags": "LSU",
+     "description": "Invalidate the TLB entries for the page of the address in rB",
+     "forms": [
+      {
+       "syntax": "tlbie r4",
+       "cycles": "3/4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "tlbsync",
+     "mnemonics": [
+      "tlbsync"
+     ],
+     "flags": "-",
+     "description": "Wait for other processors' TLB invalidations; a no-op on these consoles",
+     "forms": [
+      {
+       "syntax": "tlbsync",
+       "cycles": "-",
+       "notes": "finishes at dispatch"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "sources": [
+  "IBM, *IBM PowerPC 750CL RISC Microprocessor User's Manual*, version 1.0 (2007): chapter 2 (registers: HID0/HID2/HID4, GQR, WPAR, DMA), chapter 6 (instruction timing; section 6.7 latency tables), chapter 9 (locked cache, DMA, write-gather pipe), chapter 12 (paired-single instructions)",
+  "IBM/Motorola, *PowerPC Microprocessor Family: The Programming Environments for 32-Bit Microprocessors* (instruction set, simplified mnemonics, BO encodings)",
+  "GNU binutils, *as* PowerPC syntax and extended mnemonics"
+ ]
+}

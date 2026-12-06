@@ -1,0 +1,420 @@
+{
+ "title": "MS-DOS (IBM PC compatibles)",
+ "summary": "The `dos` target makes MS-DOS .COM programs for the IBM PC and its compatibles. A .COM file is the raw image of one 64 KiB segment: DOS loads it at offset $100, right after the 256-byte Program Segment Prefix, with CS, DS, ES and SS all pointing at that segment. The program reaches the hardware through BIOS and DOS software interrupts, or directly through the PC's memory-mapped video buffers and I/O ports. The instructions are the 8086's, which every later x86 runs in real mode.",
+ "addressDigits": 5,
+ "hardware": [
+  {
+   "part": "CPU",
+   "details": "Intel 8088 at 4.77 MHz (the 14.31818 MHz crystal / 3) in the IBM PC (5150) and XT (5160): the 8086 with an 8-bit data bus. Turbo XT clones ran 8088s and V20s at 8-10 MHz; some machines (Compaq Deskpro, AT&T 6300, IBM PS/2 Model 30) used an 8086 at 8 MHz. 286, 386 and later CPUs run the same code in real mode with their own, shorter, timings. Optional 8087 floating point coprocessor."
+  },
+  {
+   "part": "Memory",
+   "details": "1 MiB real-mode address space: address = segment × 16 + offset. At most 640 KiB of conventional RAM (the IBM PC shipped with 16-256 KiB), then the video memory and ROMs. A .COM program starts with all of the free conventional memory allocated to it but addresses one 64 KiB segment unless it changes the segment registers."
+  },
+  {
+   "part": "Timer",
+   "details": "Intel 8253 (8254 on the AT) programmable interval timer, clocked at 1.193182 MHz (14.31818 MHz / 12). Channel 0 drives IRQ 0, 18.2065 times a second with the BIOS's divisor of 65536; channel 1 paces the DRAM refresh; channel 2 drives the PC speaker."
+  },
+  {
+   "part": "Interrupts",
+   "details": "Intel 8259A interrupt controller: IRQ 0-7 arrive as INT $08-$0F (timer, keyboard, cascade/EGA, COM2, COM1, hard disk or LPT2, floppy, LPT1). The AT adds a second 8259A for IRQ 8-15 at INT $70-$77. The interrupt vector table at $00000 holds 256 far pointers."
+  },
+  {
+   "part": "Video",
+   "details": "MDA and Hercules (monochrome text at $B0000), CGA (text and 320x200 4-colour graphics at $B8000), EGA and VGA. VGA mode $13 is 320x200 with 256 colours from an 18-bit palette, one byte a pixel at $A0000, 70 Hz; text mode 3 is 80x25 characters at $B8000. VGA's vertical retrace is visible in port $3DA."
+  },
+  {
+   "part": "Sound",
+   "details": "The PC speaker: a square wave from timer channel 2, gated by port $61. Add-on cards: AdLib (Yamaha YM3812 FM, ports $388-$389) and Sound Blaster (FM plus 8-bit digital audio, usually at $220, IRQ 5 or 7, DMA 1)."
+  },
+  {
+   "part": "Keyboard",
+   "details": "The keyboard controller raises IRQ 1 (INT $09) for every key press and release; the scan code is read from port $60 (bit 7 set = release). The BIOS handler translates it into the key buffer read by INT $16."
+  },
+  {
+   "part": "Program format",
+   "details": "This assembler writes .COM images: assembly starts at $100 (so `org 100h` is optional), and the image may be at most 65024 bytes, leaving at least 256 bytes of the segment for the stack. .EXE files (relocatable, several segments) are not produced."
+  }
+ ],
+ "memoryMaps": [
+  {
+   "title": "Real-mode address space",
+   "notes": "20-bit physical addresses; the conventional segment:offset form of each region is given where it is the usual one.",
+   "regions": [
+    {
+     "start": "0x00000",
+     "end": "0x003FF",
+     "name": "Interrupt vector table",
+     "notes": "256 vectors of offset then segment; INT n uses the one at n × 4"
+    },
+    {
+     "start": "0x00400",
+     "end": "0x004FF",
+     "name": "BIOS data area (segment $0040)",
+     "notes": "equipment word at $0410, memory size in KiB at $0413, keyboard buffer at $041E-$043D, video mode at $0449, screen columns at $044A, cursor positions at $0450, timer tick count (dword, 18.2 Hz) at $046C"
+    },
+    {
+     "start": "0x00500",
+     "end": "0x9FFFF",
+     "name": "Conventional memory",
+     "notes": "DOS, drivers and COMMAND.COM first, then the program; the top depends on the installed RAM (at most 640 KiB, $9FFFF)"
+    },
+    {
+     "start": "0xA0000",
+     "end": "0xAFFFF",
+     "name": "EGA/VGA graphics memory",
+     "notes": "mode $13 framebuffer at A000:0000, one byte a pixel at offset y × 320 + x; planar in the 16-colour modes"
+    },
+    {
+     "start": "0xB0000",
+     "end": "0xB7FFF",
+     "name": "Monochrome text (MDA, Hercules)",
+     "notes": "B000:0000"
+    },
+    {
+     "start": "0xB8000",
+     "end": "0xBFFFF",
+     "name": "Colour text and CGA graphics",
+     "notes": "text mode at B800:0000: a character byte then an attribute byte (bits 0-3 foreground, 4-6 background, 7 blink) for each cell, 160 bytes a row in 80-column modes"
+    },
+    {
+     "start": "0xC0000",
+     "end": "0xC7FFF",
+     "name": "Video BIOS ROM (EGA/VGA)"
+    },
+    {
+     "start": "0xC8000",
+     "end": "0xEFFFF",
+     "name": "Adapter ROMs and upper memory",
+     "notes": "hard disk and network ROMs; free areas became upper memory blocks on 386s"
+    },
+    {
+     "start": "0xF0000",
+     "end": "0xFFFEF",
+     "name": "System BIOS ROM",
+     "notes": "the INT $10-$1A services, the power-on self test and ROM BASIC on IBM machines"
+    },
+    {
+     "start": "0xFFFF0",
+     "end": "0xFFFFF",
+     "name": "Reset entry point",
+     "notes": "the CPU starts at FFFF:0000 (F000:FFF0); the BIOS date follows at F000:FFF5"
+    }
+   ]
+  },
+  {
+   "title": "A .COM program's segment",
+   "addressDigits": 4,
+   "notes": "All four segment registers hold the program's segment; offsets $00-$FF are the Program Segment Prefix that DOS builds before loading the file at $100.",
+   "regions": [
+    {
+     "start": "0x0000",
+     "end": "0x0001",
+     "name": "INT 20h instruction",
+     "notes": "a RET with the initial stack returns here and ends the program"
+    },
+    {
+     "start": "0x0002",
+     "end": "0x0003",
+     "name": "Segment after the program's memory",
+     "notes": "the first paragraph not allocated to the program"
+    },
+    {
+     "start": "0x0004",
+     "end": "0x0004",
+     "name": "Reserved"
+    },
+    {
+     "start": "0x0005",
+     "end": "0x0009",
+     "name": "Far call to the DOS dispatcher",
+     "notes": "CP/M-style entry point"
+    },
+    {
+     "start": "0x000A",
+     "end": "0x0015",
+     "name": "Saved vectors",
+     "notes": "INT $22 (terminate address), $23 (Ctrl-Break) and $24 (critical error), restored when the program ends"
+    },
+    {
+     "start": "0x0016",
+     "end": "0x0017",
+     "name": "Parent's PSP segment"
+    },
+    {
+     "start": "0x0018",
+     "end": "0x002B",
+     "name": "Job file table",
+     "notes": "the program's 20 file handles (0 stdin, 1 stdout, 2 stderr, 3 aux, 4 printer)"
+    },
+    {
+     "start": "0x002C",
+     "end": "0x002D",
+     "name": "Environment segment",
+     "notes": "PSP_ENVIRONMENT: segment of the ASCIIZ \"NAME=value\" strings"
+    },
+    {
+     "start": "0x002E",
+     "end": "0x004F",
+     "name": "DOS internal",
+     "notes": "saved SS:SP, handle table size and pointer, ..."
+    },
+    {
+     "start": "0x0050",
+     "end": "0x0052",
+     "name": "INT 21h / RETF",
+     "notes": "a far call target for DOS function calls"
+    },
+    {
+     "start": "0x0053",
+     "end": "0x005B",
+     "name": "Reserved"
+    },
+    {
+     "start": "0x005C",
+     "end": "0x006B",
+     "name": "First FCB",
+     "notes": "the first command-line argument parsed as a file name"
+    },
+    {
+     "start": "0x006C",
+     "end": "0x007F",
+     "name": "Second FCB"
+    },
+    {
+     "start": "0x0080",
+     "end": "0x0080",
+     "name": "Command tail length",
+     "notes": "PSP_CMDLINE_LEN"
+    },
+    {
+     "start": "0x0081",
+     "end": "0x00FF",
+     "name": "Command tail",
+     "notes": "PSP_CMDLINE: the characters after the program name, ended by a carriage return ($0D). Also the default disk transfer area"
+    },
+    {
+     "start": "0x0100",
+     "end": "0xFEFF",
+     "name": "Program image",
+     "notes": "entry point at $100; then data and free space"
+    },
+    {
+     "start": "0xFF00",
+     "end": "0xFFFF",
+     "name": "Stack",
+     "notes": "SP starts at $FFFE (lower if less than 64 KiB is free), with a zero word pushed; the assembler keeps at least these 256 bytes free"
+    }
+   ]
+  },
+  {
+   "title": "PC I/O ports",
+   "addressDigits": 3,
+   "notes": "The common ports of the PC and AT; reach them with IN and OUT (DX for ports above $FF).",
+   "regions": [
+    {
+     "start": "0x000",
+     "end": "0x00F",
+     "name": "8237 DMA controller",
+     "notes": "channel 0 refresh, 2 floppy"
+    },
+    {
+     "start": "0x020",
+     "end": "0x020",
+     "name": "8259 PIC command",
+     "notes": "write $20 (end of interrupt) at the end of every hardware interrupt handler"
+    },
+    {
+     "start": "0x021",
+     "end": "0x021",
+     "name": "8259 PIC mask",
+     "notes": "bit n = 1 masks IRQ n"
+    },
+    {
+     "start": "0x040",
+     "end": "0x040",
+     "name": "PIT counter 0",
+     "notes": "system timer, IRQ 0"
+    },
+    {
+     "start": "0x041",
+     "end": "0x041",
+     "name": "PIT counter 1",
+     "notes": "DRAM refresh: leave alone"
+    },
+    {
+     "start": "0x042",
+     "end": "0x042",
+     "name": "PIT counter 2",
+     "notes": "PC speaker tone"
+    },
+    {
+     "start": "0x043",
+     "end": "0x043",
+     "name": "PIT mode/command",
+     "notes": "bits 7-6 counter, 5-4 access (3 = low byte then high byte), 3-1 mode (2 rate generator, 3 square wave), 0 BCD"
+    },
+    {
+     "start": "0x060",
+     "end": "0x060",
+     "name": "Keyboard data",
+     "notes": "the last scan code"
+    },
+    {
+     "start": "0x061",
+     "end": "0x061",
+     "name": "System control port B",
+     "notes": "bit 0 gates PIT counter 2, bit 1 connects it to the speaker; read-modify-write it"
+    },
+    {
+     "start": "0x064",
+     "end": "0x064",
+     "name": "Keyboard controller status/command (AT)"
+    },
+    {
+     "start": "0x200",
+     "end": "0x20F",
+     "name": "Game port",
+     "notes": "joystick buttons and timing"
+    },
+    {
+     "start": "0x220",
+     "end": "0x22F",
+     "name": "Sound Blaster (usual base)"
+    },
+    {
+     "start": "0x2F8",
+     "end": "0x2FF",
+     "name": "COM2 serial port"
+    },
+    {
+     "start": "0x378",
+     "end": "0x37F",
+     "name": "LPT1 parallel port (also $3BC or $278)"
+    },
+    {
+     "start": "0x388",
+     "end": "0x389",
+     "name": "AdLib FM (register select, data)"
+    },
+    {
+     "start": "0x3B0",
+     "end": "0x3BF",
+     "name": "MDA / Hercules"
+    },
+    {
+     "start": "0x3C0",
+     "end": "0x3C0",
+     "name": "VGA attribute controller",
+     "notes": "index and data on one port; reading $3DA resets it to the index"
+    },
+    {
+     "start": "0x3C2",
+     "end": "0x3C2",
+     "name": "VGA miscellaneous output (write)"
+    },
+    {
+     "start": "0x3C4",
+     "end": "0x3C5",
+     "name": "VGA sequencer index, data",
+     "notes": "register 2 is the plane write mask"
+    },
+    {
+     "start": "0x3C6",
+     "end": "0x3C6",
+     "name": "VGA DAC pixel mask"
+    },
+    {
+     "start": "0x3C7",
+     "end": "0x3C7",
+     "name": "VGA DAC read index"
+    },
+    {
+     "start": "0x3C8",
+     "end": "0x3C8",
+     "name": "VGA DAC write index",
+     "notes": "then three writes to $3C9 per colour"
+    },
+    {
+     "start": "0x3C9",
+     "end": "0x3C9",
+     "name": "VGA DAC data",
+     "notes": "red, green, blue, 6 bits each (0-63); the index advances after blue"
+    },
+    {
+     "start": "0x3CE",
+     "end": "0x3CF",
+     "name": "VGA graphics controller index, data"
+    },
+    {
+     "start": "0x3D4",
+     "end": "0x3D5",
+     "name": "CGA/EGA/VGA CRT controller index, data",
+     "notes": "cursor, start address, timings"
+    },
+    {
+     "start": "0x3DA",
+     "end": "0x3DA",
+     "name": "Input status 1 (read)",
+     "notes": "bit 3 vertical retrace, bit 0 display disabled (retrace or blanking)"
+    },
+    {
+     "start": "0x3F8",
+     "end": "0x3FF",
+     "name": "COM1 serial port"
+    }
+   ]
+  }
+ ],
+ "registerDigits": 2,
+ "registerGroups": [
+  {
+   "title": "Program Segment Prefix offsets",
+   "from": "0x00",
+   "to": "0xFF",
+   "notes": "Offsets into the PSP, which a .COM program sees at the start of its own segment (`mov si, PSP_CMDLINE`)."
+  }
+ ],
+ "requireRegisterDescriptions": true,
+ "registers": {
+  "PSP_ENVIRONMENT": "Word: the segment of the environment block, ASCIIZ strings like \"PATH=C:\\DOS\" ending with an empty string (from DOS 3 it is followed by the program's full path)",
+  "PSP_CMDLINE_LEN": "Byte: the length of the command tail, not counting the final carriage return",
+  "PSP_CMDLINE": "The command tail: everything typed after the program name, usually starting with a space, ended by $0D (127 bytes at most)"
+ },
+ "notes": [
+  {
+   "title": "Loading and ending a .COM program",
+   "text": "DOS allocates the largest free memory block, builds the PSP at its start, copies the file to offset $100 and starts it with CS = DS = ES = SS = the PSP segment, IP = $100 and SP = $FFFE pointing at a zero word. A program ends with `int 20h`, with `ret` (which pops that zero and jumps to the INT 20h at offset 0; CS must still be the PSP segment), or with DOS function $4C, which also returns an exit code:\n\n```\n    org 100h\n    mov dx, msg\n    mov ah, 09h         ; print the string at DS:DX up to '$'\n    int 21h\n    mov ax, 4C00h       ; exit with code 0\n    int 21h\nmsg: db 'Hello, world!', 13, 10, '$'\n```\n\nThe program owns all free conventional memory: shrink its block with function $4A (ES = the PSP segment, BX = paragraphs to keep) before allocating more with $48 or running another program."
+  },
+  {
+   "title": "DOS services (INT 21h)",
+   "text": "Put the function number in AH. The file and memory functions ($3C-$4A) report errors with CF = 1 and an error code in AX (2 file not found, 5 access denied, 6 invalid handle, 8 not enough memory).\n\n| AH | Function | Input | Output |\n|---|---|---|---|\n| $01 | Read a character with echo |  | AL = character |\n| $02 | Write a character | DL = character |  |\n| $06 | Direct console I/O | DL = character, or $FF to read | read: ZF = 1 if none, else AL |\n| $07 | Read a character without echo |  | AL (Ctrl-C not checked) |\n| $08 | Read a character without echo |  | AL (Ctrl-C checked) |\n| $09 | Write a string | DS:DX = string ending with '$' |  |\n| $0A | Read a line | DS:DX = buffer: byte 0 maximum length | byte 1 = length read, then the text |\n| $0B | Check for input |  | AL = $FF if a key is waiting |\n| $19 | Get the current drive |  | AL = drive (0 = A:) |\n| $1A | Set the disk transfer area | DS:DX |  |\n| $25 | Set an interrupt vector | AL = vector, DS:DX = handler |  |\n| $2A | Get the date |  | CX = year, DH = month, DL = day, AL = weekday |\n| $2C | Get the time |  | CH = hour, CL = minute, DH = second, DL = 1/100 s |\n| $30 | Get the DOS version |  | AL = major, AH = minor |\n| $35 | Get an interrupt vector | AL = vector | ES:BX = handler |\n| $3C | Create a file | DS:DX = ASCIIZ name, CX = attributes | AX = handle |\n| $3D | Open a file | DS:DX = ASCIIZ name, AL = 0 read, 1 write, 2 both | AX = handle |\n| $3E | Close a file | BX = handle |  |\n| $3F | Read from a file or device | BX = handle, CX = count, DS:DX = buffer | AX = bytes read |\n| $40 | Write to a file or device | BX = handle (1 = stdout), CX = count, DS:DX = data | AX = bytes written |\n| $42 | Move the file pointer | BX = handle, AL = 0 start, 1 current, 2 end, CX:DX = distance | DX:AX = new position |\n| $48 | Allocate memory | BX = paragraphs (16 bytes) | AX = segment |\n| $49 | Free memory | ES = segment |  |\n| $4A | Resize a memory block | ES = segment, BX = paragraphs |  |\n| $4C | Exit | AL = exit code | does not return |"
+  },
+  {
+   "title": "BIOS services",
+   "text": "The BIOS ROM's software interrupts; they preserve the registers they do not return values in.\n\n| Call | Function | Input | Output |\n|---|---|---|---|\n| INT 10h, AH=$00 | Set the video mode | AL = mode: $03 80x25 text, $04 CGA 320x200x4, $12 VGA 640x480x16, $13 VGA 320x200x256 |  |\n| INT 10h, AH=$01 | Set the cursor shape | CH = start line, CL = end line ($20 in CH hides it) |  |\n| INT 10h, AH=$02 | Set the cursor position | BH = page, DH = row, DL = column |  |\n| INT 10h, AH=$03 | Get the cursor position | BH = page | DH = row, DL = column, CX = shape |\n| INT 10h, AH=$06 | Scroll a window up | AL = lines (0 clears), BH = fill attribute, CH,CL = top left, DH,DL = bottom right |  |\n| INT 10h, AH=$09 | Write a character and attribute | AL = character, BH = page, BL = attribute, CX = count |  |\n| INT 10h, AH=$0C | Write a pixel | AL = colour, CX = x, DX = y |  |\n| INT 10h, AH=$0E | Write a character as a teletype | AL = character | advances the cursor, scrolls |\n| INT 10h, AH=$0F | Get the video mode |  | AL = mode, AH = columns, BH = page |\n| INT 10h, AX=$1010 | Set a VGA DAC colour | BX = index, DH = red, CH = green, CL = blue (0-63) |  |\n| INT 16h, AH=$00 | Wait for a key |  | AH = scan code, AL = ASCII (0 for special keys) |\n| INT 16h, AH=$01 | Check for a key |  | ZF = 1 if none; else AX as above, left in the buffer |\n| INT 16h, AH=$02 | Get the shift flags |  | AL = bits: 0 right Shift, 1 left Shift, 2 Ctrl, 3 Alt |\n| INT 1Ah, AH=$00 | Read the tick count |  | CX:DX = ticks since midnight (18.2065 a second), AL = 1 if midnight passed |\n| INT 1Ah, AH=$02 | Read the real-time clock (AT) |  | CH = hour, CL = minute, DH = second, in BCD |\n\nINT $08 is the timer interrupt (IRQ 0): after updating the tick count the BIOS calls INT $1C, an empty handler that programs may hook for a periodic routine. INT $09 is the keyboard interrupt (IRQ 1). INT $33 is the mouse driver, when one is loaded (AX = 0 reset, AX = 3 position and buttons)."
+  },
+  {
+   "title": "Programming the hardware",
+   "text": "**Timer and speaker.** The PIT counts down from a 16-bit divisor at 1193182 Hz. To play a tone of f Hz: write $B6 to port $43 (counter 2, low then high byte, square wave), the divisor 1193182 / f to port $42 (low byte, then high byte), then set bits 0 and 1 of port $61, keeping its other bits; clear them to stop. Reprogramming counter 0 (command $36, divisor to port $40) changes the IRQ 0 rate: a handler that does so should still call the old INT $08 18.2 times a second to keep the DOS clock right.\n\n**Hardware interrupt handlers.** Install with INT 21h functions $35 and $25, save every register used, and end with `mov al, 20h` / `out 20h, al` (end of interrupt to the PIC) before `iret`. Restore the old vector before exiting.\n\n**VGA.** Mode $13 (`mov ax, 13h` / `int 10h`) gives a linear 64000-byte framebuffer at A000:0000. Change colours through the DAC: write the first index to port $3C8, then red, green and blue (0-63) to $3C9 for each colour. To change the screen without tearing, wait for the vertical retrace: loop while bit 3 of port $3DA is set, then while it is clear. The retrace comes 70 times a second in mode $13 and in text mode, 60 in 640x480."
+  },
+  {
+   "title": "Machine speed and emulators",
+   "text": "The original IBM PC's 8088 at 4.77 MHz gives about 79500 clocks per 60 Hz frame, and the instruction timings in the CPU section, plus 4 clocks per byte fetched and per word transferred, describe it closely. Faster XT clones, 8086 machines and every later CPU run the same code faster and with different per-instruction timings, so time a program against the PIT, the BIOS tick count or the VGA retrace rather than counting instructions.\n\nDOSBox does not emulate cycles the way the hardware runs them: its `cycles` setting is a number of emulated instructions per millisecond, with no 8088 bus, prefetch queue or per-instruction clock counts, and `cycles=auto` or `max` runs as fast as the host allows. Use it to test that a program works; for 8088 timing use a cycle-exact emulator (MartyPC, or 86Box with an IBM PC/XT configuration) or real hardware."
+  }
+ ],
+ "cpus": [
+  {
+   "cpu": "8086",
+   "role": "CPU",
+   "clock": "4.77 MHz 8088 in the IBM PC and XT (8-bit bus: +4 clocks for every word transfer); 8086, 286 and later CPUs in faster machines."
+  }
+ ],
+ "sources": [
+  "IBM, *Technical Reference: Personal Computer* (1981) and *Personal Computer XT Technical Reference* (1983): memory map, I/O ports, BIOS interrupts",
+  "Microsoft, *MS-DOS Programmer's Reference* and *The MS-DOS Encyclopedia* (1988): Program Segment Prefix, .COM loading, INT 21h functions",
+  "Ralf Brown's Interrupt List: http://www.cs.cmu.edu/~ralf/files.html",
+  "Intel, *8253/8254 Programmable Interval Timer* and *8259A Programmable Interrupt Controller* data sheets",
+  "Richard F. Ferraro, *Programmer's Guide to the EGA, VGA, and Super VGA Cards*: VGA ports and modes"
+ ]
+}

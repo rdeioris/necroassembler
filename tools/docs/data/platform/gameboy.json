@@ -1,0 +1,450 @@
+{
+ "title": "Nintendo Game Boy / Game Boy Color",
+ "summary": "The Game Boy (DMG, 1989) and the Game Boy Color (CGB, 1998) run a Sharp SM83 core (the LR35902 in the DMG) at 4.194304 MHz. Everything is memory-mapped in one 64 KiB address space: cartridge ROM and RAM, 8 KiB of video RAM, work RAM, the sprite table (OAM), the I/O registers at $FF00-$FF7F and 127 bytes of fast high RAM. The Game Boy Color adds a second VRAM bank, eight work RAM banks, colour palettes, VRAM DMA and a double speed mode, and runs most DMG cartridges.",
+ "addressDigits": 4,
+ "hardware": [
+  {
+   "part": "CPU",
+   "details": "Sharp SM83 core (in the LR35902 on the DMG, in the CPU CGB chip on the Game Boy Color) at 4.194304 MHz: 1.048576 million machine cycles of 4 T-states a second. The Game Boy Color can switch to double speed, 8.388608 MHz (KEY1, then STOP)."
+  },
+  {
+   "part": "Frame timing",
+   "details": "154 lines of 456 dots: 70224 dots a frame (59.7275 Hz). One dot is one 4.194304 MHz clock, so a frame is 70224 T-states at normal speed and 140448 at double speed (the LCD keeps its speed). Lines 0-143 are drawn; lines 144-153 are the vertical blank (4560 dots)."
+  },
+  {
+   "part": "RAM",
+   "details": "DMG: 8 KiB work RAM and 8 KiB video RAM. CGB: 32 KiB work RAM in eight 4 KiB banks and 16 KiB video RAM in two banks. Both: 160 bytes of OAM, 127 bytes of high RAM ($FF80-$FFFE) and 16 bytes of wave RAM; the CGB adds 64 bytes each of background and object palette RAM."
+  },
+  {
+   "part": "Video",
+   "details": "160x144 pixels. A 256x256 background of 8x8 tiles from a 32x32 tile map, scrolled by SCX/SCY; a window (a second, unscrolled layer at WX/WY); 40 objects (sprites) of 8x8 or 8x16, at most 10 on a line. Tiles are 2 bits per pixel. DMG: 4 shades of grey through the BGP, OBP0 and OBP1 palettes. CGB: 8 background and 8 object palettes of 4 colours chosen from 32768 (15-bit RGB), and per-tile attributes (palette, flips, VRAM bank, priority)."
+  },
+  {
+   "part": "Sound",
+   "details": "Four channels mixed to stereo: two pulse channels (channel 1 with a frequency sweep), a wave channel playing 32 4-bit samples from wave RAM ($FF30-$FF3F), and a noise channel; NR50 sets the master volume and NR51 the left/right routing. The assembler predefines the names of channel 1 and the three master registers."
+  },
+  {
+   "part": "Input",
+   "details": "Eight buttons (the D-pad, A, B, Select, Start) read through P1/JOYP as two groups of four."
+  },
+  {
+   "part": "Timer and serial",
+   "details": "DIV counts at 16384 Hz; TIMA counts at 4096, 16384, 65536 or 262144 Hz and requests an interrupt when it overflows. The link port shifts 8 bits at 8192 Hz with the internal clock (the CGB also has a fast 262144 Hz mode)."
+  },
+  {
+   "part": "DMA",
+   "details": "OAM DMA copies 160 bytes to OAM in 160 machine cycles (640 T-states); meanwhile the CPU can only use high RAM. CGB VRAM DMA (HDMA) copies 16-byte blocks from ROM or RAM to VRAM, all at once or one block per horizontal blank, at 8 machine cycles a block at normal speed (16 at double speed)."
+  },
+  {
+   "part": "Cartridge",
+   "details": "Up to 32 KiB of ROM at $0000-$7FFF without a mapper; a memory bank controller (MBC1, MBC3, MBC5 ...) switches 16 KiB ROM banks into $4000-$7FFF and 8 KiB RAM banks into $A000-$BFFF. The header at $0100-$014F has the entry point, the Nintendo logo (checked by the boot ROM), the title, the cartridge type, the ROM and RAM sizes and a header checksum (also checked). This assembler's `.cartridge [entry]`, placed at ROM offset $100, writes the entry jump, the logo and the fields; `.cartridge_title`, `.cartridge_cgb`, `.cartridge_type` and the other `.cartridge_*` directives fill them in, and the ROM size and both checksums are computed."
+  }
+ ],
+ "memoryMaps": [
+  {
+   "title": "CPU address space",
+   "notes": "$FEA0-$FEFF is unusable, and reading or writing VRAM in LCD mode 3 or OAM in modes 2 and 3 does not work (reads return $FF) while the LCD is on.",
+   "regions": [
+    {
+     "start": "0x0000",
+     "end": "0x003F",
+     "name": "ROM bank 0: RST vectors",
+     "notes": "RST $00 ... RST $38 call these, 8 bytes apart"
+    },
+    {
+     "start": "0x0040",
+     "end": "0x0067",
+     "name": "ROM bank 0: interrupt vectors",
+     "notes": "$40 vertical blank, $48 LCD STAT, $50 timer, $58 serial, $60 joypad"
+    },
+    {
+     "start": "0x0068",
+     "end": "0x00FF",
+     "name": "ROM bank 0"
+    },
+    {
+     "start": "0x0100",
+     "end": "0x0103",
+     "name": "Cartridge header: entry point",
+     "notes": "the boot ROM jumps here; usually NOP then JP to the program"
+    },
+    {
+     "start": "0x0104",
+     "end": "0x0133",
+     "name": "Cartridge header: Nintendo logo",
+     "notes": "must match, or the boot ROM locks up"
+    },
+    {
+     "start": "0x0134",
+     "end": "0x014F",
+     "name": "Cartridge header: title, CGB flag ($0143), cartridge type ($0147), ROM size ($0148), RAM size ($0149), checksums ($014D-$014F)"
+    },
+    {
+     "start": "0x0150",
+     "end": "0x3FFF",
+     "name": "ROM bank 0",
+     "notes": "fixed (MBC1 in mode 1 can map other banks here on large ROMs)"
+    },
+    {
+     "start": "0x4000",
+     "end": "0x7FFF",
+     "name": "ROM bank 1-n",
+     "notes": "switched by the MBC; bank 1 without one"
+    },
+    {
+     "start": "0x8000",
+     "end": "0x97FF",
+     "name": "VRAM: tile data",
+     "notes": "384 tiles of 16 bytes; on the CGB, VBK picks bank 0 or 1"
+    },
+    {
+     "start": "0x9800",
+     "end": "0x9BFF",
+     "name": "VRAM: tile map 0",
+     "notes": "32x32 tile numbers; CGB bank 1 holds the attributes"
+    },
+    {
+     "start": "0x9C00",
+     "end": "0x9FFF",
+     "name": "VRAM: tile map 1"
+    },
+    {
+     "start": "0xA000",
+     "end": "0xBFFF",
+     "name": "Cartridge RAM",
+     "notes": "switched by the MBC, often battery-backed; must be enabled through the MBC first"
+    },
+    {
+     "start": "0xC000",
+     "end": "0xCFFF",
+     "name": "Work RAM bank 0"
+    },
+    {
+     "start": "0xD000",
+     "end": "0xDFFF",
+     "name": "Work RAM bank 1",
+     "notes": "on the CGB banks 1-7, picked by SVBK"
+    },
+    {
+     "start": "0xE000",
+     "end": "0xFDFF",
+     "name": "Echo RAM",
+     "notes": "mirror of $C000-$DDFF; Nintendo forbids using it"
+    },
+    {
+     "start": "0xFE00",
+     "end": "0xFE9F",
+     "name": "OAM",
+     "notes": "40 objects of 4 bytes"
+    },
+    {
+     "start": "0xFEA0",
+     "end": "0xFEFF",
+     "name": "Not usable"
+    },
+    {
+     "start": "0xFF00",
+     "end": "0xFF7F",
+     "name": "I/O registers",
+     "notes": "reach them with LDH"
+    },
+    {
+     "start": "0xFF80",
+     "end": "0xFFFE",
+     "name": "High RAM (HRAM)",
+     "notes": "fast for LDH; the only RAM the CPU can use during OAM DMA"
+    },
+    {
+     "start": "0xFFFF",
+     "end": "0xFFFF",
+     "name": "IE: interrupt enable register"
+    }
+   ]
+  },
+  {
+   "title": "MBC1 registers",
+   "notes": "Memory bank controllers are written by storing to the ROM area; the value written selects, the ROM itself is not changed. MBC1 handles up to 2 MiB of ROM and 32 KiB of RAM.",
+   "regions": [
+    {
+     "start": "0x0000",
+     "end": "0x1FFF",
+     "name": "RAM enable",
+     "notes": "write $0A in the low 4 bits to enable cartridge RAM, anything else to disable it"
+    },
+    {
+     "start": "0x2000",
+     "end": "0x3FFF",
+     "name": "ROM bank number",
+     "notes": "bits 4-0: the bank at $4000-$7FFF; 0 selects 1"
+    },
+    {
+     "start": "0x4000",
+     "end": "0x5FFF",
+     "name": "RAM bank / upper ROM bank bits",
+     "notes": "bits 1-0: the RAM bank (32 KiB RAM) or ROM bank bits 6-5 (1-2 MiB ROM)"
+    },
+    {
+     "start": "0x6000",
+     "end": "0x7FFF",
+     "name": "Banking mode",
+     "notes": "bit 0: 0 simple mode, 1 lets the $4000-$5FFF bits also switch $0000-$3FFF and the RAM"
+    }
+   ]
+  },
+  {
+   "title": "MBC3 registers",
+   "notes": "MBC3 handles up to 2 MiB of ROM and 32 KiB of RAM, and some cartridges have its real-time clock.",
+   "regions": [
+    {
+     "start": "0x0000",
+     "end": "0x1FFF",
+     "name": "RAM and clock enable",
+     "notes": "write $0A to enable, $00 to disable"
+    },
+    {
+     "start": "0x2000",
+     "end": "0x3FFF",
+     "name": "ROM bank number",
+     "notes": "bits 6-0: the bank at $4000-$7FFF; 0 selects 1"
+    },
+    {
+     "start": "0x4000",
+     "end": "0x5FFF",
+     "name": "RAM bank / clock register",
+     "notes": "$00-$03 map a RAM bank at $A000; $08-$0C map a clock register (seconds, minutes, hours, day low, day high/halt/carry)"
+    },
+    {
+     "start": "0x6000",
+     "end": "0x7FFF",
+     "name": "Latch clock",
+     "notes": "write $00 then $01 to copy the running clock into the readable registers"
+    }
+   ]
+  },
+  {
+   "title": "MBC5 registers",
+   "notes": "MBC5 handles up to 8 MiB of ROM and 128 KiB of RAM; unlike MBC1 and MBC3, bank 0 can be mapped at $4000. It is the usual controller of Game Boy Color cartridges.",
+   "regions": [
+    {
+     "start": "0x0000",
+     "end": "0x1FFF",
+     "name": "RAM enable",
+     "notes": "write $0A to enable, $00 to disable"
+    },
+    {
+     "start": "0x2000",
+     "end": "0x2FFF",
+     "name": "ROM bank number, bits 7-0"
+    },
+    {
+     "start": "0x3000",
+     "end": "0x3FFF",
+     "name": "ROM bank number, bit 8"
+    },
+    {
+     "start": "0x4000",
+     "end": "0x5FFF",
+     "name": "RAM bank",
+     "notes": "bits 3-0 (on rumble cartridges bit 3 drives the motor)"
+    }
+   ]
+  },
+  {
+   "title": "VRAM",
+   "notes": "Tiles are 8x8 pixels at 2 bits per pixel: 16 bytes, two bytes a row from the top; in each pair the first byte holds bit 0 of the 8 pixels' colour numbers and the second byte bit 1, with the leftmost pixel in bit 7 (the assembler's `.tiles` directive converts images to this format). Objects always take tile numbers 0-255 from $8000. The background and the window use $8000 too when LCDC bit 4 is 1; when it is 0, tile numbers 0-127 come from $9000 and 128-255 from $8800 (signed addressing). On the CGB, VRAM bank 1 has 384 more tiles at the same addresses and, at $9800-$9FFF, an attribute byte for each tile map entry: bit 7 background over objects, 6 vertical flip, 5 horizontal flip, 3 tile from VRAM bank 1, 2-0 background palette.",
+   "regions": [
+    {
+     "start": "0x8000",
+     "end": "0x87FF",
+     "name": "Tile block 0",
+     "notes": "tiles 0-127 for objects, and for the background with LCDC bit 4 = 1"
+    },
+    {
+     "start": "0x8800",
+     "end": "0x8FFF",
+     "name": "Tile block 1",
+     "notes": "tiles 128-255 in both addressing modes"
+    },
+    {
+     "start": "0x9000",
+     "end": "0x97FF",
+     "name": "Tile block 2",
+     "notes": "tiles 0-127 for the background and the window with LCDC bit 4 = 0"
+    },
+    {
+     "start": "0x9800",
+     "end": "0x9BFF",
+     "name": "Tile map 0",
+     "notes": "32x32 bytes, one tile number per 8x8 cell; LCDC bits 3 and 6 choose the map of the background and the window"
+    },
+    {
+     "start": "0x9C00",
+     "end": "0x9FFF",
+     "name": "Tile map 1"
+    }
+   ]
+  },
+  {
+   "title": "Object attribute memory (OAM)",
+   "addressDigits": 2,
+   "notes": "40 entries of 4 bytes at $FE00, usually written to a shadow copy in work RAM during the frame and copied with OAM DMA in the vertical blank. An object is hidden by placing it off screen (Y = 0 or Y >= 160). When objects overlap, the DMG draws the one with the smaller X in front (the lower OAM index on a tie); the CGB uses the OAM index.",
+   "regions": [
+    {
+     "start": "0x00",
+     "end": "0x00",
+     "name": "Object 0: Y position + 16",
+     "notes": "Y = 16 puts the top row on line 0"
+    },
+    {
+     "start": "0x01",
+     "end": "0x01",
+     "name": "Object 0: X position + 8",
+     "notes": "X = 8 puts the left column at pixel 0"
+    },
+    {
+     "start": "0x02",
+     "end": "0x02",
+     "name": "Object 0: tile number",
+     "notes": "from $8000; for 8x16 objects bit 0 is ignored (even tile on top, odd below)"
+    },
+    {
+     "start": "0x03",
+     "end": "0x03",
+     "name": "Object 0: attributes",
+     "notes": "bit 7 behind background colours 1-3, 6 vertical flip, 5 horizontal flip, 4 DMG palette (0 OBP0, 1 OBP1), 3 CGB tile from VRAM bank 1, 2-0 CGB palette"
+    },
+    {
+     "start": "0x04",
+     "end": "0x9F",
+     "name": "Objects 1-39",
+     "notes": "same layout"
+    }
+   ]
+  }
+ ],
+ "registerGroups": [
+  {
+   "title": "Memory areas",
+   "from": "0x0000",
+   "to": "0xFEFF",
+   "notes": "Start addresses of the memory areas, for pointers and copy loops."
+  },
+  {
+   "title": "Joypad, serial, timer and interrupts",
+   "from": "0xFF00",
+   "to": "0xFF0F"
+  },
+  {
+   "title": "Sound",
+   "from": "0xFF10",
+   "to": "0xFF3F",
+   "notes": "Channel 1 (pulse with sweep) and the master controls. A channel's period value P gives a tone of 131072 / (2048 - P) Hz. Turn the APU on with NR52 before writing the other sound registers."
+  },
+  {
+   "title": "LCD",
+   "from": "0xFF40",
+   "to": "0xFF4B",
+   "notes": "LCD modes: 2 (OAM scan, 80 dots), 3 (drawing, 172-289 dots), 0 (horizontal blank, the rest of the 456-dot line) on lines 0-143, and 1 (vertical blank) on lines 144-153. The CPU cannot reach VRAM in mode 3, nor OAM in modes 2 and 3."
+  },
+  {
+   "title": "Game Boy Color",
+   "from": "0xFF4C",
+   "to": "0xFF7F",
+   "notes": "These registers only work in CGB mode (header byte $0143 = $80 or $C0, set with `.cartridge_cgb`)."
+  },
+  {
+   "title": "High RAM and interrupt enable",
+   "from": "0xFF80",
+   "to": "0xFFFF"
+  }
+ ],
+ "requireRegisterDescriptions": true,
+ "registers": {
+  "VRAM": "Start of video RAM ($8000-$9FFF): tile data",
+  "TMAP0": "Tile map 0 ($9800-$9BFF), 32x32 tile numbers",
+  "TMAP1": "Tile map 1 ($9C00-$9FFF), 32x32 tile numbers",
+  "WRAM": "Start of work RAM ($C000-$DFFF)",
+  "WRAM0": "Work RAM bank 0 ($C000-$CFFF), always mapped",
+  "WRAM1": "Work RAM bank 1 ($D000-$DFFF); on the CGB the bank chosen by SVBK",
+  "OAM": "Object attribute memory ($FE00-$FE9F): 40 objects of 4 bytes",
+  "HRAM": "Start of high RAM ($FF80-$FFFE), 127 bytes reachable with LDH; the place for the OAM DMA routine",
+  "P1": "Joypad. Write bit 5 = 0 to select the buttons (Start, Select, B, A) or bit 4 = 0 to select the D-pad (Down, Up, Left, Right); then bits 3-0 read the selected four, 0 = pressed, in that order from bit 3. The same register as JOYP",
+  "JOYP": "Joypad (the same register as P1). Bit 5 = 0 selects Start/Select/B/A, bit 4 = 0 selects Down/Up/Left/Right; bits 3-0 read them, 0 = pressed",
+  "SB": "Serial data: the byte to send; after a transfer it holds the byte received",
+  "SC": "Serial control: bit 7 start a transfer (reads 1 until it is done; then a serial interrupt), 1 CGB fast clock, 0 clock source (1 internal 8192 Hz, 0 external from the other Game Boy)",
+  "DIV": "Divider: counts up at 16384 Hz (every 256 T-states; 32768 Hz at double speed). Any write resets it to 0",
+  "TIMA": "Timer counter: counts at the rate TAC selects; when it overflows it is reloaded from TMA and requests the timer interrupt",
+  "TMA": "Timer modulo: the value TIMA restarts from after an overflow (the interrupt rate is the TAC rate / (256 - TMA))",
+  "TAC": "Timer control: bit 2 enable TIMA, bits 1-0 rate: 0 = 4096 Hz (every 1024 T-states), 1 = 262144 Hz (16), 2 = 65536 Hz (64), 3 = 16384 Hz (256)",
+  "IF": "Interrupt flags: bit 4 joypad, 3 serial, 2 timer, 1 LCD STAT, 0 vertical blank. The hardware sets a bit to request an interrupt; it is cleared when the interrupt is taken, and can be written",
+  "NR10": "Channel 1 sweep: bits 6-4 pace (sweep steps every pace/128 s, 0 off), 3 direction (0 up, 1 down), 2-0 step (the period changes by period / 2^step)",
+  "NR11": "Channel 1 duty and length: bits 7-6 duty (12.5, 25, 50, 75%), 5-0 length timer (the sound stops after (64 - value) / 256 s when NR14 bit 6 is set)",
+  "NR12": "Channel 1 volume envelope: bits 7-4 initial volume, 3 direction (1 louder), 2-0 pace (a step every pace/64 s, 0 = constant). Writing 0 to bits 7-3 turns the channel's DAC off",
+  "NR13": "Channel 1 period, low 8 bits (write only)",
+  "NR14": "Channel 1 control: bit 7 trigger (restart the channel), 6 stop at the end of the length timer, 2-0 period bits 10-8",
+  "NR50": "Master volume: bits 6-4 left volume, 2-0 right volume (0-7 = 1/8 to 8/8); bits 7 and 3 mix the cartridge's VIN audio into the left and right outputs",
+  "NR51": "Panning: bits 7-4 send channels 4-1 to the left output, bits 3-0 channels 4-1 to the right output",
+  "NR52": "Sound on/off: bit 7 turns the APU on (writing 0 clears all sound registers); bits 3-0 read whether channels 4-1 are playing",
+  "LCDC": "LCD control: bit 7 LCD on (turn it off only in the vertical blank), 6 window tile map (0 $9800, 1 $9C00), 5 window on, 4 background/window tiles (0 $8800 signed, 1 $8000), 3 background tile map (0 $9800, 1 $9C00), 2 object size (0 8x8, 1 8x16), 1 objects on, 0 background and window on (on the CGB: 0 makes objects always appear in front)",
+  "STAT": "LCD status: bits 6-3 enable the STAT interrupt for LY = LYC (6), mode 2 (5), mode 1 (4) and mode 0 (3); bit 2 LY = LYC, bits 1-0 the current mode (0 horizontal blank, 1 vertical blank, 2 OAM scan, 3 drawing); bits 2-0 are read only",
+  "SCY": "Background scroll Y: the background row shown on line 0",
+  "SCX": "Background scroll X: the background column shown at pixel 0",
+  "LY": "Current line, 0-153 (144-153 are the vertical blank); read only",
+  "LYC": "Line compare: STAT bit 2 is set while LY equals it, and can request the STAT interrupt (for mid-frame effects)",
+  "DMA": "OAM DMA: writing $XX copies $XX00-$XX9F to OAM in 160 machine cycles; the source can be $00-$DF. The CPU can only use high RAM meanwhile, so run the routine from HRAM",
+  "BGP": "DMG background palette: bits 7-6 shade of colour 3, 5-4 colour 2, 3-2 colour 1, 1-0 colour 0 (0 white, 1 light grey, 2 dark grey, 3 black)",
+  "OBP0": "DMG object palette 0: shades of colours 3-1 as in BGP; bits 1-0 are ignored (colour 0 is transparent)",
+  "OBP1": "DMG object palette 1: as OBP0",
+  "WY": "Window Y: the line where the window's top edge is (0-143)",
+  "WX": "Window X + 7: 7 puts the window's left edge at pixel 0 (7-166)",
+  "KEY1": "CGB speed switch: bit 7 current speed (0 normal, 1 double; read only), bit 0 prepare a switch. Set bit 0, then execute STOP: the CPU switches speed and clears the bit",
+  "VBK": "CGB VRAM bank: bit 0 maps bank 0 or bank 1 at $8000-$9FFF",
+  "HDMA1": "CGB VRAM DMA source, high byte (source in $0000-$7FF0 or $A000-$DFF0)",
+  "HDMA2": "CGB VRAM DMA source, low byte (bits 3-0 are ignored)",
+  "HDMA3": "CGB VRAM DMA destination, high byte (only bits 4-0 count: the destination is in $8000-$9FF0)",
+  "HDMA4": "CGB VRAM DMA destination, low byte (bits 3-0 are ignored)",
+  "HDMA5": "CGB VRAM DMA length and start: bits 6-0 length / 16 - 1; bit 7 = 0 copies everything at once (the CPU waits), 1 copies 16 bytes in each horizontal blank. Writing bit 7 = 0 during an H-blank transfer stops it. Reads $FF when no transfer is running, otherwise the blocks left minus 1",
+  "BCPS": "CGB background palette index: bits 5-0 byte address in the 64-byte palette RAM (8 palettes x 4 colours x 2 bytes), bit 7 advance after each BCPD write",
+  "BCPD": "CGB background palette data at the BCPS index. Colours are 2 bytes, low byte first: bits 4-0 red, 9-5 green, 14-10 blue. Not accessible in LCD mode 3",
+  "OCPS": "CGB object palette index, as BCPS (colour 0 of each object palette is transparent)",
+  "OCPD": "CGB object palette data at the OCPS index, as BCPD",
+  "SVBK": "CGB work RAM bank: bits 2-0 pick bank 1-7 at $D000-$DFFF (0 also selects 1)",
+  "IE": "Interrupt enable: bit 4 joypad, 3 serial, 2 timer, 1 LCD STAT, 0 vertical blank. An interrupt is taken when its IE and IF bits are both set and IME is on (EI)"
+ },
+ "notes": [
+  {
+   "title": "Starting up",
+   "text": "The boot ROM checks the logo and the header checksum, then jumps to $0100 with the LCD on. On entry A is $01 on a DMG, $FF on a Game Boy Pocket and $11 on a Game Boy Color (B bit 0 is set on a Game Boy Advance): test A to detect the CGB. The CGB only enables its colour features when header byte $0143 is $80 (works on both) or $C0 (CGB only): `.cartridge_cgb $80`. SP starts at $FFFE; most programs set it to the top of work RAM."
+  },
+  {
+   "title": "Accessing VRAM and OAM",
+   "text": "With the LCD on, VRAM can only be accessed outside mode 3 and OAM only in modes 0 and 1. The safe windows are the vertical blank (4560 T-states) and, for a few bytes, each horizontal blank (at least 87 dots). Large updates are done with the LCD off: wait for LY = 144 (or the vertical blank interrupt), clear LCDC bit 7, write, then set it again. Turning the LCD off outside the vertical blank can damage a real DMG screen."
+  },
+  {
+   "title": "OAM DMA from HRAM",
+   "text": "During OAM DMA the CPU can only read high RAM, so the usual routine is copied to HRAM at start-up and called in the vertical blank: `LDH (DMA),A` with the shadow page in A, then wait 160 machine cycles with `LD A,40` / `loop: DEC A` / `JR NZ,loop` (16 T-states a pass) before returning."
+  },
+  {
+   "title": "Interrupts",
+   "text": "Interrupts are taken when IME is on (EI or RETI) and a bit is set in both IE and IF; the lowest bit wins (vertical blank first). Taking one clears IME and the IF bit and calls $0040 + 8 x bit. Clear IF before enabling interrupts, since bits may already be set. The handler must save the registers it uses and end with RETI."
+  },
+  {
+   "title": "High page addressing",
+   "text": "The I/O registers and HRAM are in $FF00-$FFFF, which LDH reaches in 2 bytes and 12 T-states (8 with `LDH A,(C)`), against 3 bytes and 16 T-states for `LD A,(nn)`. The assembler does not choose for you: `LD A,(LY)` is the 3-byte form and `LDH A,(LY)` the 2-byte one."
+  },
+  {
+   "title": "Double speed",
+   "text": "On the Game Boy Color, setting KEY1 bit 0 and executing STOP (with IE = 0 and P1 = $30) switches the CPU, the timer, DIV, serial and OAM DMA to 8.388608 MHz. The LCD, sound and VRAM DMA keep their speed, so a frame becomes 140448 T-states."
+  }
+ ],
+ "cpus": [
+  {
+   "cpu": "lr35902",
+   "role": "Game Boy CPU",
+   "clock": "4.194304 MHz (1.048576 MHz in machine cycles); 8.388608 MHz in the Game Boy Color's double speed mode."
+  }
+ ],
+ "sources": [
+  "Pan Docs, *Memory Map*, *Memory Bank Controllers* (MBC1, MBC3, MBC5), *The Cartridge Header*, *Tile Data*, *Tile Maps*, *Object Attribute Memory*, *Rendering* (LCD timing), *LCD Control*, *LCD Status Registers*, *Palettes*, *Joypad Input*, *Serial Data Transfer*, *Timer and Divider Registers*, *Interrupts*, *Audio Registers*, *CGB Registers*, *VRAM DMA*, *Power Up Sequence*: https://gbdev.io/pandocs/"
+ ]
+}

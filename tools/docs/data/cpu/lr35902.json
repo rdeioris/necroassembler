@@ -1,0 +1,987 @@
+{
+ "title": "Sharp LR35902 (SM83)",
+ "target": "lr35902",
+ "summary": "The Game Boy's 8-bit CPU core, often called the SM83. It looks like a Z80 with parts removed and a few additions: the 8080-style registers A F B C D E H L and SP, no IX/IY, no alternate register set, no I/O instructions (the hardware is memory-mapped at $FF00-$FFFF), no sign or parity/overflow flags, and new instructions for the top page of memory (LDH), auto-incrementing (HL) loads, SWAP and STOP. Opcodes that look like Z80 opcodes often have different timings.",
+ "setup": "n = $12\nnn = $C123\ne8 = -4\nlabel:",
+ "cycleUnit": "T-states",
+ "flagsTitle": "Flags (Z N H C)",
+ "registers": [
+  {
+   "name": "A",
+   "size": "8",
+   "use": "Accumulator: the destination of 8-bit arithmetic and logic"
+  },
+  {
+   "name": "F",
+   "size": "8",
+   "use": "Flags: Z N H C in bits 7-4; bits 3-0 always read 0"
+  },
+  {
+   "name": "B C D E H L",
+   "size": "8",
+   "use": "General registers, paired as BC, DE and HL"
+  },
+  {
+   "name": "BC DE",
+   "size": "16",
+   "use": "Register pairs: counters and pointers for LD A,(BC)/(DE)"
+  },
+  {
+   "name": "HL",
+   "size": "16",
+   "use": "The main pointer: (HL) is the memory operand of most instructions; also the 16-bit accumulator of ADD HL,rr"
+  },
+  {
+   "name": "SP",
+   "size": "16",
+   "use": "Stack pointer; the stack grows down"
+  },
+  {
+   "name": "PC",
+   "size": "16",
+   "use": "Program counter"
+  },
+  {
+   "name": "IME",
+   "size": "1",
+   "use": "Interrupt master enable, set by EI and RETI, cleared by DI and by taking an interrupt; it cannot be read"
+  }
+ ],
+ "flags": [
+  {
+   "name": "Z",
+   "title": "Zero",
+   "meaning": "Bit 7 of F: the result is 0 (for BIT: the tested bit is 0)"
+  },
+  {
+   "name": "N",
+   "title": "Subtract",
+   "meaning": "Bit 6: the last arithmetic instruction was a subtraction (used by DAA)"
+  },
+  {
+   "name": "H",
+   "title": "Half carry",
+   "meaning": "Bit 5: carry from bit 3 to bit 4 (bit 11 to 12 for ADD HL,rr); used by DAA"
+  },
+  {
+   "name": "C",
+   "title": "Carry",
+   "meaning": "Bit 4: carry out of an addition, borrow from a subtraction or compare, the bit shifted out"
+  }
+ ],
+ "syntaxNotes": [
+  "In the examples `n` stands for an 8-bit expression, `nn` for a 16-bit expression or address, `e8` for a signed 8-bit offset (-128 to 127) and `label` for a jump target; `b` in BIT/RES/SET is a bit number 0-7.",
+  "Forms written with `B` take any of the registers A, B, C, D, E, H and L (same size and time); forms written with `BC` take the pairs listed in the notes. `(HL)` is the byte at address HL.",
+  "Square brackets work as well as parentheses for memory operands: `LD [HL],A`.",
+  "`(HL+)`, `(HLI)` and `LDI` are three spellings of the auto-incrementing load; `(HL-)`, `(HLD)` and `LDD` of the auto-decrementing one.",
+  "`LDH` takes an address $FF00-$FFFF or just its low byte ($00-$FF). `LD A,(nn)` always assembles the 3-byte form, even for an address in $FF00-$FFFF: write `LDH` to get the 2-byte one.",
+  "The 8-bit ALU instructions accept the accumulator with or without `A,`: `SUB A,B` and `SUB B` are the same instruction; `CP 5` and `CP A,5` too.",
+  "`JP HL` and `JP (HL)` are the same instruction: it jumps to the address in HL, it does not read memory.",
+  "The Flags column lists Z N H C in that order: a letter means the flag is set from the result, `0` or `1` means it is always cleared or set, `-` means unchanged."
+ ],
+ "timing": [
+  "Times are in T-states, one per clock of the 4.194304 MHz system clock (8.388608 MHz in the Game Boy Color's double speed mode). Every memory access takes one machine cycle (M-cycle) of 4 T-states, so all times are multiples of 4: divide by 4 for M-cycles, the unit many Game Boy documents use.",
+  "**a/b**: a conditional jump, call or return takes *a* when the condition is true (the jump is taken) and *b* when it is false.",
+  "Instructions with the $CB prefix (rotates and shifts on registers, SWAP, BIT, RES, SET) are 2 bytes; the times include the prefix fetch.",
+  "Dispatching an interrupt takes 20 T-states (5 M-cycles): IME is cleared, PC is pushed and the CPU jumps to the vector; 4 more when it wakes the CPU from HALT.",
+  "EI enables interrupts only after the instruction that follows it, so `EI` followed by `RET` returns before an interrupt can be taken.",
+  "HALT stops the CPU until an enabled interrupt (IE AND IF not zero) is requested, even with IME clear (it then resumes without calling the handler). If an interrupt is already pending while IME is clear, HALT returns at once and the byte after it is read twice (the HALT bug): follow HALT with a NOP when that can happen."
+ ],
+ "groups": [
+  {
+   "title": "8-bit loads",
+   "instructions": [
+    {
+     "mnemonic": "LD",
+     "description": "Load an 8-bit register or memory byte",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "LD A,B",
+       "cycles": "4",
+       "notes": "any registers A B C D E H L on both sides"
+      },
+      {
+       "syntax": "LD B,n",
+       "cycles": "8"
+      },
+      {
+       "syntax": "LD B,(HL)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "LD (HL),B",
+       "cycles": "8"
+      },
+      {
+       "syntax": "LD (HL),n",
+       "cycles": "12"
+      },
+      {
+       "syntax": "LD A,(BC)",
+       "cycles": "8",
+       "notes": "also (DE)"
+      },
+      {
+       "syntax": "LD (BC),A",
+       "cycles": "8",
+       "notes": "also (DE)"
+      },
+      {
+       "syntax": "LD A,(nn)",
+       "cycles": "16"
+      },
+      {
+       "syntax": "LD (nn),A",
+       "cycles": "16"
+      },
+      {
+       "syntax": "LD A,(C)",
+       "cycles": "8",
+       "notes": "reads $FF00+C; also written `LD A,($FF00+C)` or `LDH A,(C)`"
+      },
+      {
+       "syntax": "LD (C),A",
+       "cycles": "8",
+       "notes": "writes $FF00+C; also written `LD ($FF00+C),A` or `LDH (C),A`"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDH",
+     "description": "Load from or store to the high page $FF00-$FFFF (I/O registers and HRAM)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "LDH A,(n)",
+       "cycles": "12",
+       "notes": "reads $FF00+n"
+      },
+      {
+       "syntax": "LDH (n),A",
+       "cycles": "12",
+       "notes": "writes $FF00+n"
+      },
+      {
+       "syntax": "LDH A,(C)",
+       "cycles": "8",
+       "notes": "reads $FF00+C"
+      },
+      {
+       "syntax": "LDH (C),A",
+       "cycles": "8",
+       "notes": "writes $FF00+C"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDI",
+     "description": "Load through HL, then increment HL",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "LD A,(HL+)",
+       "cycles": "8",
+       "notes": "also written `LD A,(HLI)`"
+      },
+      {
+       "syntax": "LD (HL+),A",
+       "cycles": "8",
+       "notes": "also written `LD (HLI),A`"
+      },
+      {
+       "syntax": "LDI A,(HL)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "LDI (HL),A",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDD",
+     "description": "Load through HL, then decrement HL",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "LD A,(HL-)",
+       "cycles": "8",
+       "notes": "also written `LD A,(HLD)`"
+      },
+      {
+       "syntax": "LD (HL-),A",
+       "cycles": "8",
+       "notes": "also written `LD (HLD),A`"
+      },
+      {
+       "syntax": "LDD A,(HL)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "LDD (HL),A",
+       "cycles": "8"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "16-bit loads and the stack",
+   "instructions": [
+    {
+     "mnemonic": "LD",
+     "description": "Load a register pair",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "LD BC,nn",
+       "cycles": "12",
+       "notes": "also DE, HL, SP"
+      },
+      {
+       "syntax": "LD (nn),SP",
+       "cycles": "20",
+       "notes": "stores SP, low byte first"
+      },
+      {
+       "syntax": "LD SP,HL",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LD",
+     "description": "HL = SP + signed offset",
+     "flags": "0 0 H C",
+     "forms": [
+      {
+       "syntax": "LD HL,SP+e8",
+       "cycles": "12",
+       "notes": "H and C come from the unsigned addition of the low byte of SP and e8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDHL",
+     "description": "HL = SP + signed offset (the same instruction as LD HL,SP+e8)",
+     "flags": "0 0 H C",
+     "forms": [
+      {
+       "syntax": "LDHL SP,e8",
+       "cycles": "12"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PUSH",
+     "description": "Push a register pair: SP -= 2, then store it",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PUSH BC",
+       "cycles": "16",
+       "notes": "also DE, HL, AF"
+      }
+     ]
+    },
+    {
+     "mnemonic": "POP",
+     "description": "Pop a register pair: load it, then SP += 2",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "POP BC",
+       "cycles": "12",
+       "notes": "also DE, HL; POP AF loads all four flags (and clears the low nibble of F)"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "8-bit arithmetic and logic",
+   "notes": "In every ALU instruction the first operand and the destination is A.",
+   "instructions": [
+    {
+     "mnemonic": "ADD",
+     "description": "A = A + operand",
+     "flags": "Z 0 H C",
+     "forms": [
+      {
+       "syntax": "ADD A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "ADD A,(HL)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "ADD A,n",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADC",
+     "description": "A = A + operand + carry",
+     "flags": "Z 0 H C",
+     "forms": [
+      {
+       "syntax": "ADC A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "ADC A,(HL)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "ADC A,n",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SUB",
+     "description": "A = A - operand",
+     "flags": "Z 1 H C",
+     "forms": [
+      {
+       "syntax": "SUB A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "SUB A,(HL)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "SUB A,n",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SBC",
+     "description": "A = A - operand - carry",
+     "flags": "Z 1 H C",
+     "forms": [
+      {
+       "syntax": "SBC A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "SBC A,(HL)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "SBC A,n",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "AND",
+     "description": "A = A AND operand",
+     "flags": "Z 0 1 0",
+     "forms": [
+      {
+       "syntax": "AND A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "AND A,(HL)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "AND A,n",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "XOR",
+     "description": "A = A XOR operand (`XOR A` clears A in 1 byte)",
+     "flags": "Z 0 0 0",
+     "forms": [
+      {
+       "syntax": "XOR A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "XOR A,(HL)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "XOR A,n",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OR",
+     "description": "A = A OR operand",
+     "flags": "Z 0 0 0",
+     "forms": [
+      {
+       "syntax": "OR A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "OR A,(HL)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "OR A,n",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CP",
+     "description": "Compare: flags of A - operand, A unchanged",
+     "flags": "Z 1 H C",
+     "forms": [
+      {
+       "syntax": "CP A,B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L; `A,` may be left out"
+      },
+      {
+       "syntax": "CP A,(HL)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "CP A,n",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "INC",
+     "description": "Increment an 8-bit register or memory byte",
+     "flags": "Z 0 H -",
+     "forms": [
+      {
+       "syntax": "INC B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "INC (HL)",
+       "cycles": "12"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DEC",
+     "description": "Decrement an 8-bit register or memory byte",
+     "flags": "Z 1 H -",
+     "forms": [
+      {
+       "syntax": "DEC B",
+       "cycles": "4",
+       "notes": "any of A B C D E H L"
+      },
+      {
+       "syntax": "DEC (HL)",
+       "cycles": "12"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DAA",
+     "description": "Decimal adjust A after a BCD addition or subtraction (uses N, H and C)",
+     "flags": "Z - 0 C",
+     "forms": [
+      {
+       "syntax": "DAA",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CPL",
+     "description": "A = NOT A",
+     "flags": "- 1 1 -",
+     "forms": [
+      {
+       "syntax": "CPL",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SCF",
+     "description": "Set the carry flag",
+     "flags": "- 0 0 1",
+     "forms": [
+      {
+       "syntax": "SCF",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CCF",
+     "description": "Complement the carry flag",
+     "flags": "- 0 0 C",
+     "forms": [
+      {
+       "syntax": "CCF",
+       "cycles": "4"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "16-bit arithmetic",
+   "instructions": [
+    {
+     "mnemonic": "ADD",
+     "description": "HL = HL + register pair",
+     "flags": "- 0 H C",
+     "forms": [
+      {
+       "syntax": "ADD HL,BC",
+       "cycles": "8",
+       "notes": "also DE, HL, SP; H is the carry from bit 11"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADD",
+     "description": "SP = SP + signed offset",
+     "flags": "0 0 H C",
+     "forms": [
+      {
+       "syntax": "ADD SP,e8",
+       "cycles": "16",
+       "notes": "H and C come from the unsigned addition of the low byte of SP and e8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "INC",
+     "description": "Increment a register pair",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "INC BC",
+       "cycles": "8",
+       "notes": "also DE, HL, SP"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DEC",
+     "description": "Decrement a register pair",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "DEC BC",
+       "cycles": "8",
+       "notes": "also DE, HL, SP"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Rotates and shifts",
+   "notes": "The one-byte accumulator rotates always clear Z; the $CB-prefixed forms set it from the result.",
+   "instructions": [
+    {
+     "mnemonic": "RLCA",
+     "description": "Rotate A left; bit 7 to carry and bit 0",
+     "flags": "0 0 0 C",
+     "forms": [
+      {
+       "syntax": "RLCA",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RLA",
+     "description": "Rotate A left through carry",
+     "flags": "0 0 0 C",
+     "forms": [
+      {
+       "syntax": "RLA",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RRCA",
+     "description": "Rotate A right; bit 0 to carry and bit 7",
+     "flags": "0 0 0 C",
+     "forms": [
+      {
+       "syntax": "RRCA",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RRA",
+     "description": "Rotate A right through carry",
+     "flags": "0 0 0 C",
+     "forms": [
+      {
+       "syntax": "RRA",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RLC",
+     "description": "Rotate left; bit 7 to carry and bit 0",
+     "flags": "Z 0 0 C",
+     "forms": [
+      {
+       "syntax": "RLC B",
+       "cycles": "8"
+      },
+      {
+       "syntax": "RLC (HL)",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RRC",
+     "description": "Rotate right; bit 0 to carry and bit 7",
+     "flags": "Z 0 0 C",
+     "forms": [
+      {
+       "syntax": "RRC B",
+       "cycles": "8"
+      },
+      {
+       "syntax": "RRC (HL)",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RL",
+     "description": "Rotate left through carry",
+     "flags": "Z 0 0 C",
+     "forms": [
+      {
+       "syntax": "RL B",
+       "cycles": "8"
+      },
+      {
+       "syntax": "RL (HL)",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RR",
+     "description": "Rotate right through carry",
+     "flags": "Z 0 0 C",
+     "forms": [
+      {
+       "syntax": "RR B",
+       "cycles": "8"
+      },
+      {
+       "syntax": "RR (HL)",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SLA",
+     "description": "Shift left; bit 7 to carry, 0 into bit 0",
+     "flags": "Z 0 0 C",
+     "forms": [
+      {
+       "syntax": "SLA B",
+       "cycles": "8"
+      },
+      {
+       "syntax": "SLA (HL)",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SRA",
+     "description": "Arithmetic shift right; bit 0 to carry, bit 7 kept",
+     "flags": "Z 0 0 C",
+     "forms": [
+      {
+       "syntax": "SRA B",
+       "cycles": "8"
+      },
+      {
+       "syntax": "SRA (HL)",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SRL",
+     "description": "Logical shift right; bit 0 to carry, 0 into bit 7",
+     "flags": "Z 0 0 C",
+     "forms": [
+      {
+       "syntax": "SRL B",
+       "cycles": "8"
+      },
+      {
+       "syntax": "SRL (HL)",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SWAP",
+     "description": "Exchange the high and low nibbles",
+     "flags": "Z 0 0 0",
+     "forms": [
+      {
+       "syntax": "SWAP B",
+       "cycles": "8"
+      },
+      {
+       "syntax": "SWAP (HL)",
+       "cycles": "16"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Bit operations",
+   "instructions": [
+    {
+     "mnemonic": "BIT",
+     "description": "Test bit b: Z = NOT bit",
+     "flags": "Z 0 1 -",
+     "forms": [
+      {
+       "syntax": "BIT 7,B",
+       "cycles": "8"
+      },
+      {
+       "syntax": "BIT 7,(HL)",
+       "cycles": "12"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RES",
+     "description": "Clear bit b",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "RES 7,B",
+       "cycles": "8"
+      },
+      {
+       "syntax": "RES 7,(HL)",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SET",
+     "description": "Set bit b",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "SET 7,B",
+       "cycles": "8"
+      },
+      {
+       "syntax": "SET 7,(HL)",
+       "cycles": "16"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Jumps, calls and returns",
+   "notes": "The conditions are NZ, Z, NC and C (the LR35902 has no PO/PE/P/M).",
+   "instructions": [
+    {
+     "mnemonic": "JP",
+     "description": "Jump",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "JP nn",
+       "cycles": "16"
+      },
+      {
+       "syntax": "JP NZ,nn",
+       "cycles": "16/12",
+       "notes": "also Z, NC, C"
+      },
+      {
+       "syntax": "JP HL",
+       "cycles": "4",
+       "notes": "PC = HL; also written `JP (HL)`"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JR",
+     "description": "Jump relative: PC + 2 + e8, -126 to +129 bytes from the instruction",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "JR label",
+       "cycles": "12"
+      },
+      {
+       "syntax": "JR NZ,label",
+       "cycles": "12/8",
+       "notes": "also Z, NC, C"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CALL",
+     "description": "Push the address of the next instruction and jump",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "CALL nn",
+       "cycles": "24"
+      },
+      {
+       "syntax": "CALL NZ,nn",
+       "cycles": "24/12",
+       "notes": "also Z, NC, C"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RET",
+     "description": "Return: pop PC",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "RET",
+       "cycles": "16"
+      },
+      {
+       "syntax": "RET NZ",
+       "cycles": "20/8",
+       "notes": "also Z, NC, C"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RETI",
+     "description": "Return and enable interrupts at once (IME = 1, no EI delay)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "RETI",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RST",
+     "description": "Call one of the eight restart addresses $00, $08, ... $38 in 1 byte",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "RST $38",
+       "cycles": "16"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "CPU control",
+   "instructions": [
+    {
+     "mnemonic": "NOP",
+     "description": "No operation",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "NOP",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "HALT",
+     "description": "Stop the CPU until an interrupt is requested (low power)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "HALT",
+       "cycles": "4",
+       "notes": "see the HALT notes above"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STOP",
+     "description": "Stop the CPU and the LCD until a button is pressed; on the Game Boy Color it performs a prepared speed switch (KEY1)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "STOP",
+       "cycles": "4",
+       "notes": "assembled as $10 $00"
+      },
+      {
+       "syntax": "STOP n",
+       "cycles": "4",
+       "notes": "the second byte given explicitly"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DI",
+     "description": "Disable interrupts (IME = 0)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "DI",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "EI",
+     "description": "Enable interrupts (IME = 1) after the next instruction",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "EI",
+       "cycles": "4"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "sources": [
+  "Pan Docs, *CPU Registers and Flags*, *CPU Instruction Set*, *Interrupts* and *halt*: https://gbdev.io/pandocs/",
+  "gbdev, *SM83 / LR35902 opcode table* and its machine-readable Opcodes.json: https://gbdev.io/gb-opcodes/optables/",
+  "gekkio, *Game Boy: Complete Technical Reference* (instruction timings by M-cycle): https://gekkio.fi/files/gb-docs/gbctr.pdf"
+ ]
+}

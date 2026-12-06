@@ -1,0 +1,1489 @@
+{
+ "title": "Sony SPC700",
+ "target": "spc700",
+ "summary": "8-bit CPU with a 6502-like register set (A, X, Y, SP, PSW) and its own instruction set and syntax: `MOV destination,source` instead of loads and stores, 16-bit operations on the YA pair, multiply and divide, and bit instructions. It addresses 64 KiB, with a direct page of 256 bytes in page 0 or page 1 (the P flag) and the stack in page 1. On the SNES it is the core of the S-SMP, which also holds the 64-byte IPL boot ROM, three timers and the four ports to the main CPU; it drives the S-DSP sound generator through two registers.",
+ "setup": ".org $0200\nimm = $12\ndp = $12\nsrc = $34\nabs = $1234\nmem = $0123\nlabel:",
+ "cycleUnit": "Cycles",
+ "flagsTitle": "Flags (N V P B H I Z C)",
+ "registers": [
+  {
+   "name": "A",
+   "size": "8",
+   "use": "Accumulator; the low byte of YA"
+  },
+  {
+   "name": "X",
+   "size": "8",
+   "use": "Index register; `(X)` addresses memory at X in the direct page, `(X)+` then increments X"
+  },
+  {
+   "name": "Y",
+   "size": "8",
+   "use": "Index register; the high byte of YA"
+  },
+  {
+   "name": "YA",
+   "size": "16",
+   "use": "Y and A together, for MOVW, ADDW, SUBW, CMPW, MUL and DIV"
+  },
+  {
+   "name": "SP",
+   "size": "8",
+   "use": "Stack pointer, the low byte of an address in page 1 ($0100-$01FF); grows down"
+  },
+  {
+   "name": "PSW",
+   "size": "8",
+   "use": "Program status word: N V P B H I Z C"
+  },
+  {
+   "name": "PC",
+   "size": "16",
+   "use": "Program counter"
+  }
+ ],
+ "flags": [
+  {
+   "name": "N",
+   "title": "Negative",
+   "meaning": "Bit 7 of the result (bit 15 for the word operations)"
+  },
+  {
+   "name": "V",
+   "title": "Overflow",
+   "meaning": "Signed overflow from ADC, SBC, ADDW, SUBW; set by DIV when the quotient does not fit 8 bits"
+  },
+  {
+   "name": "P",
+   "title": "Direct page",
+   "meaning": "0: direct page addresses are $0000-$00FF; 1: $0100-$01FF"
+  },
+  {
+   "name": "B",
+   "title": "Break",
+   "meaning": "Set by BRK"
+  },
+  {
+   "name": "H",
+   "title": "Half carry",
+   "meaning": "Carry from bit 3 to 4 in ADC/SBC (bit 11 to 12 in ADDW/SUBW), used by DAA/DAS"
+  },
+  {
+   "name": "I",
+   "title": "Interrupt enable",
+   "meaning": "1 enables interrupts (the opposite of the 6502's I); the SNES has no interrupt sources for this CPU"
+  },
+  {
+   "name": "Z",
+   "title": "Zero",
+   "meaning": "The result is 0"
+  },
+  {
+   "name": "C",
+   "title": "Carry",
+   "meaning": "Carry out of ADC, inverted borrow for SBC/CMP, the bit shifted out; the accumulator of the bit instructions"
+  }
+ ],
+ "syntaxNotes": [
+  "The syntax is Sony's, as WLA-DX and bass write it: the destination comes first (`MOV A,dp` loads, `MOV dp,A` stores). In the examples, `imm`, `dp`, `src`, `abs`, `mem`, `u` and `label` stand for any expression.",
+  "A plain address is a direct page address when its value fits in a byte (`dp`, `dp+X`, `[dp+X]`, `[dp]+Y`) and absolute otherwise; `!` before it makes it absolute whatever its value (`!abs`, `!abs+X`, `!abs+Y`). In an instruction that has direct page forms, a small address without `!` is always direct page: `MOV A,$12+Y` is an error, because only the absolute form takes Y, and must be written `MOV A,!$12+Y`. Instructions without direct page forms (`JMP`, `CALL`, `TSET1`, `TCLR1`) take any address as absolute.",
+  "Indexing is written with `+`: `dp+X`, `!abs+Y`; `[dp+X]` is indexed indirect, `[dp]+Y` indirect indexed, `(X)` and `(Y)` the direct page byte at X or Y.",
+  "A bit is `address.n`, with n a digit 0-7 (`flags.3`, `$12.7`); `/` before it takes the complement (`AND1 C,/mem.3`).",
+  "With two memory operands the destination is still written first, although the instruction stores the source byte first: `MOV $12,#$34` assembles to 8F 34 12.",
+  "In a `snes` or `65816` source, `.spc700` switches to these instructions and `.p816` back."
+ ],
+ "timing": [
+  "The SPC700 runs at 1.024 MHz (24.576 MHz / 24) on every SNES, NTSC or PAL, with no wait states: the counts are the time in microseconds, very nearly. One sample of the 32 kHz output lasts 32 cycles.",
+  "**+b**: 2 more cycles when the branch is taken (conditional branches, BBS, BBC, CBNE, DBNZ).",
+  "Most instructions that write memory first read the destination (they work like the ALU instructions), so they take a cycle longer than a 6502 store would, and can disturb the read-sensitive timer outputs $FD-$FF. `MOV (X)+,A` and `MOV dp,src` do not read the destination; `MOVW dp,YA` reads only its low byte.",
+  "SLEEP and STOP halt the CPU; on the SNES nothing wakes it again."
+ ],
+ "groups": [
+  {
+   "title": "Moves",
+   "notes": "Moves into A, X or Y set N and Z; moves into memory and into SP change no flags.",
+   "instructions": [
+    {
+     "mnemonic": "MOV",
+     "description": "Move: `MOV destination,source`. N and Z are set when the destination is A, X or Y (not SP, not memory)",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "MOV A,#imm",
+       "cycles": "2"
+      },
+      {
+       "syntax": "MOV X,#imm",
+       "cycles": "2"
+      },
+      {
+       "syntax": "MOV Y,#imm",
+       "cycles": "2"
+      },
+      {
+       "syntax": "MOV A,X",
+       "cycles": "2"
+      },
+      {
+       "syntax": "MOV X,A",
+       "cycles": "2"
+      },
+      {
+       "syntax": "MOV A,Y",
+       "cycles": "2"
+      },
+      {
+       "syntax": "MOV Y,A",
+       "cycles": "2"
+      },
+      {
+       "syntax": "MOV X,SP",
+       "cycles": "2"
+      },
+      {
+       "syntax": "MOV SP,X",
+       "cycles": "2",
+       "notes": "no flags"
+      },
+      {
+       "syntax": "MOV A,dp",
+       "cycles": "3"
+      },
+      {
+       "syntax": "MOV A,dp+X",
+       "cycles": "4"
+      },
+      {
+       "syntax": "MOV A,!abs",
+       "cycles": "4"
+      },
+      {
+       "syntax": "MOV A,!abs+X",
+       "cycles": "5"
+      },
+      {
+       "syntax": "MOV A,!abs+Y",
+       "cycles": "5"
+      },
+      {
+       "syntax": "MOV A,(X)",
+       "cycles": "3"
+      },
+      {
+       "syntax": "MOV A,(X)+",
+       "cycles": "4",
+       "notes": "then X = X + 1"
+      },
+      {
+       "syntax": "MOV A,[dp+X]",
+       "cycles": "6"
+      },
+      {
+       "syntax": "MOV A,[dp]+Y",
+       "cycles": "6"
+      },
+      {
+       "syntax": "MOV X,dp",
+       "cycles": "3"
+      },
+      {
+       "syntax": "MOV X,dp+Y",
+       "cycles": "4"
+      },
+      {
+       "syntax": "MOV X,!abs",
+       "cycles": "4"
+      },
+      {
+       "syntax": "MOV Y,dp",
+       "cycles": "3"
+      },
+      {
+       "syntax": "MOV Y,dp+X",
+       "cycles": "4"
+      },
+      {
+       "syntax": "MOV Y,!abs",
+       "cycles": "4"
+      },
+      {
+       "syntax": "MOV dp,#imm",
+       "cycles": "5"
+      },
+      {
+       "syntax": "MOV dp,src",
+       "cycles": "5",
+       "notes": "memory to memory, without the dummy read"
+      },
+      {
+       "syntax": "MOV dp,A",
+       "cycles": "4"
+      },
+      {
+       "syntax": "MOV dp+X,A",
+       "cycles": "5"
+      },
+      {
+       "syntax": "MOV !abs,A",
+       "cycles": "5"
+      },
+      {
+       "syntax": "MOV !abs+X,A",
+       "cycles": "6"
+      },
+      {
+       "syntax": "MOV !abs+Y,A",
+       "cycles": "6"
+      },
+      {
+       "syntax": "MOV (X),A",
+       "cycles": "4"
+      },
+      {
+       "syntax": "MOV (X)+,A",
+       "cycles": "4",
+       "notes": "then X = X + 1; without the dummy read"
+      },
+      {
+       "syntax": "MOV [dp+X],A",
+       "cycles": "7"
+      },
+      {
+       "syntax": "MOV [dp]+Y,A",
+       "cycles": "7"
+      },
+      {
+       "syntax": "MOV dp,X",
+       "cycles": "4"
+      },
+      {
+       "syntax": "MOV dp+Y,X",
+       "cycles": "5"
+      },
+      {
+       "syntax": "MOV !abs,X",
+       "cycles": "5"
+      },
+      {
+       "syntax": "MOV dp,Y",
+       "cycles": "4"
+      },
+      {
+       "syntax": "MOV dp+X,Y",
+       "cycles": "5"
+      },
+      {
+       "syntax": "MOV !abs,Y",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MOVW",
+     "description": "16-bit move between YA and the word at dp, dp+1 (the low byte in A)",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "MOVW YA,dp",
+       "cycles": "5"
+      },
+      {
+       "syntax": "MOVW dp,YA",
+       "cycles": "5",
+       "notes": "no flags"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PUSH",
+     "description": "Push a register (the stack is in page 1, at $0100+SP)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PUSH A",
+       "cycles": "4"
+      },
+      {
+       "syntax": "PUSH X",
+       "cycles": "4"
+      },
+      {
+       "syntax": "PUSH Y",
+       "cycles": "4"
+      },
+      {
+       "syntax": "PUSH PSW",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "POP",
+     "description": "Pull a register; only `POP PSW` changes the flags",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "POP A",
+       "cycles": "4"
+      },
+      {
+       "syntax": "POP X",
+       "cycles": "4"
+      },
+      {
+       "syntax": "POP Y",
+       "cycles": "4"
+      },
+      {
+       "syntax": "POP PSW",
+       "cycles": "4",
+       "notes": "all flags"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Arithmetic and logic",
+   "notes": "OR, AND, EOR, CMP, ADC and SBC have the same twelve forms; the two-operand memory forms (`dp,src`, `dp,#imm`, `(X),(Y)`) write the result to the first operand (CMP only compares).",
+   "instructions": [
+    {
+     "mnemonic": "ADC",
+     "description": "Add with carry: destination = destination + source + C",
+     "flags": "N V H Z C",
+     "forms": [
+      {
+       "syntax": "ADC A,#imm",
+       "cycles": "2"
+      },
+      {
+       "syntax": "ADC A,dp",
+       "cycles": "3"
+      },
+      {
+       "syntax": "ADC A,dp+X",
+       "cycles": "4"
+      },
+      {
+       "syntax": "ADC A,!abs",
+       "cycles": "4"
+      },
+      {
+       "syntax": "ADC A,!abs+X",
+       "cycles": "5"
+      },
+      {
+       "syntax": "ADC A,!abs+Y",
+       "cycles": "5"
+      },
+      {
+       "syntax": "ADC A,(X)",
+       "cycles": "3"
+      },
+      {
+       "syntax": "ADC A,[dp+X]",
+       "cycles": "6"
+      },
+      {
+       "syntax": "ADC A,[dp]+Y",
+       "cycles": "6"
+      },
+      {
+       "syntax": "ADC dp,#imm",
+       "cycles": "5"
+      },
+      {
+       "syntax": "ADC dp,src",
+       "cycles": "6"
+      },
+      {
+       "syntax": "ADC (X),(Y)",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SBC",
+     "description": "Subtract with borrow: destination = destination - source - (1 - C)",
+     "flags": "N V H Z C",
+     "forms": [
+      {
+       "syntax": "SBC A,#imm",
+       "cycles": "2"
+      },
+      {
+       "syntax": "SBC A,dp",
+       "cycles": "3"
+      },
+      {
+       "syntax": "SBC A,dp+X",
+       "cycles": "4"
+      },
+      {
+       "syntax": "SBC A,!abs",
+       "cycles": "4"
+      },
+      {
+       "syntax": "SBC A,!abs+X",
+       "cycles": "5"
+      },
+      {
+       "syntax": "SBC A,!abs+Y",
+       "cycles": "5"
+      },
+      {
+       "syntax": "SBC A,(X)",
+       "cycles": "3"
+      },
+      {
+       "syntax": "SBC A,[dp+X]",
+       "cycles": "6"
+      },
+      {
+       "syntax": "SBC A,[dp]+Y",
+       "cycles": "6"
+      },
+      {
+       "syntax": "SBC dp,#imm",
+       "cycles": "5"
+      },
+      {
+       "syntax": "SBC dp,src",
+       "cycles": "6"
+      },
+      {
+       "syntax": "SBC (X),(Y)",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "AND",
+     "description": "AND",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "AND A,#imm",
+       "cycles": "2"
+      },
+      {
+       "syntax": "AND A,dp",
+       "cycles": "3"
+      },
+      {
+       "syntax": "AND A,dp+X",
+       "cycles": "4"
+      },
+      {
+       "syntax": "AND A,!abs",
+       "cycles": "4"
+      },
+      {
+       "syntax": "AND A,!abs+X",
+       "cycles": "5"
+      },
+      {
+       "syntax": "AND A,!abs+Y",
+       "cycles": "5"
+      },
+      {
+       "syntax": "AND A,(X)",
+       "cycles": "3"
+      },
+      {
+       "syntax": "AND A,[dp+X]",
+       "cycles": "6"
+      },
+      {
+       "syntax": "AND A,[dp]+Y",
+       "cycles": "6"
+      },
+      {
+       "syntax": "AND dp,#imm",
+       "cycles": "5"
+      },
+      {
+       "syntax": "AND dp,src",
+       "cycles": "6"
+      },
+      {
+       "syntax": "AND (X),(Y)",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OR",
+     "description": "OR",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "OR A,#imm",
+       "cycles": "2"
+      },
+      {
+       "syntax": "OR A,dp",
+       "cycles": "3"
+      },
+      {
+       "syntax": "OR A,dp+X",
+       "cycles": "4"
+      },
+      {
+       "syntax": "OR A,!abs",
+       "cycles": "4"
+      },
+      {
+       "syntax": "OR A,!abs+X",
+       "cycles": "5"
+      },
+      {
+       "syntax": "OR A,!abs+Y",
+       "cycles": "5"
+      },
+      {
+       "syntax": "OR A,(X)",
+       "cycles": "3"
+      },
+      {
+       "syntax": "OR A,[dp+X]",
+       "cycles": "6"
+      },
+      {
+       "syntax": "OR A,[dp]+Y",
+       "cycles": "6"
+      },
+      {
+       "syntax": "OR dp,#imm",
+       "cycles": "5"
+      },
+      {
+       "syntax": "OR dp,src",
+       "cycles": "6"
+      },
+      {
+       "syntax": "OR (X),(Y)",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "EOR",
+     "description": "Exclusive OR",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "EOR A,#imm",
+       "cycles": "2"
+      },
+      {
+       "syntax": "EOR A,dp",
+       "cycles": "3"
+      },
+      {
+       "syntax": "EOR A,dp+X",
+       "cycles": "4"
+      },
+      {
+       "syntax": "EOR A,!abs",
+       "cycles": "4"
+      },
+      {
+       "syntax": "EOR A,!abs+X",
+       "cycles": "5"
+      },
+      {
+       "syntax": "EOR A,!abs+Y",
+       "cycles": "5"
+      },
+      {
+       "syntax": "EOR A,(X)",
+       "cycles": "3"
+      },
+      {
+       "syntax": "EOR A,[dp+X]",
+       "cycles": "6"
+      },
+      {
+       "syntax": "EOR A,[dp]+Y",
+       "cycles": "6"
+      },
+      {
+       "syntax": "EOR dp,#imm",
+       "cycles": "5"
+      },
+      {
+       "syntax": "EOR dp,src",
+       "cycles": "6"
+      },
+      {
+       "syntax": "EOR (X),(Y)",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMP",
+     "description": "Compare (destination - source; C = 1 when destination >= source, unsigned)",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "CMP A,#imm",
+       "cycles": "2"
+      },
+      {
+       "syntax": "CMP A,dp",
+       "cycles": "3"
+      },
+      {
+       "syntax": "CMP A,dp+X",
+       "cycles": "4"
+      },
+      {
+       "syntax": "CMP A,!abs",
+       "cycles": "4"
+      },
+      {
+       "syntax": "CMP A,!abs+X",
+       "cycles": "5"
+      },
+      {
+       "syntax": "CMP A,!abs+Y",
+       "cycles": "5"
+      },
+      {
+       "syntax": "CMP A,(X)",
+       "cycles": "3"
+      },
+      {
+       "syntax": "CMP A,[dp+X]",
+       "cycles": "6"
+      },
+      {
+       "syntax": "CMP A,[dp]+Y",
+       "cycles": "6"
+      },
+      {
+       "syntax": "CMP dp,#imm",
+       "cycles": "5"
+      },
+      {
+       "syntax": "CMP dp,src",
+       "cycles": "6"
+      },
+      {
+       "syntax": "CMP (X),(Y)",
+       "cycles": "5"
+      },
+      {
+       "syntax": "CMP X,#imm",
+       "cycles": "2"
+      },
+      {
+       "syntax": "CMP X,dp",
+       "cycles": "3"
+      },
+      {
+       "syntax": "CMP X,!abs",
+       "cycles": "4"
+      },
+      {
+       "syntax": "CMP Y,#imm",
+       "cycles": "2"
+      },
+      {
+       "syntax": "CMP Y,dp",
+       "cycles": "3"
+      },
+      {
+       "syntax": "CMP Y,!abs",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADDW",
+     "description": "YA = YA + the word at dp (H: carry from bit 11)",
+     "flags": "N V H Z C",
+     "forms": [
+      {
+       "syntax": "ADDW YA,dp",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SUBW",
+     "description": "YA = YA - the word at dp (no carry in)",
+     "flags": "N V H Z C",
+     "forms": [
+      {
+       "syntax": "SUBW YA,dp",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMPW",
+     "description": "Compare YA with the word at dp",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "CMPW YA,dp",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MUL",
+     "description": "YA = Y × A, unsigned; N and Z come from Y only",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "MUL YA",
+       "cycles": "9"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DIV",
+     "description": "A = YA / X, Y = remainder (unsigned). V = 1 when the quotient does not fit in 8 bits; then the results are not a plain division",
+     "flags": "N V H Z",
+     "forms": [
+      {
+       "syntax": "DIV YA,X",
+       "cycles": "12"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DAA",
+     "description": "Decimal adjust A after a BCD addition",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "DAA A",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DAS",
+     "description": "Decimal adjust A after a BCD subtraction",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "DAS A",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "XCN",
+     "description": "Swap the two nibbles of A",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "XCN A",
+       "cycles": "5"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Increments, decrements, shifts and rotates",
+   "instructions": [
+    {
+     "mnemonic": "INC",
+     "description": "Add 1",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "INC A",
+       "cycles": "2"
+      },
+      {
+       "syntax": "INC dp",
+       "cycles": "4"
+      },
+      {
+       "syntax": "INC dp+X",
+       "cycles": "5"
+      },
+      {
+       "syntax": "INC !abs",
+       "cycles": "5"
+      },
+      {
+       "syntax": "INC X",
+       "cycles": "2"
+      },
+      {
+       "syntax": "INC Y",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DEC",
+     "description": "Subtract 1",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "DEC A",
+       "cycles": "2"
+      },
+      {
+       "syntax": "DEC dp",
+       "cycles": "4"
+      },
+      {
+       "syntax": "DEC dp+X",
+       "cycles": "5"
+      },
+      {
+       "syntax": "DEC !abs",
+       "cycles": "5"
+      },
+      {
+       "syntax": "DEC X",
+       "cycles": "2"
+      },
+      {
+       "syntax": "DEC Y",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "INCW",
+     "description": "Add 1 to the word at dp",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "INCW dp",
+       "cycles": "6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DECW",
+     "description": "Subtract 1 from the word at dp",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "DECW dp",
+       "cycles": "6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ASL",
+     "description": "Shift left; bit 0 = 0, C = bit 7",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "ASL A",
+       "cycles": "2"
+      },
+      {
+       "syntax": "ASL dp",
+       "cycles": "4"
+      },
+      {
+       "syntax": "ASL dp+X",
+       "cycles": "5"
+      },
+      {
+       "syntax": "ASL !abs",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LSR",
+     "description": "Shift right; bit 7 = 0, C = bit 0",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "LSR A",
+       "cycles": "2"
+      },
+      {
+       "syntax": "LSR dp",
+       "cycles": "4"
+      },
+      {
+       "syntax": "LSR dp+X",
+       "cycles": "5"
+      },
+      {
+       "syntax": "LSR !abs",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ROL",
+     "description": "Rotate left through C",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "ROL A",
+       "cycles": "2"
+      },
+      {
+       "syntax": "ROL dp",
+       "cycles": "4"
+      },
+      {
+       "syntax": "ROL dp+X",
+       "cycles": "5"
+      },
+      {
+       "syntax": "ROL !abs",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ROR",
+     "description": "Rotate right through C",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "ROR A",
+       "cycles": "2"
+      },
+      {
+       "syntax": "ROR dp",
+       "cycles": "4"
+      },
+      {
+       "syntax": "ROR dp+X",
+       "cycles": "5"
+      },
+      {
+       "syntax": "ROR !abs",
+       "cycles": "5"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Bit operations",
+   "notes": "`SET1`, `CLR1`, `BBS` and `BBC` reach a bit of the direct page (bit number `n`, 0-7, encoded in the opcode). The others reach a bit of any address in $0000-$1FFF (`mem`, 13 bits; the bit number goes in the top 3 bits of the operand word). `/` before the operand uses the inverted bit. In the examples the bit number is 3.",
+   "instructions": [
+    {
+     "mnemonic": "SET1",
+     "description": "Set bit n of dp",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "SET1 dp.n",
+       "example": "SET1 dp.3",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CLR1",
+     "description": "Clear bit n of dp",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "CLR1 dp.n",
+       "example": "CLR1 dp.3",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TSET1",
+     "description": "Test and set: N and Z from A - memory, then memory = memory OR A",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "TSET1 !abs",
+       "cycles": "6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TCLR1",
+     "description": "Test and clear: N and Z from A - memory, then memory = memory AND NOT A",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "TCLR1 !abs",
+       "cycles": "6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MOV1",
+     "description": "Move a bit to or from C",
+     "flags": "C",
+     "forms": [
+      {
+       "syntax": "MOV1 C,mem.n",
+       "example": "MOV1 C,mem.3",
+       "cycles": "4"
+      },
+      {
+       "syntax": "MOV1 mem.n,C",
+       "example": "MOV1 mem.3,C",
+       "cycles": "6",
+       "notes": "no flags"
+      }
+     ]
+    },
+    {
+     "mnemonic": "AND1",
+     "description": "C = C AND the bit (or its inverse)",
+     "flags": "C",
+     "forms": [
+      {
+       "syntax": "AND1 C,mem.n",
+       "example": "AND1 C,mem.3",
+       "cycles": "4"
+      },
+      {
+       "syntax": "AND1 C,/mem.n",
+       "example": "AND1 C,/mem.3",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OR1",
+     "description": "C = C OR the bit (or its inverse)",
+     "flags": "C",
+     "forms": [
+      {
+       "syntax": "OR1 C,mem.n",
+       "example": "OR1 C,mem.3",
+       "cycles": "5"
+      },
+      {
+       "syntax": "OR1 C,/mem.n",
+       "example": "OR1 C,/mem.3",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "EOR1",
+     "description": "C = C XOR the bit",
+     "flags": "C",
+     "forms": [
+      {
+       "syntax": "EOR1 C,mem.n",
+       "example": "EOR1 C,mem.3",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NOT1",
+     "description": "Invert the bit",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "NOT1 mem.n",
+       "example": "NOT1 mem.3",
+       "cycles": "5"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Flags",
+   "instructions": [
+    {
+     "mnemonic": "CLRC",
+     "description": "C = 0",
+     "flags": "C",
+     "forms": [
+      {
+       "syntax": "CLRC",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SETC",
+     "description": "C = 1",
+     "flags": "C",
+     "forms": [
+      {
+       "syntax": "SETC",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NOTC",
+     "description": "C = NOT C",
+     "flags": "C",
+     "forms": [
+      {
+       "syntax": "NOTC",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CLRV",
+     "description": "V = 0 and H = 0",
+     "flags": "V H",
+     "forms": [
+      {
+       "syntax": "CLRV",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CLRP",
+     "description": "P = 0: direct page addresses are in page 0 ($00xx)",
+     "flags": "P",
+     "forms": [
+      {
+       "syntax": "CLRP",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SETP",
+     "description": "P = 1: direct page addresses are in page 1 ($01xx)",
+     "flags": "P",
+     "forms": [
+      {
+       "syntax": "SETP",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "EI",
+     "description": "I = 1 (interrupts on; the SNES sound CPU has no interrupt sources)",
+     "flags": "I",
+     "forms": [
+      {
+       "syntax": "EI",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DI",
+     "description": "I = 0 (interrupts off)",
+     "flags": "I",
+     "forms": [
+      {
+       "syntax": "DI",
+       "cycles": "3"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Jumps and calls",
+   "notes": "CALL, PCALL and TCALL push the address of the next instruction (not the address minus 1, as the 6502 does), high byte first.",
+   "instructions": [
+    {
+     "mnemonic": "JMP",
+     "description": "Jump",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "JMP !abs",
+       "cycles": "3"
+      },
+      {
+       "syntax": "JMP [!abs+X]",
+       "cycles": "6",
+       "notes": "jumps to the word at abs + X: a jump table"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CALL",
+     "description": "Call a subroutine",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "CALL !abs",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PCALL",
+     "description": "Call $FF00 + u, in the top page (2 bytes instead of 3)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PCALL u",
+       "example": "PCALL imm",
+       "cycles": "6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TCALL",
+     "description": "Call through the vector table: the word at $FFDE - 2n, n = 0-15 (1 byte; with the IPL ROM on, the vectors are read from the ROM)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "TCALL n",
+       "example": "TCALL 3",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RET",
+     "description": "Return from CALL, PCALL or TCALL",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "RET",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RETI",
+     "description": "Return from interrupt: pulls PSW, then PC",
+     "flags": "N V P B H I Z C",
+     "forms": [
+      {
+       "syntax": "RETI",
+       "cycles": "6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BRK",
+     "description": "Software interrupt: pushes PC and PSW, sets B, clears I and jumps to the word at $FFDE (the same vector as TCALL 0)",
+     "flags": "B I",
+     "forms": [
+      {
+       "syntax": "BRK",
+       "cycles": "8"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Branches",
+   "notes": "Relative branches reach -128..+127 bytes from the next instruction.",
+   "instructions": [
+    {
+     "mnemonic": "BRA",
+     "description": "Branch always",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BRA label",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BEQ",
+     "description": "Branch if Z = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BEQ label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BNE",
+     "description": "Branch if Z = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BNE label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BCS",
+     "description": "Branch if C = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BCS label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BCC",
+     "description": "Branch if C = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BCC label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BVS",
+     "description": "Branch if V = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BVS label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BVC",
+     "description": "Branch if V = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BVC label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BMI",
+     "description": "Branch if N = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BMI label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BPL",
+     "description": "Branch if N = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BPL label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BBS",
+     "description": "Branch if bit n of dp is 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BBS dp.n,label",
+       "example": "BBS dp.3,label",
+       "cycles": "5+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BBC",
+     "description": "Branch if bit n of dp is 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BBC dp.n,label",
+       "example": "BBC dp.3,label",
+       "cycles": "5+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CBNE",
+     "description": "Compare A with memory and branch if they differ (no flags changed)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "CBNE dp,label",
+       "cycles": "5+b"
+      },
+      {
+       "syntax": "CBNE dp+X,label",
+       "cycles": "6+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DBNZ",
+     "description": "Decrement and branch if the result is not 0 (no flags changed)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "DBNZ Y,label",
+       "cycles": "4+b"
+      },
+      {
+       "syntax": "DBNZ dp,label",
+       "cycles": "5+b"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Other",
+   "instructions": [
+    {
+     "mnemonic": "NOP",
+     "description": "No operation",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "NOP",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SLEEP",
+     "description": "Halt until an interrupt: on the SNES, which has none, it stops the sound CPU until reset",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "SLEEP",
+       "cycles": "—"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STOP",
+     "description": "Stop the clock until reset",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "STOP",
+       "cycles": "—"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "sources": [
+  "Martin Korth, *fullsnes*, \"SNES APU SPC700 CPU\" sections (instruction set, cycles, memory map and I/O ports): https://problemkaputt.de/fullsnes.htm",
+  "anomie, *SPC700 reference* (anomie's SPC700 doc), as reproduced on the Super Famicom Development Wiki: https://wiki.superfamicom.org/spc700-reference",
+  "SNESdev wiki, *SPC-700 instruction set* (bytes and cycles per opcode): https://snes.nesdev.org/wiki/SPC-700_instruction_set"
+ ]
+}

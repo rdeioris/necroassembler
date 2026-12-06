@@ -1,0 +1,525 @@
+{
+ "title": "Commodore Amiga (OCS/ECS, A500)",
+ "summary": "The Amiga 500 is a 68000 sharing its chip RAM with three custom chips: Agnus (DMA, the copper and the blitter), Denise (bitplanes, sprites, colours) and Paula (audio, floppy disk, serial port, interrupts), plus two 8520 CIAs for timers, the keyboard, the floppy drive lines and the parallel port. The custom chips are programmed through registers at $DFF000 and fetch everything they display or play from chip RAM, by DMA in fixed time slots of each scanline. This target produces AmigaOS executables (hunk format) that the operating system loads and relocates; programs usually take over the hardware after starting.",
+ "addressDigits": 6,
+ "registerDigits": 3,
+ "hardware": [
+  {
+   "part": "CPU",
+   "details": "Motorola 68000 at 7.09379 MHz (PAL, 28.37516 MHz / 4) or 7.15909 MHz (NTSC, 28.63636 MHz / 4). Chip RAM, slow RAM and the custom chips are on the chip bus, shared with DMA; the Kickstart ROM and fast (expansion) RAM are not."
+  },
+  {
+   "part": "Chip set",
+   "details": "OCS: Agnus 8370/8371 (512 KiB chip RAM), Denise 8362, Paula 8364. ECS: Fat Agnus 8372A (1 MiB chip RAM, PAL/NTSC switchable, programmable beam timing), Denise 8373 (super high-res, BPLCON3). Paula is the same in both."
+  },
+  {
+   "part": "Memory",
+   "details": "512 KiB chip RAM on most A500s (1 MiB with an 8372A and the trapdoor expansion jumpered). The A501 trapdoor card adds 512 KiB of \"slow\" (ranger) RAM at $C00000: on the chip bus, so it is slowed by DMA like chip RAM, but no DMA can reach it. Fast RAM from expansions is autoconfigured into $200000-$9FFFFF."
+  },
+  {
+   "part": "Frame timing",
+   "details": "A line is 227 colour clocks on PAL (454 CPU clocks), 227.5 on NTSC (lines alternate 227 and 228); a colour clock is 3.546895 MHz PAL, 3.579545 MHz NTSC (CPU clock / 2). Non-interlaced frames have 313 lines on PAL (49.92 Hz, 142102 CPU clocks a frame) and 263 on NTSC (59.83 Hz, 119665 CPU clocks); interlaced frames alternate 313/312 and 263/262 lines. The standard display starts on line $2C (44)."
+  },
+  {
+   "part": "Video",
+   "details": "Denise: up to 6 bitplanes in low resolution (320 pixels, 32 colours, 64 with extra-half-brite, 4096 with hold-and-modify) or 4 in high resolution (640 pixels, 16 colours), with interlace for twice the lines (256/512 on PAL, 200/400 NTSC, and overscan beyond). 32 colour registers of 12 bits; dual playfield mode; 8 hardware sprites, 16 pixels wide and any height, 3 colours each or 15 when attached in pairs, reusable further down the screen."
+  },
+  {
+   "part": "Copper",
+   "details": "Co-processor in Agnus that runs a list of WAIT, SKIP and MOVE instructions from chip RAM in step with the video beam: it changes colours, pointers and other registers at chosen screen positions, restarting from COP1LC at every vertical blank."
+  },
+  {
+   "part": "Blitter",
+   "details": "DMA engine in Agnus that combines up to three sources (A, B, C) into a destination (D) with any logic function, with shifts, masks, modulos and area fill, or draws lines. Its speed depends on how many channels are enabled and on the slots left free by other DMA."
+  },
+  {
+   "part": "Sound",
+   "details": "Paula: 4 DMA-driven 8-bit channels with 6-bit volume (0-64) and their own sample rates; channels 0 and 3 on the left, 1 and 2 on the right. A low-pass filter controlled by the power LED line."
+  },
+  {
+   "part": "Disk",
+   "details": "Paula reads and writes raw MFM tracks by DMA; the CIAs drive the motor, step and side lines. A double-density track holds 11 sectors of 512 bytes (880 KiB a disk) in AmigaDOS format."
+  },
+  {
+   "part": "Executables",
+   "details": "This target writes an AmigaOS hunk executable: a HUNK_HEADER, then one HUNK_CODE/HUNK_DATA/HUNK_BSS per section, each with a HUNK_RELOC32 table for the absolute addresses in it, which AmigaOS patches when loading at an address of its choosing. Without `section`, everything is one code hunk loaded into chip RAM, so copper lists, bitplanes and samples can sit next to the code; `section name,code|data|bss[,chip|fast]` (or `code_c`, `data_f`, `bss_c`...) starts or resumes other hunks. Absolute label addresses are always 32-bit, and `.org` is refused."
+  }
+ ],
+ "memoryMaps": [
+  {
+   "title": "68000 address space",
+   "notes": "A 24-bit space. Addresses with nothing behind them read back undefined values; several areas mirror their neighbours.",
+   "regions": [
+    {
+     "start": "0x000000",
+     "end": "0x0003FF",
+     "name": "Chip RAM: 68000 exception vectors",
+     "notes": "at reset the ROM is overlaid here until CIA-A PRA bit 0 (OVL) is cleared; address 4 (EXECBASE) holds exec.library's base"
+    },
+    {
+     "start": "0x000400",
+     "end": "0x07FFFF",
+     "name": "Chip RAM",
+     "notes": "512 KiB, shared with all custom chip DMA"
+    },
+    {
+     "start": "0x080000",
+     "end": "0x0FFFFF",
+     "name": "Chip RAM, second 512 KiB",
+     "notes": "with an 8372A Agnus and 1 MiB fitted; otherwise a mirror of the first 512 KiB"
+    },
+    {
+     "start": "0x100000",
+     "end": "0x1FFFFF",
+     "name": "Reserved for chip RAM",
+     "notes": "mirrors on an A500"
+    },
+    {
+     "start": "0x200000",
+     "end": "0x9FFFFF",
+     "name": "Expansion (Zorro II) memory",
+     "notes": "fast RAM, placed by autoconfig"
+    },
+    {
+     "start": "0xA00000",
+     "end": "0xBEFFFF",
+     "name": "Reserved",
+     "notes": "partly decoded as CIA mirrors"
+    },
+    {
+     "start": "0xBFD000",
+     "end": "0xBFDF00",
+     "name": "CIA-B",
+     "notes": "registers at even addresses $BFD000-$BFDF00, $100 apart"
+    },
+    {
+     "start": "0xBFE001",
+     "end": "0xBFEF01",
+     "name": "CIA-A",
+     "notes": "registers at odd addresses $BFE001-$BFEF01, $100 apart"
+    },
+    {
+     "start": "0xC00000",
+     "end": "0xC7FFFF",
+     "name": "Slow (ranger) RAM",
+     "notes": "the A501 trapdoor expansion; up to $D7FFFF with 1.5 MiB. Contended like chip RAM, not reachable by DMA"
+    },
+    {
+     "start": "0xC80000",
+     "end": "0xDBFFFF",
+     "name": "Reserved"
+    },
+    {
+     "start": "0xDC0000",
+     "end": "0xDCFFFF",
+     "name": "Real-time clock",
+     "notes": "the battery-backed clock of the A501 expansion"
+    },
+    {
+     "start": "0xDD0000",
+     "end": "0xDEFFFF",
+     "name": "Reserved"
+    },
+    {
+     "start": "0xDFF000",
+     "end": "0xDFF1FF",
+     "name": "Custom chip registers",
+     "notes": "CUSTOM; word registers, each either read-only or write-only"
+    },
+    {
+     "start": "0xE00000",
+     "end": "0xE7FFFF",
+     "name": "Reserved"
+    },
+    {
+     "start": "0xE80000",
+     "end": "0xE8FFFF",
+     "name": "Autoconfig space",
+     "notes": "expansion boards appear here one at a time until the OS assigns their addresses"
+    },
+    {
+     "start": "0xE90000",
+     "end": "0xEFFFFF",
+     "name": "Expansion I/O"
+    },
+    {
+     "start": "0xF00000",
+     "end": "0xF7FFFF",
+     "name": "Reserved",
+     "notes": "extended ROM on some models (CDTV)"
+    },
+    {
+     "start": "0xF80000",
+     "end": "0xFBFFFF",
+     "name": "Kickstart ROM, first half",
+     "notes": "Kickstart 2.0 and later are 512 KiB at $F80000; 256 KiB Kickstart 1.x ROMs appear here as a mirror"
+    },
+    {
+     "start": "0xFC0000",
+     "end": "0xFFFFFF",
+     "name": "Kickstart ROM",
+     "notes": "Kickstart 1.2/1.3 (256 KiB); the reset vectors are read from here through the overlay"
+    }
+   ]
+  }
+ ],
+ "registerGroups": [
+  {
+   "title": "Beam position, controllers, disk and serial",
+   "from": "0x000",
+   "to": "0x03E",
+   "notes": "Custom registers are word-sized offsets from CUSTOM ($DFF000), so they are used as `d16(An)`: `lea CUSTOM,a6`, `move.w VHPOSR(a6),d0`. Each register is either read-only (…R) or write-only; never read a write-only register (with CLR or BSET, for example), since the read can trigger it. `EXECBASE` is not a custom register: it shares the value 4 with VPOSR."
+  },
+  {
+   "title": "Blitter",
+   "from": "0x040",
+   "to": "0x076",
+   "notes": "Wait until the blitter is idle (DMACONR bit 14 clear; test it twice after starting a blit, as the first test can come too early) before writing these. Writing BLTSIZE (or BLTSIZH on ECS) starts the blit."
+  },
+  {
+   "title": "ECS identification and disk sync",
+   "from": "0x078",
+   "to": "0x07E"
+  },
+  {
+   "title": "Copper",
+   "from": "0x080",
+   "to": "0x08C",
+   "notes": "Copper instructions are two words each: see the programming notes."
+  },
+  {
+   "title": "Display window, DMA, collisions and interrupts",
+   "from": "0x08E",
+   "to": "0x09E",
+   "notes": "DMACON, INTENA, INTREQ and ADKCON use a SET/CLR bit: writing a word with bit 15 = 1 sets every bit that is 1 in it, with bit 15 = 0 clears them; the other bits keep their value."
+  },
+  {
+   "title": "Audio",
+   "from": "0x0A0",
+   "to": "0x0DF",
+   "notes": "Each channel has a 16-byte block: location (LCH/LCL), length, period, volume and data. Turning on a channel's DMA bit in DMACON starts it playing from LC for LEN words, looping; the AUDn interrupt each time it (re)starts the buffer allows queueing the next one."
+  },
+  {
+   "title": "Bitplanes",
+   "from": "0x0E0",
+   "to": "0x11F"
+  },
+  {
+   "title": "Sprites",
+   "from": "0x120",
+   "to": "0x17F",
+   "notes": "Sprite DMA uses two slots a line per sprite and loads POS, CTL, DATA and DATB itself from the list at SPRnPT. Unused sprites must still point at a list holding two zero words."
+  },
+  {
+   "title": "Colours",
+   "from": "0x180",
+   "to": "0x1BF",
+   "notes": "Each register holds a 12-bit colour $0RGB, 4 bits a component. Attached sprite pairs use COLOR17-COLOR31 as their colours 1-15. The copper usually reloads the colours every frame, and changes them between lines to show more than 32."
+  },
+  {
+   "title": "ECS beam counter and sync",
+   "from": "0x1C0",
+   "to": "0x1FF",
+   "notes": "Only the ECS Agnus (8372) and Denise have these registers; on OCS writes do nothing. They exist for productivity and multisync modes; games leave them alone, except BEAMCON0 to switch between PAL and NTSC."
+  },
+  {
+   "title": "CIA and custom chip base addresses",
+   "from": "0xBFD000",
+   "to": "0xDFF000",
+   "notes": "The CIAs are 8-bit chips: CIA-A sits on the low half of the data bus (odd addresses) and CIA-B on the high half (even addresses). Every access waits for the E clock (CPU clock / 10), taking about 1-2 µs."
+  },
+  {
+   "title": "exec.library functions",
+   "from": "0xFFFFFD00",
+   "to": "0xFFFFFFFF",
+   "notes": "Library vector offsets (negative, so shown here as 32-bit values) for the exec.library calls a program usually needs to start up, take over the system and exit cleanly. Call them with the library base in A6: `move.l EXECBASE,a6`, `jsr _LVOForbid(a6)`. A call may change D0, D1, A0 and A1; results come back in D0."
+  }
+ ],
+ "requireRegisterDescriptions": true,
+ "registers": {
+  "EXECBASE": "Not a custom register: absolute address 4, which holds the pointer to exec.library's base (`move.l EXECBASE,a6` before calling an exec function). The only fixed address in AmigaOS; listed here because its value equals VPOSR's offset",
+  "BLTDDAT": "Read, internal: blitter destination early read (a dummy address used by blitter DMA); not for programs",
+  "DMACONR": "Read: DMA control bits as written to DMACON (bits 10-0), plus bit 14 BBUSY (blitter busy) and bit 13 BZERO (every word the last blit produced was 0). Test BBUSY twice (`btst #14,DMACONR(a6)`) to wait for the blitter",
+  "VPOSR": "Read: bit 15 LOF (long frame), bits 14-8 the Agnus ID ($00 OCS PAL, $10 OCS NTSC, $20 ECS PAL, $30 ECS NTSC), bit 0 V8 (bit 8 of the current line, with ECS bits 2-1 V10-V9)",
+  "VHPOSR": "Read: bits 15-8 the current line (V7-V0), bits 7-0 the horizontal position in colour clocks (H8-H1, 0-$E3). `move.l VPOSR(a6),d0` reads both: bits 16-8 are the line",
+  "DSKDATR": "Read, internal: disk DMA early read (dummy address); not for programs",
+  "JOY0DAT": "Read: port 1 (mouse port) counters: bits 15-8 vertical, 7-0 horizontal mouse count. For a joystick, bit 9 is left, bit 1 right, bit 9 XOR bit 8 up, bit 1 XOR bit 0 down",
+  "JOY1DAT": "Read: port 2 (joystick port) counters, as JOY0DAT",
+  "CLXDAT": "Read: collisions since the last read (which clears it): bit 0 even/odd bitplanes, bits 1-4 odd planes with sprites 0, 2, 4, 6, bits 5-8 even planes with sprites 0, 2, 4, 6, bits 9-14 between sprite pairs (0-2, 0-4, 0-6, 2-4, 2-6, 4-6). Sprite numbers stand for the pair when CLXCON enables the odd one",
+  "ADKCONR": "Read: the audio and disk control bits written to ADKCON",
+  "POT0DAT": "Read: port 1 proportional (paddle) counters: bits 15-8 pin 9 (Y), 7-0 pin 5 (X), counted from POTGO's start until the capacitor charges",
+  "POT1DAT": "Read: port 2 proportional counters, as POT0DAT",
+  "POTGOR": "Read: the levels of the four pot pins: bit 14 port 2 pin 9, 12 port 2 pin 5, 10 port 1 pin 9, 8 port 1 pin 5. 0 when pulled low: bit 10 is the right mouse button of port 1, bit 14 of port 2, bits 8 and 12 the middle buttons",
+  "SERDATR": "Read: serial port status and received data: bit 15 OVRUN, 14 RBF (receive buffer full; clear it in INTREQ), 13 TBE (transmit buffer empty), 12 TSRE (transmit shift register empty), 11 RXD pin level, 9-0 the received data with its stop bits",
+  "DSKBYTR": "Read: disk byte and status: bit 15 DSKBYT (a byte is ready; cleared by reading), 14 DMAON, 13 DSKWRITE, 12 WORDEQUAL (the data matches DSKSYNC), 7-0 the byte",
+  "INTENAR": "Read: interrupt enable bits as written to INTENA",
+  "INTREQR": "Read: interrupt request bits (see INTREQ): what is pending, whether enabled or not",
+  "DSKPTH": "Write: disk DMA address in chip RAM, high word (write both words with one MOVE.L to DSKPTH)",
+  "DSKPTL": "Write: disk DMA address, low word (even)",
+  "DSKLEN": "Write: bit 15 DMAEN, bit 14 WRITE (1: write to disk), bits 13-0 length in words. Disk DMA starts only after the same value with DMAEN is written twice; write 0 (DMAEN off) to stop. DSKBLK in INTREQ signals the end",
+  "DSKDAT": "Write, internal: disk DMA data (the DMA writes it); not for programs",
+  "REFPTR": "Write, test only: the DRAM refresh counter",
+  "VPOSW": "Write: VPOSR's bits: LOF (bit 15) chooses a long or short next frame (used to set up interlace); the line bits are for testing",
+  "VHPOSW": "Write, test only: the beam position",
+  "COPCON": "Write: bit 1 CDANG (copper danger): 1 lets the copper write the blitter registers ($040-$07E); registers below $040 are always protected",
+  "SERDAT": "Write: serial data to send, with one or two stop bits (1s) above the data: $100 + byte for 8 bits and one stop bit. Wait for TBE in SERDATR (or INTREQR bit 0) first",
+  "SERPER": "Write: bit 15 LONG (receive 9 data bits), bits 14-0 the bit time minus 1 in colour clocks: baud = 3546895 / (value + 1) on PAL, 3579545 / (value + 1) on NTSC",
+  "POTGO": "Write: pot pin control: bits 15, 13, 11, 9 OUTRY, OUTRX, OUTLY, OUTLX make port 2 pin 9, port 2 pin 5, port 1 pin 9, port 1 pin 5 outputs, and bits 14, 12, 10, 8 (DATRY ... DATLX) set their levels; bit 0 START discharges the pots and restarts POT0DAT/POT1DAT. Write $FF00 to read the extra mouse buttons as inputs",
+  "JOYTEST": "Write: loads both ports' mouse counters at once (bits 15-10 vertical, 7-2 horizontal); for tests, or to reset the counters",
+  "STREQU": "Strobe, internal: horizontal sync with vertical blank and equalisation; written by Agnus, never by programs",
+  "STRVBL": "Strobe, internal: horizontal sync with vertical blank; never written by programs",
+  "STRHOR": "Strobe, internal: horizontal sync; never written by programs",
+  "STRLONG": "Strobe, internal: marks a long line (228 colour clocks, NTSC); never written by programs",
+  "BLTCON0": "Write: blitter control 0. Bits 15-12 ASH: shift of source A (0-15 pixels right); 11-8 USEA, USEB, USEC, USED: enable each channel; 7-0 LF: the minterm, the truth table of D from A, B and C ($F0 copies A, $CA is A ? B : C, a cookie cut). In line mode bits 15-12 are the line's start pixel within the word and bits 11-8 are $B (A, C, D)",
+  "BLTCON1": "Write: blitter control 1. Bits 15-12 BSH: shift of source B; 4 EFE (exclusive fill), 3 IFE (inclusive fill), 2 FCI (fill carry in), 1 DESC (descending: work from the last word backwards, needed for fills and for overlapping copies to higher addresses), 0 LINE (0: area mode). In line mode: bits 15-12 texture start, 6 SIGN, 4-2 the octant (SUD, SUL, AUL), 1 SING (one dot per line, for filled polygons), 0 LINE = 1",
+  "BLTAFWM": "Write: mask ANDed with the first word of each line of source A ($FFFF for none)",
+  "BLTALWM": "Write: mask ANDed with the last word of each line of source A ($FFFF for none); with a one-word blit both masks apply",
+  "BLTCPTH": "Write: Blitter source C address in chip RAM, high word (write both with one MOVE.L to BLTCPTH); in line mode the address of the word holding the first pixel",
+  "BLTCPTL": "Write: Blitter source C address, low word (even)",
+  "BLTBPTH": "Write: Blitter source B address in chip RAM, high word (write both with one MOVE.L to BLTBPTH)",
+  "BLTBPTL": "Write: Blitter source B address, low word (even)",
+  "BLTAPTH": "Write: Blitter source A address in chip RAM, high word (write both with one MOVE.L to BLTAPTH)",
+  "BLTAPTL": "Write: Blitter source A address, low word (even); in line mode the initial error term 4dy - 2dx",
+  "BLTDPTH": "Write: Blitter destination D address in chip RAM, high word (write both with one MOVE.L to BLTDPTH); in line mode the address of the word holding the first pixel",
+  "BLTDPTL": "Write: Blitter destination D address, low word (even)",
+  "BLTSIZE": "Write: starts the blit. Bits 15-6 height in lines (0 = 1024), bits 5-0 width in words (0 = 64). In line mode: height = line length + 1 (dx + 1), width = 2. Wait for the previous blit to finish (DMACONR bit 14) before writing any blitter register",
+  "BLTCON0L": "ECS only, write: the low byte of BLTCON0 (the minterm) alone, without changing the shift and channel bits",
+  "BLTSIZV": "ECS only, write: blit height in lines, bits 14-0 (up to 32768); write it before BLTSIZH",
+  "BLTSIZH": "ECS only, write: blit width in words, bits 10-0 (up to 2048), and start the blit with the height in BLTSIZV (big blits)",
+  "BLTCMOD": "Write: source C modulo: bytes added to the C pointer after each line (even, signed); in line mode the width of the bitplane in bytes",
+  "BLTBMOD": "Write: source B modulo (bytes added after each line); in line mode 4dy",
+  "BLTAMOD": "Write: source A modulo (bytes added after each line); in line mode 4dy - 4dx",
+  "BLTDMOD": "Write: destination modulo (bytes added after each line); in line mode the bitplane width in bytes, as BLTCMOD",
+  "BLTCDAT": "Write: source C data register; holds the constant for C when channel C is disabled",
+  "BLTBDAT": "Write: source B data register; a constant when B is disabled, the line texture in line mode ($FFFF solid)",
+  "BLTADAT": "Write: source A data register; a constant when A is disabled; $8000 in line mode",
+  "SPRHDAT": "ECS only (8372 Agnus): ultra-high-resolution (UHRES) sprite data identifier, for the A2024-style modes; unused on an A500",
+  "DENISEID": "ECS only, read: the video chip's ID: $FC for the ECS Denise (8373); the original Denise returns whatever is on the bus, so read it several times and compare",
+  "DSKSYNC": "Write: the word that starts disk reading when ADKCON's WORDSYNC is set; $4489 for AmigaDOS (MFM) tracks. WORDEQUAL in DSKBYTR and DSKSYN in INTREQ report it",
+  "COP1LC": "Write: address of copper list 1, which the copper restarts from at every vertical blank (and on a COPJMP1 write). The pair COP1LCH/COP1LCL as one long, written with one MOVE.L",
+  "COP1LCH": "Write: high word of COP1LC (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "COP1LCL": "Write: low word of COP1LC (address bits 15-1; bit 0 is always 0)",
+  "COP2LC": "Write: address of copper list 2, which the copper jumps to on a COPJMP2 write (a copper list can write COPJMP2 to chain or branch). The pair COP2LCH/COP2LCL as one long, written with one MOVE.L",
+  "COP2LCH": "Write: high word of COP2LC (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "COP2LCL": "Write: low word of COP2LC (address bits 15-1; bit 0 is always 0)",
+  "COPJMP1": "Strobe (write any value; a read also triggers it): restart the copper at the address in COP1LC",
+  "COPJMP2": "Strobe: restart the copper at the address in COP2LC",
+  "COPINS": "Internal: the copper's instruction register; not for programs",
+  "DIWSTRT": "Write: display window start: bits 15-8 the first line (V7-V0, V8 = 0), bits 7-0 the first horizontal position in low-res pixels (H7-H0, H8 = 0). $2C81 for the standard window",
+  "DIWSTOP": "Write: display window stop: bits 15-8 the line after the last (V7-V0, V8 is the inverse of V7), bits 7-0 the horizontal stop (H8 = 1). $2CC1 for 320x256 (PAL) from $2C81, $F4C1 for 320x200 (NTSC)",
+  "DDFSTRT": "Write: bitplane data fetch start, in colour clocks (bits 7-2 OCS): $38 for a standard low-res display, $3C for high-res. Each word fetched earlier shows 16 more low-res pixels on the left (also needed for horizontal scrolling)",
+  "DDFSTOP": "Write: bitplane data fetch stop: $D0 for a 320-pixel low-res display, $D4 for 640 high-res. Width in words = (DDFSTOP - DDFSTRT) / 8 + 1 in low-res",
+  "DMACON": "Write: DMA enables. Bit 15 SET/CLR (1: set the bits written as 1, 0: clear them), 10 BLTPRI (blitter priority over the CPU, \"blitter nasty\"), 9 DMAEN (master enable for everything below), 8 BPLEN (bitplanes), 7 COPEN (copper), 6 BLTEN (blitter), 5 SPREN (sprites), 4 DSKEN (disk), 3-0 AUD3EN-AUD0EN (audio). For example `move.w #$8380,DMACON(a6)` turns on bitplanes, copper and the master switch",
+  "CLXCON": "Write: collision control: bits 15-12 ENSP7, ENSP5, ENSP3, ENSP1 include the odd sprite of each pair; 11-6 ENBP6-ENBP1 select which bitplanes count; 5-0 MVBP6-MVBP1 the value each enabled plane must have to collide",
+  "INTENA": "Write: interrupt enables. Bit 15 SET/CLR, 14 INTEN (master enable), then the sources with their 68000 levels: 13 EXTER (6, CIA-B and expansion), 12 DSKSYN (5), 11 RBF (5, serial receive), 10-7 AUD3-AUD0 (4, a channel finished its buffer), 6 BLIT (3, blitter done), 5 VERTB (3, start of vertical blank), 4 COPER (3, written by the copper), 3 PORTS (2, CIA-A and expansion), 2 SOFT (1), 1 DSKBLK (1, disk DMA done), 0 TBE (1, serial transmit buffer empty)",
+  "INTREQ": "Write: interrupt requests, same bits as INTENA. Write with bit 15 clear to acknowledge (clear) a request in the handler, for example `move.w #$0020,INTREQ(a6)` for VERTB; write with bit 15 set to raise one (the copper uses this for COPER). Interrupt handlers are at vectors $64 (level 1) to $78 (level 6)",
+  "ADKCON": "Write: audio, disk and UART control. Bit 15 SET/CLR; 14-13 PRECOMP (write precompensation 0, 140, 280, 560 ns); 12 MFMPREC (1: MFM); 11 UARTBRK (send a break); 10 WORDSYNC (wait for DSKSYNC before reading); 9 MSBSYNC (GCR); 8 FAST (2 µs bit cells, MFM); 7-4 USE3PN-USE0PN: channel n modulates the period of channel n+1; 3-0 USE3VN-USE0VN: the volume. Clear the modulation bits for normal audio: `move.w #$00FF,ADKCON(a6)`",
+  "AUD0LC": "Write: audio channel 0 (left) sample address in chip RAM, reloaded each time the buffer restarts. The pair AUD0LCH/AUD0LCL as one long, written with one MOVE.L",
+  "AUD0LCH": "Write: high word of AUD0LC (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "AUD0LCL": "Write: low word of AUD0LC (address bits 15-1; bit 0 is always 0)",
+  "AUD0LEN": "Write: channel 0 sample length in words (1-65535); DMA loops the buffer until it is stopped, and requests interrupt AUD0 each time it starts the buffer, so the next LC and LEN can be written then",
+  "AUD0PER": "Write: channel 0 period in colour clocks per sample: rate = 3546895 / period (PAL) or 3579545 / period (NTSC). At least 124 with DMA (about 28.6 kHz)",
+  "AUD0VOL": "Write: channel 0 volume, bits 6-0: 0-64 (64 is full)",
+  "AUD0DAT": "Write: channel 0 data: two signed 8-bit samples, high byte first. Written by DMA, or by the CPU when the channel's DMA is off (with the interrupt telling when to write the next word)",
+  "AUD1LC": "Write: audio channel 1 (right) sample address in chip RAM, reloaded each time the buffer restarts. The pair AUD1LCH/AUD1LCL as one long, written with one MOVE.L",
+  "AUD1LCH": "Write: high word of AUD1LC (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "AUD1LCL": "Write: low word of AUD1LC (address bits 15-1; bit 0 is always 0)",
+  "AUD1LEN": "Write: channel 1 sample length in words (1-65535); DMA loops the buffer until it is stopped, and requests interrupt AUD1 each time it starts the buffer, so the next LC and LEN can be written then",
+  "AUD1PER": "Write: channel 1 period in colour clocks per sample: rate = 3546895 / period (PAL) or 3579545 / period (NTSC). At least 124 with DMA (about 28.6 kHz)",
+  "AUD1VOL": "Write: channel 1 volume, bits 6-0: 0-64 (64 is full)",
+  "AUD1DAT": "Write: channel 1 data: two signed 8-bit samples, high byte first. Written by DMA, or by the CPU when the channel's DMA is off (with the interrupt telling when to write the next word)",
+  "AUD2LC": "Write: audio channel 2 (right) sample address in chip RAM, reloaded each time the buffer restarts. The pair AUD2LCH/AUD2LCL as one long, written with one MOVE.L",
+  "AUD2LCH": "Write: high word of AUD2LC (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "AUD2LCL": "Write: low word of AUD2LC (address bits 15-1; bit 0 is always 0)",
+  "AUD2LEN": "Write: channel 2 sample length in words (1-65535); DMA loops the buffer until it is stopped, and requests interrupt AUD2 each time it starts the buffer, so the next LC and LEN can be written then",
+  "AUD2PER": "Write: channel 2 period in colour clocks per sample: rate = 3546895 / period (PAL) or 3579545 / period (NTSC). At least 124 with DMA (about 28.6 kHz)",
+  "AUD2VOL": "Write: channel 2 volume, bits 6-0: 0-64 (64 is full)",
+  "AUD2DAT": "Write: channel 2 data: two signed 8-bit samples, high byte first. Written by DMA, or by the CPU when the channel's DMA is off (with the interrupt telling when to write the next word)",
+  "AUD3LC": "Write: audio channel 3 (left) sample address in chip RAM, reloaded each time the buffer restarts. The pair AUD3LCH/AUD3LCL as one long, written with one MOVE.L",
+  "AUD3LCH": "Write: high word of AUD3LC (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "AUD3LCL": "Write: low word of AUD3LC (address bits 15-1; bit 0 is always 0)",
+  "AUD3LEN": "Write: channel 3 sample length in words (1-65535); DMA loops the buffer until it is stopped, and requests interrupt AUD3 each time it starts the buffer, so the next LC and LEN can be written then",
+  "AUD3PER": "Write: channel 3 period in colour clocks per sample: rate = 3546895 / period (PAL) or 3579545 / period (NTSC). At least 124 with DMA (about 28.6 kHz)",
+  "AUD3VOL": "Write: channel 3 volume, bits 6-0: 0-64 (64 is full)",
+  "AUD3DAT": "Write: channel 3 data: two signed 8-bit samples, high byte first. Written by DMA, or by the CPU when the channel's DMA is off (with the interrupt telling when to write the next word)",
+  "BPL1PT": "Write: bitplane 1 address in chip RAM. The fetch advances it, so it must be set again before every frame, usually by the copper list. The pair BPL1PTH/BPL1PTL as one long, written with one MOVE.L",
+  "BPL1PTH": "Write: high word of BPL1PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "BPL1PTL": "Write: low word of BPL1PT (address bits 15-1; bit 0 is always 0)",
+  "BPL1DAT": "Bitplane 1 data: the word being shifted out, written by bitplane DMA; a write to BPL1DAT (by the CPU or copper too) starts the display of the words written to the six data registers",
+  "BPL2PT": "Write: bitplane 2 address in chip RAM. The fetch advances it, so it must be set again before every frame, usually by the copper list. The pair BPL2PTH/BPL2PTL as one long, written with one MOVE.L",
+  "BPL2PTH": "Write: high word of BPL2PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "BPL2PTL": "Write: low word of BPL2PT (address bits 15-1; bit 0 is always 0)",
+  "BPL2DAT": "Bitplane 2 data: the word being shifted out, written by bitplane DMA",
+  "BPL3PT": "Write: bitplane 3 address in chip RAM. The fetch advances it, so it must be set again before every frame, usually by the copper list. The pair BPL3PTH/BPL3PTL as one long, written with one MOVE.L",
+  "BPL3PTH": "Write: high word of BPL3PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "BPL3PTL": "Write: low word of BPL3PT (address bits 15-1; bit 0 is always 0)",
+  "BPL3DAT": "Bitplane 3 data: the word being shifted out, written by bitplane DMA",
+  "BPL4PT": "Write: bitplane 4 address in chip RAM. The fetch advances it, so it must be set again before every frame, usually by the copper list. The pair BPL4PTH/BPL4PTL as one long, written with one MOVE.L",
+  "BPL4PTH": "Write: high word of BPL4PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "BPL4PTL": "Write: low word of BPL4PT (address bits 15-1; bit 0 is always 0)",
+  "BPL4DAT": "Bitplane 4 data: the word being shifted out, written by bitplane DMA",
+  "BPL5PT": "Write: bitplane 5 address in chip RAM. The fetch advances it, so it must be set again before every frame, usually by the copper list. The pair BPL5PTH/BPL5PTL as one long, written with one MOVE.L",
+  "BPL5PTH": "Write: high word of BPL5PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "BPL5PTL": "Write: low word of BPL5PT (address bits 15-1; bit 0 is always 0)",
+  "BPL5DAT": "Bitplane 5 data: the word being shifted out, written by bitplane DMA",
+  "BPL6PT": "Write: bitplane 6 address in chip RAM. The fetch advances it, so it must be set again before every frame, usually by the copper list. The pair BPL6PTH/BPL6PTL as one long, written with one MOVE.L",
+  "BPL6PTH": "Write: high word of BPL6PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "BPL6PTL": "Write: low word of BPL6PT (address bits 15-1; bit 0 is always 0)",
+  "BPL6DAT": "Bitplane 6 data: the word being shifted out, written by bitplane DMA",
+  "BPLCON0": "Write: bitplane control 0. Bit 15 HIRES (640-pixel mode), 14-12 BPU: number of bitplanes (0-6; at most 4 in high-res, 6 means EHB or HAM), 11 HOMOD (hold-and-modify, with 6 planes or 5), 10 DBLPF (dual playfield: odd planes are playfield 1, even planes playfield 2), 9 COLOR (enable the composite video colour burst; set it), 8 GAUD (genlock audio), 3 LPEN (light pen), 2 LACE (interlace), 1 ERSY (external sync). ECS: bit 6 SHRES (super high-res, 1280 pixels), bit 0 ENBPLCN3 (use BPLCON3). Usual values $1200 (1 plane) to $6200 (6 planes)",
+  "BPLCON1": "Write: horizontal scroll delays in low-res pixels: bits 7-4 PF2H (even planes, playfield 2), bits 3-0 PF1H (odd planes, playfield 1), 0-15. Scrolling further means moving the bitplane pointers by words",
+  "BPLCON2": "Write: priorities: bit 6 PF2PRI (playfield 2 in front of playfield 1), bits 5-3 PF2P and 2-0 PF1P: where each playfield sits among the sprite pairs (0: in front of all sprites, 4: behind all)",
+  "BPLCON3": "ECS Denise only, write (enabled by BPLCON0 bit 0): extra display controls such as border blanking (bit 5 BRDRBLNK) and opaque borders (bit 4 BRDNTRAN)",
+  "BPL1MOD": "Write: modulo of the odd bitplanes (1, 3, 5): bytes added to their pointers at the end of each line (signed, even). 0 for consecutive lines; for an interleaved bitmap, (planes - 1) x the line width in bytes",
+  "BPL2MOD": "Write: modulo of the even bitplanes (2, 4, 6), as BPL1MOD",
+  "SPR0PT": "Write: sprite 0 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR0PTH/SPR0PTL as one long, written with one MOVE.L",
+  "SPR0PTH": "Write: high word of SPR0PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "SPR0PTL": "Write: low word of SPR0PT (address bits 15-1; bit 0 is always 0)",
+  "SPR0POS": "Sprite 0 position: bits 15-8 the first line (VSTART bits 7-0), bits 7-0 the horizontal position (HSTART bits 8-1, in low-res pixels; 128 + x at the left edge of the standard window). Normally loaded by sprite DMA from the data list",
+  "SPR0CTL": "Sprite 0 control: bits 15-8 the line after the last (VSTOP bits 7-0), 7 ATT (only meaningful for odd sprites), 2 VSTART bit 8, 1 VSTOP bit 8, 0 HSTART bit 0. A write disarms the sprite",
+  "SPR0DATA": "Sprite 0 image data, plane A (low bit of the colour) for the current line; a write arms the sprite, which then shows at HSTART. Written by sprite DMA",
+  "SPR0DATB": "Sprite 0 image data, plane B (high bit of the colour); colours 1-3 come from COLOR17-COLOR19",
+  "SPR1PT": "Write: sprite 1 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR1PTH/SPR1PTL as one long, written with one MOVE.L",
+  "SPR1PTH": "Write: high word of SPR1PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "SPR1PTL": "Write: low word of SPR1PT (address bits 15-1; bit 0 is always 0)",
+  "SPR1POS": "Sprite 1 position: bits 15-8 the first line (VSTART bits 7-0), bits 7-0 the horizontal position (HSTART bits 8-1, in low-res pixels; 128 + x at the left edge of the standard window). Normally loaded by sprite DMA from the data list",
+  "SPR1CTL": "Sprite 1 control: bits 15-8 the line after the last (VSTOP bits 7-0), 7 ATT (attach to sprite 0: the pair becomes one 15-colour sprite), 2 VSTART bit 8, 1 VSTOP bit 8, 0 HSTART bit 0. A write disarms the sprite",
+  "SPR1DATA": "Sprite 1 image data, plane A (low bit of the colour) for the current line; a write arms the sprite, which then shows at HSTART. Written by sprite DMA",
+  "SPR1DATB": "Sprite 1 image data, plane B (high bit of the colour); colours 1-3 come from COLOR17-COLOR19",
+  "SPR2PT": "Write: sprite 2 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR2PTH/SPR2PTL as one long, written with one MOVE.L",
+  "SPR2PTH": "Write: high word of SPR2PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "SPR2PTL": "Write: low word of SPR2PT (address bits 15-1; bit 0 is always 0)",
+  "SPR2POS": "Sprite 2 position: bits 15-8 the first line (VSTART bits 7-0), bits 7-0 the horizontal position (HSTART bits 8-1, in low-res pixels; 128 + x at the left edge of the standard window). Normally loaded by sprite DMA from the data list",
+  "SPR2CTL": "Sprite 2 control: bits 15-8 the line after the last (VSTOP bits 7-0), 7 ATT (only meaningful for odd sprites), 2 VSTART bit 8, 1 VSTOP bit 8, 0 HSTART bit 0. A write disarms the sprite",
+  "SPR2DATA": "Sprite 2 image data, plane A (low bit of the colour) for the current line; a write arms the sprite, which then shows at HSTART. Written by sprite DMA",
+  "SPR2DATB": "Sprite 2 image data, plane B (high bit of the colour); colours 1-3 come from COLOR21-COLOR23",
+  "SPR3PT": "Write: sprite 3 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR3PTH/SPR3PTL as one long, written with one MOVE.L",
+  "SPR3PTH": "Write: high word of SPR3PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "SPR3PTL": "Write: low word of SPR3PT (address bits 15-1; bit 0 is always 0)",
+  "SPR3POS": "Sprite 3 position: bits 15-8 the first line (VSTART bits 7-0), bits 7-0 the horizontal position (HSTART bits 8-1, in low-res pixels; 128 + x at the left edge of the standard window). Normally loaded by sprite DMA from the data list",
+  "SPR3CTL": "Sprite 3 control: bits 15-8 the line after the last (VSTOP bits 7-0), 7 ATT (attach to sprite 2: the pair becomes one 15-colour sprite), 2 VSTART bit 8, 1 VSTOP bit 8, 0 HSTART bit 0. A write disarms the sprite",
+  "SPR3DATA": "Sprite 3 image data, plane A (low bit of the colour) for the current line; a write arms the sprite, which then shows at HSTART. Written by sprite DMA",
+  "SPR3DATB": "Sprite 3 image data, plane B (high bit of the colour); colours 1-3 come from COLOR21-COLOR23",
+  "SPR4PT": "Write: sprite 4 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR4PTH/SPR4PTL as one long, written with one MOVE.L",
+  "SPR4PTH": "Write: high word of SPR4PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "SPR4PTL": "Write: low word of SPR4PT (address bits 15-1; bit 0 is always 0)",
+  "SPR4POS": "Sprite 4 position: bits 15-8 the first line (VSTART bits 7-0), bits 7-0 the horizontal position (HSTART bits 8-1, in low-res pixels; 128 + x at the left edge of the standard window). Normally loaded by sprite DMA from the data list",
+  "SPR4CTL": "Sprite 4 control: bits 15-8 the line after the last (VSTOP bits 7-0), 7 ATT (only meaningful for odd sprites), 2 VSTART bit 8, 1 VSTOP bit 8, 0 HSTART bit 0. A write disarms the sprite",
+  "SPR4DATA": "Sprite 4 image data, plane A (low bit of the colour) for the current line; a write arms the sprite, which then shows at HSTART. Written by sprite DMA",
+  "SPR4DATB": "Sprite 4 image data, plane B (high bit of the colour); colours 1-3 come from COLOR25-COLOR27",
+  "SPR5PT": "Write: sprite 5 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR5PTH/SPR5PTL as one long, written with one MOVE.L",
+  "SPR5PTH": "Write: high word of SPR5PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "SPR5PTL": "Write: low word of SPR5PT (address bits 15-1; bit 0 is always 0)",
+  "SPR5POS": "Sprite 5 position: bits 15-8 the first line (VSTART bits 7-0), bits 7-0 the horizontal position (HSTART bits 8-1, in low-res pixels; 128 + x at the left edge of the standard window). Normally loaded by sprite DMA from the data list",
+  "SPR5CTL": "Sprite 5 control: bits 15-8 the line after the last (VSTOP bits 7-0), 7 ATT (attach to sprite 4: the pair becomes one 15-colour sprite), 2 VSTART bit 8, 1 VSTOP bit 8, 0 HSTART bit 0. A write disarms the sprite",
+  "SPR5DATA": "Sprite 5 image data, plane A (low bit of the colour) for the current line; a write arms the sprite, which then shows at HSTART. Written by sprite DMA",
+  "SPR5DATB": "Sprite 5 image data, plane B (high bit of the colour); colours 1-3 come from COLOR25-COLOR27",
+  "SPR6PT": "Write: sprite 6 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR6PTH/SPR6PTL as one long, written with one MOVE.L",
+  "SPR6PTH": "Write: high word of SPR6PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "SPR6PTL": "Write: low word of SPR6PT (address bits 15-1; bit 0 is always 0)",
+  "SPR6POS": "Sprite 6 position: bits 15-8 the first line (VSTART bits 7-0), bits 7-0 the horizontal position (HSTART bits 8-1, in low-res pixels; 128 + x at the left edge of the standard window). Normally loaded by sprite DMA from the data list",
+  "SPR6CTL": "Sprite 6 control: bits 15-8 the line after the last (VSTOP bits 7-0), 7 ATT (only meaningful for odd sprites), 2 VSTART bit 8, 1 VSTOP bit 8, 0 HSTART bit 0. A write disarms the sprite",
+  "SPR6DATA": "Sprite 6 image data, plane A (low bit of the colour) for the current line; a write arms the sprite, which then shows at HSTART. Written by sprite DMA",
+  "SPR6DATB": "Sprite 6 image data, plane B (high bit of the colour); colours 1-3 come from COLOR29-COLOR31",
+  "SPR7PT": "Write: sprite 7 data address in chip RAM: a list of POS/CTL word pairs each followed by the data lines (two words per line), ending with two zero words. Like the bitplane pointers it must be set before every frame. The pair SPR7PTH/SPR7PTL as one long, written with one MOVE.L",
+  "SPR7PTH": "Write: high word of SPR7PT (address bits 18-16 on OCS, 19-16 with the 1 MiB ECS Agnus)",
+  "SPR7PTL": "Write: low word of SPR7PT (address bits 15-1; bit 0 is always 0)",
+  "SPR7POS": "Sprite 7 position: bits 15-8 the first line (VSTART bits 7-0), bits 7-0 the horizontal position (HSTART bits 8-1, in low-res pixels; 128 + x at the left edge of the standard window). Normally loaded by sprite DMA from the data list",
+  "SPR7CTL": "Sprite 7 control: bits 15-8 the line after the last (VSTOP bits 7-0), 7 ATT (attach to sprite 6: the pair becomes one 15-colour sprite), 2 VSTART bit 8, 1 VSTOP bit 8, 0 HSTART bit 0. A write disarms the sprite",
+  "SPR7DATA": "Sprite 7 image data, plane A (low bit of the colour) for the current line; a write arms the sprite, which then shows at HSTART. Written by sprite DMA",
+  "SPR7DATB": "Sprite 7 image data, plane B (high bit of the colour); colours 1-3 come from COLOR29-COLOR31",
+  "COLOR00": "Write: the background and border colour (pixels where every bitplane is 0). In extra-half-brite mode colours 32-63 are colours 0-31 at half brightness; in HAM mode colours 0-15 are the base palette",
+  "COLOR01": "Write: bitplane colour 1; in dual playfield, playfield 1's colour 1",
+  "COLOR02": "Write: bitplane colour 2; in dual playfield, playfield 1's colour 2",
+  "COLOR03": "Write: bitplane colour 3; in dual playfield, playfield 1's colour 3",
+  "COLOR04": "Write: bitplane colour 4; in dual playfield, playfield 1's colour 4",
+  "COLOR05": "Write: bitplane colour 5; in dual playfield, playfield 1's colour 5",
+  "COLOR06": "Write: bitplane colour 6; in dual playfield, playfield 1's colour 6",
+  "COLOR07": "Write: bitplane colour 7; in dual playfield, playfield 1's colour 7",
+  "COLOR08": "Write: bitplane colour 8; in dual playfield, playfield 2's colour 0 (transparent)",
+  "COLOR09": "Write: bitplane colour 9; in dual playfield, playfield 2's colour 1",
+  "COLOR10": "Write: bitplane colour 10; in dual playfield, playfield 2's colour 2",
+  "COLOR11": "Write: bitplane colour 11; in dual playfield, playfield 2's colour 3",
+  "COLOR12": "Write: bitplane colour 12; in dual playfield, playfield 2's colour 4",
+  "COLOR13": "Write: bitplane colour 13; in dual playfield, playfield 2's colour 5",
+  "COLOR14": "Write: bitplane colour 14; in dual playfield, playfield 2's colour 6",
+  "COLOR15": "Write: bitplane colour 15; in dual playfield, playfield 2's colour 7",
+  "COLOR16": "Write: bitplane colour 16 (with 5 planes); not used by sprites 0 and 1 (their colour 0 is transparent)",
+  "COLOR17": "Write: bitplane colour 17 (with 5 planes); colour 1 of sprites 0 and 1",
+  "COLOR18": "Write: bitplane colour 18 (with 5 planes); colour 2 of sprites 0 and 1",
+  "COLOR19": "Write: bitplane colour 19 (with 5 planes); colour 3 of sprites 0 and 1",
+  "COLOR20": "Write: bitplane colour 20 (with 5 planes); not used by sprites 2 and 3 (their colour 0 is transparent)",
+  "COLOR21": "Write: bitplane colour 21 (with 5 planes); colour 1 of sprites 2 and 3",
+  "COLOR22": "Write: bitplane colour 22 (with 5 planes); colour 2 of sprites 2 and 3",
+  "COLOR23": "Write: bitplane colour 23 (with 5 planes); colour 3 of sprites 2 and 3",
+  "COLOR24": "Write: bitplane colour 24 (with 5 planes); not used by sprites 4 and 5 (their colour 0 is transparent)",
+  "COLOR25": "Write: bitplane colour 25 (with 5 planes); colour 1 of sprites 4 and 5",
+  "COLOR26": "Write: bitplane colour 26 (with 5 planes); colour 2 of sprites 4 and 5",
+  "COLOR27": "Write: bitplane colour 27 (with 5 planes); colour 3 of sprites 4 and 5",
+  "COLOR28": "Write: bitplane colour 28 (with 5 planes); not used by sprites 6 and 7 (their colour 0 is transparent)",
+  "COLOR29": "Write: bitplane colour 29 (with 5 planes); colour 1 of sprites 6 and 7",
+  "COLOR30": "Write: bitplane colour 30 (with 5 planes); colour 2 of sprites 6 and 7",
+  "COLOR31": "Write: bitplane colour 31 (with 5 planes); colour 3 of sprites 6 and 7",
+  "HTOTAL": "ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: the number of colour clocks in a line minus 1 (programmable scan rates)",
+  "HSSTOP": "ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: horizontal sync stop position",
+  "HBSTRT": "ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: horizontal blank start position",
+  "HBSTOP": "ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: horizontal blank stop position",
+  "VTOTAL": "ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: the number of lines in a frame minus 1",
+  "VSSTOP": "ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: vertical sync stop line",
+  "VBSTRT": "ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: vertical blank start line",
+  "VBSTOP": "ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: vertical blank stop line",
+  "BEAMCON0": "ECS Agnus only, write: beam counter control. Bit 14 HARDDIS (no hardwired blanking and window stops), 13 LOLDIS (no long lines), 12 VARVBEN (use VBSTRT/VBSTOP), 11 LPENDIS, 10 VARVSYEN and 9 VARHSYEN (use the programmable sync positions), 7 VARBEAMEN (use HTOTAL/VTOTAL), 5 PAL (1: 50 Hz PAL timing, 0: 60 Hz NTSC; `move.w #$20,BEAMCON0(a6)` switches an ECS machine to PAL), 4-0 composite sync and sync polarity controls",
+  "HSSTRT": "ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: horizontal sync start position",
+  "VSSTRT": "ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: vertical sync start line",
+  "HCENTER": "ECS Agnus (8372) only, write, with the matching BEAMCON0 bits set: position of the second vertical sync pulse in a line, for interlace with variable beam timing",
+  "DIWHIGH": "ECS only, write: the high bits of the display window positions (bits 10-8 of the lines and bit 8 of the horizontal positions: start in bits 7-0, stop in bits 15-8), so the window can start or stop anywhere. Write it after DIWSTRT and DIWSTOP",
+  "CUSTOM": "Base address of the custom chip registers ($DFF000). The register names are offsets from it, as in hardware/custom.i: `lea CUSTOM,a6` then `move.w #$7FFF,INTENA(a6)`",
+  "CIAA": "CIA-A (8520) base: its 16 registers are at odd addresses (data bus bits 7-0), $100 apart: PRA $BFE001, PRB $BFE101 (parallel port data), DDRA $BFE201, DDRB $BFE301, timer A low/high $BFE401/$BFE501, timer B $BFE601/$BFE701, time-of-day counter (vertical blank) $BFE801-$BFEA01, SDR $BFEC01 (keyboard), ICR $BFED01, CRA $BFEE01, CRB $BFEF01. Interrupts on level 2 (PORTS); timers count E clocks (CPU clock / 10)",
+  "CIAAPRA": "CIA-A port A ($BFE001): bit 7 /FIR1 (port 2 fire button), 6 /FIR0 (port 1 fire, the left mouse button), 5 /RDY, 4 /TK0 (head on track 0), 3 /WPRO (write protected), 2 /CHNG (disk changed), all from the selected drive and 0 when active; bit 1 /LED (output: 0 turns on the power LED and the audio low-pass filter), bit 0 OVL (output: 1 maps the ROM at address 0, as at reset). Test the left mouse button with `btst #6,CIAAPRA`",
+  "CIAB": "CIA-B (8520) base: its registers are at even addresses (data bus bits 15-8), $100 apart: PRA $BFD000, PRB $BFD100 (disk drive control: bit 7 /MTR, 6-3 /SEL3-/SEL0, 2 /SIDE, 1 DIR, 0 /STEP), DDRA $BFD200, DDRB $BFD300, timers $BFD400-$BFD700, time-of-day counter (horizontal sync) $BFD800-$BFDA00, SDR $BFDC00, ICR $BFDD00, CRA $BFDE00, CRB $BFDF00. Interrupts on level 6 (EXTER)",
+  "CIABPRA": "CIA-B port A ($BFD000): serial and parallel port control lines: bit 7 /DTR, 6 /RTS, 5 /CD, 4 /CTS, 3 /DSR (serial port, active low), 2 SEL, 1 POUT, 0 BUSY (parallel port)",
+  "_LVODisable": "Offset -120: Disable() turns off interrupts (nests; INTENA master bit)",
+  "_LVOEnable": "Offset -126: Enable() undoes one Disable()",
+  "_LVOForbid": "Offset -132: Forbid() stops task switching (nests); interrupts still run",
+  "_LVOPermit": "Offset -138: Permit() undoes one Forbid()",
+  "_LVOAllocMem": "Offset -198: AllocMem(byteSize D0, requirements D1) returns a block in D0, or 0. Requirements: MEMF_CHIP = 2, MEMF_FAST = 4, MEMF_CLEAR = $10000",
+  "_LVOFreeMem": "Offset -210: FreeMem(memoryBlock A1, byteSize D0) frees an AllocMem block",
+  "_LVOFindTask": "Offset -294: FindTask(name A1) returns a task in D0; A1 = 0 returns the running task",
+  "_LVOWait": "Offset -318: Wait(signalSet D0) sleeps until one of the signals arrives and returns the signals received",
+  "_LVOOldOpenLibrary": "Offset -408: OldOpenLibrary(libName A1) opens a library of any version and returns its base in D0, or 0",
+  "_LVOCloseLibrary": "Offset -414: CloseLibrary(library A1) closes a library opened with OpenLibrary",
+  "_LVOOpenLibrary": "Offset -552: OpenLibrary(libName A1, version D0) returns the library base in D0, or 0 if no such library of at least that version exists (for example \"graphics.library\")"
+ },
+ "notes": [
+  {
+   "title": "Chip bus DMA slots",
+   "text": "The chip bus gives one access per colour clock (2 CPU clocks), 227 or 228 a line. The slots are allocated in this order of priority:\n\n| User | Slots a line | Where |\n|---|---|---|\n| Memory refresh | 4 | odd slots in the horizontal blank |\n| Disk | 3 | odd slots in the horizontal blank, when disk DMA is on |\n| Audio | 4 | one odd slot per channel in the horizontal blank |\n| Sprites | 16 | two odd slots per sprite, before the display data fetch (wide overscan fetches steal them) |\n| Bitplanes | up to 160 | between DDFSTRT and DDFSTOP. In low-res, each group of 8 slots fetches one word per plane: planes 1-4 use odd slots, planes 5-6 even ones. In high-res each plane fetches twice per group: 2 planes use the odd slots, 4 planes use every slot |\n| Copper | even slots | 2 accesses per instruction |\n| Blitter | free slots | odd and even |\n| 68000 | even slots | a 4-clock bus cycle needs one slot, so it can use at most every other slot |\n\nThe 68000 runs at full speed from ROM and fast RAM. Each of its accesses to chip RAM, slow RAM or a custom register waits for a free even slot: with up to 4 low-res bitplanes (or 2 high-res), the blitter idle and a short copper list it rarely waits. With 5-6 low-res planes it loses most even slots during the fetch area, and with 4 high-res planes it is stopped entirely there. The blitter takes priority over the CPU, but when BLTPRI (DMACON bit 10) is clear it leaves the CPU one slot after the CPU has waited for 3. Instruction times in the 68000 section are for an uncontended bus: add the waits for every bus access that goes to the chip bus."
+  },
+  {
+   "title": "Copper instructions",
+   "text": "Each instruction is two words in chip RAM; the copper list is usually `dc.w` data.\n\n| Instruction | First word | Second word |\n|---|---|---|\n| MOVE | register offset ($040-$1FE, bit 0 = 0) | value to write |\n| WAIT | bits 15-8 line (VP7-VP0), 7-1 horizontal position (HP8-HP2), bit 0 = 1 | bit 15 BFD (1: do not also wait for the blitter), 14-8 line compare mask, 7-1 horizontal compare mask, bit 0 = 0 |\n| SKIP | as WAIT | as WAIT but bit 0 = 1: skip the next instruction if the beam is at or past the position |\n\nA WAIT stops the copper until the beam reaches or passes the position (only the bits set in the masks are compared). The horizontal position has a resolution of 4 low-res pixels; the line has only 8 bits, so lines from 256 on (PAL) are reached by waiting for $FFDF (`dc.w $FFDF,$FFFE`) and then for the low 8 bits. `dc.w $FFFF,$FFFE` waits for a position that never comes: the usual end of a list. A MOVE takes 4 colour clocks (8 low-res pixels). The copper can never write registers $000-$03E, and $040-$07E only with COPCON's CDANG bit. Example: `dc.w COLOR00,$0F00` makes the background red, `dc.w $8001,$FFFE` waits for line $80."
+  },
+  {
+   "title": "Taking over the hardware",
+   "text": "A program that drives the hardware directly usually: opens graphics.library (OpenLibrary), saves its copper list address (gb_copinit at offset 38 of the library base) and the active view, calls Forbid() and waits for the blitter, saves INTENAR, DMACONR and ADKCONR, writes $7FFF to INTENA, INTREQ and DMACON to stop everything, installs its own level 3 handler at $6C, points COP1LC at its copper list, then turns on the DMA and interrupts it wants (`move.w #$83C0,DMACON(a6)` and `move.w #$C020,INTENA(a6)`). On exit it restores the saved values with bit 15 set, puts the system copper list back in COP1LC, and calls Permit()."
+  },
+  {
+   "title": "Waiting for the vertical blank",
+   "text": "Either enable VERTB (INTENA bit 5) and use the level 3 interrupt (vector $6C, which also serves the copper and the blitter: check INTREQR and acknowledge in INTREQ), or poll the beam: `.w: move.l VPOSR(a6),d0`, `and.l #$1FF00,d0`, `cmp.l #$12C00,d0` (line $12C), `bne.s .w`."
+  }
+ ],
+ "cpus": [
+  {
+   "cpu": "68000",
+   "role": "CPU",
+   "clock": "7.09379 MHz (PAL), 7.15909 MHz (NTSC). Accesses to chip RAM, slow RAM and custom registers wait for a free chip bus slot; CIA accesses are synchronised to the E clock (CPU clock / 10)."
+  }
+ ],
+ "sources": [
+  "Commodore-Amiga, *Amiga Hardware Reference Manual*, 3rd edition (Addison-Wesley, 1991): chapters on the copper, playfields, sprites, audio, blitter, system control and interfaces, and the register summary (appendix A and B)",
+  "Commodore-Amiga, *Amiga ROM Kernel Reference Manual: Includes and Autodocs* (hardware/custom.i, hardware/dmabits.i, hardware/intbits.i, exec/exec_lib.i)",
+  "Amiga Hardware Reference Manual online: http://amigadev.elowar.com/read/ADCD_2.1/Hardware_Manual_guide/",
+  "Commodore, *8520 Complex Interface Adapter* data sheet and the HRM's CIA appendix",
+  "The AmigaDOS Manual, 3rd edition (Bantam, 1991), *The hunk format* (load files)"
+ ]
+}

@@ -1,0 +1,320 @@
+{
+ "title": "Sega Master System / Game Gear",
+ "summary": "The Master System (1985-86; the Mark III in Japan) and the Game Gear handheld (1990) share one design: a Z80 at about 3.58 MHz, 8 KiB of RAM, a Sega mapper in the cartridge that switches 16 KiB ROM banks, and a VDP derived from the TMS9918 with its own 16 KiB of video RAM, reached only through I/O ports. The VDP also contains the SN76489-compatible PSG. The Game Gear has a 160x144 LCD window onto the same 256x192 picture, 4096 colours, stereo sound and a Start button, and can run Master System cartridges through an adapter.",
+ "addressDigits": 4,
+ "registerDigits": 2,
+ "hardware": [
+  {
+   "part": "CPU",
+   "details": "Zilog Z80A at 3.579545 MHz on NTSC machines and the Game Gear (the 53.693175 MHz master clock / 15), 3.546895 MHz on PAL machines (53.203424 MHz / 15). No wait states."
+  },
+  {
+   "part": "Frame timing",
+   "details": "Every line is 228 CPU cycles (342 VDP pixel clocks). NTSC and Game Gear: 262 lines, 59736 CPU cycles a frame (59.92 Hz); PAL: 313 lines, 71364 cycles (49.70 Hz). In the usual 192-line mode the vertical blank lasts 70 lines on NTSC (15960 cycles) and 121 on PAL (27588 cycles). The frame interrupt is raised when the active display ends."
+  },
+  {
+   "part": "RAM",
+   "details": "8 KiB of work RAM at $C000-$DFFF (mirrored at $E000-$FFFF); 16 KiB of VRAM and the colour RAM inside the VDP: 32 bytes on the Master System, 64 on the Game Gear. Some cartridges add 8 or 16 KiB of battery-backed RAM through the mapper."
+  },
+  {
+   "part": "Video",
+   "details": "VDP 315-5124 (Master System), 315-5246 (Master System II) or 315-5378 (Game Gear), used in mode 4: 256x192 pixels (224 lines too on the Master System II and Game Gear, 240 on PAL Master System II); one background of 32x28 tiles (8x8, 4 bits per pixel) that scrolls in both directions; 64 sprites of 8x8 or 8x16, at most 8 on a line; two palettes of 16 colours, one for the background (whose tiles can also use the second) and one for sprites. Master System colours are 6-bit (64 colours), Game Gear colours 12-bit (4096). The Game Gear's LCD shows the 160x144 pixels from column 48 and line 24 of the picture."
+  },
+  {
+   "part": "Sound",
+   "details": "SN76489-compatible PSG in the VDP, clocked at the CPU clock: three square wave channels and one noise channel, each with a 4-bit attenuation. The Game Gear can send each channel to the left and/or right output (port $06). Japanese Master Systems also have a YM2413 FM chip (ports $F0-$F2)."
+  },
+  {
+   "part": "Input",
+   "details": "Two controller ports, each with a D-pad and buttons 1 and 2, read through ports $DC and $DD. The Pause button on the console raises a non-maskable interrupt; the first Master System also has a Reset button read on port $DD. The Game Gear has one built-in pad and a Start button on port $00 (and no Pause NMI)."
+  },
+  {
+   "part": "Cartridge",
+   "details": "ROM through the Sega mapper: three 16 KiB slots at $0000, $4000 and $8000 whose banks are chosen by writes to $FFFD-$FFFF, for ROMs up to 4 MiB (most are 512 KiB at most); 32 KiB cartridges need no mapper. Export Master System BIOSes only start a cartridge with a valid \"TMR SEGA\" header at $7FF0 (checksum and region checked). This assembler's `.cartridge` writes that header, with the checksum, the size code and the `.cartridge_region`, `.cartridge_product` and `.cartridge_version` values, when the ROM is 32 KiB or more (`.org $0 $7FFF` and up)."
+  }
+ ],
+ "memoryMaps": [
+  {
+   "title": "CPU address space",
+   "notes": "With the Sega mapper. Slot 0 keeps its first 1 KiB fixed to ROM bank 0, so the reset and interrupt vectors are always there.",
+   "regions": [
+    {
+     "start": "0x0000",
+     "end": "0x0037",
+     "name": "ROM: reset vector and RST targets",
+     "notes": "the CPU starts at $0000 with interrupts disabled; RST $00-$30"
+    },
+    {
+     "start": "0x0038",
+     "end": "0x0065",
+     "name": "ROM: maskable interrupt (IM 1)",
+     "notes": "the VDP's frame and line interrupts call $0038"
+    },
+    {
+     "start": "0x0066",
+     "end": "0x03FF",
+     "name": "ROM: NMI vector and code",
+     "notes": "the Pause button calls $0066 (not on the Game Gear)"
+    },
+    {
+     "start": "0x0400",
+     "end": "0x3FFF",
+     "name": "Slot 0",
+     "notes": "the rest of the 16 KiB bank chosen by $FFFD"
+    },
+    {
+     "start": "0x4000",
+     "end": "0x7FFF",
+     "name": "Slot 1",
+     "notes": "the bank chosen by $FFFE; the \"TMR SEGA\" header is at $7FF0-$7FFF of bank 1 in the ROM image"
+    },
+    {
+     "start": "0x8000",
+     "end": "0xBFFF",
+     "name": "Slot 2",
+     "notes": "the bank chosen by $FFFF, or cartridge RAM when $FFFC bit 3 is set"
+    },
+    {
+     "start": "0xC000",
+     "end": "0xDFFF",
+     "name": "Work RAM",
+     "notes": "8 KiB"
+    },
+    {
+     "start": "0xE000",
+     "end": "0xFFFB",
+     "name": "Mirror of the work RAM"
+    },
+    {
+     "start": "0xFFFC",
+     "end": "0xFFFF",
+     "name": "Mapper registers",
+     "notes": "writes go to the mapper and to the RAM below; reads return the RAM, so keep a copy of what was written"
+    }
+   ]
+  },
+  {
+   "title": "I/O ports",
+   "addressDigits": 2,
+   "notes": "The Master System only decodes address bits 7, 6 and 0 of a port, so each port repeats across its range; the port numbers given are the usual ones. On the Game Gear, ports $00-$06 have their own functions. IN and OUT take the port as `(n)` or `(C)`.",
+   "regions": [
+    {
+     "start": "0x00",
+     "end": "0x00",
+     "name": "Game Gear: Start button and region",
+     "notes": "read: bit 7 Start (0 = pressed), 6 0 = Japanese, 5 0 = NTSC"
+    },
+    {
+     "start": "0x01",
+     "end": "0x05",
+     "name": "Game Gear: link port",
+     "notes": "parallel data, direction, NMI and serial transmit/receive/status"
+    },
+    {
+     "start": "0x06",
+     "end": "0x06",
+     "name": "Game Gear: PSG stereo",
+     "notes": "write: bits 7-4 send noise and tones 2-0 to the left, bits 3-0 to the right"
+    },
+    {
+     "start": "0x07",
+     "end": "0x3D",
+     "name": "Mirrors of $3E/$3F",
+     "notes": "on the Master System $00-$06 are mirrors too"
+    },
+    {
+     "start": "0x3E",
+     "end": "0x3E",
+     "name": "Memory control (write)",
+     "notes": "enables and disables the cartridge, card, BIOS, RAM and I/O chip; set by the BIOS"
+    },
+    {
+     "start": "0x3F",
+     "end": "0x3F",
+     "name": "I/O port control (write)",
+     "notes": "direction and output level of the TR and TH pins of both controller ports (TH also latches the H counter)"
+    },
+    {
+     "start": "0x40",
+     "end": "0x7D",
+     "name": "Mirrors of $7E/$7F"
+    },
+    {
+     "start": "0x7E",
+     "end": "0x7E",
+     "name": "V counter (read) / PSG (write)"
+    },
+    {
+     "start": "0x7F",
+     "end": "0x7F",
+     "name": "H counter (read) / PSG (write)"
+    },
+    {
+     "start": "0x80",
+     "end": "0xBD",
+     "name": "Mirrors of $BE/$BF"
+    },
+    {
+     "start": "0xBE",
+     "end": "0xBE",
+     "name": "VDP data port",
+     "notes": "read or write VRAM/CRAM at the current address, which then advances"
+    },
+    {
+     "start": "0xBF",
+     "end": "0xBF",
+     "name": "VDP control port",
+     "notes": "write: two-byte commands; read: status"
+    },
+    {
+     "start": "0xC0",
+     "end": "0xDB",
+     "name": "Mirrors of $DC/$DD",
+     "notes": "except $F0-$F2 on a Master System with FM sound"
+    },
+    {
+     "start": "0xDC",
+     "end": "0xDC",
+     "name": "I/O port A: controller 1 and part of controller 2"
+    },
+    {
+     "start": "0xDD",
+     "end": "0xDD",
+     "name": "I/O port B: rest of controller 2, Reset button, TH inputs"
+    },
+    {
+     "start": "0xDE",
+     "end": "0xFF",
+     "name": "Mirrors of $DC/$DD"
+    }
+   ]
+  },
+  {
+   "title": "VRAM",
+   "notes": "16 KiB, addressed through the control port and accessed byte by byte through the data port. The tables can be moved with registers 2, 5 and 6; these are the addresses with the usual register values ($FF, $FF, $FB). A tile is 32 bytes: 8 rows of 4 bytes, each row holding bit planes 0-3 (the first byte has bit 0 of the 8 pixels' colour numbers, leftmost pixel in bit 7); the assembler's `.tiles` directive converts images to this format. A name table entry is 2 bytes, low byte first: bits 8-0 tile number (0-511), 9 horizontal flip, 10 vertical flip, 11 use the sprite palette, 12 draw in front of sprites, 15-13 free for the program.",
+   "regions": [
+    {
+     "start": "0x0000",
+     "end": "0x1FFF",
+     "name": "Tiles 0-255",
+     "notes": "background tiles; sprite tiles when register 6 bit 2 is 0"
+    },
+    {
+     "start": "0x2000",
+     "end": "0x37FF",
+     "name": "Tiles 256-447",
+     "notes": "background tiles; sprite tiles 0-191 when register 6 bit 2 is 1"
+    },
+    {
+     "start": "0x3800",
+     "end": "0x3EFF",
+     "name": "Name table",
+     "notes": "32x28 entries of 2 bytes (register 2 = $FF)"
+    },
+    {
+     "start": "0x3F00",
+     "end": "0x3F3F",
+     "name": "Sprite attribute table: Y positions",
+     "notes": "64 bytes, one per sprite; the sprite is drawn from line Y+1. In 192-line mode a Y of $D0 ends the sprite list"
+    },
+    {
+     "start": "0x3F40",
+     "end": "0x3F7F",
+     "name": "Sprite attribute table: unused",
+     "notes": "free for tiles or data"
+    },
+    {
+     "start": "0x3F80",
+     "end": "0x3FFF",
+     "name": "Sprite attribute table: X position and tile number",
+     "notes": "two bytes per sprite (X, then tile); register 0 bit 3 shifts all sprites 8 pixels left"
+    }
+   ]
+  },
+  {
+   "title": "Colour RAM (CRAM)",
+   "addressDigits": 2,
+   "notes": "Written through the data port after a CRAM command (code 3, CMD_CRAM). Master System: 32 bytes, one per colour, %00BBGGRR. Game Gear: 64 bytes, two per colour, low byte first, %----BBBBGGGGRRRR; the colour is stored when its second (odd) byte is written.",
+   "regions": [
+    {
+     "start": "0x00",
+     "end": "0x0F",
+     "name": "Background palette (Master System)",
+     "notes": "colour 0 is shown behind background pixels of colour 0"
+    },
+    {
+     "start": "0x10",
+     "end": "0x1F",
+     "name": "Sprite palette (Master System)",
+     "notes": "colour 0 is transparent in sprites; background tiles can use it too (name table bit 11), and register 7 picks the border colour from it"
+    }
+   ]
+  }
+ ],
+ "registerGroups": [
+  {
+   "title": "I/O ports and VDP command codes",
+   "from": "0x00",
+   "to": "0xFF",
+   "notes": "The CMD_ values are not ports: OR one into the high byte of a VDP address and write it as the second byte of a control port command. The VDP registers are written with CMD_REG: first the value, then CMD_REG + register number."
+  },
+  {
+   "title": "Memory and mapper registers",
+   "from": "0x100",
+   "to": "0xFFFF"
+  }
+ ],
+ "requireRegisterDescriptions": true,
+ "registers": {
+  "CMD_VRAM": "VDP command code 1, VRAM write: write the address low byte, then (address high bits 5-0) | CMD_VRAM to the control port; data port writes then go to VRAM. Code 0 ($00) sets up a VRAM read instead (the VDP fetches the first byte at once)",
+  "PSG": "PSG (write only, also any even or odd port $40-$7F). A latch byte %1CCTDDDD picks channel CC (0-2 tone, 3 noise) and register T (0 tone/noise, 1 attenuation) and writes 4 data bits; a following data byte %0-DDDDDD writes the upper 6 bits of a 10-bit tone value. Tone frequency = clock / (32 x value); attenuation 0 is loudest, 15 silent; noise: bit 2 white (1) or periodic (0), bits 1-0 rate (clock / 512, / 1024, / 2048, or tone 2's frequency)",
+  "VCOUNTER": "V counter (read): the current line. NTSC 192-line mode counts $00-$DA, then jumps back to $D5 and counts to $FF (PAL: $00-$F2, then $BA-$FF), so it stays in 8 bits",
+  "HCOUNTER": "H counter (read): the upper 8 bits of the 9-bit horizontal position, latched when a TH pin changes (used by light guns)",
+  "CMD_REG": "VDP command code 2, register write: write the value, then CMD_REG | register number (0-10) to the control port",
+  "VDPDATA": "VDP data port: reads or writes the VRAM or CRAM byte at the current address, which then advances by 1 (and wraps at 16 KiB). In active display keep accesses at least 29 T-states apart; in the vertical blank or with the display off any speed works",
+  "VDPADDR": "VDP control port (the same port as VDPCTRL), named for its use of setting the address: write the address low byte, then the high bits 5-0 ORed with CMD_VRAM, CMD_CRAM or 0 for a read",
+  "VDPCTRL": "VDP control port. Write: two-byte commands, low byte first; the top 2 bits of the second byte are the code (0 VRAM read, 1 VRAM write, 2 register write, 3 CRAM write). Read: status, bit 7 frame interrupt pending, 6 sprite overflow (more than 8 on a line), 5 sprite collision; reading clears these and the line interrupt and resets the two-byte latch",
+  "CMD_CRAM": "VDP command code 3, CRAM write: write the CRAM address (0-31, Game Gear 0-63), then CMD_CRAM to the control port; data port writes then go to CRAM",
+  "JOY1": "I/O port A (read): bits 0-5 controller 1 up, down, left, right, button 1, button 2; bits 6-7 controller 2 up, down. 0 = pressed. On the Game Gear bits 0-5 are its built-in pad",
+  "JOY2": "I/O port B (read): bits 0-3 controller 2 left, right, button 1, button 2; bit 4 Reset button (first Master System, 0 = pressed); bits 6-7 TH input of ports A and B. 0 = pressed",
+  "RAM": "Start of the 8 KiB work RAM ($C000-$DFFF)",
+  "MAPPER_CTRL": "Mapper control: bit 3 maps cartridge RAM at $8000-$BFFF (in place of slot 2), bit 2 picks its 16 KiB bank, bit 4 maps cartridge RAM at $C000-$FFFF, bit 7 allows writes to ROM; bits 1-0 bank shift (unused in practice). Usually 0",
+  "MAPPER_SLOT0": "Mapper slot 0: the ROM bank (16 KiB) at $0400-$3FFF; $0000-$03FF always stays bank 0. Starts at 0",
+  "MAPPER_SLOT1": "Mapper slot 1: the ROM bank at $4000-$7FFF. Starts at 1",
+  "MAPPER_SLOT2": "Mapper slot 2: the ROM bank at $8000-$BFFF; the usual one to switch for data. Starts at 2"
+ },
+ "notes": [
+  {
+   "title": "VDP registers",
+   "text": "Written with a control port command: the value, then $80 + the register number (CMD_REG | n). Mode 4 values that work on every machine are shown in brackets.\n\n- **0** mode control 1 [$04, or $24 to hide the left column]: bit 7 columns 24-31 do not scroll vertically, 6 lines 0-15 do not scroll horizontally, 5 hide the leftmost 8 pixels (show the border colour), 4 line interrupt on, 3 shift sprites 8 pixels left, 2 mode 4 (set it), 1 extended-height select (with register 1 bits 4/3 on the Master System II and Game Gear), 0 sync off (keep 0).\n- **1** mode control 2 [$80 display off, $E0 on with the frame interrupt]: bit 7 keep 1, 6 display on, 5 frame interrupt on, 4 224-line mode, 3 240-line mode (both with register 0 bit 1, Master System II only), 1 8x16 sprites, 0 doubled sprites.\n- **2** name table address [$FF = $3800]: bits 3-1 are address bits 13-11; bit 0 must be 1 on the first Master System.\n- **3** colour table [$FF] and **4** background pattern table [$FF]: unused in mode 4, keep all bits set.\n- **5** sprite attribute table address [$FF = $3F00]: bits 6-1 are address bits 13-8.\n- **6** sprite tile address [$FB = $0000, $FF = $2000]: bit 2 picks the half of VRAM sprite tiles come from; keep bits 1-0 set.\n- **7** border colour: bits 3-0, a colour of the sprite palette.\n- **8** background X scroll: the screen moves right as it grows.\n- **9** background Y scroll: read once a frame; in 192-line mode the background is 224 lines high, so values wrap at 224.\n- **10** line counter: reloaded in the vertical blank and on underflow, decremented every active line; when it underflows a line interrupt is raised (if register 0 bit 4 is set), every value + 1 lines."
+  },
+  {
+   "title": "Starting up",
+   "text": "The CPU starts at $0000 with interrupts disabled. Set interrupt mode 1 (`IM 1`) and the stack (`LD SP,$DFF0`: the top of RAM below $DFFC-$DFFF, which mirror the mapper registers), write the mapper registers ($FFFC = 0, $FFFD-$FFFF = 0, 1, 2), set the 11 VDP registers, clear VRAM and load the palette and tiles with the display off, then turn the display and the frame interrupt on (register 1) and `EI`."
+  },
+  {
+   "title": "Interrupts",
+   "text": "The VDP's frame interrupt (end of the active display) and line interrupt both use IM 1 and call $0038: the handler must read the status port (`IN A,(VDPCTRL)`) to acknowledge them, otherwise the interrupt is raised again at once; bit 7 of the status tells a frame interrupt from a line interrupt. The Pause button calls the NMI at $0066, which must end with RETN. The alternate registers (EXX, EX AF,AF') are a fast way to save registers in a handler that the main program leaves alone."
+  },
+  {
+   "title": "Writing to the VDP",
+   "text": "Set the address with two control port writes, then stream bytes to the data port: `OTIR` (21 T-states a byte) or unrolled `OUTI` (16) with B = count, C = VDPDATA and HL = source. With the display on, the VDP only has an access slot every few pixels, so outside the vertical blank keep data port accesses at least 29 T-states apart (for example `OUTI`, `NOP`, `JR $+2`: 32 T-states a byte; some documents give 26 as the limit); in the vertical blank (about 15960 T-states on NTSC) or with the display off, back-to-back OUTI is safe. Interrupts must not change the address between the two control bytes: write them with interrupts disabled, or not at all in the handler."
+  },
+  {
+   "title": "Game Gear",
+   "text": "Game Gear ROMs carry region code 5 (Japan), 6 (export) or 7 (international) in the header: `.cartridge_region 7`. Colours in CRAM are 2 bytes each, the visible screen is the 160x144 area starting at pixel 48, line 24, Start is on port $00 and there is no Pause NMI. A Game Gear runs Master System cartridges in a compatibility mode (6-bit colours, the whole 256x192 picture scaled)."
+  }
+ ],
+ "cpus": [
+  {
+   "cpu": "z80",
+   "role": "Master System / Game Gear CPU",
+   "clock": "3.579545 MHz (NTSC Master System and Game Gear), 3.546895 MHz (PAL Master System); no wait states."
+  }
+ ],
+ "sources": [
+  "SMS Power!, *Development* documents: memory map, mapper, I/O ports, VDP registers, PSG, ROM header: https://www.smspower.org/Development/",
+  "Charles MacDonald, *Sega Master System VDP documentation* and *Sega Game Gear Hardware Reference Manual*: https://www.smspower.org/Development/Documents",
+  "Richard Talbot-Watkins / Maxim, *SN76489 notes*: https://www.smspower.org/Development/SN76489"
+ ]
+}

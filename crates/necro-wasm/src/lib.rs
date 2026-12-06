@@ -119,6 +119,21 @@ pub fn mnemonics(target: &str) -> Result<JsValue, JsValue> {
     Ok(arr.into())
 }
 
+/// A platform's predefined hardware register names: `[[name, value]]` (empty for a CPU).
+#[wasm_bindgen]
+pub fn symbols(target: &str) -> JsValue {
+    let arr = Array::new();
+    if let Some(p) = necroassembler::platform::by_name(target) {
+        for (name, value) in p.symbols() {
+            let pair = Array::new();
+            pair.push(&JsValue::from_str(name));
+            pair.push(&JsValue::from_f64(*value as f64));
+            arr.push(&pair);
+        }
+    }
+    arr.into()
+}
+
 #[wasm_bindgen]
 pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()

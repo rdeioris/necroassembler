@@ -1,0 +1,1589 @@
+{
+ "title": "ARM7TDMI — ARM state",
+ "target": "arm",
+ "summary": "32-bit RISC CPU (ARMv4T) with sixteen 32-bit registers, a three-stage pipeline and no cache. In ARM state every instruction is 32 bits, can be made conditional, and the data processing instructions route their last operand through a barrel shifter. The same CPU also runs the 16-bit Thumb instruction set (next section). The CPU has seven modes (User, System, IRQ, FIQ, Supervisor, Abort, Undefined); the exception modes have their own SP, LR and SPSR.",
+ "setup": "imm = 4\nn = 2\nlabel:",
+ "cycleUnit": "Cycles",
+ "flagsTitle": "Flags (with S)",
+ "registers": [
+  {
+   "name": "R0-R7",
+   "size": "32",
+   "use": "General purpose; the only registers most Thumb instructions can name (the low registers)"
+  },
+  {
+   "name": "R8-R12",
+   "size": "32",
+   "use": "General purpose (high registers); FIQ mode has its own R8-R12. `ip` is R12, `fp` R11, `sl` R10, `sb` R9"
+  },
+  {
+   "name": "SP (R13)",
+   "size": "32",
+   "use": "Stack pointer by convention (PUSH/POP and Thumb's SP-relative forms use it); every exception mode has its own"
+  },
+  {
+   "name": "LR (R14)",
+   "size": "32",
+   "use": "Link register: BL writes the return address here, exceptions the address to return to; banked per mode"
+  },
+  {
+   "name": "PC (R15)",
+   "size": "32",
+   "use": "Program counter. Reads as the instruction's address + 8 in ARM state, + 4 in Thumb state"
+  },
+  {
+   "name": "CPSR",
+   "size": "32",
+   "use": "Current program status: N Z C V flags (bits 31-28), I (7), F (6), T (5) and the mode (4-0)"
+  },
+  {
+   "name": "SPSR",
+   "size": "32",
+   "use": "Saved program status: the CPSR at the moment an exception was taken (one per exception mode, none in User/System)"
+  }
+ ],
+ "flags": [
+  {
+   "name": "N",
+   "title": "Negative",
+   "meaning": "Bit 31 of the result"
+  },
+  {
+   "name": "Z",
+   "title": "Zero",
+   "meaning": "The result is 0"
+  },
+  {
+   "name": "C",
+   "title": "Carry",
+   "meaning": "Carry out of an addition, NOT borrow of a subtraction (1 = no borrow), or the last bit shifted out by the barrel shifter for logical operations"
+  },
+  {
+   "name": "V",
+   "title": "Overflow",
+   "meaning": "Signed overflow of an addition or subtraction"
+  },
+  {
+   "name": "I",
+   "title": "IRQ disable",
+   "meaning": "1 masks the IRQ interrupt (CPSR bit 7)"
+  },
+  {
+   "name": "F",
+   "title": "FIQ disable",
+   "meaning": "1 masks the FIQ interrupt (bit 6; the GBA does not use FIQ)"
+  },
+  {
+   "name": "T",
+   "title": "Thumb",
+   "meaning": "1 in Thumb state (bit 5); change it with BX, not by writing the CPSR"
+  },
+  {
+   "name": "M4-M0",
+   "title": "Mode",
+   "meaning": "$10 User, $11 FIQ, $12 IRQ, $13 Supervisor, $17 Abort, $1B Undefined, $1F System"
+  }
+ ],
+ "syntaxNotes": [
+  "GNU as syntax. Registers are `r0`-`r15`, also `sp`, `lr`, `pc`, `ip` (r12), `fp` (r11), `sl` (r10) and `sb` (r9). `@` and `;` start a comment.",
+  "Branch, `ADR` and PC-relative load operands are target addresses (labels); `.` is the current address. Immediates are written `#value`.",
+  "`ldr rd, =value` loads any 32-bit value. The assembler emits `mov`/`mvn` (in Thumb, `mov` for 0-255) when the value fits; otherwise it puts the value in a literal pool, emitted at the next `.ltorg` (or `.pool`) or at the end of the source, and loads it PC-relative. Identical values share a slot. Add a `.ltorg` after an unconditional branch when the pool would be out of range (4 KiB in ARM state, 1020 bytes forward in Thumb state).",
+  "`.arm` (also `.code 32`, `.code32`, `.arm_func`) and `.thumb` (also `.code 16`, `.code16`, `.force_thumb`) switch the instruction set from that line on. Target `arm` (and the `gba` platform) starts in ARM state, target `thumb` in Thumb state. Switching only changes how the following lines are encoded: the CPU changes state with `BX` (bit 0 of the target address set = Thumb), for example `add r0, pc, #1` / `bx r0` followed by `.thumb` code, or `bx pc` from Thumb (word-aligned) followed by `.arm`.",
+  "ARM instructions must be word aligned and Thumb instructions halfword aligned: put `.align 2` before ARM code that follows Thumb code. `.word` emits 32 bits, `.hword`/`.short` 16 and `.byte` 8; `.align n` aligns to 2^n bytes and `.balign n` to n bytes. GNU housekeeping directives (`.global`, `.syntax`, `.type`, `.thumb_func`, `.text`, `.data`, ...) are accepted and ignored.",
+  "In ARM state every instruction takes a condition suffix (see *Condition codes*), and the data processing and multiply instructions take `S` to update the flags (compare instructions always do). Both suffix orders are accepted: `addeqs` and `addseq`, `ldreqb` and `ldrbeq`.",
+  "Data processing instructions accept a two-operand shorthand: `add r0, #4` is `add r0, r0, #4`.",
+  "`LDSB` and `LDSH` are the Thumb spellings of `LDRSB` and `LDRSH`: the assembler only accepts them in Thumb state.",
+  "In the examples `imm` and `n` stand for constants and `label` for an address; the Syntax column uses Rd, Rn, Rm and Rs for registers and `shift` for LSL, LSR, ASR or ROR."
+ ],
+ "timing": [
+  "The ARM7TDMI counts time in three kinds of cycle. **S** (sequential) is a memory access to the address after the previous access; **N** (non-sequential) is an access to an unrelated address; **I** (internal) is a cycle with no memory access and always takes 1 clock. How many clocks an S or an N cycle takes depends on the memory being accessed and on its bus width: on the GBA see the access-time table in the platform's programming notes (1 clock each in IWRAM; 3 for a 16-bit EWRAM access; 5 N / 3 S for a 16-bit cartridge ROM access at the default WAITCNT).",
+  "The pipeline makes every instruction's code fetch one of its own cycles: the 1S that every instruction has is the fetch of the instruction two places ahead, in the memory the code runs from. The N cycle of a load or store, and the extra S cycles of LDM/STM, are data accesses in the data's memory.",
+  "**+1S+1N** when an instruction writes the PC (a branch, `mov pc, lr`, `ldr pc, ...`, `pop {..., pc}`): the pipeline is refilled from the new address. So an ALU instruction that writes PC takes 2S+1N and `ldr pc` takes 2S+2N+1I.",
+  "**+1I** for a register-specified shift (`Rm, LSL Rs`), which reads a third register.",
+  "**m** (multiplies): the multiplier stops early depending on the top bits of Rs: m = 1 if bits 31-8 are all 0 or all 1, m = 2 if bits 31-16 are, m = 3 if bits 31-24 are, m = 4 otherwise. For UMULL and UMLAL only all-zero bits count.",
+  "**n** (LDM, STM, PUSH, POP): the number of registers transferred.",
+  "A conditional instruction whose condition is false takes 1S. A taken exception (SWI, IRQ, undefined instruction) takes 2S+1N to reach its vector.",
+  "In ARM state the PC reads as the instruction's address + 8 (+ 12 as an operand of a register-specified shift)."
+ ],
+ "tables": [
+  {
+   "title": "Condition codes",
+   "notes": "In ARM state every instruction can carry one of these suffixes and is skipped (taking 1S) when the condition is false. In Thumb state only the B instruction takes them.",
+   "columns": [
+    "Suffix",
+    "Meaning",
+    "Executes when"
+   ],
+   "rows": [
+    [
+     "`EQ`",
+     "Equal / zero",
+     "Z = 1"
+    ],
+    [
+     "`NE`",
+     "Not equal / not zero",
+     "Z = 0"
+    ],
+    [
+     "`CS`, `HS`",
+     "Carry set / unsigned higher or same",
+     "C = 1"
+    ],
+    [
+     "`CC`, `LO`",
+     "Carry clear / unsigned lower",
+     "C = 0"
+    ],
+    [
+     "`MI`",
+     "Minus (negative)",
+     "N = 1"
+    ],
+    [
+     "`PL`",
+     "Plus (positive or zero)",
+     "N = 0"
+    ],
+    [
+     "`VS`",
+     "Overflow",
+     "V = 1"
+    ],
+    [
+     "`VC`",
+     "No overflow",
+     "V = 0"
+    ],
+    [
+     "`HI`",
+     "Unsigned higher",
+     "C = 1 and Z = 0"
+    ],
+    [
+     "`LS`",
+     "Unsigned lower or same",
+     "C = 0 or Z = 1"
+    ],
+    [
+     "`GE`",
+     "Signed greater or equal",
+     "N = V"
+    ],
+    [
+     "`LT`",
+     "Signed less than",
+     "N ≠ V"
+    ],
+    [
+     "`GT`",
+     "Signed greater than",
+     "Z = 0 and N = V"
+    ],
+    [
+     "`LE`",
+     "Signed less or equal",
+     "Z = 1 or N ≠ V"
+    ],
+    [
+     "`AL`",
+     "Always (the default; may be omitted)",
+     "always"
+    ]
+   ]
+  },
+  {
+   "title": "Operand 2 and the barrel shifter",
+   "notes": "The last operand of the data processing instructions (shown as op2) passes through the barrel shifter. With S, logical instructions (AND, EOR, ORR, BIC, MOV, MVN, TST, TEQ) take C from the shifter's carry out; an immediate with a rotation sets C to bit 31 of the value.",
+   "columns": [
+    "Form",
+    "Value",
+    "Notes"
+   ],
+   "rows": [
+    [
+     "`#imm`",
+     "An 8-bit value rotated right by an even amount (0-30)",
+     "$FF, $3FC and $FF000000 fit; $101 does not. When the value does not fit the assembler tries the complementary instruction: MOV↔MVN, AND↔BIC, ADC↔SBC with the inverted value, ADD↔SUB and CMP↔CMN with the negated one."
+    ],
+    [
+     "`Rm`",
+     "Rm",
+     ""
+    ],
+    [
+     "`Rm, LSL #n`",
+     "Rm shifted left, n = 0-31",
+     "`ASL` is accepted for `LSL`; a shift by 0 is plain Rm"
+    ],
+    [
+     "`Rm, LSR #n`",
+     "Rm shifted right, zeros in, n = 1-32",
+     ""
+    ],
+    [
+     "`Rm, ASR #n`",
+     "Rm shifted right, copies of bit 31 in, n = 1-32",
+     ""
+    ],
+    [
+     "`Rm, ROR #n`",
+     "Rm rotated right, n = 1-31",
+     ""
+    ],
+    [
+     "`Rm, RRX`",
+     "Rm rotated right by 1 through C (33-bit rotate)",
+     ""
+    ],
+    [
+     "`Rm, LSL Rs`",
+     "Shift by the low byte of Rs (also LSR, ASR, ROR)",
+     "+1I. PC as an operand reads as address + 12 here"
+    ]
+   ]
+  },
+  {
+   "title": "Load and store addressing modes",
+   "notes": "Word and unsigned byte transfers (LDR, LDRB, STR, STRB) take a 12-bit offset (-4095..4095) or a register, optionally scaled by a constant shift. Halfword and signed transfers (LDRH, LDRSB, LDRSH, STRH) take an 8-bit offset (-255..255) or an unshifted register.",
+   "columns": [
+    "Form",
+    "Address used",
+    "Rn afterwards"
+   ],
+   "rows": [
+    [
+     "`[Rn]`",
+     "Rn",
+     "unchanged"
+    ],
+    [
+     "`[Rn, #±imm]`",
+     "Rn ± imm",
+     "unchanged"
+    ],
+    [
+     "`[Rn, ±Rm]`, `[Rn, ±Rm, shift #n]`",
+     "Rn ± Rm (shifted)",
+     "unchanged"
+    ],
+    [
+     "`[Rn, #±imm]!`, `[Rn, ±Rm{, shift #n}]!`",
+     "Rn ± offset",
+     "the address (pre-indexed)"
+    ],
+    [
+     "`[Rn], #±imm`, `[Rn], ±Rm{, shift #n}`",
+     "Rn",
+     "Rn ± offset (post-indexed)"
+    ],
+    [
+     "`label`",
+     "PC + 8 ± offset",
+     "(PC-relative)"
+    ]
+   ]
+  },
+  {
+   "title": "Block transfer modes",
+   "notes": "The suffix of LDM and STM says how the addresses advance. The stack names describe the stack instead: Full (SP points at the last item) or Empty, Descending or Ascending. The usual ARM stack is full descending: STMFD to push, LDMFD to pop (PUSH and POP).",
+   "columns": [
+    "Suffix",
+    "Addresses",
+    "LDM stack name",
+    "STM stack name"
+   ],
+   "rows": [
+    [
+     "`IA`",
+     "Increment after: Rn, Rn+4, ...",
+     "`LDMFD`",
+     "`STMEA`"
+    ],
+    [
+     "`IB`",
+     "Increment before: Rn+4, Rn+8, ...",
+     "`LDMED`",
+     "`STMFA`"
+    ],
+    [
+     "`DA`",
+     "Decrement after: ..., Rn-4, Rn",
+     "`LDMFA`",
+     "`STMED`"
+    ],
+    [
+     "`DB`",
+     "Decrement before: ..., Rn-8, Rn-4",
+     "`LDMEA`",
+     "`STMFD`"
+    ]
+   ]
+  }
+ ],
+ "ignore": [
+  "LDSB",
+  "LDSH"
+ ],
+ "groups": [
+  {
+   "title": "Data processing",
+   "notes": "Rd = Rn op op2, where op2 is an immediate or a (shifted) register; see *Operand 2 and the barrel shifter*. Cycles: 1S, +1I with a register-specified shift, +1S+1N when Rd is PC.",
+   "instructions": [
+    {
+     "mnemonic": "AND",
+     "description": "Rd = Rn AND op2",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "AND Rd, Rn, #imm",
+       "example": "and r0, r1, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "AND Rd, Rn, Rm",
+       "example": "and r0, r1, r2",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "AND Rd, Rn, Rm, shift #n",
+       "example": "and r0, r1, r2, lsl #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "AND Rd, Rn, Rm, shift Rs",
+       "example": "and r0, r1, r2, lsl r3",
+       "cycles": "1S+1I"
+      }
+     ]
+    },
+    {
+     "mnemonic": "EOR",
+     "description": "Rd = Rn XOR op2",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "EOR Rd, Rn, #imm",
+       "example": "eor r0, r1, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "EOR Rd, Rn, Rm",
+       "example": "eor r0, r1, r2",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "EOR Rd, Rn, Rm, shift #n",
+       "example": "eor r0, r1, r2, lsl #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "EOR Rd, Rn, Rm, shift Rs",
+       "example": "eor r0, r1, r2, lsl r3",
+       "cycles": "1S+1I"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SUB",
+     "description": "Rd = Rn - op2",
+     "flags": "N Z C V",
+     "forms": [
+      {
+       "syntax": "SUB Rd, Rn, #imm",
+       "example": "sub r0, r1, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "SUB Rd, Rn, Rm",
+       "example": "sub r0, r1, r2",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "SUB Rd, Rn, Rm, shift #n",
+       "example": "sub r0, r1, r2, lsl #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "SUB Rd, Rn, Rm, shift Rs",
+       "example": "sub r0, r1, r2, lsl r3",
+       "cycles": "1S+1I"
+      },
+      {
+       "syntax": "SUB Rd, Rn, #-imm",
+       "example": "sub r0, r1, #-4",
+       "cycles": "1S",
+       "notes": "an immediate that does not fit is tried on the complementary instruction: this is ADD r0, r1, #4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RSB",
+     "description": "Rd = op2 - Rn (reverse subtract)",
+     "flags": "N Z C V",
+     "forms": [
+      {
+       "syntax": "RSB Rd, Rn, #imm",
+       "example": "rsb r0, r1, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "RSB Rd, Rn, Rm",
+       "example": "rsb r0, r1, r2",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "RSB Rd, Rn, Rm, shift #n",
+       "example": "rsb r0, r1, r2, lsl #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "RSB Rd, Rn, Rm, shift Rs",
+       "example": "rsb r0, r1, r2, lsl r3",
+       "cycles": "1S+1I"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADD",
+     "description": "Rd = Rn + op2",
+     "flags": "N Z C V",
+     "forms": [
+      {
+       "syntax": "ADD Rd, Rn, #imm",
+       "example": "add r0, r1, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "ADD Rd, Rn, Rm",
+       "example": "add r0, r1, r2",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "ADD Rd, Rn, Rm, shift #n",
+       "example": "add r0, r1, r2, lsl #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "ADD Rd, Rn, Rm, shift Rs",
+       "example": "add r0, r1, r2, lsl r3",
+       "cycles": "1S+1I"
+      },
+      {
+       "syntax": "ADD Rd, #imm",
+       "example": "add r0, #imm",
+       "cycles": "1S",
+       "notes": "two-operand shorthand for ADD Rd, Rd, #imm (works for every data processing instruction)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADC",
+     "description": "Rd = Rn + op2 + C",
+     "flags": "N Z C V",
+     "forms": [
+      {
+       "syntax": "ADC Rd, Rn, #imm",
+       "example": "adc r0, r1, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "ADC Rd, Rn, Rm",
+       "example": "adc r0, r1, r2",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "ADC Rd, Rn, Rm, shift #n",
+       "example": "adc r0, r1, r2, lsl #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "ADC Rd, Rn, Rm, shift Rs",
+       "example": "adc r0, r1, r2, lsl r3",
+       "cycles": "1S+1I"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SBC",
+     "description": "Rd = Rn - op2 - NOT C",
+     "flags": "N Z C V",
+     "forms": [
+      {
+       "syntax": "SBC Rd, Rn, #imm",
+       "example": "sbc r0, r1, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "SBC Rd, Rn, Rm",
+       "example": "sbc r0, r1, r2",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "SBC Rd, Rn, Rm, shift #n",
+       "example": "sbc r0, r1, r2, lsl #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "SBC Rd, Rn, Rm, shift Rs",
+       "example": "sbc r0, r1, r2, lsl r3",
+       "cycles": "1S+1I"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RSC",
+     "description": "Rd = op2 - Rn - NOT C",
+     "flags": "N Z C V",
+     "forms": [
+      {
+       "syntax": "RSC Rd, Rn, #imm",
+       "example": "rsc r0, r1, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "RSC Rd, Rn, Rm",
+       "example": "rsc r0, r1, r2",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "RSC Rd, Rn, Rm, shift #n",
+       "example": "rsc r0, r1, r2, lsl #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "RSC Rd, Rn, Rm, shift Rs",
+       "example": "rsc r0, r1, r2, lsl r3",
+       "cycles": "1S+1I"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ORR",
+     "description": "Rd = Rn OR op2",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "ORR Rd, Rn, #imm",
+       "example": "orr r0, r1, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "ORR Rd, Rn, Rm",
+       "example": "orr r0, r1, r2",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "ORR Rd, Rn, Rm, shift #n",
+       "example": "orr r0, r1, r2, lsl #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "ORR Rd, Rn, Rm, shift Rs",
+       "example": "orr r0, r1, r2, lsl r3",
+       "cycles": "1S+1I"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BIC",
+     "description": "Rd = Rn AND NOT op2 (bit clear)",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "BIC Rd, Rn, #imm",
+       "example": "bic r0, r1, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "BIC Rd, Rn, Rm",
+       "example": "bic r0, r1, r2",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "BIC Rd, Rn, Rm, shift #n",
+       "example": "bic r0, r1, r2, lsl #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "BIC Rd, Rn, Rm, shift Rs",
+       "example": "bic r0, r1, r2, lsl r3",
+       "cycles": "1S+1I"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Moves and compares",
+   "instructions": [
+    {
+     "mnemonic": "MOV",
+     "description": "Rd = op2",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "MOV Rd, #imm",
+       "example": "mov r0, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "MOV Rd, Rm",
+       "example": "mov r0, r1",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "MOV Rd, Rm, shift #n",
+       "example": "mov r0, r1, lsl #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "MOV Rd, Rm, shift Rs",
+       "example": "mov r0, r1, lsl r2",
+       "cycles": "1S+1I"
+      },
+      {
+       "syntax": "MOV PC, LR",
+       "example": "mov pc, lr",
+       "cycles": "2S+1N",
+       "notes": "return from a BL subroutine (stays in the current state; use BX LR to return to Thumb code)"
+      },
+      {
+       "syntax": "MOVS PC, LR",
+       "example": "movs pc, lr",
+       "cycles": "2S+1N",
+       "notes": "with S and Rd = PC the SPSR is copied to the CPSR: return from an exception"
+      },
+      {
+       "syntax": "MOV Rd, #-imm",
+       "example": "mov r0, #-1",
+       "cycles": "1S",
+       "notes": "a value that only fits complemented becomes MVN (here MVN r0, #0)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MVN",
+     "description": "Rd = NOT op2",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "MVN Rd, #imm",
+       "example": "mvn r0, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "MVN Rd, Rm",
+       "example": "mvn r0, r1",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "MVN Rd, Rm, shift #n",
+       "example": "mvn r0, r1, lsl #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "MVN Rd, Rm, shift Rs",
+       "example": "mvn r0, r1, lsl r2",
+       "cycles": "1S+1I"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMP",
+     "description": "Set the flags for Rn - op2",
+     "flags": "N Z C V",
+     "forms": [
+      {
+       "syntax": "CMP Rn, #imm",
+       "example": "cmp r0, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "CMP Rn, Rm",
+       "example": "cmp r0, r1",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "CMP Rn, Rm, shift #n",
+       "example": "cmp r0, r1, lsr #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "CMP Rn, Rm, shift Rs",
+       "example": "cmp r0, r1, lsr r2",
+       "cycles": "1S+1I"
+      },
+      {
+       "syntax": "CMP Rn, #-imm",
+       "example": "cmp r0, #-1",
+       "cycles": "1S",
+       "notes": "assembled as CMN r0, #1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMN",
+     "description": "Set the flags for Rn + op2 (compare negative)",
+     "flags": "N Z C V",
+     "forms": [
+      {
+       "syntax": "CMN Rn, #imm",
+       "example": "cmn r0, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "CMN Rn, Rm",
+       "example": "cmn r0, r1",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "CMN Rn, Rm, shift #n",
+       "example": "cmn r0, r1, lsr #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "CMN Rn, Rm, shift Rs",
+       "example": "cmn r0, r1, lsr r2",
+       "cycles": "1S+1I"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TST",
+     "description": "Set the flags for Rn AND op2",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "TST Rn, #imm",
+       "example": "tst r0, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "TST Rn, Rm",
+       "example": "tst r0, r1",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "TST Rn, Rm, shift #n",
+       "example": "tst r0, r1, lsr #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "TST Rn, Rm, shift Rs",
+       "example": "tst r0, r1, lsr r2",
+       "cycles": "1S+1I"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TEQ",
+     "description": "Set the flags for Rn XOR op2",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "TEQ Rn, #imm",
+       "example": "teq r0, #imm",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "TEQ Rn, Rm",
+       "example": "teq r0, r1",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "TEQ Rn, Rm, shift #n",
+       "example": "teq r0, r1, lsr #n",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "TEQ Rn, Rm, shift Rs",
+       "example": "teq r0, r1, lsr r2",
+       "cycles": "1S+1I"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Shifts and other aliases",
+   "notes": "The assembler's shorthand names for common data processing instructions.",
+   "instructions": [
+    {
+     "mnemonic": "LSL",
+     "description": "Logical shift left (MOV Rd, Rm, LSL ...)",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "LSL Rd, Rm, #n",
+       "example": "lsl r0, r1, #n",
+       "cycles": "1S",
+       "notes": "n = 0-31"
+      },
+      {
+       "syntax": "LSL Rd, Rm, Rs",
+       "example": "lsl r0, r1, r2",
+       "cycles": "1S+1I",
+       "notes": "shift amount from the low byte of Rs"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LSR",
+     "description": "Logical shift right (MOV Rd, Rm, LSR ...)",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "LSR Rd, Rm, #n",
+       "example": "lsr r0, r1, #n",
+       "cycles": "1S",
+       "notes": "n = 1-32"
+      },
+      {
+       "syntax": "LSR Rd, Rm, Rs",
+       "example": "lsr r0, r1, r2",
+       "cycles": "1S+1I",
+       "notes": "shift amount from the low byte of Rs"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ASR",
+     "description": "Arithmetic shift right (copies bit 31) (MOV Rd, Rm, ASR ...)",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "ASR Rd, Rm, #n",
+       "example": "asr r0, r1, #n",
+       "cycles": "1S",
+       "notes": "n = 1-32"
+      },
+      {
+       "syntax": "ASR Rd, Rm, Rs",
+       "example": "asr r0, r1, r2",
+       "cycles": "1S+1I",
+       "notes": "shift amount from the low byte of Rs"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ROR",
+     "description": "Rotate right (MOV Rd, Rm, ROR ...)",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "ROR Rd, Rm, #n",
+       "example": "ror r0, r1, #n",
+       "cycles": "1S",
+       "notes": "n = 1-31"
+      },
+      {
+       "syntax": "ROR Rd, Rm, Rs",
+       "example": "ror r0, r1, r2",
+       "cycles": "1S+1I",
+       "notes": "shift amount from the low byte of Rs"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RRX",
+     "description": "Rotate right by one through the carry (MOV Rd, Rm, RRX)",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "RRX Rd, Rm",
+       "example": "rrx r0, r1",
+       "cycles": "1S"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NEG",
+     "description": "Rd = 0 - Rm (RSB Rd, Rm, #0)",
+     "flags": "N Z C V",
+     "forms": [
+      {
+       "syntax": "NEG Rd, Rm",
+       "example": "neg r0, r1",
+       "cycles": "1S"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NOP",
+     "description": "No operation (MOV r0, r0)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "NOP",
+       "cycles": "1S"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADR",
+     "description": "Rd = address of label (ADD or SUB Rd, PC, #offset)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "ADR Rd, label",
+       "example": "adr r0, label",
+       "cycles": "1S",
+       "notes": "the distance must be an ARM immediate (an 8-bit value rotated by an even amount)"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Multiplies",
+   "notes": "The multiplier terminates early: m is 1-4 depending on the value of Rs (see Timing).",
+   "instructions": [
+    {
+     "mnemonic": "MUL",
+     "description": "Rd = Rm × Rs (low 32 bits; signed and unsigned alike)",
+     "flags": "N Z (C destroyed)",
+     "forms": [
+      {
+       "syntax": "MUL Rd, Rm, Rs",
+       "example": "mul r0, r1, r2",
+       "cycles": "1S+mI",
+       "notes": "Rd and Rm must be different registers, and not PC"
+      },
+      {
+       "syntax": "MUL Rd, Rm",
+       "example": "mul r0, r1",
+       "cycles": "1S+mI",
+       "notes": "shorthand for MUL Rd, Rm, Rd"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MLA",
+     "description": "Rd = Rm × Rs + Rn",
+     "flags": "N Z (C destroyed)",
+     "forms": [
+      {
+       "syntax": "MLA Rd, Rm, Rs, Rn",
+       "example": "mla r0, r1, r2, r3",
+       "cycles": "1S+(m+1)I"
+      }
+     ]
+    },
+    {
+     "mnemonic": "UMULL",
+     "description": "RdHi:RdLo = Rm × Rs, unsigned 64-bit result",
+     "flags": "N Z (C V destroyed)",
+     "forms": [
+      {
+       "syntax": "UMULL RdLo, RdHi, Rm, Rs",
+       "example": "umull r0, r1, r2, r3",
+       "cycles": "1S+(m+1)I",
+       "notes": "RdLo, RdHi and Rm must all differ"
+      }
+     ]
+    },
+    {
+     "mnemonic": "UMLAL",
+     "description": "RdHi:RdLo += Rm × Rs, unsigned 64-bit",
+     "flags": "N Z (C V destroyed)",
+     "forms": [
+      {
+       "syntax": "UMLAL RdLo, RdHi, Rm, Rs",
+       "example": "umlal r0, r1, r2, r3",
+       "cycles": "1S+(m+2)I"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SMULL",
+     "description": "RdHi:RdLo = Rm × Rs, signed 64-bit result",
+     "flags": "N Z (C V destroyed)",
+     "forms": [
+      {
+       "syntax": "SMULL RdLo, RdHi, Rm, Rs",
+       "example": "smull r0, r1, r2, r3",
+       "cycles": "1S+(m+1)I"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SMLAL",
+     "description": "RdHi:RdLo += Rm × Rs, signed 64-bit",
+     "flags": "N Z (C V destroyed)",
+     "forms": [
+      {
+       "syntax": "SMLAL RdLo, RdHi, Rm, Rs",
+       "example": "smlal r0, r1, r2, r3",
+       "cycles": "1S+(m+2)I"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Loads and stores",
+   "notes": "LDR-type: 1S+1N+1I (+1S+1N when Rd is PC). STR-type: 2N. See *Load and store addressing modes*.",
+   "instructions": [
+    {
+     "mnemonic": "LDR",
+     "mnemonics": [
+      "LDR",
+      "LDRT"
+     ],
+     "description": "Load a 32-bit word. An address that is not a multiple of 4 loads the aligned word rotated right by 8 × (address AND 3)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "LDR Rd, [Rn]",
+       "example": "ldr r0, [r1]",
+       "cycles": "1S+1N+1I"
+      },
+      {
+       "syntax": "LDR Rd, [Rn, #±imm]",
+       "example": "ldr r0, [r1, #4]",
+       "cycles": "1S+1N+1I",
+       "notes": "offset -4095..4095"
+      },
+      {
+       "syntax": "LDR Rd, [Rn, ±Rm]",
+       "example": "ldr r0, [r1, -r2]",
+       "cycles": "1S+1N+1I"
+      },
+      {
+       "syntax": "LDR Rd, [Rn, ±Rm, shift #n]",
+       "example": "ldr r0, [r1, r2, lsl #2]",
+       "cycles": "1S+1N+1I",
+       "notes": "scaled register offset (no register-specified shift)"
+      },
+      {
+       "syntax": "LDR Rd, [Rn, #±imm]!",
+       "example": "ldr r0, [r1, #4]!",
+       "cycles": "1S+1N+1I",
+       "notes": "pre-indexed: Rn is updated to the address"
+      },
+      {
+       "syntax": "LDR Rd, [Rn], #±imm",
+       "example": "ldr r0, [r1], #4",
+       "cycles": "1S+1N+1I",
+       "notes": "post-indexed: loads from Rn, then adds the offset to Rn"
+      },
+      {
+       "syntax": "LDR Rd, [Rn], ±Rm, shift #n",
+       "example": "ldr r0, [r1], r2, lsl #2",
+       "cycles": "1S+1N+1I",
+       "notes": "post-indexed register offset"
+      },
+      {
+       "syntax": "LDR Rd, label",
+       "example": "ldr r0, label",
+       "cycles": "1S+1N+1I",
+       "notes": "PC-relative, within ±4095 bytes"
+      },
+      {
+       "syntax": "LDR Rd, =value",
+       "example": "ldr r0, =0x12345678",
+       "cycles": "1S+1N+1I",
+       "notes": "pseudo-instruction: MOV or MVN (1S) when the value fits, otherwise a PC-relative load of a literal pool word (4 more bytes in the pool)",
+       "bytesText": "4 (+4)"
+      },
+      {
+       "syntax": "LDR PC, [Rn, #±imm]",
+       "example": "ldr pc, [r1, #4]",
+       "cycles": "2S+2N+1I",
+       "notes": "jump through a table; bit 0 of the loaded value is ignored (ARMv4 stays in ARM state)"
+      },
+      {
+       "syntax": "LDRT Rd, [Rn], #±imm",
+       "example": "ldrt r0, [r1], #4",
+       "cycles": "1S+1N+1I",
+       "notes": "post-indexed only, with User-mode access permissions"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDRB",
+     "mnemonics": [
+      "LDRB",
+      "LDRBT"
+     ],
+     "description": "Load a byte, zero-extended",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "LDRB Rd, [Rn, #±imm]",
+       "example": "ldrb r0, [r1, #1]",
+       "cycles": "1S+1N+1I",
+       "notes": "offset -4095..4095; all LDR address forms work"
+      },
+      {
+       "syntax": "LDRB Rd, [Rn, ±Rm, shift #n]",
+       "example": "ldrb r0, [r1, r2, lsl #1]",
+       "cycles": "1S+1N+1I"
+      },
+      {
+       "syntax": "LDRB Rd, [Rn], #±imm",
+       "example": "ldrb r0, [r1], #1",
+       "cycles": "1S+1N+1I"
+      },
+      {
+       "syntax": "LDRBT Rd, [Rn], #±imm",
+       "example": "ldrbt r0, [r1], #1",
+       "cycles": "1S+1N+1I",
+       "notes": "User-mode access permissions"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDRH",
+     "description": "Load a halfword, zero-extended",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "LDRH Rd, [Rn, #±imm]",
+       "example": "ldrh r0, [r1, #2]",
+       "cycles": "1S+1N+1I",
+       "notes": "offset -255..255"
+      },
+      {
+       "syntax": "LDRH Rd, [Rn, ±Rm]",
+       "example": "ldrh r0, [r1, r2]",
+       "cycles": "1S+1N+1I",
+       "notes": "halfword transfers take no shifted register offset"
+      },
+      {
+       "syntax": "LDRH Rd, [Rn, #±imm]!",
+       "example": "ldrh r0, [r1, #2]!",
+       "cycles": "1S+1N+1I"
+      },
+      {
+       "syntax": "LDRH Rd, [Rn], #±imm",
+       "example": "ldrh r0, [r1], #2",
+       "cycles": "1S+1N+1I"
+      },
+      {
+       "syntax": "LDRH Rd, label",
+       "example": "ldrh r0, label",
+       "cycles": "1S+1N+1I",
+       "notes": "PC-relative, within ±255 bytes"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDRSB",
+     "description": "Load a byte, sign-extended",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "LDRSB Rd, [Rn, #±imm]",
+       "example": "ldrsb r0, [r1, #1]",
+       "cycles": "1S+1N+1I",
+       "notes": "offset -255..255; the LDRH address forms work"
+      },
+      {
+       "syntax": "LDRSB Rd, [Rn, ±Rm]",
+       "example": "ldrsb r0, [r1, r2]",
+       "cycles": "1S+1N+1I"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDRSH",
+     "description": "Load a halfword, sign-extended",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "LDRSH Rd, [Rn, #±imm]",
+       "example": "ldrsh r0, [r1, #2]",
+       "cycles": "1S+1N+1I",
+       "notes": "offset -255..255"
+      },
+      {
+       "syntax": "LDRSH Rd, [Rn, ±Rm]",
+       "example": "ldrsh r0, [r1, r2]",
+       "cycles": "1S+1N+1I"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STR",
+     "mnemonics": [
+      "STR",
+      "STRT"
+     ],
+     "description": "Store a 32-bit word (the address is forced to a multiple of 4)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "STR Rd, [Rn, #±imm]",
+       "example": "str r0, [r1, #4]",
+       "cycles": "2N",
+       "notes": "offset -4095..4095; all LDR address forms work"
+      },
+      {
+       "syntax": "STR Rd, [Rn, ±Rm, shift #n]",
+       "example": "str r0, [r1, -r2, lsl #2]",
+       "cycles": "2N"
+      },
+      {
+       "syntax": "STR Rd, [Rn, #±imm]!",
+       "example": "str r0, [r1, #-4]!",
+       "cycles": "2N",
+       "notes": "pre-indexed with write-back"
+      },
+      {
+       "syntax": "STR Rd, [Rn], #±imm",
+       "example": "str r0, [r1], #4",
+       "cycles": "2N",
+       "notes": "post-indexed"
+      },
+      {
+       "syntax": "STRT Rd, [Rn], #±imm",
+       "example": "strt r0, [r1], #4",
+       "cycles": "2N",
+       "notes": "User-mode access permissions"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STRB",
+     "mnemonics": [
+      "STRB",
+      "STRBT"
+     ],
+     "description": "Store the low byte of Rd",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "STRB Rd, [Rn, #±imm]",
+       "example": "strb r0, [r1, #1]",
+       "cycles": "2N",
+       "notes": "all LDR address forms work"
+      },
+      {
+       "syntax": "STRB Rd, [Rn], #±imm",
+       "example": "strb r0, [r1], #1",
+       "cycles": "2N"
+      },
+      {
+       "syntax": "STRBT Rd, [Rn], #±imm",
+       "example": "strbt r0, [r1], #1",
+       "cycles": "2N",
+       "notes": "User-mode access permissions"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STRH",
+     "description": "Store the low halfword of Rd",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "STRH Rd, [Rn, #±imm]",
+       "example": "strh r0, [r1, #2]",
+       "cycles": "2N",
+       "notes": "offset -255..255"
+      },
+      {
+       "syntax": "STRH Rd, [Rn, ±Rm]",
+       "example": "strh r0, [r1, r2]",
+       "cycles": "2N"
+      },
+      {
+       "syntax": "STRH Rd, [Rn], #±imm",
+       "example": "strh r0, [r1], #2",
+       "cycles": "2N"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Block transfers",
+   "notes": "n is the number of registers in the list.",
+   "instructions": [
+    {
+     "mnemonic": "LDM",
+     "mnemonics": [
+      "LDM",
+      "LDMIA",
+      "LDMIB",
+      "LDMDA",
+      "LDMDB",
+      "LDMFD",
+      "LDMED",
+      "LDMFA",
+      "LDMEA"
+     ],
+     "description": "Load multiple registers from consecutive words (lowest register from the lowest address)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "LDMIA Rn, {list}",
+       "example": "ldmia r0, {r1-r3}",
+       "cycles": "nS+1N+1I",
+       "notes": "IA (increment after) is the default: LDM = LDMIA"
+      },
+      {
+       "syntax": "LDMIA Rn!, {list}",
+       "example": "ldmia r0!, {r1-r3}",
+       "cycles": "nS+1N+1I",
+       "notes": "! writes the final address back to Rn"
+      },
+      {
+       "syntax": "LDMDB Rn, {list}",
+       "example": "ldmdb r0, {r1, r2}",
+       "cycles": "nS+1N+1I",
+       "notes": "also IB, DA and the stack names FD, ED, FA, EA (see the table)"
+      },
+      {
+       "syntax": "LDMFD SP!, {list, PC}",
+       "example": "ldmfd sp!, {r4-r7, pc}",
+       "cycles": "(n+1)S+2N+1I",
+       "notes": "loading PC returns or jumps"
+      },
+      {
+       "syntax": "LDMIA Rn, {list}^",
+       "example": "ldmia r0, {r1, r2}^",
+       "cycles": "nS+1N+1I",
+       "notes": "^ without PC: loads the User-mode registers; with PC: also copies SPSR to CPSR"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STM",
+     "mnemonics": [
+      "STM",
+      "STMIA",
+      "STMIB",
+      "STMDA",
+      "STMDB",
+      "STMFD",
+      "STMED",
+      "STMFA",
+      "STMEA"
+     ],
+     "description": "Store multiple registers to consecutive words",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "STMIA Rn, {list}",
+       "example": "stmia r0, {r1-r3}",
+       "cycles": "(n-1)S+2N"
+      },
+      {
+       "syntax": "STMIA Rn!, {list}",
+       "example": "stmia r0!, {r1-r3}",
+       "cycles": "(n-1)S+2N",
+       "notes": "! writes the final address back to Rn"
+      },
+      {
+       "syntax": "STMFD SP!, {list}",
+       "example": "stmfd sp!, {r4-r7, lr}",
+       "cycles": "(n-1)S+2N",
+       "notes": "push onto a full-descending stack (= STMDB)"
+      },
+      {
+       "syntax": "STMIA Rn, {list}^",
+       "example": "stmia r0, {r1, r2}^",
+       "cycles": "(n-1)S+2N",
+       "notes": "stores the User-mode registers"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PUSH",
+     "description": "Push registers onto the full-descending stack (STMFD SP!, {list})",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PUSH {list}",
+       "example": "push {r4-r7, lr}",
+       "cycles": "(n-1)S+2N"
+      },
+      {
+       "syntax": "PUSH {Rd}",
+       "example": "push {r0}",
+       "cycles": "2N",
+       "notes": "a single register is assembled as STR Rd, [SP, #-4]!"
+      }
+     ]
+    },
+    {
+     "mnemonic": "POP",
+     "description": "Pop registers from the full-descending stack (LDMFD SP!, {list})",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "POP {list}",
+       "example": "pop {r4-r7}",
+       "cycles": "nS+1N+1I"
+      },
+      {
+       "syntax": "POP {list, PC}",
+       "example": "pop {r4-r7, pc}",
+       "cycles": "(n+1)S+2N+1I",
+       "notes": "return from a subroutine that pushed LR"
+      },
+      {
+       "syntax": "POP {Rd}",
+       "example": "pop {r0}",
+       "cycles": "1S+1N+1I",
+       "notes": "a single register is assembled as LDR Rd, [SP], #4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SWP",
+     "mnemonics": [
+      "SWP",
+      "SWPB"
+     ],
+     "description": "Swap: Rd = [Rn], then [Rn] = Rm, as one locked bus operation",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "SWP Rd, Rm, [Rn]",
+       "example": "swp r0, r1, [r2]",
+       "cycles": "1S+2N+1I"
+      },
+      {
+       "syntax": "SWPB Rd, Rm, [Rn]",
+       "example": "swpb r0, r1, [r2]",
+       "cycles": "1S+2N+1I",
+       "notes": "byte"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Branches and exceptions",
+   "instructions": [
+    {
+     "mnemonic": "B",
+     "description": "Branch, within ±32 MiB",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "B label",
+       "example": "b label",
+       "cycles": "2S+1N"
+      },
+      {
+       "syntax": "Bcond label",
+       "example": "beq label",
+       "cycles": "2S+1N / 1S",
+       "notes": "taken / not taken; any condition suffix"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BL",
+     "description": "Branch with link: LR = the address of the next instruction",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BL label",
+       "example": "bl label",
+       "cycles": "2S+1N"
+      },
+      {
+       "syntax": "BLcond label",
+       "example": "blne label",
+       "cycles": "2S+1N / 1S"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BX",
+     "description": "Branch and exchange: jump to Rm AND NOT 1, entering Thumb state if bit 0 of Rm is 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BX Rm",
+       "example": "bx lr",
+       "cycles": "2S+1N",
+       "notes": "BX LR returns from a subroutine to ARM or Thumb code"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SWI",
+     "mnemonics": [
+      "SWI",
+      "SVC"
+     ],
+     "description": "Software interrupt: enter Supervisor mode through the vector at $00000008 (the BIOS)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "SWI #n",
+       "example": "swi 0x060000",
+       "cycles": "2S+1N",
+       "notes": "n is 24 bits. The GBA BIOS reads its function number from bits 23-16 in ARM state: SWI 0x060000 calls function 6 (Div)"
+      },
+      {
+       "syntax": "SVC #n",
+       "example": "svc 0x050000",
+       "cycles": "2S+1N",
+       "notes": "the newer name of SWI"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Status registers",
+   "instructions": [
+    {
+     "mnemonic": "MRS",
+     "description": "Rd = CPSR or SPSR",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "MRS Rd, CPSR",
+       "example": "mrs r0, cpsr",
+       "cycles": "1S"
+      },
+      {
+       "syntax": "MRS Rd, SPSR",
+       "example": "mrs r0, spsr",
+       "cycles": "1S",
+       "notes": "not in User or System mode"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MSR",
+     "description": "Write fields of CPSR or SPSR: `_c` control (bits 7-0: I, F, T, mode), `_x` and `_s` (unused on ARMv4), `_f` flags (bits 31-24); `_flg` = `_f`, `_ctl` = `_c`, no suffix = `_fc`",
+     "flags": "N Z C V (with _f)",
+     "forms": [
+      {
+       "syntax": "MSR CPSR_fields, Rm",
+       "example": "msr cpsr_c, r0",
+       "cycles": "1S",
+       "notes": "User mode can only change the flags"
+      },
+      {
+       "syntax": "MSR CPSR_f, #imm",
+       "example": "msr cpsr_f, #0xf0000000",
+       "cycles": "1S",
+       "notes": "an ARM immediate"
+      },
+      {
+       "syntax": "MSR SPSR_fields, Rm",
+       "example": "msr spsr_fc, r0",
+       "cycles": "1S"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "sources": [
+  "ARM Limited, *ARM7TDMI Technical Reference Manual* (rev r4p1, ARM DDI 0210C), chapter 6 *Instruction Cycle Timings*",
+  "ARM Limited, *ARM Architecture Reference Manual* (ARM DDI 0100E), ARMv4T ARM and Thumb instruction sets",
+  "Martin Korth, *GBATEK*, *ARM CPU Instruction Cycle Times* and the ARM/THUMB opcode chapters: https://problemkaputt.de/gbatek.htm"
+ ]
+}

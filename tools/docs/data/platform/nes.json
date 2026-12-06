@@ -1,0 +1,100 @@
+{
+ "title": "Nintendo Entertainment System / Famicom",
+ "summary": "The NES runs a Ricoh 2A03 (NTSC) or 2A07 (PAL): a 6502 core without decimal mode plus the APU sound channels, sprite DMA and the controller ports. Pictures come from the 2C02 PPU, which has its own 14-bit address space holding the pattern tables (cartridge CHR ROM or RAM), the nametables and the palettes. The CPU can only reach it through registers $2000-$2007.",
+ "addressDigits": 4,
+ "hardware": [
+  {"part": "CPU", "details": "Ricoh 2A03 (NTSC): 6502 core at 1.789773 MHz (master clock 21.477272 MHz / 12); 2A07 (PAL): 1.662607 MHz (26.601712 MHz / 16). No decimal mode: SED sets D, but ADC and SBC ignore it."},
+  {"part": "Frame timing", "details": "NTSC: 262 scanlines of 341 PPU dots, 3 PPU dots per CPU cycle: 29780.5 CPU cycles a frame (60.0988 Hz), of which about 2273 are in the vertical blank (scanlines 241-260). PAL: 312 scanlines, 3.2 dots per CPU cycle: 33247.5 cycles a frame (50.007 Hz), about 7459 in the vertical blank."},
+  {"part": "RAM", "details": "2 KiB work RAM; 2 KiB nametable RAM (VRAM) inside the console; 256 bytes of sprite memory (OAM) and 32 bytes of palette RAM inside the PPU."},
+  {"part": "Video", "details": "Ricoh 2C02 PPU: 256x240 pixels (NTSC TVs usually hide the top and bottom 8 lines), one background of 8x8 tiles, 64 sprites (8 a scanline) of 8x8 or 8x16, 4 background and 4 sprite palettes of 3 colours plus a shared backdrop, from a 64-entry master palette."},
+  {"part": "Sound", "details": "APU in the 2A03: two pulse channels, one triangle, one noise and the DMC (1-bit delta sample playback from CPU memory). The Famicom's cartridge port can mix in extra sound chips."},
+  {"part": "Sprite DMA", "details": "Writing page number $XX to $4014 copies $XX00-$XXFF to OAM, stalling the CPU for 513 cycles (514 when it starts on an odd cycle)."},
+  {"part": "Cartridge", "details": "PRG ROM in $8000-$FFFF (32 KiB without a mapper, more through bank switching), optional work RAM at $6000-$7FFF, CHR ROM or CHR RAM for the pattern tables. Its wiring also chooses the nametable mirroring. This assembler's `.cartridge` writes an iNES header for NROM (mapper 0)."}
+ ],
+ "memoryMaps": [
+  {"title": "CPU address space", "notes": "Addresses not decoded by anything return the last value on the data bus (open bus).", "regions": [
+   {"start": "0x0000", "end": "0x00FF", "name": "Work RAM: zero page", "notes": "fast addressing modes and the (zp),Y / (zp,X) pointers"},
+   {"start": "0x0100", "end": "0x01FF", "name": "Work RAM: stack", "notes": "the 6502 stack always lives here"},
+   {"start": "0x0200", "end": "0x07FF", "name": "Work RAM", "notes": "a page here is usually the OAM shadow copied with $4014"},
+   {"start": "0x0800", "end": "0x1FFF", "name": "Mirrors of $0000-$07FF", "notes": "three times"},
+   {"start": "0x2000", "end": "0x2007", "name": "PPU registers"},
+   {"start": "0x2008", "end": "0x3FFF", "name": "Mirrors of $2000-$2007", "notes": "every 8 bytes"},
+   {"start": "0x4000", "end": "0x4017", "name": "APU, sprite DMA and controller registers"},
+   {"start": "0x4018", "end": "0x401F", "name": "Disabled APU test registers"},
+   {"start": "0x4020", "end": "0x5FFF", "name": "Cartridge expansion", "notes": "used by some mappers"},
+   {"start": "0x6000", "end": "0x7FFF", "name": "Cartridge work RAM", "notes": "often battery-backed, when the cartridge has it"},
+   {"start": "0x8000", "end": "0xFFF9", "name": "Cartridge PRG ROM", "notes": "with NROM-128 the 16 KiB at $8000 is mirrored at $C000"},
+   {"start": "0xFFFA", "end": "0xFFFB", "name": "NMI vector", "notes": "the PPU's vertical blank interrupt, when PPUCTRL bit 7 is set"},
+   {"start": "0xFFFC", "end": "0xFFFD", "name": "Reset vector"},
+   {"start": "0xFFFE", "end": "0xFFFF", "name": "IRQ / BRK vector", "notes": "APU frame counter, DMC or mapper interrupts"}
+  ]},
+  {"title": "PPU address space", "notes": "Reached through PPUADDR ($2006, written high byte first) and PPUDATA ($2007), which advances the address by 1 or 32 (PPUCTRL bit 2). Only write it with rendering off or in the vertical blank.", "regions": [
+   {"start": "0x0000", "end": "0x0FFF", "name": "Pattern table 0", "notes": "256 tiles of 16 bytes (two bit planes), from the cartridge"},
+   {"start": "0x1000", "end": "0x1FFF", "name": "Pattern table 1", "notes": "PPUCTRL picks which table the background and the sprites use"},
+   {"start": "0x2000", "end": "0x23FF", "name": "Nametable 0", "notes": "32x30 tile numbers, then the 64-byte attribute table at $23C0 (a 2-bit palette for every 16x16 area)"},
+   {"start": "0x2400", "end": "0x27FF", "name": "Nametable 1"},
+   {"start": "0x2800", "end": "0x2BFF", "name": "Nametable 2", "notes": "the console has RAM for two nametables: the cartridge mirrors them horizontally or vertically"},
+   {"start": "0x2C00", "end": "0x2FFF", "name": "Nametable 3"},
+   {"start": "0x3000", "end": "0x3EFF", "name": "Mirror of $2000-$2EFF"},
+   {"start": "0x3F00", "end": "0x3F0F", "name": "Background palettes", "notes": "4 palettes of 4 entries; $3F00 is the backdrop colour"},
+   {"start": "0x3F10", "end": "0x3F1F", "name": "Sprite palettes", "notes": "$3F10/$3F14/$3F18/$3F1C mirror $3F00/$3F04/$3F08/$3F0C"},
+   {"start": "0x3F20", "end": "0x3FFF", "name": "Mirrors of the palettes"}
+  ]},
+  {"title": "Sprite memory (OAM)", "addressDigits": 2, "notes": "64 entries of 4 bytes, written through OAMADDR/OAMDATA or all at once by OAMDMA.", "regions": [
+   {"start": "0x00", "end": "0x00", "name": "Sprite 0: Y position minus 1"},
+   {"start": "0x01", "end": "0x01", "name": "Sprite 0: tile number", "notes": "for 8x16 sprites bit 0 picks the pattern table"},
+   {"start": "0x02", "end": "0x02", "name": "Sprite 0: attributes", "notes": "bit 7 vertical flip, 6 horizontal flip, 5 behind the background, 1-0 palette"},
+   {"start": "0x03", "end": "0x03", "name": "Sprite 0: X position"},
+   {"start": "0x04", "end": "0xFF", "name": "Sprites 1-63", "notes": "same layout"}
+  ]}
+ ],
+ "registerGroups": [
+  {"title": "PPU", "from": "0x2000", "to": "0x2007", "notes": "Reading PPUSTATUS clears the vertical blank flag and resets the shared write latch of PPUSCROLL and PPUADDR."},
+  {"title": "APU, DMA and controllers", "from": "0x4000", "to": "0x4017"}
+ ],
+ "requireRegisterDescriptions": true,
+ "registers": {
+  "PPUCTRL": "Write: bit 7 NMI at vertical blank, 5 sprite size (0: 8x8, 1: 8x16), 4 background pattern table, 3 sprite pattern table (8x8 only), 2 PPUDATA increment (0: +1, 1: +32), 1-0 base nametable (scroll bit 8 of X and Y)",
+  "PPUMASK": "Write: bits 7-5 colour emphasis (blue, green, red on NTSC), 4 show sprites, 3 show background, 2 sprites in the left 8 pixels, 1 background in the left 8 pixels, 0 greyscale",
+  "PPUSTATUS": "Read: bit 7 in vertical blank (cleared by the read), 6 sprite 0 hit, 5 sprite overflow",
+  "OAMADDR": "Write: OAM address for OAMDATA",
+  "OAMDATA": "Read/write: OAM byte at OAMADDR, which advances after a write",
+  "PPUSCROLL": "Write twice: X scroll, then Y scroll",
+  "PPUADDR": "Write twice: PPU address high byte, then low byte",
+  "PPUDATA": "Read/write: PPU memory at PPUADDR, which then advances. Reads below $3F00 are buffered: they return the previous read's byte",
+  "SQ1_VOL": "Pulse 1: bits 7-6 duty (12.5/25/50/75%), 5 length counter halt / envelope loop, 4 constant volume, 3-0 volume or envelope period",
+  "SQ1_SWEEP": "Pulse 1 sweep: bit 7 enable, 6-4 period, 3 negate, 2-0 shift",
+  "SQ1_LO": "Pulse 1 timer low 8 bits",
+  "SQ1_HI": "Pulse 1: bits 7-3 length counter load, 2-0 timer high bits; restarts the envelope and the phase",
+  "SQ2_VOL": "Pulse 2 duty and volume (as SQ1_VOL)",
+  "SQ2_SWEEP": "Pulse 2 sweep (as SQ1_SWEEP)",
+  "SQ2_LO": "Pulse 2 timer low 8 bits",
+  "SQ2_HI": "Pulse 2 length counter and timer high bits (as SQ1_HI)",
+  "TRI_LINEAR": "Triangle: bit 7 length counter halt / linear counter control, 6-0 linear counter reload",
+  "TRI_LO": "Triangle timer low 8 bits",
+  "TRI_HI": "Triangle: bits 7-3 length counter load, 2-0 timer high bits",
+  "NOISE_VOL": "Noise: bit 5 length counter halt / envelope loop, 4 constant volume, 3-0 volume or envelope period",
+  "NOISE_LO": "Noise: bit 7 short (93-step) mode, 3-0 period index",
+  "NOISE_HI": "Noise: bits 7-3 length counter load",
+  "DMC_FREQ": "DMC: bit 7 IRQ enable, 6 loop, 3-0 rate index",
+  "DMC_RAW": "DMC: bits 6-0 direct output level",
+  "DMC_START": "DMC sample address: $C000 + value x 64",
+  "DMC_LEN": "DMC sample length: value x 16 + 1 bytes",
+  "OAMDMA": "Write $XX: copies $XX00-$XXFF to OAM (513-514 CPU cycles)",
+  "SND_CHN": "Write: bits 4-0 enable DMC, noise, triangle, pulse 2, pulse 1. Read: bit 7 DMC IRQ, 6 frame IRQ, 4-0 channel active (length counter above 0); clears the frame IRQ",
+  "JOY1": "Write bit 0: 1 then 0 latches both controllers. Read: bit 0 next button of controller 1 (A, B, Select, Start, Up, Down, Left, Right)",
+  "JOY2": "Read: bit 0 next button of controller 2. Write: APU frame counter (bit 7 5-step mode, 6 IRQ inhibit)"
+ },
+ "notes": [
+  {"title": "Starting up", "text": "At reset the PPU ignores writes to PPUCTRL, PPUMASK, PPUSCROLL and PPUADDR for about 29658 CPU cycles. The usual start waits for two vertical blanks (polling bit 7 of PPUSTATUS) and clears RAM in between, then turns on the NMI and rendering."},
+  {"title": "Vertical blank budget", "text": "With rendering on, the PPU may only be written in the vertical blank: about 2273 CPU cycles on NTSC. Sprite DMA takes 513 of them, which leaves about 1760: an unrolled LDA abs,X / STA PPUDATA copy (8 cycles a byte) moves about 200 bytes of nametable or palette data."},
+  {"title": "DMC and controller reads", "text": "On the 2A03 a DMC sample fetch can repeat a CPU read of $4016/$4017 and lose a controller bit. Games that play DMC samples read the controllers twice and compare, or time the reads after sprite DMA."}
+ ],
+ "cpus": [
+  {"cpu": "6502", "role": "Ricoh 2A03 CPU", "clock": "1.789773 MHz (NTSC), 1.662607 MHz (PAL); no decimal mode."}
+ ],
+ "sources": [
+  "NESdev wiki, *CPU memory map*, *PPU memory map*, *PPU registers*, *APU* and *Cycle reference chart*: https://www.nesdev.org/wiki/",
+  "Brad Taylor, *2A03 technical reference* and *NTSC 2C02 technical reference*"
+ ]
+}

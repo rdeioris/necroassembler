@@ -1,0 +1,417 @@
+{
+ "title": "Sony PlayStation",
+ "summary": "The PlayStation pairs a 33.8688 MHz MIPS R3000A CPU with the GTE, a fixed-point vector coprocessor for 3D transforms and lighting, and a GPU that draws flat, Gouraud-shaded and textured polygons, lines and sprites into its own 1 MiB of VRAM. The CPU reaches every other part (GPU, SPU, CD-ROM, MDEC, controllers, timers, DMA) through memory-mapped registers at $1F801000; DMA moves the bulk data. Programs are PS-X EXE files that the BIOS loads into RAM from the CD.",
+ "addressDigits": 8,
+ "registerDigits": 8,
+ "hardware": [
+  {
+   "part": "CPU",
+   "details": "MIPS R3000A-compatible (LSI CW33300 core) at 33.8688 MHz (44100 Hz x 768), little-endian, no FPU, no TLB. 4 KiB instruction cache; the 1 KiB data cache is only usable as scratchpad RAM at $1F800000. Coprocessor 2 is the GTE."
+  },
+  {
+   "part": "GTE",
+   "details": "Geometry Transformation Engine: 16-bit fixed-point matrix and vector unit on the CPU's coprocessor interface. Rotation, translation and perspective of one vertex in 15 cycles (RTPS) or three in 23 (RTPT), normal clipping, Z averaging and lighting."
+  },
+  {
+   "part": "RAM",
+   "details": "2 MiB main RAM (EDO DRAM), mirrored through the first 8 MiB; 1 KiB scratchpad; 1 MiB VRAM in the GPU; 512 KiB sound RAM in the SPU; 32 KiB CD-ROM sector buffer."
+  },
+  {
+   "part": "Video",
+   "details": "GPU with 1 MiB VRAM laid out as a 1024x512 array of 16-bit pixels (5-5-5 RGB plus a mask bit), holding the display buffers, textures (4-bit and 8-bit with colour tables, or 15-bit direct) and colour tables. Display widths 256, 320, 368, 512 or 640 pixels, 240 or 480 lines (interlaced) on NTSC, 256/512 on PAL, 15-bit or 24-bit colour. Draws polygons (triangles and quads), lines and rectangles, with texture mapping, Gouraud shading, dithering and four semi-transparency modes; no Z buffer (games sort primitives through an ordering table)."
+  },
+  {
+   "part": "Frame timing",
+   "details": "The GPU's video clock is 53.693175 MHz (NTSC) or 53.203425 MHz (PAL). NTSC: 263 lines of 3413 video clocks (59.826 Hz non-interlaced, 59.94 Hz interlaced), a line is about 2153 CPU cycles and a frame about 566,000. PAL: 314 lines of 3406 clocks (49.761 Hz, 50 Hz interlaced), about 2168 CPU cycles a line and 681,000 a frame. The vertical blank raises IRQ 0."
+  },
+  {
+   "part": "Sound",
+   "details": "SPU: 24 voices playing 4-bit ADPCM samples (28 samples in each 16-byte block) from 512 KiB of sound RAM, with ADSR envelopes, pitch modulation, noise, and a reverb unit working in sound RAM; 44.1 kHz stereo output that also mixes CD audio."
+  },
+  {
+   "part": "CD-ROM",
+   "details": "Double-speed drive (150 or 300 KiB/s; 75 or 150 sectors a second) with its own controller, reading data sectors (2048 bytes), XA-ADPCM audio and CD-DA. Read through the four registers at $1F801800 and DMA channel 3."
+  },
+  {
+   "part": "MDEC",
+   "details": "Motion decoder: inverse DCT and YUV-to-RGB conversion of 16x16 macroblocks for full-motion video, fed and drained by DMA channels 0 and 1."
+  },
+  {
+   "part": "DMA",
+   "details": "Seven channels: 0 MDEC in, 1 MDEC out, 2 GPU (including linked lists for ordering tables), 3 CD-ROM, 4 SPU, 5 expansion port (PIO), 6 OTC (clears an ordering table in RAM). The CPU is stopped while a channel transfers, except in the chopping mode."
+  },
+  {
+   "part": "Timers",
+   "details": "Three 16-bit counters: timer 0 counts the system clock or the GPU dot clock, timer 1 the system clock or horizontal blanks, timer 2 the system clock or the system clock / 8; each can interrupt at a target value or on overflow."
+  },
+  {
+   "part": "Controllers",
+   "details": "Two ports, each with a controller and a memory card slot (128 KiB flash cards), on the synchronous serial interface SIO0 at $1F801040; the serial port SIO1 at $1F801050 is the link cable."
+  },
+  {
+   "part": "BIOS",
+   "details": "512 KiB ROM at $1FC00000 (reset at $BFC00000). Its kernel lives in the first 64 KiB of RAM and offers functions through the jump tables at $A0, $B0 and $C0: load the function number into $t1 and `jal 0x800000A0` (or B0/C0), e.g. A(3Fh) printf, A(44h) FlushCache, B(3Fh) puts."
+  },
+  {
+   "part": "Executables",
+   "details": "A PS-X EXE has a 2048-byte header: \"PS-X EXE\" at 0, the initial PC at $10, $gp at $14, the load address at $18 and the code size (a multiple of 2048) at $1C, a memory area to clear at $28/$2C, the initial stack at $30 and the region text at $4C. This assembler writes it: the code starts at $80010000 (`.org` before the first instruction moves it), `.psx_entry label` sets the start, `.psx_stack`, `.psx_gp`, `.psx_bss start, size` and `.psx_region na|eu|jp` fill the other fields."
+  }
+ ],
+ "memoryMaps": [
+  {
+   "title": "CPU address space",
+   "notes": "The same physical memory is seen three times: KUSEG ($00000000) and KSEG0 ($80000000) go through the instruction cache, KSEG1 ($A0000000) does not. Programs usually run in KSEG0 and use KSEG1 or the KUSEG addresses for I/O (the I/O registers are not cached in any segment: the CPU has no data cache). The scratchpad is only at $1F800000 and $9F800000, not in KSEG1.",
+   "regions": [
+    {
+     "start": "0x00000000",
+     "end": "0x0000FFFF",
+     "name": "Main RAM: BIOS kernel area",
+     "notes": "exception vectors at $80, the BIOS's variables and tables"
+    },
+    {
+     "start": "0x00010000",
+     "end": "0x001FFFFF",
+     "name": "Main RAM",
+     "notes": "PS-X EXE programs are normally loaded at $80010000"
+    },
+    {
+     "start": "0x00200000",
+     "end": "0x007FFFFF",
+     "name": "Mirrors of main RAM",
+     "notes": "three times"
+    },
+    {
+     "start": "0x1F000000",
+     "end": "0x1F7FFFFF",
+     "name": "Expansion region 1",
+     "notes": "parallel port devices (cheat cartridges); open bus without one"
+    },
+    {
+     "start": "0x1F800000",
+     "end": "0x1F8003FF",
+     "name": "Scratchpad",
+     "notes": "1 KiB of fast RAM (the data cache): no wait states"
+    },
+    {
+     "start": "0x1F801000",
+     "end": "0x1F801FFF",
+     "name": "I/O ports",
+     "notes": "see the next map"
+    },
+    {
+     "start": "0x1F802000",
+     "end": "0x1F803FFF",
+     "name": "Expansion region 2",
+     "notes": "debug and development hardware"
+    },
+    {
+     "start": "0x1FA00000",
+     "end": "0x1FBFFFFF",
+     "name": "Expansion region 3"
+    },
+    {
+     "start": "0x1FC00000",
+     "end": "0x1FC7FFFF",
+     "name": "BIOS ROM",
+     "notes": "8-bit bus"
+    },
+    {
+     "start": "0x80000000",
+     "end": "0x801FFFFF",
+     "name": "KSEG0: main RAM, cached"
+    },
+    {
+     "start": "0x9F800000",
+     "end": "0x9F8003FF",
+     "name": "KSEG0: scratchpad"
+    },
+    {
+     "start": "0xA0000000",
+     "end": "0xA01FFFFF",
+     "name": "KSEG1: main RAM, uncached"
+    },
+    {
+     "start": "0xBF801000",
+     "end": "0xBF801FFF",
+     "name": "KSEG1: I/O ports"
+    },
+    {
+     "start": "0xBFC00000",
+     "end": "0xBFC7FFFF",
+     "name": "KSEG1: BIOS ROM",
+     "notes": "the reset vector is $BFC00000"
+    },
+    {
+     "start": "0xFFFE0000",
+     "end": "0xFFFE01FF",
+     "name": "Cache control",
+     "notes": "BIU/cache configuration register at $FFFE0130 (instruction cache and scratchpad enable)"
+    }
+   ]
+  },
+  {
+   "title": "I/O ports",
+   "regions": [
+    {
+     "start": "0x1F801000",
+     "end": "0x1F801023",
+     "name": "Memory control",
+     "notes": "expansion base addresses and the wait states of each device (BIOS, SPU, CD-ROM, expansions)"
+    },
+    {
+     "start": "0x1F801040",
+     "end": "0x1F80104F",
+     "name": "SIO0: controllers and memory cards"
+    },
+    {
+     "start": "0x1F801050",
+     "end": "0x1F80105F",
+     "name": "SIO1: serial port"
+    },
+    {
+     "start": "0x1F801060",
+     "end": "0x1F801063",
+     "name": "RAM size",
+     "notes": "DRAM controller configuration"
+    },
+    {
+     "start": "0x1F801070",
+     "end": "0x1F801077",
+     "name": "Interrupt status and mask"
+    },
+    {
+     "start": "0x1F801080",
+     "end": "0x1F8010EF",
+     "name": "DMA channels 0-6",
+     "notes": "MADR, BCR and CHCR for each, $10 apart"
+    },
+    {
+     "start": "0x1F8010F0",
+     "end": "0x1F8010F7",
+     "name": "DMA control and interrupt"
+    },
+    {
+     "start": "0x1F801100",
+     "end": "0x1F80112F",
+     "name": "Timers 0-2",
+     "notes": "count, mode and target for each, $10 apart"
+    },
+    {
+     "start": "0x1F801800",
+     "end": "0x1F801803",
+     "name": "CD-ROM controller",
+     "notes": "four registers, banked by the index in the first"
+    },
+    {
+     "start": "0x1F801810",
+     "end": "0x1F801817",
+     "name": "GPU",
+     "notes": "GP0 / GPUREAD and GP1 / GPUSTAT"
+    },
+    {
+     "start": "0x1F801820",
+     "end": "0x1F801827",
+     "name": "MDEC",
+     "notes": "command/data and control/status"
+    },
+    {
+     "start": "0x1F801C00",
+     "end": "0x1F801D7F",
+     "name": "SPU voices",
+     "notes": "24 voices of 16 bytes: volume L/R, pitch, start address, ADSR, current envelope, loop address"
+    },
+    {
+     "start": "0x1F801D80",
+     "end": "0x1F801DBF",
+     "name": "SPU control",
+     "notes": "main and reverb volumes, key on/off, voice modes, transfer address, control and status"
+    },
+    {
+     "start": "0x1F801DC0",
+     "end": "0x1F801DFF",
+     "name": "SPU reverb configuration"
+    },
+    {
+     "start": "0x1F801E00",
+     "end": "0x1F801FFF",
+     "name": "SPU internal registers",
+     "notes": "current voice volumes"
+    }
+   ]
+  },
+  {
+   "title": "SPU sound RAM",
+   "addressDigits": 5,
+   "notes": "512 KiB, reached through the transfer address (SPU+$1A6, in 8-byte units) and the data FIFO or DMA channel 4. Sample and loop addresses are also in 8-byte units.",
+   "regions": [
+    {
+     "start": "0x00000",
+     "end": "0x003FF",
+     "name": "CD audio capture, left",
+     "notes": "the SPU writes the incoming CD audio here, a ring buffer"
+    },
+    {
+     "start": "0x00400",
+     "end": "0x007FF",
+     "name": "CD audio capture, right"
+    },
+    {
+     "start": "0x00800",
+     "end": "0x00BFF",
+     "name": "Voice 1 capture"
+    },
+    {
+     "start": "0x00C00",
+     "end": "0x00FFF",
+     "name": "Voice 3 capture"
+    },
+    {
+     "start": "0x01000",
+     "end": "0x7FFFF",
+     "name": "ADPCM samples and the reverb work area",
+     "notes": "the reverb buffer runs from the address in SPU+$1A2 to the end of RAM"
+    }
+   ]
+  }
+ ],
+ "registerGroups": [
+  {
+   "title": "Controllers and memory cards (SIO0)",
+   "from": "0x1F801040",
+   "to": "0x1F80104F",
+   "notes": "Each byte exchanged sends one and receives one: select the port with JOY_CTRL, write the byte to JOY_DATA, wait for JOY_STAT bit 1 and read the answer; a device that has more to say pulls /ACK, which raises IRQ 7. A digital pad answers the command bytes 01h, 42h, 00h, 00h, 00h with its ID and two bytes of buttons (0 = pressed)."
+  },
+  {
+   "title": "Interrupts",
+   "from": "0x1F801070",
+   "to": "0x1F801077",
+   "notes": "The bits of both: 0 vertical blank, 1 GPU (GP0 1Fh), 2 CD-ROM, 3 DMA, 4-6 timers 0-2, 7 controller/memory card /ACK, 8 SIO1, 9 SPU, 10 lightgun / expansion. An interrupt reaches the CPU as hardware interrupt 2 (COP0 SR bit 10 and CAUSE bit 10) while any bit set in both is pending."
+  },
+  {
+   "title": "DMA",
+   "from": "0x1F801080",
+   "to": "0x1F8010FF",
+   "notes": "Each channel has three registers. MADR is the RAM address (bits 0-23). BCR is the length: in sync mode 0 bits 0-15 are the word count (0 = 10000h); in mode 1 bits 0-15 are the block size in words and 16-31 the number of blocks; unused in mode 2. CHCR: bit 0 direction (0 to RAM, 1 from RAM), 1 step (0 forward, 1 backward), 8 chopping, 9-10 sync mode (0 all at once, 1 in blocks when the device asks, 2 linked list, for the GPU), 16-18 chopping DMA window, 20-22 chopping CPU window, 24 start / busy, 28 trigger (start mode 0 without waiting for the device). A channel also needs its enable bit in DPCR. Channel 5 (PIO) has no predefined names."
+  },
+  {
+   "title": "Timers",
+   "from": "0x1F801100",
+   "to": "0x1F80112F",
+   "notes": "Mode register bits: 0 synchronise with blanking, 1-2 synchronisation mode, 3 reset the counter at the target (otherwise at FFFFh), 4 IRQ at the target, 5 IRQ at FFFFh, 6 repeated IRQs (otherwise once), 7 toggle bit 10 instead of pulsing it, 8-9 clock source, 10 IRQ request (0 = requested), 11 reached the target, 12 reached FFFFh (11 and 12 clear when read). Writing the mode register resets the counter."
+  },
+  {
+   "title": "CD-ROM",
+   "from": "0x1F801800",
+   "to": "0x1F801803"
+  },
+  {
+   "title": "GPU",
+   "from": "0x1F801810",
+   "to": "0x1F801817",
+   "notes": "GP0 and GPUREAD share an address (write and read), as do GP1 and GPUSTAT. The command words are listed under *GPU commands* in the programming notes."
+  },
+  {
+   "title": "MDEC",
+   "from": "0x1F801820",
+   "to": "0x1F801827"
+  },
+  {
+   "title": "SPU",
+   "from": "0x1F801C00",
+   "to": "0x1F801FFF",
+   "notes": "All SPU registers are 16 bits wide: access them with LH/LHU/SH. Volumes are signed 15-bit values when bit 15 is 0 (-4000h..+3FFFh is -100%..+100%), sweep envelopes when bit 15 is 1."
+  },
+  {
+   "title": "Memory areas",
+   "from": "0x00000000",
+   "to": "0xFFFFFFFF"
+  }
+ ],
+ "requireRegisterDescriptions": true,
+ "registers": {
+  "RAM": "Main RAM in KSEG0 (cached instruction fetches): $80000000-$801FFFFF",
+  "RAM_UNCACHED": "Main RAM in KSEG1 (no cache): $A0000000-$A01FFFFF",
+  "SCRATCHPAD": "1 KiB scratchpad RAM, no wait states; not cached or mirrored in KSEG1",
+  "IO": "Base of the I/O ports, $1F801000-$1F801FFF",
+  "BIOS": "BIOS ROM in KSEG1, where the CPU starts after reset",
+  "JOY_DATA": "SIO0 data (8 bits used): write a byte to send it, read the byte received (a 8-byte receive FIFO)",
+  "JOY_STAT": "SIO0 status (read): bit 0 transmit ready, 1 receive FIFO not empty, 2 transmission finished, 3 receive parity error, 7 /ACK input low (a device acknowledged), 9 interrupt request, 11-31 baud rate timer",
+  "JOY_MODE": "SIO0 mode, 16 bits: bits 0-1 baud rate factor (1 = x1), 2-3 character length (3 = 8 bits), 4 parity enable, 5 odd parity, 8 clock polarity. The pads use $000D",
+  "JOY_CTRL": "SIO0 control, 16 bits: bit 0 transmit enable, 1 /JOY select output, 2 receive enable, 4 acknowledge (clears the interrupt and error flags), 6 reset, 8-9 receive interrupt mode, 10 transmit interrupt enable, 11 receive interrupt enable, 12 /ACK interrupt enable, 13 port (0 = slot 1, 1 = slot 2)",
+  "JOY_BAUD": "SIO0 baud rate reload value, 16 bits: the clock is 33.8688 MHz / (reload x factor); $0088 gives the pads' 250 kHz",
+  "I_STAT": "Interrupt status: a bit is set when its device raises an interrupt; write 0 to a bit to acknowledge it (1 leaves it unchanged)",
+  "I_MASK": "Interrupt mask: 1 enables the interrupt (same bits as I_STAT)",
+  "D0_MADR": "DMA channel 0 (MDEC in) RAM address",
+  "D0_BCR": "DMA channel 0 (MDEC in) block size and count",
+  "D0_CHCR": "DMA channel 0 (MDEC in) control: from RAM, sync mode 1",
+  "D1_MADR": "DMA channel 1 (MDEC out) RAM address",
+  "D1_BCR": "DMA channel 1 (MDEC out) block size and count",
+  "D1_CHCR": "DMA channel 1 (MDEC out) control: to RAM, sync mode 1",
+  "D2_MADR": "DMA channel 2 (GPU) RAM address: the data, or the first node of a linked list",
+  "D2_BCR": "DMA channel 2 (GPU) block size and count (unused for linked lists)",
+  "D2_CHCR": "DMA channel 2 (GPU) control: $01000201 sends blocks to GP0, $01000401 sends a linked list (an ordering table), $01000200 reads VRAM. Set the GPU's DMA direction with GP1(04h) first",
+  "D3_MADR": "DMA channel 3 (CD-ROM) RAM address",
+  "D3_BCR": "DMA channel 3 (CD-ROM) word count",
+  "D3_CHCR": "DMA channel 3 (CD-ROM) control: to RAM, sync mode 0 ($11000000 starts it)",
+  "D4_MADR": "DMA channel 4 (SPU) RAM address",
+  "D4_BCR": "DMA channel 4 (SPU) block size and count",
+  "D4_CHCR": "DMA channel 4 (SPU) control: $01000201 writes sound RAM, $01000200 reads it; the SPU's transfer mode (SPU_CNT bits 4-5) must match",
+  "D6_MADR": "DMA channel 6 (OTC) address of the last entry of the ordering table",
+  "D6_BCR": "DMA channel 6 (OTC) number of entries",
+  "D6_CHCR": "DMA channel 6 (OTC) control: $11000002 writes an empty ordering table backwards, each entry pointing to the previous one and the first holding the end marker $00FFFFFF",
+  "DPCR": "DMA control: 4 bits per channel (channel n at bits 4n-4n+3): bits 0-2 priority, bit 3 enable. The BIOS sets $07654321",
+  "DICR": "DMA interrupt: bit 15 force the IRQ, 16-22 interrupt enable per channel, 23 master enable, 24-30 per-channel flags (write 1 to clear), 31 IRQ flag (read only). IRQ 3 fires when a enabled channel finishes",
+  "T0_COUNT": "Timer 0 current value (16 bits)",
+  "T0_MODE": "Timer 0 mode; clock source (bits 8-9): 0 or 2 system clock, 1 or 3 GPU dot clock. Synchronisation follows the horizontal blank",
+  "T0_TARGET": "Timer 0 target value",
+  "T1_COUNT": "Timer 1 current value",
+  "T1_MODE": "Timer 1 mode; clock source: 0 or 2 system clock, 1 or 3 horizontal blanks (counts scanlines). Synchronisation follows the vertical blank",
+  "T1_TARGET": "Timer 1 target value",
+  "T2_COUNT": "Timer 2 current value",
+  "T2_MODE": "Timer 2 mode; clock source: 0 or 1 system clock, 2 or 3 system clock / 8. Synchronisation modes 0 and 3 stop the counter",
+  "T2_TARGET": "Timer 2 target value",
+  "CDROM": "CD-ROM index/status register (byte). Read: bits 0-1 the index, 2 XA-ADPCM FIFO not empty, 3 parameter FIFO empty, 4 parameter FIFO not full, 5 response FIFO not empty, 6 data FIFO not empty, 7 busy sending a command. Write bits 0-1: the index that selects what $1F801801-$1F801803 mean (command, parameters, interrupt enable and flags, data request, audio volumes). The controller answers each command with an interrupt (IRQ 2) and a response",
+  "GP0": "GPU command and data port (write): drawing commands, VRAM transfers and drawing settings, one word at a time or by DMA channel 2",
+  "GP1": "GPU display control (write): reset, display on/off, DMA direction, display area and video mode; the command is in bits 24-31",
+  "GPUREAD": "GPU response (read): VRAM data after a GP0(C0h) copy, or the answer to GP1(10h)",
+  "GPUSTAT": "GPU status (read): bits 0-10 the drawing mode from GP0(E1h), 11-12 mask settings, 13 interlace field, 16-18 horizontal resolution, 19 480 lines, 20 PAL, 21 24-bit display, 22 interlace, 23 display disabled, 24 IRQ1 requested, 25 DMA request, 26 ready to receive a command, 27 ready to send VRAM to the CPU, 28 ready to receive DMA blocks, 29-30 DMA direction, 31 the line being drawn is odd (interlaced modes)",
+  "MDEC_CMD": "MDEC command/parameter port (write) and decoded data (read)",
+  "MDEC_CTRL": "MDEC control (write): bit 31 reset, 30 enable DMA in, 29 enable DMA out. Status (read): bit 31 output FIFO empty, 30 input FIFO full, 29 busy, 28 input request, 27 output request, 25-26 output depth, 24 signed, 23 bit 15 set, 16-18 current block, 0-15 words remaining minus 1",
+  "SPU": "Base of the SPU registers: voice n's registers are at SPU + n x $10 (volume left/right, pitch with 1000h = 44.1 kHz, start address, ADSR, current envelope, repeat address)",
+  "SPU_MAIN_VOL_L": "Main volume, left",
+  "SPU_MAIN_VOL_R": "Main volume, right",
+  "SPU_KEY_ON": "Key on: a 1 in bit n (0-23, over two halfwords) starts voice n from its start address with the attack phase. Write-only",
+  "SPU_KEY_OFF": "Key off: a 1 in bit n starts voice n's release phase. Write-only",
+  "SPU_CNT": "SPU control: bit 15 SPU enable, 14 unmute, 8-13 noise frequency, 7 reverb master enable, 6 IRQ enable, 4-5 transfer mode (0 stop, 1 manual write, 2 DMA write, 3 DMA read), 3 external audio reverb, 2 CD audio reverb, 1 external audio enable, 0 CD audio enable",
+  "SPU_STAT": "SPU status (read): bits 0-5 the current mode (SPU_CNT bits 0-5, applied after a short delay), 6 IRQ flag, 7 DMA request, 8 DMA write request, 9 DMA read request, 10 transfer busy, 11 writing the second half of the capture buffers"
+ },
+ "notes": [
+  {
+   "title": "GPU commands",
+   "text": "GP0 takes a command word (command in bits 24-31, often a colour or parameters in bits 0-23) followed by its parameter words; coordinates are signed 11-bit X and Y packed as `y << 16 | x`, colours as `$00BBGGRR`.\n\n| GP0 | Command |\n|---|---|\n| `00h` | No operation |\n| `01h` | Clear the texture cache (after writing textures to VRAM) |\n| `02h` | Fill a rectangle in VRAM with a colour (ignores the drawing area and mask) |\n| `1Fh` | Request IRQ 1 |\n| `20h`-`3Fh` | Polygon. Bit 4 Gouraud shading (a colour per vertex), bit 3 four vertices (a quad) instead of three, bit 2 textured (a texture coordinate per vertex, with the colour table in the first and the texture page in the second), bit 1 semi-transparent, bit 0 raw texture (no colour blending) |\n| `40h`-`5Fh` | Line. Bit 4 Gouraud, bit 3 polyline (ended by `$55555555`), bit 1 semi-transparent |\n| `60h`-`7Fh` | Rectangle (sprite). Bits 3-4 size (0 given by a parameter, 1 1x1, 2 8x8, 3 16x16), bit 2 textured, bit 1 semi-transparent, bit 0 raw texture |\n| `80h` | Copy a rectangle within VRAM |\n| `A0h` | Copy a rectangle from the CPU to VRAM (data follows through GP0 or DMA) |\n| `C0h` | Copy a rectangle from VRAM to the CPU (read through GPUREAD or DMA) |\n| `E1h` | Drawing mode: texture page X (bits 0-3, x64) and Y (bit 4, x256), semi-transparency mode (5-6), texture depth (7-8: 4, 8 or 15 bits), dither (9), drawing to the displayed area allowed (10) |\n| `E2h` | Texture window (repeat a part of the texture page) |\n| `E3h` / `E4h` | Drawing area top-left / bottom-right (clipping) |\n| `E5h` | Drawing offset added to every vertex |\n| `E6h` | Mask bit: set it when drawing, skip masked pixels |\n\n| GP1 | Command |\n|---|---|\n| `00h` | Reset the GPU (display off, FIFO cleared) |\n| `01h` | Reset the command FIFO |\n| `02h` | Acknowledge IRQ 1 |\n| `03h` | Display enable (bit 0: 0 on, 1 off) |\n| `04h` | DMA direction: 0 off, 1 FIFO, 2 CPU to GP0, 3 GPUREAD to CPU |\n| `05h` | Start of the displayed area in VRAM (X in bits 0-9, Y in 10-18) |\n| `06h` | Horizontal display range on the screen, in video clocks (default $C60260: 260h-C60h) |\n| `07h` | Vertical display range, in lines (NTSC default 10h-100h) |\n| `08h` | Display mode: bits 0-1 width (256, 320, 512, 640), 6 width 368, 2 480 lines, 3 PAL, 4 24-bit colour, 5 interlace |\n| `10h` | Read a GPU setting (texture window, drawing area, offset, version) into GPUREAD |"
+  },
+  {
+   "title": "Ordering tables",
+   "text": "With no depth buffer, polygons are sorted: an ordering table is an array of linked-list heads, one per depth slot. DMA channel 6 (OTC) builds an empty table in RAM; each primitive packet starts with a header word (`size << 24 | address of the next packet`) and is linked into the slot of its average Z (AVSZ3/AVSZ4 give it). DMA channel 2 in linked-list mode then walks the table from the far end and feeds every packet to GP0 while the CPU builds the next frame's table in a second buffer."
+  },
+  {
+   "title": "Starting a program",
+   "text": "The BIOS loads the EXE, sets the PC, $gp and $sp from the header, and jumps to the entry point with the CPU's interrupts enabled in SR and the BIOS's own handler installed. A minimal program resets the GPU (GP1 00h), sets the video mode and display area (GP1 08h, 05h-07h), turns the display on (GP1 03h) and draws with GP0. To use the GTE, set bit 30 of COP0 SR first (`mfc0`, `or` with $40000000, `mtc0`). Interrupts are best handled through the BIOS's event functions or by hooking its handler: the kernel's exception code at $80000080 must stay in place for the BIOS calls to work."
+  },
+  {
+   "title": "Uncached and cached access",
+   "text": "Instructions run from the cache only from KUSEG and KSEG0 addresses, so run code at $8xxxxxxx. Data accesses are never cached, but a write into code that is already in the instruction cache is not seen until the cache is flushed (BIOS A(44h)): call it after loading or generating code. Put tight inner-loop data (matrices, vertex lists, small tables) in the scratchpad: its loads do not stall."
+  }
+ ],
+ "cpus": [
+  {
+   "cpu": "mips",
+   "role": "CPU and GTE",
+   "clock": "33.8688 MHz, with the GTE as coprocessor 2."
+  }
+ ],
+ "sources": [
+  "Martin Korth (nocash) and contributors, *PlayStation Specifications (psx-spx)*: *Memory Map*, *I/O Map*, *Memory Control*, *Interrupts*, *DMA Channels*, *Timers*, *CDROM Drive*, *Graphics Processing Unit (GPU)*, *Macroblock Decoder (MDEC)*, *Sound Processing Unit (SPU)*, *Controllers and Memory Cards*, *BIOS Overview* and *CDROM File Formats* (PS-X EXE): https://psx-spx.consoledev.net/",
+  "Sony Computer Entertainment, *PlayStation Hardware* and *Run-Time Library Overview* (developer documentation, 1995-1998)"
+ ]
+}

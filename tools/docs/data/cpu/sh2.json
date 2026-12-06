@@ -1,0 +1,1413 @@
+{
+ "title": "Hitachi SH-2",
+ "target": "sh2",
+ "summary": "32-bit RISC CPU (the SH7604 in the Saturn and the 32X) with sixteen general registers, fixed 16-bit instructions and a five-stage pipeline (fetch, decode, execute, memory access, write back) that completes one instruction a cycle when nothing stalls. Big-endian. Only loads and stores touch memory; immediates are 8 bits, so larger constants are loaded PC-relative from a literal pool. Branches are short and most are delayed. A hardware multiplier accumulates into MACH:MACL; division is done one bit at a time with DIV1 (or by the SH7604's divide unit).",
+ "setup": "imm = 0x12\ndisp = 8\nlabel:",
+ "cycleUnit": "Cycles",
+ "flagsTitle": "T bit",
+ "registers": [
+  {
+   "name": "R0",
+   "size": "32",
+   "use": "General register; also the implied index of `@(r0,rn)` and `@(r0,gbr)`, and the only register for byte/word displacement moves, MOVA and the `#imm,r0` logic forms"
+  },
+  {
+   "name": "R1-R14",
+   "size": "32",
+   "use": "General registers"
+  },
+  {
+   "name": "R15 (SP)",
+   "size": "32",
+   "use": "General register used as the stack pointer by exceptions, TRAPA and RTE; grows down"
+  },
+  {
+   "name": "SR",
+   "size": "32",
+   "use": "Status register: bit 0 T, 1 S, 4-7 I3-I0 (interrupt mask), 8 Q, 9 M"
+  },
+  {
+   "name": "GBR",
+   "size": "32",
+   "use": "Global base register for the `@(disp,gbr)` and `@(r0,gbr)` modes (often pointed at an I/O block)"
+  },
+  {
+   "name": "VBR",
+   "size": "32",
+   "use": "Vector base register: the exception vector table's address (0 at reset)"
+  },
+  {
+   "name": "MACH, MACL",
+   "size": "32 each",
+   "use": "Multiply-accumulate registers: the 64-bit result of DMULS/DMULU/MAC.L, the 32-bit result of MUL.L/MULS.W/MULU.W in MACL"
+  },
+  {
+   "name": "PR",
+   "size": "32",
+   "use": "Procedure register: the return address written by BSR, BSRF and JSR, used by RTS"
+  },
+  {
+   "name": "PC",
+   "size": "32",
+   "use": "Program counter; instructions are at even addresses. PC-relative operands count from the instruction's address + 4"
+  }
+ ],
+ "flags": [
+  {
+   "name": "T",
+   "title": "True/carry",
+   "meaning": "Result of comparisons and tests, carry/borrow of ADDC/SUBC, overflow of ADDV/SUBV, the bit shifted out; BT and BF branch on it"
+  },
+  {
+   "name": "S",
+   "title": "Saturation",
+   "meaning": "MAC.W saturates to 32 bits and MAC.L to 48 bits when set"
+  },
+  {
+   "name": "Q, M",
+   "title": "Division",
+   "meaning": "State of the DIV0S/DIV0U/DIV1 division steps"
+  },
+  {
+   "name": "I3-I0",
+   "title": "Interrupt mask",
+   "meaning": "Interrupts of this level or lower are masked (15 masks all but NMI)"
+  }
+ ],
+ "syntaxNotes": [
+  "GNU as syntax: registers `r0`-`r15` (`sp` is `r15`), with `sr`, `gbr`, `vbr`, `mach`, `macl` and `pr` for LDC/STC/LDS/STS. `!` starts a comment, and so does `#` at the start of a line; `;` separates statements. `.word`/`.short` are 16 bits, `.long` 32; `.align n` aligns to 2^n bytes, padding code with `nop`.",
+  "Operands: `#imm`, `@rn`, `@rn+` (post-increment), `@-rn` (pre-decrement), `@(disp,rn)`, `@(r0,rn)`, `@(disp,gbr)`, `@(r0,gbr)` and `@(disp,pc)`. Displacements are written in bytes and must be multiples of the access size: 0-15 units for `@(disp,rn)`, 0-255 for `@(disp,gbr)` and `@(disp,pc)`. In the examples `imm` is a value of 8 bits (signed for MOV, ADD and CMP/EQ, unsigned for the logic instructions), `disp` a displacement and `label` an address.",
+  "`mov.l #value, rn` and `mov.w #value, rn` load any 32-bit or 16-bit constant from a literal pool, emitted at the next `.ltorg` / `.pool` or at the end of the source; the bytes column shows the 2-byte instruction and the pool entry (equal values share one). Put the pool where it is not executed, e.g. after a `bra` and its delay slot, within 1020 bytes (longs) or 510 bytes (words) of the loads.",
+  "`mov.l label, rn`, `mov.w label, rn` and `mova label, r0` take the address of data ahead of the instruction (up to 1020 or 510 bytes); `mov.l` and `mova` count from the instruction's address + 4 rounded down to a multiple of 4. A word load sign-extends.",
+  "`cmp/eq` and `bf/s` are single mnemonics (`bt.s` and `bf.s` are accepted as well); `mac`, `muls`, `mulu` and `tas` are the Hitachi names of `mac.w`, `muls.w`, `mulu.w` and `tas.b`.",
+  "Delay slots are never filled or checked by the assembler: the instruction after BRA, BSR, BRAF, BSRF, JMP, JSR, RTS, RTE, BT/S and BF/S runs before the branch is taken."
+ ],
+ "timing": [
+  "The cycle counts are the minimum execution states from Hitachi's tables: CPU clocks with the instruction and its data in the cache or on-chip memory and no contention (28.6364 or 26.8741 MHz on the Saturn). Contention adds cycles as described below.",
+  "**Branches**: `3/1` means 3 cycles when the branch is taken and 1 when it is not (BT, BF); the delayed BT/S and BF/S take 2 or 1, and the unconditional delayed branches (BRA, BSR, BRAF, BSRF, JMP, JSR, RTS) take 2. The delay slot instruction's own cycles are added. Branch displacements reach -256..+254 bytes for BT/BF/BT/S/BF/S and -4096..+4094 for BRA/BSR, counted from the branch's address + 4.",
+  "**Delay slots**: the instruction after a delayed branch executes before the branch takes effect, and interrupts and address errors are not accepted between the two. A branch, RTE or TRAPA in a delay slot raises a slot illegal instruction exception. A PC-relative instruction (MOVA, `mov.w`/`mov.l @(disp,pc)`) in a delay slot computes from the branch target + 2 instead of its own address.",
+  "**Load use**: a load's result is written in the last pipeline stage, so an instruction that uses the register a load has just loaded waits one more cycle. Put an independent instruction between them.",
+  "**Memory access and fetch**: a slot where an instruction's data access (MA) and an instruction fetch (IF) from the bus coincide is split and takes the cycles of both. From the cache the CPU fetches two instructions a 32-bit access, so the fetch of the second of an aligned pair uses no bus cycle and does not conflict: placing loads and stores at longword-aligned addresses avoids the split. Uncached accesses (cache-through addresses, I/O) cost the wait states of the bus they go through.",
+  "**Multiplier**: MUL.L, MULS.W, MULU.W, DMULS.L, DMULU.L, MAC.W and MAC.L run in a separate multiplier. A range such as `2-4` is the minimum when the multiplier is free and its result is not needed right away, up to the maximum when the next instructions use the multiplier again or read or write MACH/MACL (STS, STS.L, LDS, LDS.L) before it has finished: the CPU stalls. For MAC.W and MAC.L Hitachi gives `3 (2)` and `3 (2-4)`: 3 cycles normally, and the bracketed count when the instruction is in contention with the multiplier instructions around it (a run of MACs overlaps in the multiplier). Keep multiplier instructions apart, and the STS that reads the result away from the multiply, to avoid stalls.",
+  "**Exceptions**: an interrupt or TRAPA pushes SR and then the return PC on the stack (R15) and jumps through the vector at VBR + 4 x vector number; TRAPA takes 8 cycles and RTE 4 (RTE is delayed: its slot instruction runs first)."
+ ],
+ "groups": [
+  {
+   "title": "Data transfer",
+   "notes": "Byte and word loads sign-extend; use EXTU.B / EXTU.W for unsigned values. Displacement and GBR forms of MOV.B and MOV.W only work with R0.",
+   "instructions": [
+    {
+     "mnemonic": "MOV",
+     "description": "Copy a register, or load a sign-extended 8-bit immediate",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "mov r2, r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov #imm, r1",
+       "cycles": "1",
+       "notes": "-128..127, sign-extended"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MOV.B",
+     "description": "Move a byte; loads sign-extend into the 32-bit register",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "mov.b r2, @r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.b @r2, r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.b r2, @-r1",
+       "cycles": "1",
+       "notes": "decrements r1 by 1 first"
+      },
+      {
+       "syntax": "mov.b @r2+, r1",
+       "cycles": "1",
+       "notes": "increments r2 by 1 after"
+      },
+      {
+       "syntax": "mov.b r0, @(disp,r2)",
+       "cycles": "1",
+       "notes": "disp 0-15"
+      },
+      {
+       "syntax": "mov.b @(disp,r2), r0",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.b r2, @(r0,r1)",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.b @(r0,r2), r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.b r0, @(disp,gbr)",
+       "cycles": "1",
+       "notes": "disp 0-255"
+      },
+      {
+       "syntax": "mov.b @(disp,gbr), r0",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MOV.W",
+     "description": "Move a 16-bit word (even address); loads sign-extend",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "mov.w r2, @r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.w @r2, r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.w r2, @-r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.w @r2+, r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.w r0, @(disp,r2)",
+       "cycles": "1",
+       "notes": "disp 0-30, even"
+      },
+      {
+       "syntax": "mov.w @(disp,r2), r0",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.w r2, @(r0,r1)",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.w @(r0,r2), r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.w r0, @(disp,gbr)",
+       "cycles": "1",
+       "notes": "disp 0-510"
+      },
+      {
+       "syntax": "mov.w @(disp,gbr), r0",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.w @(disp,pc), r1",
+       "cycles": "1",
+       "notes": "from the instruction + 4 + disp (0-510)"
+      },
+      {
+       "syntax": "mov.w label, r1",
+       "example": "mov.w data, r1\nnop\ndata: .word 0",
+       "cycles": "1",
+       "bytesText": "2",
+       "notes": "label 4-514 bytes ahead"
+      },
+      {
+       "syntax": "mov.w #0x1234, r1",
+       "example": "mov.w #0x1234, r1\nnop",
+       "cycles": "1",
+       "bytesText": "2 (+2)",
+       "notes": "the value from the literal pool"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MOV.L",
+     "description": "Move a 32-bit longword (address a multiple of 4)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "mov.l r2, @r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.l @r2, r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.l r2, @-r15",
+       "cycles": "1",
+       "notes": "push"
+      },
+      {
+       "syntax": "mov.l @r15+, r1",
+       "cycles": "1",
+       "notes": "pop"
+      },
+      {
+       "syntax": "mov.l r2, @(disp,r1)",
+       "cycles": "1",
+       "notes": "disp 0-60, any register"
+      },
+      {
+       "syntax": "mov.l @(disp,r2), r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.l r2, @(r0,r1)",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.l @(r0,r2), r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.l r0, @(disp,gbr)",
+       "cycles": "1",
+       "notes": "disp 0-1020"
+      },
+      {
+       "syntax": "mov.l @(disp,gbr), r0",
+       "cycles": "1"
+      },
+      {
+       "syntax": "mov.l @(disp,pc), r1",
+       "cycles": "1",
+       "notes": "from (the instruction + 4) AND NOT 3, + disp (0-1020)"
+      },
+      {
+       "syntax": "mov.l label, r1",
+       "example": "mov.l data, r1\nnop\n.align 2\ndata: .long 0",
+       "cycles": "1",
+       "bytesText": "2",
+       "notes": "label up to 1020 bytes past the base"
+      },
+      {
+       "syntax": "mov.l #0x12345678, r1",
+       "example": "mov.l #0x12345678, r1",
+       "cycles": "1",
+       "bytesText": "2 (+4)",
+       "notes": "the value from the literal pool"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MOVA",
+     "description": "R0 = the address of PC-relative data: (the instruction + 4) AND NOT 3, + disp",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "mova @(disp,pc), r0",
+       "cycles": "1",
+       "notes": "disp 0-1020"
+      },
+      {
+       "syntax": "mova label, r0",
+       "example": "mova data, r0\nnop\n.align 2\ndata: .long 0",
+       "cycles": "1",
+       "bytesText": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MOVT",
+     "description": "Rn = T (0 or 1)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "movt r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SWAP.B",
+     "description": "Rn = Rm with its two low bytes swapped",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "swap.b r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SWAP.W",
+     "description": "Rn = Rm with its two halves swapped",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "swap.w r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "XTRCT",
+     "description": "Rn = the middle 32 bits of Rm:Rn (Rm's low half above Rn's high half)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "xtrct r2, r1",
+       "cycles": "1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Arithmetic",
+   "notes": "A 32-bit by 16-bit division takes DIV0U/DIV0S and 16 x (ROTCL + DIV1); the Saturn's SH7604 also has a divide unit at $FFFFFF00 that divides in 39 cycles while the CPU goes on.",
+   "instructions": [
+    {
+     "mnemonic": "ADD",
+     "description": "Rn = Rn + Rm, or + a sign-extended 8-bit immediate",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "add r2, r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "add #imm, r1",
+       "cycles": "1",
+       "notes": "-128..127"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADDC",
+     "description": "Rn = Rn + Rm + T; T = carry",
+     "flags": "Carry",
+     "forms": [
+      {
+       "syntax": "addc r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADDV",
+     "description": "Rn = Rn + Rm; T = signed overflow",
+     "flags": "Overflow",
+     "forms": [
+      {
+       "syntax": "addv r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SUB",
+     "description": "Rn = Rn - Rm",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "sub r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SUBC",
+     "description": "Rn = Rn - Rm - T; T = borrow",
+     "flags": "Borrow",
+     "forms": [
+      {
+       "syntax": "subc r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SUBV",
+     "description": "Rn = Rn - Rm; T = signed underflow",
+     "flags": "Underflow",
+     "forms": [
+      {
+       "syntax": "subv r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NEG",
+     "description": "Rn = 0 - Rm",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "neg r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NEGC",
+     "description": "Rn = 0 - Rm - T; T = borrow. CLRT, then NEGC of the low word and of the high word, negates a 64-bit value",
+     "flags": "Borrow",
+     "forms": [
+      {
+       "syntax": "negc r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMP/EQ",
+     "description": "T = 1 if Rn = Rm (or R0 = the sign-extended immediate)",
+     "flags": "Result",
+     "forms": [
+      {
+       "syntax": "cmp/eq r2, r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "cmp/eq #imm, r0",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMP/HS",
+     "description": "T = 1 if Rn >= Rm, unsigned",
+     "flags": "Result",
+     "forms": [
+      {
+       "syntax": "cmp/hs r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMP/HI",
+     "description": "T = 1 if Rn > Rm, unsigned",
+     "flags": "Result",
+     "forms": [
+      {
+       "syntax": "cmp/hi r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMP/GE",
+     "description": "T = 1 if Rn >= Rm, signed",
+     "flags": "Result",
+     "forms": [
+      {
+       "syntax": "cmp/ge r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMP/GT",
+     "description": "T = 1 if Rn > Rm, signed",
+     "flags": "Result",
+     "forms": [
+      {
+       "syntax": "cmp/gt r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMP/PZ",
+     "description": "T = 1 if Rn >= 0",
+     "flags": "Result",
+     "forms": [
+      {
+       "syntax": "cmp/pz r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMP/PL",
+     "description": "T = 1 if Rn > 0",
+     "flags": "Result",
+     "forms": [
+      {
+       "syntax": "cmp/pl r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMP/STR",
+     "description": "T = 1 if any of the four bytes of Rn and Rm are equal (finds a zero byte in a string)",
+     "flags": "Result",
+     "forms": [
+      {
+       "syntax": "cmp/str r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DT",
+     "description": "Rn = Rn - 1; T = 1 if the result is 0 (loop counter)",
+     "flags": "Result",
+     "forms": [
+      {
+       "syntax": "dt r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "EXTS.B",
+     "description": "Rn = the low byte of Rm, sign-extended",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "exts.b r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "EXTS.W",
+     "description": "Rn = the low word of Rm, sign-extended",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "exts.w r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "EXTU.B",
+     "description": "Rn = the low byte of Rm, zero-extended",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "extu.b r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "EXTU.W",
+     "description": "Rn = the low word of Rm, zero-extended",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "extu.w r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DIV0S",
+     "description": "Start a signed division step sequence: Q = MSB of Rn, M = MSB of Rm, T = Q XOR M",
+     "flags": "Result",
+     "forms": [
+      {
+       "syntax": "div0s r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DIV0U",
+     "description": "Start an unsigned division step sequence: M = Q = T = 0",
+     "flags": "0",
+     "forms": [
+      {
+       "syntax": "div0u",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DIV1",
+     "description": "One step of division of Rn by Rm (one quotient bit into T); repeat with ROTCL to build the quotient",
+     "flags": "Result",
+     "forms": [
+      {
+       "syntax": "div1 r2, r1",
+       "cycles": "1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Multiply",
+   "notes": "Results go to MACH/MACL: read them with STS. Reading them, or starting another multiply, before the multiplier is done stalls the CPU (the larger counts).",
+   "instructions": [
+    {
+     "mnemonic": "MUL.L",
+     "description": "MACL = Rn x Rm, low 32 bits",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "mul.l r2, r1",
+       "cycles": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MULS.W",
+     "description": "MACL = Rn x Rm, signed 16 x 16 bits to 32 (`muls` is the same)",
+     "flags": "-",
+     "mnemonics": [
+      "MULS.W",
+      "MULS"
+     ],
+     "forms": [
+      {
+       "syntax": "muls.w r2, r1",
+       "cycles": "1-3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MULU.W",
+     "description": "MACL = Rn x Rm, unsigned 16 x 16 bits to 32 (`mulu` is the same)",
+     "flags": "-",
+     "mnemonics": [
+      "MULU.W",
+      "MULU"
+     ],
+     "forms": [
+      {
+       "syntax": "mulu.w r2, r1",
+       "cycles": "1-3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DMULS.L",
+     "description": "MACH:MACL = Rn x Rm, signed 32 x 32 bits to 64",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "dmuls.l r2, r1",
+       "cycles": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DMULU.L",
+     "description": "MACH:MACL = Rn x Rm, unsigned 32 x 32 bits to 64",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "dmulu.l r2, r1",
+       "cycles": "2-4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MAC.W",
+     "description": "MAC = MAC + @Rm x @Rn (signed 16-bit words), both pointers advance by 2; saturates to 32 bits when S = 1 (`mac` is the same)",
+     "flags": "-",
+     "mnemonics": [
+      "MAC.W",
+      "MAC"
+     ],
+     "forms": [
+      {
+       "syntax": "mac.w @r2+, @r1+",
+       "cycles": "3 (2)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MAC.L",
+     "description": "MAC = MAC + @Rm x @Rn (signed 32-bit longs), both pointers advance by 4; saturates to 48 bits when S = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "mac.l @r2+, @r1+",
+       "cycles": "3 (2-4)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CLRMAC",
+     "description": "MACH = MACL = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "clrmac",
+       "cycles": "1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Logic",
+   "instructions": [
+    {
+     "mnemonic": "AND",
+     "description": "Rn = Rn AND Rm, or R0 = R0 AND a zero-extended immediate",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "and r2, r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "and #imm, r0",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "AND.B",
+     "description": "Byte at GBR + R0 = byte AND immediate",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "and.b #imm, @(r0,gbr)",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OR",
+     "description": "Rn = Rn OR Rm, or R0 = R0 OR immediate",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "or r2, r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "or #imm, r0",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OR.B",
+     "description": "Byte at GBR + R0 = byte OR immediate",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "or.b #imm, @(r0,gbr)",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "XOR",
+     "description": "Rn = Rn XOR Rm, or R0 = R0 XOR immediate",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "xor r2, r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "xor #imm, r0",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "XOR.B",
+     "description": "Byte at GBR + R0 = byte XOR immediate",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "xor.b #imm, @(r0,gbr)",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NOT",
+     "description": "Rn = NOT Rm",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "not r2, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TST",
+     "description": "T = 1 if Rn AND Rm (or R0 AND immediate) is 0",
+     "flags": "Result",
+     "forms": [
+      {
+       "syntax": "tst r2, r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "tst #imm, r0",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TST.B",
+     "description": "T = 1 if the byte at GBR + R0 AND immediate is 0",
+     "flags": "Result",
+     "forms": [
+      {
+       "syntax": "tst.b #imm, @(r0,gbr)",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TAS.B",
+     "description": "Test and set: T = 1 if the byte at Rn is 0, then sets its bit 7, with a read-modify-write that other bus masters cannot interrupt, for semaphores between the CPUs (`tas` is the same)",
+     "flags": "Result",
+     "mnemonics": [
+      "TAS.B",
+      "TAS"
+     ],
+     "forms": [
+      {
+       "syntax": "tas.b @r1",
+       "cycles": "4"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Shifts and rotates",
+   "notes": "The SH-2 has no variable shift: shift counts other than 1, 2, 8 and 16 are made from these.",
+   "instructions": [
+    {
+     "mnemonic": "SHLL",
+     "description": "Rn = Rn << 1; T = the bit shifted out",
+     "flags": "MSB",
+     "forms": [
+      {
+       "syntax": "shll r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SHAL",
+     "description": "Arithmetic shift left: the same as SHLL",
+     "flags": "MSB",
+     "forms": [
+      {
+       "syntax": "shal r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SHLR",
+     "description": "Rn = Rn >> 1, logical; T = the bit shifted out",
+     "flags": "LSB",
+     "forms": [
+      {
+       "syntax": "shlr r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SHAR",
+     "description": "Rn = Rn >> 1, arithmetic (the sign is kept)",
+     "flags": "LSB",
+     "forms": [
+      {
+       "syntax": "shar r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ROTL",
+     "description": "Rotate left by 1; T = the bit rotated out of bit 31",
+     "flags": "MSB",
+     "forms": [
+      {
+       "syntax": "rotl r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ROTR",
+     "description": "Rotate right by 1; T = the bit rotated out of bit 0",
+     "flags": "LSB",
+     "forms": [
+      {
+       "syntax": "rotr r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ROTCL",
+     "description": "Rotate left by 1 through T",
+     "flags": "MSB",
+     "forms": [
+      {
+       "syntax": "rotcl r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ROTCR",
+     "description": "Rotate right by 1 through T",
+     "flags": "LSB",
+     "forms": [
+      {
+       "syntax": "rotcr r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SHLL2",
+     "description": "Rn = Rn << 2",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "shll2 r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SHLR2",
+     "description": "Rn = Rn >> 2, logical",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "shlr2 r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SHLL8",
+     "description": "Rn = Rn << 8",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "shll8 r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SHLR8",
+     "description": "Rn = Rn >> 8, logical",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "shlr8 r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SHLL16",
+     "description": "Rn = Rn << 16",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "shll16 r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SHLR16",
+     "description": "Rn = Rn >> 16, logical",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "shlr16 r1",
+       "cycles": "1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Branches",
+   "notes": "The cycles exclude the delay slot instruction. `3/1`: taken / not taken.",
+   "instructions": [
+    {
+     "mnemonic": "BT",
+     "description": "Branch if T = 1 (not delayed)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "bt label",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BF",
+     "description": "Branch if T = 0 (not delayed)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "bf label",
+       "cycles": "3/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BT/S",
+     "description": "Branch if T = 1, delayed (`bt.s` is accepted too)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "bt/s label",
+       "cycles": "2/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BF/S",
+     "description": "Branch if T = 0, delayed (`bf.s` is accepted too)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "bf/s label",
+       "cycles": "2/1"
+      },
+      {
+       "syntax": "bf.s label",
+       "cycles": "2/1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BRA",
+     "description": "Branch always, delayed (-4096..+4094 bytes)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "bra label",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BSR",
+     "description": "Branch to a subroutine, delayed: PR = the address after the delay slot",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "bsr label",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BRAF",
+     "description": "Branch to the instruction's address + 4 + Rm, delayed",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "braf r1",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BSRF",
+     "description": "Branch to a subroutine at the instruction's address + 4 + Rm, delayed",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "bsrf r1",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JMP",
+     "description": "Jump to the address in Rm, delayed",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jmp @r1",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JSR",
+     "description": "Jump to a subroutine at the address in Rm, delayed: PR = the address after the delay slot",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "jsr @r1",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RTS",
+     "description": "Return from a subroutine: PC = PR, delayed",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "rts",
+       "cycles": "2"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "System control",
+   "notes": "LDC and LDC.L to SR write the whole register (T, S, Q, M and the interrupt mask): T takes bit 0 of the value.",
+   "instructions": [
+    {
+     "mnemonic": "CLRT",
+     "description": "T = 0",
+     "flags": "0",
+     "forms": [
+      {
+       "syntax": "clrt",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SETT",
+     "description": "T = 1",
+     "flags": "1",
+     "forms": [
+      {
+       "syntax": "sett",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NOP",
+     "description": "No operation",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "nop",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RTE",
+     "description": "Return from an exception: pops PC and then SR from the stack, delayed",
+     "flags": "LSB",
+     "forms": [
+      {
+       "syntax": "rte",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SLEEP",
+     "description": "Enter the sleep (or standby) mode until an interrupt or reset",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "sleep",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TRAPA",
+     "description": "Trap: pushes SR and PC and jumps through the vector at VBR + imm x 4 (imm 0-255)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "trapa #imm",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDC",
+     "description": "Load a control register from Rm",
+     "flags": "SR: LSB",
+     "forms": [
+      {
+       "syntax": "ldc r1, sr",
+       "cycles": "1"
+      },
+      {
+       "syntax": "ldc r1, gbr",
+       "cycles": "1"
+      },
+      {
+       "syntax": "ldc r1, vbr",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDC.L",
+     "description": "Load a control register from memory and advance Rm by 4",
+     "flags": "SR: LSB",
+     "forms": [
+      {
+       "syntax": "ldc.l @r15+, sr",
+       "cycles": "3"
+      },
+      {
+       "syntax": "ldc.l @r15+, gbr",
+       "cycles": "3"
+      },
+      {
+       "syntax": "ldc.l @r15+, vbr",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDS",
+     "description": "Load MACH, MACL or PR from Rm",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "lds r1, mach",
+       "cycles": "1"
+      },
+      {
+       "syntax": "lds r1, macl",
+       "cycles": "1"
+      },
+      {
+       "syntax": "lds r1, pr",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDS.L",
+     "description": "Load MACH, MACL or PR from memory and advance Rm by 4",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "lds.l @r15+, mach",
+       "cycles": "1"
+      },
+      {
+       "syntax": "lds.l @r15+, macl",
+       "cycles": "1"
+      },
+      {
+       "syntax": "lds.l @r15+, pr",
+       "cycles": "1",
+       "notes": "pops the return address"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STC",
+     "description": "Rn = a control register",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "stc sr, r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "stc gbr, r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "stc vbr, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STC.L",
+     "description": "Decrement Rn by 4 and store a control register there",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "stc.l sr, @-r15",
+       "cycles": "2"
+      },
+      {
+       "syntax": "stc.l gbr, @-r15",
+       "cycles": "2"
+      },
+      {
+       "syntax": "stc.l vbr, @-r15",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STS",
+     "description": "Rn = MACH, MACL or PR",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "sts mach, r1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "sts macl, r1",
+       "cycles": "1",
+       "notes": "the result of MUL.L / MULS.W / MULU.W"
+      },
+      {
+       "syntax": "sts pr, r1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STS.L",
+     "description": "Decrement Rn by 4 and store MACH, MACL or PR there",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "sts.l mach, @-r15",
+       "cycles": "1"
+      },
+      {
+       "syntax": "sts.l macl, @-r15",
+       "cycles": "1"
+      },
+      {
+       "syntax": "sts.l pr, @-r15",
+       "cycles": "1",
+       "notes": "pushes the return address"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "sources": [
+  "Hitachi, *SH-1/SH-2 Programming Manual* (ADE-602-063, 3rd edition 1995): instruction set tables with execution states (section 5), pipeline operation and contention (section 7), delayed branches and slot illegal instructions",
+  "Hitachi, *SH7604 Hardware Manual* (SH7604 = the Saturn's SH-2): cache, division unit and on-chip peripherals",
+  "GNU binutils, *Renesas / SuperH Dependent Features*: https://sourceware.org/binutils/docs/as/SH-Dependent.html",
+  "shared-ptr.com, *SH instruction set summary* (issue and latency per SH core, cross-check): http://shared-ptr.com/sh_insns.html"
+ ]
+}

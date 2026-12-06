@@ -1,0 +1,1755 @@
+{
+ "title": "MIPS R3000A",
+ "target": "mips",
+ "summary": "32-bit MIPS I RISC CPU with a five-stage pipeline: one instruction a cycle when nothing stalls. Every instruction is 4 bytes; only loads and stores touch memory. The PlayStation's CPU (an LSI CW33300 core) has a 4 KiB instruction cache, 1 KiB of data cache wired as fast scratchpad RAM, no floating-point unit and no TLB, and the GTE (geometry transformation engine) as coprocessor 2. The assembler is little-endian, as the console.",
+ "setup": "imm = 0x1234\naddr = 0x1F801810\nlabel:",
+ "cycleUnit": "Cycles",
+ "registers": [
+  {
+   "name": "$zero ($0)",
+   "size": "32",
+   "use": "Always 0; writes are ignored"
+  },
+  {
+   "name": "$at ($1)",
+   "size": "32",
+   "use": "Assembler temporary: the pseudo-instructions use it as a scratch register"
+  },
+  {
+   "name": "$v0-$v1 ($2-$3)",
+   "size": "32",
+   "use": "Function results (and the BIOS call's return value in $v0)"
+  },
+  {
+   "name": "$a0-$a3 ($4-$7)",
+   "size": "32",
+   "use": "First four function arguments"
+  },
+  {
+   "name": "$t0-$t7 ($8-$15)",
+   "size": "32",
+   "use": "Temporaries, not preserved across calls ($t1 selects the function in BIOS calls)"
+  },
+  {
+   "name": "$s0-$s7 ($16-$23)",
+   "size": "32",
+   "use": "Saved registers, preserved across calls"
+  },
+  {
+   "name": "$t8-$t9 ($24-$25)",
+   "size": "32",
+   "use": "More temporaries"
+  },
+  {
+   "name": "$k0-$k1 ($26-$27)",
+   "size": "32",
+   "use": "Reserved for the exception handler (the BIOS's handler overwrites them at any interrupt)"
+  },
+  {
+   "name": "$gp ($28)",
+   "size": "32",
+   "use": "Global pointer (set from the EXE header with `.psx_gp`)"
+  },
+  {
+   "name": "$sp ($29)",
+   "size": "32",
+   "use": "Stack pointer, grows down; the EXE header sets it ($801FFFF0 by default)"
+  },
+  {
+   "name": "$fp / $s8 ($30)",
+   "size": "32",
+   "use": "Frame pointer or a ninth saved register"
+  },
+  {
+   "name": "$ra ($31)",
+   "size": "32",
+   "use": "Return address, written by JAL, JALR (by default), BAL, BGEZAL and BLTZAL"
+  },
+  {
+   "name": "HI, LO",
+   "size": "32 each",
+   "use": "Results of MULT/MULTU (HI:LO = 64-bit product) and DIV/DIVU (LO = quotient, HI = remainder); read with MFHI/MFLO"
+  },
+  {
+   "name": "PC",
+   "size": "32",
+   "use": "Program counter; always a multiple of 4"
+  }
+ ],
+ "syntaxNotes": [
+  "GNU as syntax: registers are written `$0`-`$31` or by name (`$zero`, `$at`, `$v0`, `$a0`, `$t0`, `$s0`, `$k0`, `$gp`, `$sp`, `$fp`/`$s8`, `$ra`). `#` starts a comment and `;` separates statements; `.word` is 32 bits and `.half` 16; `.align n` aligns to 2^n bytes.",
+  "In the examples `imm` is a 16-bit value, `addr` a 32-bit constant address and `label` a label. Branch and jump operands are target addresses: the assembler computes the offset from the delay slot.",
+  "Memory operands are `offset($base)`, `($base)`, a 32-bit address or `label` / `label($base)`. An offset or address that does not fit in a signed 16-bit field (or any label) becomes `lui` + the access, through the target register for loads and `$at` for stores: those forms show 8 or 12 bytes.",
+  "`%hi(x)` and `%lo(x)` give the halves of an address for `lui` and a 16-bit offset; `%hi` rounds up when bit 15 is set, because the offset is sign-extended.",
+  "The instructions are emitted in source order, as with GNU's `.set noreorder`: the assembler never fills a delay slot or inserts a `nop`. Put a useful instruction or a `nop` after every branch, jump and load whose result is used next.",
+  "Three-operand ALU instructions also accept two operands (`addu $t0, $t1` is `addu $t0, $t0, $t1`) and an immediate in place of the last register: it becomes the immediate form when it fits, or a constant loaded into `$at` first.",
+  "The pseudo-instructions (marked as such below) are GNU's macros and expand to the instructions shown; their byte count is the expansion's size. Those that need a scratch register use `$at`.",
+  "`div rs, rt` and `divu rs, rt` are the plain instructions (GNU as adds a divide-by-zero check to the two-operand form; the three-operand form `div $0, rs, rt` is the same in both).",
+  "GTE commands take their `sf` (bit 19: 1 shifts results right by 12 bits, the usual fixed-point setting; the default) and `lm` (bit 10: 1 clamps IR1-IR3 to 0..+7FFFh instead of -8000h..+7FFFh; default 0) fields as optional operands: `rtps`, `rtps 1, 0`. Sony's libraries issue the lighting commands (NCS, NCT, NCCS, NCCT, NCDS, NCDT, CC, CDP) with `lm` = 1. `mvmva sf, mx, v, cv, lm` takes all five fields, and `cop2 n` emits any command word. The command number in bits 20-24 of Sony's command words is ignored by the hardware, and the assembler leaves it 0."
+ ],
+ "timing": [
+  "The cycle counts are issue cycles at 33.8688 MHz, for code running from the instruction cache: nearly every instruction issues in 1 cycle. Stalls add to them: an instruction-cache miss, a load from slow memory, a full write queue, or reading HI/LO or a GTE result that is not ready yet.",
+  "**Load delay slot**: the register a load (LB, LBU, LH, LHU, LW, LWL, LWR, and MFC0/MFC2/CFC2) writes is not updated until the instruction after the load has executed: that instruction still sees the old value. LWL and LWR are the exception when paired on the same register (`lwl $t0, 3($a0)` then `lwr $t0, 0($a0)` merges an unaligned word).",
+  "**Branch delay slot**: the instruction after every jump and branch is always executed, whether or not the branch is taken. A taken branch has no other cost: the target's instruction issues right after the delay slot.",
+  "**+m** (loads): the CPU has no data cache, so a load waits for its data. Loads from the scratchpad ($1F800000) do not stall; loads from main RAM cost about 5 more cycles (psx-spx gives main RAM a 6-cycle access time); I/O, the BIOS ROM (an 8-bit bus) and the expansion regions are slower, by the wait states set in the memory control registers at $1F801008-$1F801020.",
+  "Stores go into a 4-word write queue and issue in 1 cycle; the CPU stalls only when the queue is full, and before any access to an uncached (KSEG1) address, which first drains the queue.",
+  "**Instruction fetch**: code in KUSEG and KSEG0 runs from the 4 KiB direct-mapped instruction cache (256 lines of 16 bytes); a miss refills a line from main RAM, several cycles per word. Code in KSEG1 ($A0000000-) or in the BIOS ROM is not cached and runs several times slower. Stores do not update the instruction cache: flush it (BIOS function A(44h) FlushCache) after writing code.",
+  "**Multiply and divide** run in a separate unit while the CPU goes on. MULT and MULTU take 6 cycles when `rs` (the first operand) is in -800h..7FFh (0..7FFh for MULTU), 9 cycles when it is in -100000h..FFFFFh (0..FFFFFh) and 13 cycles otherwise; the second operand's size does not matter, so put the smaller value first. DIV and DIVU always take 36 cycles. MFHI and MFLO stall until the result is ready, so independent instructions placed in between run for free.",
+  "**HI/LO hazard**: do not put MULT, MULTU, DIV, DIVU, MTHI or MTLO in the two instructions after an MFHI or MFLO: the MFHI or MFLO may then return the new value instead of the old one.",
+  "**GTE**: a GTE command issues in 1 cycle and runs for the cycles listed in its row while the CPU goes on; the CPU stalls only when it issues another GTE command or reads a GTE register (MFC2, CFC2, SWC2) before the command has finished. MFC2 and CFC2 have a load delay slot like loads. A value written with MTC2, CTC2 or LWC2 takes 2 more cycles to reach the GTE: put two instructions between the write and the command that uses it. Do not put GTE commands in branch delay slots.",
+  "An exception or interrupt saves the PC in EPC, pushes the interrupt-enable and mode bits of SR, and jumps to $80000080 ($BFC00180 while SR's BEV bit is set); RFE in the delay slot of the `jr` that returns pops them. Reset starts at $BFC00000."
+ ],
+ "tables": [
+  {
+   "title": "Coprocessor 0 registers",
+   "notes": "Read with `mfc0 rt, $n` and written with `mtc0 rt, $n` (MFC0 has a load delay slot). The PlayStation has no TLB: the registers 0-2, 4 and 10 of other R3000 systems do not exist.",
+   "columns": [
+    "Register",
+    "Name",
+    "Use"
+   ],
+   "rows": [
+    [
+     "$3",
+     "BPC",
+     "Breakpoint on execute: address"
+    ],
+    [
+     "$5",
+     "BDA",
+     "Breakpoint on data access: address"
+    ],
+    [
+     "$6",
+     "TAR",
+     "Target address of the branch whose delay slot raised the last exception"
+    ],
+    [
+     "$7",
+     "DCIC",
+     "Breakpoint and debug control"
+    ],
+    [
+     "$8",
+     "BadVaddr",
+     "The address that caused the last address error"
+    ],
+    [
+     "$9",
+     "BDAM",
+     "Data breakpoint address mask"
+    ],
+    [
+     "$11",
+     "BPCM",
+     "Execute breakpoint address mask"
+    ],
+    [
+     "$12",
+     "SR",
+     "Status: bit 0 IEc (interrupts enabled), 1 KUc (user mode), 2-5 the previous and old IE/KU pairs (pushed by exceptions, popped by RFE), 8-15 interrupt mask (bit 10 is the hardware interrupt line from I_STAT/I_MASK), 16 IsC (isolate cache: stores go to the cache, used to flush it), 22 BEV (exception vectors in the BIOS ROM), 30 CU2 (enable the GTE: set it before using COP2 instructions)"
+    ],
+    [
+     "$13",
+     "CAUSE",
+     "Cause of the last exception: bits 2-6 code (0 interrupt, 4/5 address error on load/store, 6/7 bus error, 8 SYSCALL, 9 BREAK, 10 reserved instruction, 11 coprocessor unusable, 12 overflow), 8-15 pending interrupts (bits 8-9 writable software interrupts), 31 BD (the exception happened in a branch delay slot)"
+    ],
+    [
+     "$14",
+     "EPC",
+     "Address to return to: the instruction that took the exception, or the branch when BD is set"
+    ],
+    [
+     "$15",
+     "PRID",
+     "Processor revision (2 on the PlayStation)"
+    ]
+   ]
+  },
+  {
+   "title": "GTE registers",
+   "notes": "Data registers are read and written with `mfc2`/`mtc2 rt, $n` and `lwc2`/`swc2 $n, offset(base)`; control registers with `cfc2`/`ctc2 rt, $n` (n = control register number minus 32). Vectors and matrices are 16-bit fixed point with 12 fraction bits (1.0 = 1000h).",
+   "columns": [
+    "Register",
+    "Name",
+    "Contents"
+   ],
+   "rows": [
+    [
+     "data 0-5",
+     "VXY0, VZ0, VXY1, VZ1, VXY2, VZ2",
+     "Input vectors V0-V2: X and Y packed in one word, Z in the next"
+    ],
+    [
+     "data 6",
+     "RGBC",
+     "Colour and GPU command code for the colour commands"
+    ],
+    [
+     "data 7",
+     "OTZ",
+     "Average Z from AVSZ3/AVSZ4 (an ordering table index)"
+    ],
+    [
+     "data 8-11",
+     "IR0-IR3",
+     "16-bit intermediate results; IR0 is the interpolation factor (depth cue) and IR1-IR3 a vector"
+    ],
+    [
+     "data 12-15",
+     "SXY0-SXY2, SXYP",
+     "Screen X/Y FIFO; writing SXYP pushes a new entry"
+    ],
+    [
+     "data 16-19",
+     "SZ0-SZ3",
+     "Screen Z FIFO"
+    ],
+    [
+     "data 20-22",
+     "RGB0-RGB2",
+     "Colour FIFO (the colour commands' results)"
+    ],
+    [
+     "data 24-27",
+     "MAC0-MAC3",
+     "32-bit accumulators (NCLIP's result is in MAC0)"
+    ],
+    [
+     "data 28-29",
+     "IRGB, ORGB",
+     "15-bit colour converted to and from IR1-IR3"
+    ],
+    [
+     "data 30-31",
+     "LZCS, LZCR",
+     "Write a value to LZCS, read its count of leading sign bits from LZCR"
+    ],
+    [
+     "control 0-4",
+     "RT11..RT33",
+     "Rotation matrix"
+    ],
+    [
+     "control 5-7",
+     "TRX, TRY, TRZ",
+     "Translation vector (32-bit)"
+    ],
+    [
+     "control 8-12",
+     "L11..L33",
+     "Light direction matrix"
+    ],
+    [
+     "control 13-15",
+     "RBK, GBK, BBK",
+     "Background (ambient) colour"
+    ],
+    [
+     "control 16-20",
+     "LR1..LB3",
+     "Light colour matrix"
+    ],
+    [
+     "control 21-23",
+     "RFC, GFC, BFC",
+     "Far colour (depth cue target)"
+    ],
+    [
+     "control 24-25",
+     "OFX, OFY",
+     "Screen offset (16.16 fixed point)"
+    ],
+    [
+     "control 26",
+     "H",
+     "Projection plane distance"
+    ],
+    [
+     "control 27-28",
+     "DQA, DQB",
+     "Depth cue coefficient and offset"
+    ],
+    [
+     "control 29-30",
+     "ZSF3, ZSF4",
+     "Scale factors for AVSZ3 and AVSZ4"
+    ],
+    [
+     "control 31",
+     "FLAG",
+     "Overflow and saturation flags of the last command; bit 31 is set when any error bit is"
+    ]
+   ]
+  }
+ ],
+ "groups": [
+  {
+   "title": "Loads and stores",
+   "notes": "A misaligned LH/LHU/LW/SH/SW raises an address error exception. Loads have a delay slot: the next instruction still sees the old value of the register.",
+   "instructions": [
+    {
+     "mnemonic": "LB",
+     "description": "Load a byte, sign-extended",
+     "forms": [
+      {
+       "syntax": "lb $t0, 4($a0)",
+       "cycles": "1+m"
+      },
+      {
+       "syntax": "lb $t0, label",
+       "cycles": "2+m",
+       "notes": "lui + lb"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LBU",
+     "description": "Load a byte, zero-extended",
+     "forms": [
+      {
+       "syntax": "lbu $t0, ($a0)",
+       "cycles": "1+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LH",
+     "description": "Load a halfword (address a multiple of 2), sign-extended",
+     "forms": [
+      {
+       "syntax": "lh $t0, 2($a0)",
+       "cycles": "1+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LHU",
+     "description": "Load a halfword, zero-extended",
+     "forms": [
+      {
+       "syntax": "lhu $t0, 2($a0)",
+       "cycles": "1+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LW",
+     "description": "Load a word (address a multiple of 4)",
+     "forms": [
+      {
+       "syntax": "lw $t0, 4($a0)",
+       "cycles": "1+m"
+      },
+      {
+       "syntax": "lw $t0, addr",
+       "cycles": "2+m",
+       "notes": "lui + lw, through the target register"
+      },
+      {
+       "syntax": "lw $t0, label($t1)",
+       "cycles": "3+m",
+       "notes": "lui + addu + lw"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LWL",
+     "description": "Load the left (high) part of an unaligned word: merges the bytes up to the word boundary into the high end of rt",
+     "forms": [
+      {
+       "syntax": "lwl $t0, 3($a0)",
+       "cycles": "1+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LWR",
+     "description": "Load the right (low) part of an unaligned word into the low end of rt",
+     "forms": [
+      {
+       "syntax": "lwr $t0, 0($a0)",
+       "cycles": "1+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SB",
+     "description": "Store the low byte",
+     "forms": [
+      {
+       "syntax": "sb $t0, 4($a0)",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SH",
+     "description": "Store the low halfword",
+     "forms": [
+      {
+       "syntax": "sh $t0, 4($a0)",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SW",
+     "description": "Store a word",
+     "forms": [
+      {
+       "syntax": "sw $t0, 4($a0)",
+       "cycles": "1"
+      },
+      {
+       "syntax": "sw $t0, label",
+       "cycles": "2",
+       "notes": "lui $at + sw"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SWL",
+     "description": "Store the left (high) part of an unaligned word; the assembler has no SWR, so use USW for unaligned stores",
+     "forms": [
+      {
+       "syntax": "swl $t0, 3($a0)",
+       "cycles": "1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Arithmetic",
+   "instructions": [
+    {
+     "mnemonic": "ADD",
+     "description": "rd = rs + rt; an exception on signed overflow (rd is not written)",
+     "forms": [
+      {
+       "syntax": "add $t0, $t1, $t2",
+       "cycles": "1"
+      },
+      {
+       "syntax": "add $t0, $t1, imm",
+       "cycles": "1",
+       "notes": "becomes ADDI"
+      },
+      {
+       "syntax": "add $t0, $t1, 0x12345",
+       "cycles": "3",
+       "notes": "lui $at + ori $at + add"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADDI",
+     "description": "rt = rs + sign-extended imm; an exception on signed overflow",
+     "forms": [
+      {
+       "syntax": "addi $t0, $t1, imm",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADDIU",
+     "description": "rt = rs + sign-extended imm, no overflow exception (\"unsigned\" only means that)",
+     "forms": [
+      {
+       "syntax": "addiu $sp, $sp, -16",
+       "cycles": "1"
+      },
+      {
+       "syntax": "addiu $a0, $a0, %lo(addr)",
+       "cycles": "1",
+       "notes": "the low half of an address after lui"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADDU",
+     "description": "rd = rs + rt, no overflow exception",
+     "forms": [
+      {
+       "syntax": "addu $v0, $v1, $a0",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SUB",
+     "description": "rd = rs - rt; an exception on signed overflow",
+     "forms": [
+      {
+       "syntax": "sub $t0, $t1, $t2",
+       "cycles": "1"
+      },
+      {
+       "syntax": "sub $t0, $t1, imm",
+       "cycles": "1",
+       "notes": "ADDI with -imm"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SUBU",
+     "description": "rd = rs - rt, no overflow exception",
+     "forms": [
+      {
+       "syntax": "subu $t0, $t1, $t2",
+       "cycles": "1"
+      },
+      {
+       "syntax": "subu $t0, $t1, imm",
+       "cycles": "1",
+       "notes": "ADDIU with -imm"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SLT",
+     "description": "rd = 1 if rs < rt (signed), else 0",
+     "forms": [
+      {
+       "syntax": "slt $t0, $t1, $t2",
+       "cycles": "1"
+      },
+      {
+       "syntax": "slt $t0, $t1, imm",
+       "cycles": "1",
+       "notes": "becomes SLTI"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SLTI",
+     "description": "rt = 1 if rs < sign-extended imm (signed), else 0",
+     "forms": [
+      {
+       "syntax": "slti $t0, $t1, imm",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SLTIU",
+     "description": "rt = 1 if rs < sign-extended imm, compared unsigned, else 0",
+     "forms": [
+      {
+       "syntax": "sltiu $t0, $t1, imm",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SLTU",
+     "description": "rd = 1 if rs < rt (unsigned), else 0",
+     "forms": [
+      {
+       "syntax": "sltu $t0, $t1, $t2",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LUI",
+     "description": "rt = imm << 16 (the low half cleared)",
+     "forms": [
+      {
+       "syntax": "lui $t0, 0x1F80",
+       "cycles": "1"
+      },
+      {
+       "syntax": "lui $t0, %hi(addr)",
+       "cycles": "1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Logic",
+   "instructions": [
+    {
+     "mnemonic": "AND",
+     "description": "rd = rs AND rt",
+     "forms": [
+      {
+       "syntax": "and $t0, $t1, $t2",
+       "cycles": "1"
+      },
+      {
+       "syntax": "and $t0, $t1, imm",
+       "cycles": "1",
+       "notes": "becomes ANDI"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ANDI",
+     "description": "rt = rs AND zero-extended imm",
+     "forms": [
+      {
+       "syntax": "andi $t0, $t1, 0xFF",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OR",
+     "description": "rd = rs OR rt",
+     "forms": [
+      {
+       "syntax": "or $t0, $t1, $t2",
+       "cycles": "1"
+      },
+      {
+       "syntax": "or $t0, imm",
+       "cycles": "1",
+       "notes": "becomes ORI: two operands mean rd = rd OR imm"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ORI",
+     "description": "rt = rs OR zero-extended imm",
+     "forms": [
+      {
+       "syntax": "ori $t0, $t0, 0xFFFF",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "XOR",
+     "description": "rd = rs XOR rt",
+     "forms": [
+      {
+       "syntax": "xor $t0, $t1, $t2",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "XORI",
+     "description": "rt = rs XOR zero-extended imm",
+     "forms": [
+      {
+       "syntax": "xori $t0, $t1, 1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NOR",
+     "description": "rd = NOT (rs OR rt)",
+     "forms": [
+      {
+       "syntax": "nor $t0, $t1, $t2",
+       "cycles": "1"
+      },
+      {
+       "syntax": "nor $t0, $t1, imm",
+       "cycles": "2",
+       "notes": "ori + nor"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Shifts",
+   "instructions": [
+    {
+     "mnemonic": "SLL",
+     "description": "rd = rt << sa (0-31); with a register as the amount it is SLLV",
+     "forms": [
+      {
+       "syntax": "sll $t0, $t1, 4",
+       "cycles": "1"
+      },
+      {
+       "syntax": "sll $t0, $t1, $t2",
+       "cycles": "1",
+       "notes": "becomes SLLV"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SRL",
+     "description": "rd = rt >> sa, zeros shifted in",
+     "forms": [
+      {
+       "syntax": "srl $t0, $t1, 4",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SRA",
+     "description": "rd = rt >> sa, the sign bit shifted in",
+     "forms": [
+      {
+       "syntax": "sra $t0, $t1, 4",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SLLV",
+     "description": "rd = rt << (rs AND 31)",
+     "forms": [
+      {
+       "syntax": "sllv $t0, $t1, $t2",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SRLV",
+     "description": "rd = rt >> (rs AND 31), logical",
+     "forms": [
+      {
+       "syntax": "srlv $t0, $t1, $t2",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SRAV",
+     "description": "rd = rt >> (rs AND 31), arithmetic",
+     "forms": [
+      {
+       "syntax": "srav $t0, $t1, $t2",
+       "cycles": "1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Multiply and divide",
+   "notes": "The cycles in brackets are the time until HI and LO hold the result; **+s** is the stall of MFHI/MFLO while it is not ready. Keep MULT/DIV/MTHI/MTLO out of the two instructions after an MFHI/MFLO.",
+   "instructions": [
+    {
+     "mnemonic": "MULT",
+     "description": "HI:LO = rs x rt, signed 64-bit product",
+     "forms": [
+      {
+       "syntax": "mult $a0, $a1",
+       "cycles": "1 (6/9/13)",
+       "notes": "the result is ready after 6, 9 or 13 cycles depending on rs"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MULTU",
+     "description": "HI:LO = rs x rt, unsigned",
+     "forms": [
+      {
+       "syntax": "multu $a0, $a1",
+       "cycles": "1 (6/9/13)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DIV",
+     "description": "LO = rs / rt, HI = rs mod rt, signed; no exception on division by zero (LO is -1 or +1, HI = rs)",
+     "forms": [
+      {
+       "syntax": "div $a0, $a1",
+       "cycles": "1 (36)"
+      },
+      {
+       "syntax": "div $0, $a0, $a1",
+       "cycles": "1 (36)",
+       "notes": "the GNU three-operand form, same instruction"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DIVU",
+     "description": "LO = rs / rt, HI = rs mod rt, unsigned (by zero: LO = FFFFFFFFh, HI = rs)",
+     "forms": [
+      {
+       "syntax": "divu $a0, $a1",
+       "cycles": "1 (36)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MFHI",
+     "description": "rd = HI; stalls until a running multiply or divide is done",
+     "forms": [
+      {
+       "syntax": "mfhi $v0",
+       "cycles": "1+s"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MFLO",
+     "description": "rd = LO; stalls until a running multiply or divide is done",
+     "forms": [
+      {
+       "syntax": "mflo $v0",
+       "cycles": "1+s"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MTHI",
+     "description": "HI = rs",
+     "forms": [
+      {
+       "syntax": "mthi $a0",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MTLO",
+     "description": "LO = rs",
+     "forms": [
+      {
+       "syntax": "mtlo $a0",
+       "cycles": "1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Jumps and branches",
+   "notes": "Every jump and branch has a delay slot: the next instruction is executed before the target. Branch offsets count from the delay slot's address.",
+   "instructions": [
+    {
+     "mnemonic": "J",
+     "description": "Jump to an address in the same 256 MiB region as the delay slot; `j reg` is JR",
+     "forms": [
+      {
+       "syntax": "j label",
+       "cycles": "1"
+      },
+      {
+       "syntax": "j $t0",
+       "cycles": "1",
+       "notes": "becomes JR"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JAL",
+     "description": "Jump and link: $ra = the address after the delay slot; `jal reg` is JALR",
+     "forms": [
+      {
+       "syntax": "jal label",
+       "cycles": "1"
+      },
+      {
+       "syntax": "jal $t0",
+       "cycles": "1",
+       "notes": "becomes JALR $ra"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JR",
+     "description": "Jump to the address in rs (`jr $ra` returns)",
+     "forms": [
+      {
+       "syntax": "jr $ra",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JALR",
+     "description": "Jump to rs and link into rd ($ra when omitted); rd must not be rs",
+     "forms": [
+      {
+       "syntax": "jalr $t0",
+       "cycles": "1"
+      },
+      {
+       "syntax": "jalr $t1, $t0",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BEQ",
+     "description": "Branch if rs = rt (+-128 KiB from the delay slot)",
+     "forms": [
+      {
+       "syntax": "beq $t0, $t1, label",
+       "cycles": "1"
+      },
+      {
+       "syntax": "beq $t0, imm, label",
+       "cycles": "2",
+       "notes": "the value loaded into $at first (0 uses $zero)"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BNE",
+     "description": "Branch if rs <> rt",
+     "forms": [
+      {
+       "syntax": "bne $t0, $t1, label",
+       "cycles": "1"
+      },
+      {
+       "syntax": "bne $t0, 0, label",
+       "cycles": "1",
+       "notes": "compares with $zero"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BGEZ",
+     "description": "Branch if rs >= 0",
+     "forms": [
+      {
+       "syntax": "bgez $t0, label",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BGEZAL",
+     "description": "Branch if rs >= 0, and link into $ra (always written)",
+     "forms": [
+      {
+       "syntax": "bgezal $t0, label",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BGTZ",
+     "description": "Branch if rs > 0",
+     "forms": [
+      {
+       "syntax": "bgtz $t0, label",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BLEZ",
+     "description": "Branch if rs <= 0",
+     "forms": [
+      {
+       "syntax": "blez $t0, label",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BLTZ",
+     "description": "Branch if rs < 0",
+     "forms": [
+      {
+       "syntax": "bltz $t0, label",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BLTZAL",
+     "description": "Branch if rs < 0, and link into $ra (always written)",
+     "forms": [
+      {
+       "syntax": "bltzal $t0, label",
+       "cycles": "1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "System and coprocessor 0",
+   "instructions": [
+    {
+     "mnemonic": "SYSCALL",
+     "description": "System call exception (code 8); the optional 20-bit code is for the handler. The BIOS uses it for its critical sections: `li $a0, 1` + `syscall` is EnterCriticalSection",
+     "forms": [
+      {
+       "syntax": "syscall",
+       "cycles": "1"
+      },
+      {
+       "syntax": "syscall 1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BREAK",
+     "description": "Breakpoint exception (code 9), with optional codes for a debugger",
+     "forms": [
+      {
+       "syntax": "break",
+       "cycles": "1"
+      },
+      {
+       "syntax": "break 7",
+       "cycles": "1"
+      },
+      {
+       "syntax": "break 1, 2",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MFC0",
+     "description": "rt = a coprocessor 0 register (load delay slot)",
+     "forms": [
+      {
+       "syntax": "mfc0 $t0, $12",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MTC0",
+     "description": "Coprocessor 0 register = rt",
+     "forms": [
+      {
+       "syntax": "mtc0 $t0, $12",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RFE",
+     "description": "Restore from exception: pops SR's interrupt-enable/mode stack. Put it in the delay slot of the `jr` to EPC",
+     "forms": [
+      {
+       "syntax": "rfe",
+       "cycles": "1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "GTE transfers",
+   "notes": "**+g**: the stall until a running GTE command has finished. SR bit 30 (CU2) must be set before any COP2 instruction.",
+   "instructions": [
+    {
+     "mnemonic": "MFC2",
+     "description": "rt = a GTE data register (load delay slot; stalls while a command runs)",
+     "forms": [
+      {
+       "syntax": "mfc2 $t0, $7",
+       "cycles": "1+g"
+      },
+      {
+       "syntax": "mfc2 $t0, 7",
+       "cycles": "1+g",
+       "notes": "the register may be written as a plain number"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MTC2",
+     "description": "GTE data register = rt",
+     "forms": [
+      {
+       "syntax": "mtc2 $t0, $0",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CFC2",
+     "description": "rt = a GTE control register (0-31 = control registers 32-63)",
+     "forms": [
+      {
+       "syntax": "cfc2 $t0, $31",
+       "cycles": "1+g",
+       "notes": "reads FLAG"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CTC2",
+     "description": "GTE control register = rt",
+     "forms": [
+      {
+       "syntax": "ctc2 $t0, $26",
+       "cycles": "1",
+       "notes": "writes H"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LWC2",
+     "description": "Load a GTE data register from memory",
+     "forms": [
+      {
+       "syntax": "lwc2 $0, 0($a0)",
+       "cycles": "1+m",
+       "notes": "loads VXY0"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SWC2",
+     "description": "Store a GTE data register to memory (stalls while a command runs)",
+     "forms": [
+      {
+       "syntax": "swc2 $14, 4($a1)",
+       "cycles": "1+g",
+       "notes": "stores SXY2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "COP2",
+     "description": "Issue any GTE command word (25 bits)",
+     "forms": [
+      {
+       "syntax": "cop2 0x180001",
+       "cycles": "1",
+       "notes": "the RTPS command word"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "GTE commands",
+   "notes": "Each command issues in 1 CPU cycle and the GTE then works for the number of cycles shown; the CPU goes on in parallel and only waits when it touches the GTE again before the command is done. The colour commands push their results into the RGB FIFO.",
+   "instructions": [
+    {
+     "mnemonic": "RTPS",
+     "description": "Perspective transform of V0: rotate by RT, translate by TR, project with H and OFX/OFY; pushes SXY and SZ, sets IR0 from DQA/DQB",
+     "forms": [
+      {
+       "syntax": "rtps",
+       "cycles": "15"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RTPT",
+     "description": "RTPS for V0, V1 and V2 (a triangle's three vertices)",
+     "forms": [
+      {
+       "syntax": "rtpt",
+       "cycles": "23"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NCLIP",
+     "description": "Normal clipping: MAC0 = the cross product of SXY0-SXY2 (its sign is the winding order: back faces are negative or positive depending on the vertex order)",
+     "forms": [
+      {
+       "syntax": "nclip",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "AVSZ3",
+     "description": "OTZ = ZSF3 x (SZ1 + SZ2 + SZ3), the triangle's average Z",
+     "forms": [
+      {
+       "syntax": "avsz3",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "AVSZ4",
+     "description": "OTZ = ZSF4 x (SZ0 + SZ1 + SZ2 + SZ3), the quad's average Z",
+     "forms": [
+      {
+       "syntax": "avsz4",
+       "cycles": "6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MVMVA",
+     "description": "Multiply vector by matrix and add vector: mx 0 RT, 1 light, 2 light colour; v 0-2 V0-V2, 3 IR; cv 0 TR, 1 BK, 2 FC (does not work properly), 3 none",
+     "forms": [
+      {
+       "syntax": "mvmva 1, 0, 0, 3, 0",
+       "cycles": "8",
+       "notes": "IR = RT x V0"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SQR",
+     "description": "IR1-IR3 = the squares of IR1-IR3",
+     "forms": [
+      {
+       "syntax": "sqr 1",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OP",
+     "description": "Outer product: IR = the cross product of the RT diagonal and IR",
+     "forms": [
+      {
+       "syntax": "op 1",
+       "cycles": "6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "GPF",
+     "description": "General purpose interpolation: MAC = IR0 x IR",
+     "forms": [
+      {
+       "syntax": "gpf 1",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "GPL",
+     "description": "General purpose interpolation with base: MAC = MAC + IR0 x IR",
+     "forms": [
+      {
+       "syntax": "gpl 1",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NCS",
+     "description": "Normal colour: lights the normal V0 (light matrix, light colours, BK)",
+     "forms": [
+      {
+       "syntax": "ncs",
+       "cycles": "14"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NCT",
+     "description": "NCS for V0, V1 and V2",
+     "forms": [
+      {
+       "syntax": "nct",
+       "cycles": "30"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NCCS",
+     "description": "Normal colour colour: NCS, then multiplied by RGBC",
+     "forms": [
+      {
+       "syntax": "nccs",
+       "cycles": "17"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NCCT",
+     "description": "NCCS for V0, V1 and V2",
+     "forms": [
+      {
+       "syntax": "ncct",
+       "cycles": "39"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NCDS",
+     "description": "Normal colour depth cue: NCCS, then interpolated towards the far colour by IR0",
+     "forms": [
+      {
+       "syntax": "ncds",
+       "cycles": "19"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NCDT",
+     "description": "NCDS for V0, V1 and V2",
+     "forms": [
+      {
+       "syntax": "ncdt",
+       "cycles": "44"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CC",
+     "description": "Colour colour: lights the colour in IR with the light colour matrix and BK, multiplied by RGBC",
+     "forms": [
+      {
+       "syntax": "cc",
+       "cycles": "11"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CDP",
+     "description": "Colour depth cue: CC, then interpolated towards the far colour",
+     "forms": [
+      {
+       "syntax": "cdp",
+       "cycles": "13"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DPCS",
+     "description": "Depth cue a single colour: RGBC interpolated towards FC by IR0",
+     "forms": [
+      {
+       "syntax": "dpcs",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DPCT",
+     "description": "DPCS for the three colours of the RGB FIFO",
+     "forms": [
+      {
+       "syntax": "dpct",
+       "cycles": "17"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DCPL",
+     "description": "Depth cue a colour light: IR x RGBC interpolated towards FC",
+     "forms": [
+      {
+       "syntax": "dcpl",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "INTPL",
+     "description": "Interpolate IR towards FC by IR0",
+     "forms": [
+      {
+       "syntax": "intpl",
+       "cycles": "8"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Pseudo-instructions",
+   "notes": "These are GNU as macros: each expands to the real instructions shown (the byte count is the expansion's), and none of them fills its own delay slot. The cycle counts are the expansion's instruction count.",
+   "instructions": [
+    {
+     "mnemonic": "NOP",
+     "description": "No operation (encoded as `sll $zero, $zero, 0`)",
+     "forms": [
+      {
+       "syntax": "nop",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MOVE",
+     "description": "rd = rs (`or rd, rs, $zero`)",
+     "forms": [
+      {
+       "syntax": "move $v0, $v1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LI",
+     "description": "Load a constant with the shortest sequence: ADDIU, ORI or LUI for one instruction, LUI + ORI otherwise; a label always takes LUI + ADDIU",
+     "forms": [
+      {
+       "syntax": "li $v0, 5",
+       "cycles": "1"
+      },
+      {
+       "syntax": "li $v0, 0x8000",
+       "cycles": "1",
+       "notes": "ori $v0, $zero, 0x8000"
+      },
+      {
+       "syntax": "li $v0, 0x12340000",
+       "cycles": "1",
+       "notes": "lui $v0, 0x1234"
+      },
+      {
+       "syntax": "li $v0, 0x12345678",
+       "cycles": "2",
+       "notes": "lui + ori"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LA",
+     "description": "Load an address: as LI, or base + offset",
+     "forms": [
+      {
+       "syntax": "la $a0, label",
+       "cycles": "2",
+       "notes": "lui + addiu with %hi/%lo"
+      },
+      {
+       "syntax": "la $a0, 8($sp)",
+       "cycles": "1",
+       "notes": "addiu $a0, $sp, 8"
+      },
+      {
+       "syntax": "la $a0, label($t1)",
+       "cycles": "3",
+       "notes": "lui + addiu + addu"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NEG",
+     "description": "rd = -rs with overflow exception (`sub rd, $zero, rs`); one operand negates in place",
+     "forms": [
+      {
+       "syntax": "neg $v0, $v1",
+       "cycles": "1"
+      },
+      {
+       "syntax": "neg $v0",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NEGU",
+     "description": "rd = -rs (`subu rd, $zero, rs`)",
+     "forms": [
+      {
+       "syntax": "negu $v0, $v1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NOT",
+     "description": "rd = NOT rs (`nor rd, rs, $zero`)",
+     "forms": [
+      {
+       "syntax": "not $v0, $v1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ABS",
+     "description": "rd = |rs|: `bgez` over a `sub` (with a `move` or `nop` in the delay slot)",
+     "forms": [
+      {
+       "syntax": "abs $v0, $v1",
+       "cycles": "3"
+      },
+      {
+       "syntax": "abs $v0",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MUL",
+     "description": "rd = rs x rt, low 32 bits: `multu` + `mflo`",
+     "forms": [
+      {
+       "syntax": "mul $v0, $v1, $a0",
+       "cycles": "2+s",
+       "notes": "MFLO waits for the multiply: 6-13 cycles in all"
+      }
+     ]
+    },
+    {
+     "mnemonic": "B",
+     "description": "Unconditional branch (`beq $zero, $zero`); position-independent, +-128 KiB",
+     "forms": [
+      {
+       "syntax": "b label",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BAL",
+     "description": "Branch and link (`bgezal $zero`)",
+     "forms": [
+      {
+       "syntax": "bal label",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BEQZ",
+     "description": "Branch if rs = 0 (`beq rs, $zero`)",
+     "forms": [
+      {
+       "syntax": "beqz $t0, label",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BNEZ",
+     "description": "Branch if rs <> 0 (`bne rs, $zero`)",
+     "forms": [
+      {
+       "syntax": "bnez $t0, label",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BLT",
+     "description": "Branch if rs < rt, signed: `slt $at` + `bne $at, $zero`; comparisons with zero take a single BLTZ/BGTZ...",
+     "forms": [
+      {
+       "syntax": "blt $t0, $t1, label",
+       "cycles": "2"
+      },
+      {
+       "syntax": "blt $t0, 10, label",
+       "cycles": "2",
+       "notes": "slti $at + bne"
+      },
+      {
+       "syntax": "blt $t0, $0, label",
+       "cycles": "1",
+       "notes": "bltz"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BLE",
+     "description": "Branch if rs <= rt, signed (`slt $at, rt, rs` + `beq`)",
+     "forms": [
+      {
+       "syntax": "ble $t0, $t1, label",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BGT",
+     "description": "Branch if rs > rt, signed (`slt $at, rt, rs` + `bne`)",
+     "forms": [
+      {
+       "syntax": "bgt $t0, $t1, label",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BGE",
+     "description": "Branch if rs >= rt, signed (`slt $at` + `beq`); a large constant is loaded into $at first",
+     "forms": [
+      {
+       "syntax": "bge $t0, $t1, label",
+       "cycles": "2"
+      },
+      {
+       "syntax": "bge $t0, 0x12345, label",
+       "cycles": "4",
+       "notes": "lui + ori + slt + beq"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BLTU",
+     "description": "Branch if rs < rt, unsigned (`sltu` + `bne`)",
+     "forms": [
+      {
+       "syntax": "bltu $t0, $t1, label",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BLEU",
+     "description": "Branch if rs <= rt, unsigned",
+     "forms": [
+      {
+       "syntax": "bleu $t0, $t1, label",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BGTU",
+     "description": "Branch if rs > rt, unsigned",
+     "forms": [
+      {
+       "syntax": "bgtu $t0, $t1, label",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BGEU",
+     "description": "Branch if rs >= rt, unsigned",
+     "forms": [
+      {
+       "syntax": "bgeu $t0, $t1, label",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SEQ",
+     "description": "rd = 1 if rs = rt (`xor` + `sltiu rd, rd, 1`)",
+     "forms": [
+      {
+       "syntax": "seq $v0, $t0, $t1",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SNE",
+     "description": "rd = 1 if rs <> rt (`xor` + `sltu rd, $zero, rd`)",
+     "forms": [
+      {
+       "syntax": "sne $v0, $t0, $t1",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SGT",
+     "description": "rd = 1 if rs > rt, signed (`slt rd, rt, rs`)",
+     "forms": [
+      {
+       "syntax": "sgt $v0, $t0, $t1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SLE",
+     "description": "rd = 1 if rs <= rt, signed (`slt` + `xori 1`)",
+     "forms": [
+      {
+       "syntax": "sle $v0, $t0, $t1",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SGE",
+     "description": "rd = 1 if rs >= rt, signed (`slt` + `xori 1`)",
+     "forms": [
+      {
+       "syntax": "sge $v0, $t0, $t1",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SGTU",
+     "description": "rd = 1 if rs > rt, unsigned",
+     "forms": [
+      {
+       "syntax": "sgtu $v0, $t0, $t1",
+       "cycles": "1"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SLEU",
+     "description": "rd = 1 if rs <= rt, unsigned",
+     "forms": [
+      {
+       "syntax": "sleu $v0, $t0, $t1",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SGEU",
+     "description": "rd = 1 if rs >= rt, unsigned",
+     "forms": [
+      {
+       "syntax": "sgeu $v0, $t0, $t1",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ROL",
+     "description": "Rotate left: two shifts into $at and rd, then `or`; by a register: `negu` + two variable shifts + `or`",
+     "forms": [
+      {
+       "syntax": "rol $v0, $t0, 4",
+       "cycles": "3"
+      },
+      {
+       "syntax": "rol $v0, $t0, $t1",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ROR",
+     "description": "Rotate right",
+     "forms": [
+      {
+       "syntax": "ror $v0, $t0, 4",
+       "cycles": "3"
+      },
+      {
+       "syntax": "ror $v0, $t0, $t1",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ULW",
+     "description": "Load an unaligned word: `lwl rt, off+3` + `lwr rt, off`",
+     "forms": [
+      {
+       "syntax": "ulw $t0, 0($a0)",
+       "cycles": "2+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "USW",
+     "description": "Store an unaligned word: `swl rt, off+3` + `swr rt, off`",
+     "forms": [
+      {
+       "syntax": "usw $t0, 0($a0)",
+       "cycles": "2"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "sources": [
+  "Martin Korth (nocash) and contributors, *PlayStation Specifications (psx-spx)*: *CPU Specifications*, *Memory Map*, *Memory Control*, *GTE* and *COP0* chapters: https://psx-spx.consoledev.net/",
+  "LSI Logic, *LR33300 and LR33310 Self-Embedding Processors User's Manual* (the core of the PlayStation CPU)",
+  "Gerry Kane and Joe Heinrich, *MIPS RISC Architecture* (Prentice Hall, 1992): R3000 pipeline, delay slots and the HI/LO hazard",
+  "GNU binutils, *MIPS Dependent Features* (the macro instructions): https://sourceware.org/binutils/docs/as/MIPS-Dependent.html"
+ ]
+}

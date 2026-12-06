@@ -1,0 +1,1972 @@
+{
+ "title": "WDC 65C816",
+ "target": "65816",
+ "summary": "16-bit extension of the 6502 with a 24-bit address space of 256 banks of 64 KiB. After reset it runs in 6502 emulation mode; `CLC` / `XCE` enters native mode, where the accumulator (M flag) and the index registers (X flag) are each 8 or 16 bits wide, the stack pointer is 16 bits and the direct page (the 6502's zero page) can be moved anywhere in bank 0 with D. Data accesses with 16-bit addresses use the data bank register (DBR), code the program bank register (PBR), and 24-bit long addresses reach any bank.",
+ "setup": "imm = $12\ndp = $12\nabs = $1234\nlong = $123456\nsr = $03\nlabel:",
+ "cycleUnit": "Cycles",
+ "flagsTitle": "Flags (N V M X D I Z C)",
+ "registers": [
+  {
+   "name": "A / B / C",
+   "size": "8 / 8 / 16",
+   "use": "Accumulator. With M = 1 the operations use the low byte A, and B is the high byte (swapped with XBA); with M = 0 they use all 16 bits, called C"
+  },
+  {
+   "name": "X",
+   "size": "8 / 16",
+   "use": "Index register; 16 bits when the X flag is 0"
+  },
+  {
+   "name": "Y",
+   "size": "8 / 16",
+   "use": "Index register; 16 bits when the X flag is 0"
+  },
+  {
+   "name": "S",
+   "size": "16",
+   "use": "Stack pointer, in bank 0; in emulation mode the high byte is fixed at $01"
+  },
+  {
+   "name": "D",
+   "size": "16",
+   "use": "Direct page register: dp addresses are D + dp in bank 0. Accesses take a cycle longer when its low byte is not 0"
+  },
+  {
+   "name": "DBR (B)",
+   "size": "8",
+   "use": "Data bank register: the bank of 16-bit data addresses (abs, abs,X, (dp), ...). Set with PLB"
+  },
+  {
+   "name": "PBR (K)",
+   "size": "8",
+   "use": "Program bank register: the bank the code runs in. Changed only by JML, JSL, RTL, RTI and interrupts (which clear it)"
+  },
+  {
+   "name": "P",
+   "size": "8",
+   "use": "Processor status: N V M X D I Z C (in emulation mode bit 5 is 1 and bit 4 is B)"
+  },
+  {
+   "name": "E",
+   "size": "1",
+   "use": "Emulation flag, reached only by XCE: 1 after reset"
+  },
+  {
+   "name": "PC",
+   "size": "16",
+   "use": "Program counter, inside the program bank"
+  }
+ ],
+ "flags": [
+  {
+   "name": "N",
+   "title": "Negative",
+   "meaning": "The top bit of the result (bit 7, or bit 15 for 16-bit operations)"
+  },
+  {
+   "name": "V",
+   "title": "Overflow",
+   "meaning": "Signed overflow from ADC/SBC; the operand's second-highest bit for BIT"
+  },
+  {
+   "name": "M",
+   "title": "Memory/accumulator width",
+   "meaning": "1: A and memory operations are 8-bit; 0: 16-bit. Always 1 in emulation mode"
+  },
+  {
+   "name": "X",
+   "title": "Index width",
+   "meaning": "1: X and Y are 8-bit (setting it clears their high bytes); 0: 16-bit. Always 1 in emulation mode, where this bit is B (break) in the copy pushed by BRK"
+  },
+  {
+   "name": "D",
+   "title": "Decimal",
+   "meaning": "ADC/SBC work in BCD; cleared by interrupts"
+  },
+  {
+   "name": "I",
+   "title": "Interrupt disable",
+   "meaning": "1 masks IRQ (not NMI)"
+  },
+  {
+   "name": "Z",
+   "title": "Zero",
+   "meaning": "The result is 0"
+  },
+  {
+   "name": "C",
+   "title": "Carry",
+   "meaning": "Carry out of ADC, inverted borrow for SBC/CMP, the bit shifted out; exchanged with E by XCE"
+  }
+ ],
+ "syntaxNotes": [
+  "The syntax is ca65's. In the examples, `imm`, `dp`, `abs`, `long`, `sr` and `label` stand for any expression; `A` is the accumulator, `S` the stack pointer.",
+  "Addresses take the shortest form that holds their value: direct page for $00-$FF, absolute for $0000-$FFFF, long for anything above, absolute when the value is not known yet (a forward reference). `z:`, `a:` or `f:` before the operand, or `.b`, `.w` or `.l` after the mnemonic (`.z`, `.a` and `.f` too), force direct page, absolute or long: `LDA a:$12`, `LDA.l $1234`. On the SNES this matters: `LDA $7E0010` is a 4-byte long access, `LDA a:$0010` a 3-byte access in the data bank, and `LDA $10` a direct page access relative to D.",
+  "`JMP` and `JSR` to a known address in the bank being assembled use the 16-bit forms; to another bank they become `JML` / `JSL`.",
+  "The width of an immediate depends on the M and X flags, which the assembler cannot see. It starts with 8-bit A and index registers; `.a8`, `.a16`, `.i8`, `.i16`, `.accu 8|16` and `.index 8|16` say what they are from that line on. After `.smart` (`.smart off` stops it) the assembler also follows `REP` and `SEP` with constant operands, but not `PLP`, `XCE` or branches: state the widths again at labels that can be reached in another mode. A 16-bit value in an 8-bit immediate is an error.",
+  "Bytes `2+m` and `2+x`: one more byte when the accumulator (`+m`) or the index registers (`+x`) are 16-bit.",
+  "`<expr`, `>expr` and `^expr` take the low, high and bank byte of a value: `LDA #^label` / `PHA` / `PLB` sets the data bank to a label's bank.",
+  "`MVN` and `MVP` take the source bank first, as `#bank` or as any address in that bank; the instruction stores them destination first.",
+  "`.spc700` switches the encoding to the sound CPU's instructions inside a 65816 source and `.p816` switches back; `.logical $0200` ... `.endlogical` assembles the SPC700 code for the address it will run at in the sound RAM."
+ ],
+ "timing": [
+  "Cycles are given for 8-bit registers (M = 1, X = 1) and a direct page register whose low byte is 0. Every cycle is one bus access (a read, a write or an internal cycle); on the SNES its length depends on the address (see below).",
+  "**+m**: one more cycle when the accumulator and memory operations are 16 bits (M = 0); **+2m** for read-modify-write instructions (ASL, LSR, ROL, ROR, INC, DEC, TSB, TRB), which read and write one more byte.",
+  "**+x**: one more cycle when the index registers are 16 bits (X = 0).",
+  "**+d**: one more cycle when the low byte of D is not 0. Keep D a multiple of $100 for speed.",
+  "**+p**: one more cycle when adding the index crosses a page boundary, or always when the index registers are 16 bits. Stores and read-modify-write instructions always take the longer time (it is in the count).",
+  "**+b**: a branch takes 2 cycles when not taken and 3 when taken, plus 1 in emulation mode when the target is in another page.",
+  "**+n**: one more cycle in native mode (BRK, COP and RTI also push or pull the program bank).",
+  "An interrupt takes 7 cycles in emulation mode and 8 in native mode before the first instruction of the handler. MVN and MVP take 7 cycles per byte moved.",
+  "SNES memory speed: each CPU cycle takes 6, 8 or 12 master clocks (21.477 MHz NTSC, 21.281 MHz PAL), so a cycle runs at 3.58, 2.68 or 1.79 MHz (NTSC). 6 clocks: internal cycles, the I/O registers at $2000-$3FFF and $4200-$5FFF, and ROM at $80-$BF:$8000-$FFFF and $C0-$FF:$0000-$FFFF when FastROM is on (MEMSEL bit 0 = 1). 8 clocks: work RAM ($0000-$1FFF of the system banks and $7E-$7F), $6000-$7FFF (cartridge SRAM / expansion) and all other ROM (SlowROM). 12 clocks: $4000-$41FF (the old joypad serial ports $4016/$4017).",
+  "So `LDA abs` (4 cycles: 3 opcode and operand reads plus the data read) takes 32 master clocks running from SlowROM and reading WRAM, 26 running from FastROM and reading WRAM (6 + 6 + 6 + 8) and 24 from FastROM reading a PPU register. In addition, the CPU stops for 40 master clocks of DRAM refresh on every scanline, and for the whole of a DMA transfer (8 master clocks per byte) and the HDMA transfers in each horizontal blank."
+ ],
+ "groups": [
+  {
+   "title": "Loads and stores",
+   "instructions": [
+    {
+     "mnemonic": "LDA",
+     "description": "Load A (8 or 16 bits, by M)",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "LDA #imm",
+       "bytesText": "2+m",
+       "cycles": "2+m"
+      },
+      {
+       "syntax": "LDA dp",
+       "cycles": "3+m+d"
+      },
+      {
+       "syntax": "LDA dp,X",
+       "cycles": "4+m+d"
+      },
+      {
+       "syntax": "LDA abs",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "LDA abs,X",
+       "cycles": "4+m+p"
+      },
+      {
+       "syntax": "LDA abs,Y",
+       "cycles": "4+m+p"
+      },
+      {
+       "syntax": "LDA long",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "LDA long,X",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "LDA (dp)",
+       "cycles": "5+m+d"
+      },
+      {
+       "syntax": "LDA (dp,X)",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "LDA (dp),Y",
+       "cycles": "5+m+p+d"
+      },
+      {
+       "syntax": "LDA [dp]",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "LDA [dp],Y",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "LDA sr,S",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "LDA (sr,S),Y",
+       "cycles": "7+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDX",
+     "description": "Load X (8 or 16 bits, by X)",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "LDX #imm",
+       "bytesText": "2+x",
+       "cycles": "2+x"
+      },
+      {
+       "syntax": "LDX dp",
+       "cycles": "3+x+d"
+      },
+      {
+       "syntax": "LDX dp,Y",
+       "cycles": "4+x+d"
+      },
+      {
+       "syntax": "LDX abs",
+       "cycles": "4+x"
+      },
+      {
+       "syntax": "LDX abs,Y",
+       "cycles": "4+x+p"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LDY",
+     "description": "Load Y (8 or 16 bits, by X)",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "LDY #imm",
+       "bytesText": "2+x",
+       "cycles": "2+x"
+      },
+      {
+       "syntax": "LDY dp",
+       "cycles": "3+x+d"
+      },
+      {
+       "syntax": "LDY dp,X",
+       "cycles": "4+x+d"
+      },
+      {
+       "syntax": "LDY abs",
+       "cycles": "4+x"
+      },
+      {
+       "syntax": "LDY abs,X",
+       "cycles": "4+x+p"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STA",
+     "description": "Store A",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "STA dp",
+       "cycles": "3+m+d"
+      },
+      {
+       "syntax": "STA dp,X",
+       "cycles": "4+m+d"
+      },
+      {
+       "syntax": "STA abs",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "STA abs,X",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "STA abs,Y",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "STA long",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "STA long,X",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "STA (dp)",
+       "cycles": "5+m+d"
+      },
+      {
+       "syntax": "STA (dp,X)",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "STA (dp),Y",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "STA [dp]",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "STA [dp],Y",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "STA sr,S",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "STA (sr,S),Y",
+       "cycles": "7+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STX",
+     "description": "Store X",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "STX dp",
+       "cycles": "3+x+d"
+      },
+      {
+       "syntax": "STX dp,Y",
+       "cycles": "4+x+d"
+      },
+      {
+       "syntax": "STX abs",
+       "cycles": "4+x"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STY",
+     "description": "Store Y",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "STY dp",
+       "cycles": "3+x+d"
+      },
+      {
+       "syntax": "STY dp,X",
+       "cycles": "4+x+d"
+      },
+      {
+       "syntax": "STY abs",
+       "cycles": "4+x"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STZ",
+     "description": "Store zero (a byte or a word, by M)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "STZ dp",
+       "cycles": "3+m+d"
+      },
+      {
+       "syntax": "STZ dp,X",
+       "cycles": "4+m+d"
+      },
+      {
+       "syntax": "STZ abs",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "STZ abs,X",
+       "cycles": "5+m"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Transfers",
+   "notes": "The width of a transfer is the destination register's: TAX and TAY with 16-bit index registers copy all 16 bits of C, including the hidden high byte B even when M = 1, while TXA and TYA with M = 1 change only the low byte. An 8-bit index register has a high byte of 0, so moving it to a 16-bit register clears the high byte. TCD, TCS, TDC and TSC always move all 16 bits, whatever M.",
+   "instructions": [
+    {
+     "mnemonic": "TAX",
+     "description": "X = A",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "TAX",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TAY",
+     "description": "Y = A",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "TAY",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TXA",
+     "description": "A = X",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "TXA",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TYA",
+     "description": "A = Y",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "TYA",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TXY",
+     "description": "Y = X",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "TXY",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TYX",
+     "description": "X = Y",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "TYX",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TSX",
+     "description": "X = S",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "TSX",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TXS",
+     "description": "S = X (in emulation mode the high byte stays $01)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "TXS",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TCD",
+     "mnemonics": [
+      "TCD",
+      "TAD"
+     ],
+     "description": "D = C, the 16-bit accumulator. `TAD` is another name for it",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "TCD",
+       "cycles": "2"
+      },
+      {
+       "syntax": "TAD",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TDC",
+     "mnemonics": [
+      "TDC",
+      "TDA"
+     ],
+     "description": "C = D. `TDA` is another name for it",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "TDC",
+       "cycles": "2"
+      },
+      {
+       "syntax": "TDA",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TCS",
+     "mnemonics": [
+      "TCS",
+      "TAS"
+     ],
+     "description": "S = C. `TAS` is another name for it",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "TCS",
+       "cycles": "2"
+      },
+      {
+       "syntax": "TAS",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TSC",
+     "mnemonics": [
+      "TSC",
+      "TSA"
+     ],
+     "description": "C = S. `TSA` is another name for it",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "TSC",
+       "cycles": "2"
+      },
+      {
+       "syntax": "TSA",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "XBA",
+     "mnemonics": [
+      "XBA",
+      "SWA"
+     ],
+     "description": "Swaps the two bytes of the 16-bit accumulator (A and B); N and Z come from the new low byte. `SWA` is another name for it",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "XBA",
+       "cycles": "3"
+      },
+      {
+       "syntax": "SWA",
+       "cycles": "3"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Stack",
+   "notes": "The stack grows down from S. In emulation mode it stays in page 1 ($0100-$01FF); in native mode S is 16 bits and the stack can be anywhere in bank 0. Pushes and pulls of A, X and Y move one or two bytes, by M and X.",
+   "instructions": [
+    {
+     "mnemonic": "PHA",
+     "description": "Push A",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PHA",
+       "cycles": "3+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PHX",
+     "description": "Push X",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PHX",
+       "cycles": "3+x"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PHY",
+     "description": "Push Y",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PHY",
+       "cycles": "3+x"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PHP",
+     "description": "Push P",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PHP",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PHB",
+     "description": "Push the data bank register (DBR)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PHB",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PHD",
+     "description": "Push the direct page register D (2 bytes)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PHD",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PHK",
+     "description": "Push the program bank register (PBR); `PHK` / `PLB` makes the data bank the code's bank",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PHK",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PLA",
+     "description": "Pull A",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "PLA",
+       "cycles": "4+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PLX",
+     "description": "Pull X",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "PLX",
+       "cycles": "4+x"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PLY",
+     "description": "Pull Y",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "PLY",
+       "cycles": "4+x"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PLP",
+     "description": "Pull P (in emulation mode M and X stay 1)",
+     "flags": "N V M X D I Z C",
+     "forms": [
+      {
+       "syntax": "PLP",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PLB",
+     "description": "Pull the data bank register",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "PLB",
+       "cycles": "4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PLD",
+     "description": "Pull D (2 bytes)",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "PLD",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PEA",
+     "description": "Push the 16-bit value of the operand (push effective absolute address); the operand is not read as memory",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PEA abs",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PEI",
+     "description": "Push the 16-bit word at direct page address dp (push effective indirect address)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PEI (dp)",
+       "cycles": "6+d"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PER",
+     "description": "Push the address of a label, computed relative to the PC (push effective relative address), for position-independent code",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PER label",
+       "cycles": "6"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Arithmetic and logic",
+   "notes": "These work on 8 or 16 bits, by M (CPX and CPY by X). With D = 1, ADC and SBC work in BCD, without extra cycles.",
+   "instructions": [
+    {
+     "mnemonic": "ADC",
+     "description": "A = A + operand + C",
+     "flags": "N V Z C",
+     "forms": [
+      {
+       "syntax": "ADC #imm",
+       "bytesText": "2+m",
+       "cycles": "2+m"
+      },
+      {
+       "syntax": "ADC dp",
+       "cycles": "3+m+d"
+      },
+      {
+       "syntax": "ADC dp,X",
+       "cycles": "4+m+d"
+      },
+      {
+       "syntax": "ADC abs",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "ADC abs,X",
+       "cycles": "4+m+p"
+      },
+      {
+       "syntax": "ADC abs,Y",
+       "cycles": "4+m+p"
+      },
+      {
+       "syntax": "ADC long",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "ADC long,X",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "ADC (dp)",
+       "cycles": "5+m+d"
+      },
+      {
+       "syntax": "ADC (dp,X)",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "ADC (dp),Y",
+       "cycles": "5+m+p+d"
+      },
+      {
+       "syntax": "ADC [dp]",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "ADC [dp],Y",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "ADC sr,S",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "ADC (sr,S),Y",
+       "cycles": "7+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SBC",
+     "description": "A = A - operand - (1 - C)",
+     "flags": "N V Z C",
+     "forms": [
+      {
+       "syntax": "SBC #imm",
+       "bytesText": "2+m",
+       "cycles": "2+m"
+      },
+      {
+       "syntax": "SBC dp",
+       "cycles": "3+m+d"
+      },
+      {
+       "syntax": "SBC dp,X",
+       "cycles": "4+m+d"
+      },
+      {
+       "syntax": "SBC abs",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "SBC abs,X",
+       "cycles": "4+m+p"
+      },
+      {
+       "syntax": "SBC abs,Y",
+       "cycles": "4+m+p"
+      },
+      {
+       "syntax": "SBC long",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "SBC long,X",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "SBC (dp)",
+       "cycles": "5+m+d"
+      },
+      {
+       "syntax": "SBC (dp,X)",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "SBC (dp),Y",
+       "cycles": "5+m+p+d"
+      },
+      {
+       "syntax": "SBC [dp]",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "SBC [dp],Y",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "SBC sr,S",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "SBC (sr,S),Y",
+       "cycles": "7+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "AND",
+     "description": "A = A AND operand",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "AND #imm",
+       "bytesText": "2+m",
+       "cycles": "2+m"
+      },
+      {
+       "syntax": "AND dp",
+       "cycles": "3+m+d"
+      },
+      {
+       "syntax": "AND dp,X",
+       "cycles": "4+m+d"
+      },
+      {
+       "syntax": "AND abs",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "AND abs,X",
+       "cycles": "4+m+p"
+      },
+      {
+       "syntax": "AND abs,Y",
+       "cycles": "4+m+p"
+      },
+      {
+       "syntax": "AND long",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "AND long,X",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "AND (dp)",
+       "cycles": "5+m+d"
+      },
+      {
+       "syntax": "AND (dp,X)",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "AND (dp),Y",
+       "cycles": "5+m+p+d"
+      },
+      {
+       "syntax": "AND [dp]",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "AND [dp],Y",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "AND sr,S",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "AND (sr,S),Y",
+       "cycles": "7+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ORA",
+     "description": "A = A OR operand",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "ORA #imm",
+       "bytesText": "2+m",
+       "cycles": "2+m"
+      },
+      {
+       "syntax": "ORA dp",
+       "cycles": "3+m+d"
+      },
+      {
+       "syntax": "ORA dp,X",
+       "cycles": "4+m+d"
+      },
+      {
+       "syntax": "ORA abs",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "ORA abs,X",
+       "cycles": "4+m+p"
+      },
+      {
+       "syntax": "ORA abs,Y",
+       "cycles": "4+m+p"
+      },
+      {
+       "syntax": "ORA long",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "ORA long,X",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "ORA (dp)",
+       "cycles": "5+m+d"
+      },
+      {
+       "syntax": "ORA (dp,X)",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "ORA (dp),Y",
+       "cycles": "5+m+p+d"
+      },
+      {
+       "syntax": "ORA [dp]",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "ORA [dp],Y",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "ORA sr,S",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "ORA (sr,S),Y",
+       "cycles": "7+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "EOR",
+     "description": "A = A XOR operand",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "EOR #imm",
+       "bytesText": "2+m",
+       "cycles": "2+m"
+      },
+      {
+       "syntax": "EOR dp",
+       "cycles": "3+m+d"
+      },
+      {
+       "syntax": "EOR dp,X",
+       "cycles": "4+m+d"
+      },
+      {
+       "syntax": "EOR abs",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "EOR abs,X",
+       "cycles": "4+m+p"
+      },
+      {
+       "syntax": "EOR abs,Y",
+       "cycles": "4+m+p"
+      },
+      {
+       "syntax": "EOR long",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "EOR long,X",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "EOR (dp)",
+       "cycles": "5+m+d"
+      },
+      {
+       "syntax": "EOR (dp,X)",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "EOR (dp),Y",
+       "cycles": "5+m+p+d"
+      },
+      {
+       "syntax": "EOR [dp]",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "EOR [dp],Y",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "EOR sr,S",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "EOR (sr,S),Y",
+       "cycles": "7+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMP",
+     "description": "Compare A with the operand (A - operand; C = 1 when A >= operand, unsigned)",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "CMP #imm",
+       "bytesText": "2+m",
+       "cycles": "2+m"
+      },
+      {
+       "syntax": "CMP dp",
+       "cycles": "3+m+d"
+      },
+      {
+       "syntax": "CMP dp,X",
+       "cycles": "4+m+d"
+      },
+      {
+       "syntax": "CMP abs",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "CMP abs,X",
+       "cycles": "4+m+p"
+      },
+      {
+       "syntax": "CMP abs,Y",
+       "cycles": "4+m+p"
+      },
+      {
+       "syntax": "CMP long",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "CMP long,X",
+       "cycles": "5+m"
+      },
+      {
+       "syntax": "CMP (dp)",
+       "cycles": "5+m+d"
+      },
+      {
+       "syntax": "CMP (dp,X)",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "CMP (dp),Y",
+       "cycles": "5+m+p+d"
+      },
+      {
+       "syntax": "CMP [dp]",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "CMP [dp],Y",
+       "cycles": "6+m+d"
+      },
+      {
+       "syntax": "CMP sr,S",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "CMP (sr,S),Y",
+       "cycles": "7+m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CPX",
+     "description": "Compare X",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "CPX #imm",
+       "bytesText": "2+x",
+       "cycles": "2+x"
+      },
+      {
+       "syntax": "CPX dp",
+       "cycles": "3+x+d"
+      },
+      {
+       "syntax": "CPX abs",
+       "cycles": "4+x"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CPY",
+     "description": "Compare Y",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "CPY #imm",
+       "bytesText": "2+x",
+       "cycles": "2+x"
+      },
+      {
+       "syntax": "CPY dp",
+       "cycles": "3+x+d"
+      },
+      {
+       "syntax": "CPY abs",
+       "cycles": "4+x"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BIT",
+     "description": "Z from A AND operand; N and V from the operand's top two bits (bits 15 and 14 when M = 0)",
+     "flags": "N V Z",
+     "forms": [
+      {
+       "syntax": "BIT #imm",
+       "bytesText": "2+m",
+       "cycles": "2+m",
+       "notes": "the immediate form only changes Z"
+      },
+      {
+       "syntax": "BIT dp",
+       "cycles": "3+m+d"
+      },
+      {
+       "syntax": "BIT dp,X",
+       "cycles": "4+m+d"
+      },
+      {
+       "syntax": "BIT abs",
+       "cycles": "4+m"
+      },
+      {
+       "syntax": "BIT abs,X",
+       "cycles": "4+m+p"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TSB",
+     "description": "Test and set bits: Z from A AND memory, then memory = memory OR A",
+     "flags": "Z",
+     "forms": [
+      {
+       "syntax": "TSB dp",
+       "cycles": "5+2m+d"
+      },
+      {
+       "syntax": "TSB abs",
+       "cycles": "6+2m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TRB",
+     "description": "Test and reset bits: Z from A AND memory, then memory = memory AND NOT A",
+     "flags": "Z",
+     "forms": [
+      {
+       "syntax": "TRB dp",
+       "cycles": "5+2m+d"
+      },
+      {
+       "syntax": "TRB abs",
+       "cycles": "6+2m"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Increments and decrements",
+   "instructions": [
+    {
+     "mnemonic": "INC",
+     "mnemonics": [
+      "INC",
+      "INA"
+     ],
+     "description": "Add 1 to A or memory. `INA` is another name for `INC A`",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "INC A",
+       "cycles": "2"
+      },
+      {
+       "syntax": "INC dp",
+       "cycles": "5+2m+d"
+      },
+      {
+       "syntax": "INC dp,X",
+       "cycles": "6+2m+d"
+      },
+      {
+       "syntax": "INC abs",
+       "cycles": "6+2m"
+      },
+      {
+       "syntax": "INC abs,X",
+       "cycles": "7+2m"
+      },
+      {
+       "syntax": "INA",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DEC",
+     "mnemonics": [
+      "DEC",
+      "DEA"
+     ],
+     "description": "Subtract 1 from A or memory. `DEA` is another name for `DEC A`",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "DEC A",
+       "cycles": "2"
+      },
+      {
+       "syntax": "DEC dp",
+       "cycles": "5+2m+d"
+      },
+      {
+       "syntax": "DEC dp,X",
+       "cycles": "6+2m+d"
+      },
+      {
+       "syntax": "DEC abs",
+       "cycles": "6+2m"
+      },
+      {
+       "syntax": "DEC abs,X",
+       "cycles": "7+2m"
+      },
+      {
+       "syntax": "DEA",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "INX",
+     "description": "X = X + 1",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "INX",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "INY",
+     "description": "Y = Y + 1",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "INY",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DEX",
+     "description": "X = X - 1",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "DEX",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DEY",
+     "description": "Y = Y - 1",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "DEY",
+       "cycles": "2"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Shifts and rotates",
+   "notes": "8 or 16 bits, by M. The accumulator form can be written with or without `A`.",
+   "instructions": [
+    {
+     "mnemonic": "ASL",
+     "description": "Shift left; bit 0 = 0, C = the bit shifted out",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "ASL A",
+       "cycles": "2"
+      },
+      {
+       "syntax": "ASL dp",
+       "cycles": "5+2m+d"
+      },
+      {
+       "syntax": "ASL dp,X",
+       "cycles": "6+2m+d"
+      },
+      {
+       "syntax": "ASL abs",
+       "cycles": "6+2m"
+      },
+      {
+       "syntax": "ASL abs,X",
+       "cycles": "7+2m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LSR",
+     "description": "Shift right; the top bit = 0, C = bit 0",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "LSR A",
+       "cycles": "2"
+      },
+      {
+       "syntax": "LSR dp",
+       "cycles": "5+2m+d"
+      },
+      {
+       "syntax": "LSR dp,X",
+       "cycles": "6+2m+d"
+      },
+      {
+       "syntax": "LSR abs",
+       "cycles": "6+2m"
+      },
+      {
+       "syntax": "LSR abs,X",
+       "cycles": "7+2m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ROL",
+     "description": "Rotate left through C",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "ROL A",
+       "cycles": "2"
+      },
+      {
+       "syntax": "ROL dp",
+       "cycles": "5+2m+d"
+      },
+      {
+       "syntax": "ROL dp,X",
+       "cycles": "6+2m+d"
+      },
+      {
+       "syntax": "ROL abs",
+       "cycles": "6+2m"
+      },
+      {
+       "syntax": "ROL abs,X",
+       "cycles": "7+2m"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ROR",
+     "description": "Rotate right through C",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "ROR A",
+       "cycles": "2"
+      },
+      {
+       "syntax": "ROR dp",
+       "cycles": "5+2m+d"
+      },
+      {
+       "syntax": "ROR dp,X",
+       "cycles": "6+2m+d"
+      },
+      {
+       "syntax": "ROR abs",
+       "cycles": "6+2m"
+      },
+      {
+       "syntax": "ROR abs,X",
+       "cycles": "7+2m"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Jumps and calls",
+   "instructions": [
+    {
+     "mnemonic": "JMP",
+     "description": "Jump",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "JMP abs",
+       "cycles": "3"
+      },
+      {
+       "syntax": "JMP long",
+       "cycles": "4",
+       "notes": "the same instruction as `JML long`; the assembler picks it when the target is in another bank"
+      },
+      {
+       "syntax": "JMP (abs)",
+       "cycles": "5",
+       "notes": "reads the 16-bit pointer from bank 0; stays in the program bank"
+      },
+      {
+       "syntax": "JMP (abs,X)",
+       "cycles": "6",
+       "notes": "reads the pointer from the program bank: a jump table"
+      },
+      {
+       "syntax": "JMP [abs]",
+       "cycles": "6",
+       "notes": "reads a 24-bit pointer from bank 0; same as `JML [abs]`"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JML",
+     "description": "Jump long: sets the program bank too",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "JML long",
+       "cycles": "4"
+      },
+      {
+       "syntax": "JML [abs]",
+       "cycles": "6",
+       "notes": "`JML (abs)` is accepted for it too"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JSR",
+     "description": "Call: pushes the address of its last byte (2 bytes), then jumps within the program bank",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "JSR abs",
+       "cycles": "6"
+      },
+      {
+       "syntax": "JSR long",
+       "cycles": "8",
+       "notes": "the same instruction as `JSL long`; the assembler picks it when the target is in another bank"
+      },
+      {
+       "syntax": "JSR (abs,X)",
+       "cycles": "8",
+       "notes": "pointer read from the program bank"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JSL",
+     "description": "Call long: pushes the program bank and the address of its last byte (3 bytes)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "JSL long",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RTS",
+     "description": "Return from JSR (pulls 2 bytes)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "RTS",
+       "cycles": "6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RTL",
+     "description": "Return from JSL (pulls 3 bytes)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "RTL",
+       "cycles": "6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RTI",
+     "description": "Return from interrupt: pulls P, PC and, in native mode, the program bank",
+     "flags": "N V M X D I Z C",
+     "forms": [
+      {
+       "syntax": "RTI",
+       "cycles": "6+n"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BRK",
+     "description": "Software interrupt through the BRK vector ($00FFE6 native, $00FFFE emulation); pushes the address after the signature byte and P, sets I and clears D",
+     "flags": "D I",
+     "forms": [
+      {
+       "syntax": "BRK",
+       "cycles": "7+n",
+       "notes": "the assembler emits the opcode alone; the CPU still skips the byte after it"
+      },
+      {
+       "syntax": "BRK #imm",
+       "cycles": "7+n"
+      }
+     ]
+    },
+    {
+     "mnemonic": "COP",
+     "description": "Co-processor interrupt through the COP vector ($00FFE4 native, $00FFF4 emulation); like BRK",
+     "flags": "D I",
+     "forms": [
+      {
+       "syntax": "COP #imm",
+       "cycles": "7+n"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BRL",
+     "description": "Branch always, long: a 16-bit displacement reaches the whole bank (-32768..+32767 from the next instruction)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BRL label",
+       "cycles": "4"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Branches",
+   "notes": "Relative branches reach -128..+127 bytes from the next instruction.",
+   "instructions": [
+    {
+     "mnemonic": "BCC",
+     "mnemonics": [
+      "BCC",
+      "BLT"
+     ],
+     "description": "Branch if C = 0. `BLT` (branch if less than, after a compare) is another name for it",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BCC label",
+       "cycles": "2+b"
+      },
+      {
+       "syntax": "BLT label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BCS",
+     "mnemonics": [
+      "BCS",
+      "BGE"
+     ],
+     "description": "Branch if C = 1. `BGE` (branch if greater or equal) is another name for it",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BCS label",
+       "cycles": "2+b"
+      },
+      {
+       "syntax": "BGE label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BEQ",
+     "description": "Branch if Z = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BEQ label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BNE",
+     "description": "Branch if Z = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BNE label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BMI",
+     "description": "Branch if N = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BMI label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BPL",
+     "description": "Branch if N = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BPL label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BVC",
+     "description": "Branch if V = 0",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BVC label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BVS",
+     "description": "Branch if V = 1",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BVS label",
+       "cycles": "2+b"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BRA",
+     "description": "Branch always",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BRA label",
+       "cycles": "3",
+       "notes": "4 cycles when it crosses a page in emulation mode"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Flags and modes",
+   "instructions": [
+    {
+     "mnemonic": "CLC",
+     "description": "C = 0",
+     "flags": "C",
+     "forms": [
+      {
+       "syntax": "CLC",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SEC",
+     "description": "C = 1",
+     "flags": "C",
+     "forms": [
+      {
+       "syntax": "SEC",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CLI",
+     "description": "I = 0 (IRQs on)",
+     "flags": "I",
+     "forms": [
+      {
+       "syntax": "CLI",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SEI",
+     "description": "I = 1 (IRQs off)",
+     "flags": "I",
+     "forms": [
+      {
+       "syntax": "SEI",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CLD",
+     "description": "D = 0",
+     "flags": "D",
+     "forms": [
+      {
+       "syntax": "CLD",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SED",
+     "description": "D = 1",
+     "flags": "D",
+     "forms": [
+      {
+       "syntax": "SED",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CLV",
+     "description": "V = 0",
+     "flags": "V",
+     "forms": [
+      {
+       "syntax": "CLV",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "REP",
+     "description": "Clear the P bits that are 1 in the operand: `REP #$20` makes A 16-bit, `REP #$10` X and Y, `REP #$30` both. The immediate is always one byte",
+     "flags": "N V M X D I Z C",
+     "forms": [
+      {
+       "syntax": "REP #imm",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SEP",
+     "description": "Set the P bits that are 1 in the operand: `SEP #$20` makes A 8-bit, `SEP #$10` X and Y (their high bytes become 0)",
+     "flags": "N V M X D I Z C",
+     "forms": [
+      {
+       "syntax": "SEP #imm",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "XCE",
+     "description": "Exchange C and E: `CLC` / `XCE` enters native mode, `SEC` / `XCE` emulation mode (which sets M and X, clears the high bytes of X and Y and puts S in page 1)",
+     "flags": "C E M X",
+     "forms": [
+      {
+       "syntax": "XCE",
+       "cycles": "2"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Block moves",
+   "notes": "C (the 16-bit accumulator) holds the byte count minus 1, X the source and Y the destination offset. Each byte takes 7 cycles; the instruction repeats itself until C wraps to $FFFF, so it can be interrupted between bytes. Afterwards the data bank register is the destination bank. Use them in native mode with 16-bit X and Y.",
+   "instructions": [
+    {
+     "mnemonic": "MVN",
+     "description": "Block move next: copies a byte from srcbank:X to dstbank:Y, increments X and Y, decrements C. Use it when the destination is below the source",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "MVN #srcbank,#dstbank",
+       "example": "MVN #$7E,#$7F",
+       "cycles": "7 per byte"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MVP",
+     "description": "Block move previous: like MVN, but X and Y point at the last byte and are decremented. Use it when the destination is above the source",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "MVP #srcbank,#dstbank",
+       "example": "MVP #$7E,#$7F",
+       "cycles": "7 per byte"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Other",
+   "instructions": [
+    {
+     "mnemonic": "NOP",
+     "description": "No operation",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "NOP",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "WDM",
+     "description": "Reserved by WDC: a 2-byte no-operation on the 65C816 (some emulators use it as a debugger break)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "WDM #imm",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "WAI",
+     "description": "Wait for an interrupt: stops the CPU until an IRQ or NMI (an IRQ with I = 1 just resumes after WAI). On the SNES it waits for the NMI of the next vertical blank without polling",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "WAI",
+       "cycles": "3"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STP",
+     "description": "Stop the clock until reset",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "STP",
+       "cycles": "3"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "sources": [
+  "Western Design Center, *W65C816S 8/16-bit Microprocessor* datasheet (2024), table 5-4 (opcode matrix) and the notes of tables 3-1 and 5-7: https://www.westerndesigncenter.com/wdc/documentation/w65c816s.pdf",
+  "Bruce Clark, *65C816 Opcodes* (cycle formulas with m, x, e, w, p and t terms): http://www.6502.org/tutorials/65c816opcodes.html",
+  "Martin Korth, *fullsnes*, CPU sections (\"CPU Clock Cycles\", \"SNES Memory Speed\"): https://problemkaputt.de/fullsnes.htm"
+ ]
+}

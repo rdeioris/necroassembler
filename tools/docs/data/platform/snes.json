@@ -1,0 +1,896 @@
+{
+ "title": "Super Nintendo / Super Famicom",
+ "summary": "The Super Nintendo runs a Ricoh 5A22: a WDC 65C816 core with DMA and HDMA, a multiplier and divider, an H/V interrupt timer and automatic controller reading. Its 24-bit address space holds 128 KiB of work RAM and the cartridge, mapped in 32 KiB (LoROM) or 64 KiB (HiROM) banks. Pictures come from two PPU chips with their own 64 KiB of VRAM, the palette (CGRAM) and the sprite table (OAM), all reached through registers at $2100-$213F. Sound is a separate computer: a Sony SPC700 with 64 KiB of RAM and the S-DSP sample player, which the main CPU talks to through four byte ports.",
+ "addressDigits": 6,
+ "registerDigits": 4,
+ "hardware": [
+  {
+   "part": "CPU",
+   "details": "Ricoh 5A22: 65C816 core, clocked from the 21.477272 MHz master clock (NTSC; 21.281370 MHz PAL). A CPU cycle takes 6, 8 or 12 master clocks depending on the address: 3.58, 2.68 or 1.79 MHz (NTSC). The CPU stops for 40 master clocks of DRAM refresh on every scanline."
+  },
+  {
+   "part": "Frame timing",
+   "details": "A scanline is 1364 master clocks (340 dots of 4 clocks, two of them 6 clocks long). NTSC: 262 lines a frame, 60.10 Hz; PAL: 312 lines, 50.01 Hz. 224 visible lines (239 with SETINI bit 2); the vertical blank and its NMI start at line 225 (240) and last until the end of the frame: 37 lines (NTSC) with 224 lines, about 50,000 master clocks."
+  },
+  {
+   "part": "RAM",
+   "details": "128 KiB work RAM (WRAM) at $7E0000-$7FFFFF; 64 KiB VRAM, 512 bytes of palette (CGRAM) and 544 bytes of sprite memory (OAM) inside the PPUs; 64 KiB of audio RAM for the sound CPU."
+  },
+  {
+   "part": "Video",
+   "details": "S-PPU1 (5C77) and S-PPU2 (5C78): 256x224 or 256x239 pixels (512 wide in modes 5 and 6 and with pseudo hi-res, 448/478 lines interlaced). Eight BG modes with up to four layers of 8x8 or 16x16 tiles of 2, 4 or 8 bits per pixel; mode 7 rotates and scales one 1024x1024-pixel layer. 128 sprites (up to 32, and 34 8-pixel slivers, on a line) in two sizes from 8x8 to 64x64. 256 colours on screen from 32768 (15-bit BGR), two windows, colour math (add, subtract, halve) between a main and a sub screen, mosaic."
+  },
+  {
+   "part": "Sound",
+   "details": "S-SMP: a Sony SPC700 at 1.024 MHz with 64 KiB of RAM, a 64-byte boot ROM (IPL), three timers and four ports to the main CPU ($2140-$2143 / $F4-$F7). S-DSP: eight voices of BRR-compressed samples (from the same RAM) with ADSR or gain envelopes, noise, pitch modulation and an echo with an 8-tap FIR filter; 16-bit stereo at 32 kHz."
+  },
+  {
+   "part": "DMA",
+   "details": "Eight channels in the 5A22. General purpose DMA copies between CPU memory (the A bus) and a $21xx register (the B bus) at 8 master clocks per byte, stopping the CPU. HDMA moves up to 4 bytes per channel in every horizontal blank, from a table, to change registers line by line."
+  },
+  {
+   "part": "Controllers",
+   "details": "Two ports. With NMITIMEN bit 0 set, the 5A22 reads both pads at the start of the vertical blank into JOY1L-JOY2H (about 4224 master clocks; HVBJOY bit 0 is 1 meanwhile). $4016/$4017 read them bit by bit instead."
+  },
+  {
+   "part": "Cartridge",
+   "details": "ROM mapped as LoROM (32 KiB banks at $8000-$FFFF) or HiROM (64 KiB banks), optionally battery-backed SRAM and a coprocessor (DSP-1, Super FX, SA-1...) on the expansion areas. The internal header at $00FFC0 holds the title, map mode, sizes, checksum and the interrupt vectors. This assembler's `.cartridge` writes the header and the checksum and pads the ROM to a power of two."
+  }
+ ],
+ "memoryMaps": [
+  {
+   "title": "Main CPU address space",
+   "notes": "Banks $80-$FF mirror banks $00-$7F, except that $7E-$7F are work RAM while $FE-$FF are cartridge ROM. The access speed is given in master clocks per CPU cycle: 6 (3.58 MHz), 8 (2.68 MHz) or 12 (1.79 MHz).",
+   "regions": [
+    {
+     "start": "0x000000",
+     "end": "0x3FFFFF",
+     "name": "Banks $00-$3F",
+     "notes": "the system area at $0000-$7FFF of each bank (below), cartridge ROM at $8000-$FFFF; ROM here is always 8 clocks"
+    },
+    {
+     "start": "0x400000",
+     "end": "0x7DFFFF",
+     "name": "Banks $40-$7D: cartridge",
+     "notes": "ROM in whole 64 KiB banks (HiROM) or LoROM ROM and SRAM; 8 clocks"
+    },
+    {
+     "start": "0x7E0000",
+     "end": "0x7E1FFF",
+     "name": "Work RAM: low RAM",
+     "notes": "also at $0000-$1FFF of banks $00-$3F and $80-$BF, where 16-bit addresses reach it; 8 clocks"
+    },
+    {
+     "start": "0x7E2000",
+     "end": "0x7FFFFF",
+     "name": "Work RAM",
+     "notes": "reached with long addresses, with the data bank set to $7E/$7F, or through WMDATA ($2180); 8 clocks"
+    },
+    {
+     "start": "0x800000",
+     "end": "0xBFFFFF",
+     "name": "Banks $80-$BF",
+     "notes": "mirror of banks $00-$3F; the ROM at $8000-$FFFF takes 6 clocks when FastROM is on (MEMSEL bit 0), 8 otherwise"
+    },
+    {
+     "start": "0xC00000",
+     "end": "0xFFFFFF",
+     "name": "Banks $C0-$FF: cartridge ROM",
+     "notes": "64 KiB banks; 6 clocks with FastROM, 8 otherwise"
+    }
+   ]
+  },
+  {
+   "title": "System area: $0000-$7FFF of banks $00-$3F and $80-$BF",
+   "addressDigits": 4,
+   "notes": "The registers are here, so code reaches them with 16-bit addresses while the data bank register is $00-$3F or $80-$BF. Unmapped addresses return the last value on the bus (open bus).",
+   "regions": [
+    {
+     "start": "0x0000",
+     "end": "0x1FFF",
+     "name": "Low RAM: mirror of $7E0000-$7E1FFF",
+     "notes": "8 clocks; the direct page and the stack usually live here"
+    },
+    {
+     "start": "0x2000",
+     "end": "0x20FF",
+     "name": "Unused"
+    },
+    {
+     "start": "0x2100",
+     "end": "0x213F",
+     "name": "PPU registers",
+     "notes": "6 clocks, like all of $2000-$3FFF"
+    },
+    {
+     "start": "0x2140",
+     "end": "0x217F",
+     "name": "Sound CPU ports",
+     "notes": "$2140-$2143, mirrored every 4 bytes"
+    },
+    {
+     "start": "0x2180",
+     "end": "0x2183",
+     "name": "Work RAM port",
+     "notes": "WMDATA and its 17-bit address"
+    },
+    {
+     "start": "0x2184",
+     "end": "0x21FF",
+     "name": "Unused B bus addresses",
+     "notes": "the expansion port"
+    },
+    {
+     "start": "0x2200",
+     "end": "0x3FFF",
+     "name": "Expansion",
+     "notes": "coprocessor registers on some cartridges (SA-1 at $2200, Super FX at $3000)"
+    },
+    {
+     "start": "0x4000",
+     "end": "0x4015",
+     "name": "Unused",
+     "notes": "12 clocks, like all of $4000-$41FF"
+    },
+    {
+     "start": "0x4016",
+     "end": "0x4017",
+     "name": "Controller serial ports",
+     "notes": "12 clocks"
+    },
+    {
+     "start": "0x4018",
+     "end": "0x41FF",
+     "name": "Unused"
+    },
+    {
+     "start": "0x4200",
+     "end": "0x421F",
+     "name": "CPU registers",
+     "notes": "interrupts, multiply and divide, DMA enables, status, controllers; 6 clocks"
+    },
+    {
+     "start": "0x4220",
+     "end": "0x42FF",
+     "name": "Unused"
+    },
+    {
+     "start": "0x4300",
+     "end": "0x437F",
+     "name": "DMA registers",
+     "notes": "8 channels of 16 bytes: channel n at $43n0-$43nA; 6 clocks"
+    },
+    {
+     "start": "0x4380",
+     "end": "0x5FFF",
+     "name": "Unused / expansion"
+    },
+    {
+     "start": "0x6000",
+     "end": "0x7FFF",
+     "name": "Expansion / cartridge",
+     "notes": "HiROM SRAM in banks $20-$3F and $A0-$BF; 8 clocks"
+    }
+   ]
+  },
+  {
+   "title": "LoROM cartridge",
+   "notes": "The ROM is cut into 32 KiB banks that appear at $8000-$FFFF of consecutive banks: CPU bank n (n < $80) holds ROM offset n × $8000. The header is at ROM offset $7FC0 (CPU $00FFC0). This assembler starts at $008000 and stores the bytes in source order: fill each bank to its end with `.org $008000 $00FFFF`, `.org $018000 $01FFFF` and so on.",
+   "regions": [
+    {
+     "start": "0x008000",
+     "end": "0x00FFFF",
+     "name": "ROM offset $000000-$007FFF",
+     "notes": "the reset code, the header at $00FFC0-$00FFDF and the vectors at $00FFE0-$00FFFF"
+    },
+    {
+     "start": "0x018000",
+     "end": "0x01FFFF",
+     "name": "ROM offset $008000-$00FFFF",
+     "notes": "and so on up to bank $3F (ROM $1F8000-$1FFFFF, 2 MiB)"
+    },
+    {
+     "start": "0x408000",
+     "end": "0x40FFFF",
+     "name": "ROM offset $200000-$207FFF",
+     "notes": "banks $40-$6F continue the ROM past 2 MiB; their lower halves usually mirror the upper ones"
+    },
+    {
+     "start": "0x700000",
+     "end": "0x707FFF",
+     "name": "SRAM",
+     "notes": "battery-backed cartridge RAM, up to 32 KiB a bank in banks $70-$7D (most boards mirror a smaller SRAM)"
+    },
+    {
+     "start": "0x808000",
+     "end": "0x80FFFF",
+     "name": "ROM offset $000000-$007FFF again",
+     "notes": "banks $80-$FF mirror $00-$7F: code that runs here (after a JML) gets FastROM speed"
+    }
+   ]
+  },
+  {
+   "title": "HiROM cartridge",
+   "notes": "The ROM appears linearly in 64 KiB banks at $C00000; the upper half of each bank is also at $8000-$FFFF of banks $00-$3F and $80-$BF, which is where the CPU finds the vectors (they are 16-bit addresses in bank $00). The header is at ROM offset $FFC0. `.cartridge_hirom` tells the assembler.",
+   "regions": [
+    {
+     "start": "0x008000",
+     "end": "0x00FFFF",
+     "name": "ROM offset $008000-$00FFFF",
+     "notes": "the upper half of ROM bank 0: reset code, the header at $00FFC0 and the vectors"
+    },
+    {
+     "start": "0x206000",
+     "end": "0x207FFF",
+     "name": "SRAM",
+     "notes": "8 KiB windows at $6000-$7FFF of banks $20-$3F and $A0-$BF"
+    },
+    {
+     "start": "0x400000",
+     "end": "0x7DFFFF",
+     "name": "ROM offset $000000-$3DFFFF",
+     "notes": "a slow mirror of $C0-$FD"
+    },
+    {
+     "start": "0xC00000",
+     "end": "0xFFFFFF",
+     "name": "ROM offset $000000-$3FFFFF",
+     "notes": "up to 4 MiB, linear"
+    }
+   ]
+  },
+  {
+   "title": "Cartridge header",
+   "addressDigits": 4,
+   "notes": "At $FFC0-$FFFF of bank $00 (ROM offset $7FC0 for LoROM, $FFC0 for HiROM). `.cartridge` fills it in when assembly ends; the area must be left free.",
+   "regions": [
+    {
+     "start": "0xFFC0",
+     "end": "0xFFD4",
+     "name": "Title",
+     "notes": "21 ASCII characters padded with spaces (`.cartridge_title`)"
+    },
+    {
+     "start": "0xFFD5",
+     "end": "0xFFD5",
+     "name": "Map mode",
+     "notes": "$20 LoROM, $21 HiROM, +$10 FastROM (`.cartridge_hirom`, `.cartridge_fastrom`)"
+    },
+    {
+     "start": "0xFFD6",
+     "end": "0xFFD6",
+     "name": "Cartridge type",
+     "notes": "$00 ROM only, $02 ROM and battery SRAM (`.cartridge_sram`)"
+    },
+    {
+     "start": "0xFFD7",
+     "end": "0xFFD7",
+     "name": "ROM size",
+     "notes": "log2 of the size in KiB: 8 is 256 KiB, 12 is 4 MiB"
+    },
+    {
+     "start": "0xFFD8",
+     "end": "0xFFD8",
+     "name": "SRAM size",
+     "notes": "log2 of the size in KiB, 0 for none (`.cartridge_sram` takes KiB)"
+    },
+    {
+     "start": "0xFFD9",
+     "end": "0xFFD9",
+     "name": "Region",
+     "notes": "$00 Japan, $01 North America (the default), $02 Europe... (`.cartridge_region`)"
+    },
+    {
+     "start": "0xFFDA",
+     "end": "0xFFDA",
+     "name": "Developer ID",
+     "notes": "$00 here; $33 would announce the extended header at $FFB0"
+    },
+    {
+     "start": "0xFFDB",
+     "end": "0xFFDB",
+     "name": "Version",
+     "notes": "`.cartridge_version`"
+    },
+    {
+     "start": "0xFFDC",
+     "end": "0xFFDD",
+     "name": "Checksum complement",
+     "notes": "the checksum XOR $FFFF"
+    },
+    {
+     "start": "0xFFDE",
+     "end": "0xFFDF",
+     "name": "Checksum",
+     "notes": "the 16-bit sum of all ROM bytes"
+    },
+    {
+     "start": "0xFFE4",
+     "end": "0xFFE5",
+     "name": "Native COP vector",
+     "notes": "`.cartridge_cop`"
+    },
+    {
+     "start": "0xFFE6",
+     "end": "0xFFE7",
+     "name": "Native BRK vector",
+     "notes": "`.cartridge_brk`"
+    },
+    {
+     "start": "0xFFE8",
+     "end": "0xFFE9",
+     "name": "Native ABORT vector",
+     "notes": "`.cartridge_abort` (unused on the SNES)"
+    },
+    {
+     "start": "0xFFEA",
+     "end": "0xFFEB",
+     "name": "Native NMI vector",
+     "notes": "the vertical blank (`.cartridge_nmi`)"
+    },
+    {
+     "start": "0xFFEE",
+     "end": "0xFFEF",
+     "name": "Native IRQ vector",
+     "notes": "the H/V timer and cartridge interrupts (`.cartridge_irq`)"
+    },
+    {
+     "start": "0xFFF4",
+     "end": "0xFFF5",
+     "name": "Emulation COP vector",
+     "notes": "`.cartridge_emu_cop`"
+    },
+    {
+     "start": "0xFFF8",
+     "end": "0xFFF9",
+     "name": "Emulation ABORT vector",
+     "notes": "`.cartridge_emu_abort`"
+    },
+    {
+     "start": "0xFFFA",
+     "end": "0xFFFB",
+     "name": "Emulation NMI vector",
+     "notes": "`.cartridge_emu_nmi`"
+    },
+    {
+     "start": "0xFFFC",
+     "end": "0xFFFD",
+     "name": "Reset vector",
+     "notes": "the CPU starts here in emulation mode (`.cartridge_reset`)"
+    },
+    {
+     "start": "0xFFFE",
+     "end": "0xFFFF",
+     "name": "Emulation IRQ / BRK vector",
+     "notes": "`.cartridge_emu_irq`"
+    }
+   ]
+  },
+  {
+   "title": "VRAM",
+   "addressDigits": 4,
+   "notes": "64 KiB inside the PPU, addressed in 16-bit words by VMADDL/VMADDH (word address = byte address / 2, $0000-$7FFF) and written through VMDATAL/VMDATAH, only in the vertical blank or with forced blank. There is no fixed layout: BGnSC places each tilemap (2 KiB steps), BG12NBA/BG34NBA the BG tiles (8 KiB steps) and OBSEL the sprite tiles (16 KiB steps). A tile of 8x8 pixels takes 16 bytes at 2 bits per pixel, 32 at 4 and 64 at 8; a tilemap entry is a word: bit 15 vertical flip, 14 horizontal flip, 13 priority, 12-10 palette, 9-0 tile number. The byte addresses below are word addresses × 2.",
+   "regions": [
+    {
+     "start": "0x0000",
+     "end": "0x7FFF",
+     "name": "First half (words $0000-$3FFF)",
+     "notes": "in mode 7 the 128x128 tilemap is in the low bytes and 256 tiles of 8x8 pixels at 8 bits per pixel in the high bytes"
+    },
+    {
+     "start": "0x8000",
+     "end": "0xFFFF",
+     "name": "Second half (words $4000-$7FFF)"
+    }
+   ]
+  },
+  {
+   "title": "Palette memory (CGRAM)",
+   "addressDigits": 3,
+   "notes": "256 colours of 2 bytes, 15-bit BGR (bits 14-10 blue, 9-5 green, 4-0 red), reached through CGADD (a colour number) and CGDATA. Colour 0 of every palette is transparent.",
+   "regions": [
+    {
+     "start": "0x000",
+     "end": "0x001",
+     "name": "Colour 0: the backdrop"
+    },
+    {
+     "start": "0x002",
+     "end": "0x0FF",
+     "name": "BG colours 1-127",
+     "notes": "16-colour BGs: 8 palettes of 16; mode 0: 8 palettes of 4 for each BG (BG1 colours 0-31, BG2 32-63, BG3 64-95, BG4 96-127); 4-colour BGs in modes 1-5: colours 0-31; 256-colour BGs use all 256 colours"
+    },
+    {
+     "start": "0x100",
+     "end": "0x1FF",
+     "name": "Sprite colours 128-255",
+     "notes": "8 palettes of 16"
+    }
+   ]
+  },
+  {
+   "title": "Sprite memory (OAM)",
+   "addressDigits": 3,
+   "notes": "544 bytes: a low table of 4 bytes per sprite and a high table of 2 bits per sprite, written through OAMADDL/OAMADDH and OAMDATA, usually by DMA from a copy in work RAM.",
+   "regions": [
+    {
+     "start": "0x000",
+     "end": "0x000",
+     "name": "Sprite 0: X position, low 8 bits"
+    },
+    {
+     "start": "0x001",
+     "end": "0x001",
+     "name": "Sprite 0: Y position",
+     "notes": "one less than the sprite's top line"
+    },
+    {
+     "start": "0x002",
+     "end": "0x002",
+     "name": "Sprite 0: tile number, low 8 bits"
+    },
+    {
+     "start": "0x003",
+     "end": "0x003",
+     "name": "Sprite 0: attributes",
+     "notes": "bit 7 vertical flip, 6 horizontal flip, 5-4 priority, 3-1 palette (colours 128 + 16 × palette), 0 tile number bit 8 (the second tile table)"
+    },
+    {
+     "start": "0x004",
+     "end": "0x1FF",
+     "name": "Sprites 1-127",
+     "notes": "same layout"
+    },
+    {
+     "start": "0x200",
+     "end": "0x21F",
+     "name": "High table",
+     "notes": "2 bits per sprite, sprite 0 in bits 1-0 of $200: bit 0 X position bit 8, bit 1 large size (OBSEL)"
+    }
+   ]
+  },
+  {
+   "title": "Sound CPU address space",
+   "addressDigits": 4,
+   "notes": "The SPC700's 64 KiB of RAM, shared with the DSP, which reads the samples and keeps the echo buffer there.",
+   "regions": [
+    {
+     "start": "0x0000",
+     "end": "0x00EF",
+     "name": "RAM: page 0",
+     "notes": "the direct page when P = 0"
+    },
+    {
+     "start": "0x00F0",
+     "end": "0x00FF",
+     "name": "I/O registers",
+     "notes": "below; the RAM underneath is not readable"
+    },
+    {
+     "start": "0x0100",
+     "end": "0x01FF",
+     "name": "RAM: page 1",
+     "notes": "the stack; the direct page when P = 1"
+    },
+    {
+     "start": "0x0200",
+     "end": "0xFFBF",
+     "name": "RAM",
+     "notes": "the boot ROM's loader usually puts the program at $0200; the sample directory (DIR × $100) and the echo buffer (ESA × $100) go anywhere"
+    },
+    {
+     "start": "0xFFC0",
+     "end": "0xFFFF",
+     "name": "IPL boot ROM",
+     "notes": "64 bytes, readable while CONTROL bit 7 is 1 (at reset); writes always go to the RAM underneath. The reset vector is at $FFFE, the TCALL vectors at $FFC0-$FFDF"
+    }
+   ]
+  },
+  {
+   "title": "Sound CPU I/O registers",
+   "addressDigits": 4,
+   "notes": "The SNES assembler predefines no names for these.",
+   "regions": [
+    {
+     "start": "0x00F0",
+     "end": "0x00F0",
+     "name": "TEST",
+     "notes": "write only; test and wait-state settings; leave it at its reset value $0A"
+    },
+    {
+     "start": "0x00F1",
+     "end": "0x00F1",
+     "name": "CONTROL",
+     "notes": "write only: bit 7 IPL ROM at $FFC0, 5 clear the input ports 2-3, 4 clear the input ports 0-1, 2-0 run timers 2-0 (switching a timer on resets it)"
+    },
+    {
+     "start": "0x00F2",
+     "end": "0x00F2",
+     "name": "DSPADDR",
+     "notes": "DSP register number ($00-$7F; with bit 7 set, a read-only mirror)"
+    },
+    {
+     "start": "0x00F3",
+     "end": "0x00F3",
+     "name": "DSPDATA",
+     "notes": "read/write the DSP register at DSPADDR: `MOVW $F2,YA` sets both at once, with the number in A and the value in Y"
+    },
+    {
+     "start": "0x00F4",
+     "end": "0x00F7",
+     "name": "CPUIO0-CPUIO3",
+     "notes": "read: what the main CPU wrote to $2140-$2143; write: what it reads there"
+    },
+    {
+     "start": "0x00F8",
+     "end": "0x00F9",
+     "name": "AUXIO4-AUXIO5",
+     "notes": "two plain RAM bytes"
+    },
+    {
+     "start": "0x00FA",
+     "end": "0x00FC",
+     "name": "T0TARGET-T2TARGET",
+     "notes": "write only: timer dividers (0 means 256). Timers 0 and 1 count at 8 kHz, timer 2 at 64 kHz"
+    },
+    {
+     "start": "0x00FD",
+     "end": "0x00FF",
+     "name": "T0OUT-T2OUT",
+     "notes": "read only: 4-bit count of timer periods elapsed, cleared by the read"
+    }
+   ]
+  },
+  {
+   "title": "DSP voice registers",
+   "addressDigits": 2,
+   "notes": "Reached through DSPADDR/DSPDATA ($F2/$F3). Voice v (0-7) has its registers at $v0-$v9; voice 0's are listed.",
+   "regions": [
+    {
+     "start": "0x00",
+     "end": "0x00",
+     "name": "VOL(L)",
+     "notes": "left volume, signed"
+    },
+    {
+     "start": "0x01",
+     "end": "0x01",
+     "name": "VOL(R)",
+     "notes": "right volume, signed"
+    },
+    {
+     "start": "0x02",
+     "end": "0x02",
+     "name": "P(L)",
+     "notes": "pitch, low 8 bits"
+    },
+    {
+     "start": "0x03",
+     "end": "0x03",
+     "name": "P(H)",
+     "notes": "pitch, bits 13-8: $1000 plays the sample at 32 kHz, one output sample per sample"
+    },
+    {
+     "start": "0x04",
+     "end": "0x04",
+     "name": "SRCN",
+     "notes": "sample number: the entry in the sample directory (start and loop addresses)"
+    },
+    {
+     "start": "0x05",
+     "end": "0x05",
+     "name": "ADSR1",
+     "notes": "bit 7 ADSR envelope (0: GAIN instead), 6-4 decay rate, 3-0 attack rate"
+    },
+    {
+     "start": "0x06",
+     "end": "0x06",
+     "name": "ADSR2",
+     "notes": "bits 7-5 sustain level, 4-0 sustain rate"
+    },
+    {
+     "start": "0x07",
+     "end": "0x07",
+     "name": "GAIN",
+     "notes": "envelope when ADSR is off: bit 7 0 a fixed level (bits 6-0), 1 a ramp (bits 6-5 mode, 4-0 rate)"
+    },
+    {
+     "start": "0x08",
+     "end": "0x08",
+     "name": "ENVX",
+     "notes": "read: the current envelope level (7 bits)"
+    },
+    {
+     "start": "0x09",
+     "end": "0x09",
+     "name": "OUTX",
+     "notes": "read: the current output sample after the envelope, high 8 bits"
+    }
+   ]
+  },
+  {
+   "title": "DSP global registers",
+   "addressDigits": 2,
+   "regions": [
+    {
+     "start": "0x0C",
+     "end": "0x0C",
+     "name": "MVOL(L)",
+     "notes": "main volume, left, signed"
+    },
+    {
+     "start": "0x1C",
+     "end": "0x1C",
+     "name": "MVOL(R)",
+     "notes": "main volume, right"
+    },
+    {
+     "start": "0x2C",
+     "end": "0x2C",
+     "name": "EVOL(L)",
+     "notes": "echo volume, left"
+    },
+    {
+     "start": "0x3C",
+     "end": "0x3C",
+     "name": "EVOL(R)",
+     "notes": "echo volume, right"
+    },
+    {
+     "start": "0x4C",
+     "end": "0x4C",
+     "name": "KON",
+     "notes": "key on: bits 7-0 start voices 7-0"
+    },
+    {
+     "start": "0x5C",
+     "end": "0x5C",
+     "name": "KOFF",
+     "notes": "key off: bits 7-0 release voices 7-0"
+    },
+    {
+     "start": "0x6C",
+     "end": "0x6C",
+     "name": "FLG",
+     "notes": "bit 7 soft reset, 6 mute, 5 echo buffer writes off, 4-0 noise frequency"
+    },
+    {
+     "start": "0x7C",
+     "end": "0x7C",
+     "name": "ENDX",
+     "notes": "read: voices that played a sample's end block; a write clears it"
+    },
+    {
+     "start": "0x0D",
+     "end": "0x0D",
+     "name": "EFB",
+     "notes": "echo feedback, signed"
+    },
+    {
+     "start": "0x2D",
+     "end": "0x2D",
+     "name": "PMON",
+     "notes": "pitch modulation by the previous voice, voices 7-1"
+    },
+    {
+     "start": "0x3D",
+     "end": "0x3D",
+     "name": "NON",
+     "notes": "voices that play noise instead of their sample"
+    },
+    {
+     "start": "0x4D",
+     "end": "0x4D",
+     "name": "EON",
+     "notes": "voices sent to the echo"
+    },
+    {
+     "start": "0x5D",
+     "end": "0x5D",
+     "name": "DIR",
+     "notes": "page of the sample directory: address DIR × $100, 4 bytes per sample"
+    },
+    {
+     "start": "0x6D",
+     "end": "0x6D",
+     "name": "ESA",
+     "notes": "page of the echo buffer: address ESA × $100"
+    },
+    {
+     "start": "0x7D",
+     "end": "0x7D",
+     "name": "EDL",
+     "notes": "echo delay, bits 3-0: 16 ms and 2 KiB of buffer per step"
+    },
+    {
+     "start": "0x0F",
+     "end": "0x0F",
+     "name": "C0",
+     "notes": "echo FIR filter coefficient 0, signed; C1-C7 are at $1F, $2F ... $7F"
+    }
+   ]
+  }
+ ],
+ "registerGroups": [
+  {
+   "title": "PPU",
+   "from": "0x2100",
+   "to": "0x213F",
+   "notes": "Registers $2100-$2133 are write-only, $2134-$213F read-only. The \"write twice\" registers take the low byte, then the high byte, at the same address. VRAM, CGRAM and OAM can be written only in the vertical blank or with forced blank (INIDISP bit 7)."
+  },
+  {
+   "title": "Sound CPU and work RAM ports",
+   "from": "0x2140",
+   "to": "0x2183"
+  },
+  {
+   "title": "Controller serial ports",
+   "from": "0x4016",
+   "to": "0x4017",
+   "notes": "For reading controllers bit by bit; most games use the automatic reading (JOY1L-JOY2H) instead. Buttons read 1 when pressed."
+  },
+  {
+   "title": "CPU",
+   "from": "0x4200",
+   "to": "0x421F",
+   "notes": "$4200-$420D are write-only, $4210-$421F read-only."
+  },
+  {
+   "title": "DMA (channel 0)",
+   "from": "0x4300",
+   "to": "0x430A",
+   "notes": "The names are those of channel 0; channel n's registers are at the same address + n × $10 (`DMAP0 + $10` is channel 1's DMAP)."
+  },
+  {
+   "title": "Memory",
+   "from": "0x7E0000",
+   "to": "0x7FFFFF"
+  }
+ ],
+ "requireRegisterDescriptions": true,
+ "registers": {
+  "INIDISP": "Write: bit 7 forced blank (1: screen black, VRAM, CGRAM and OAM can be written at any time), 3-0 brightness (0 darkest, 15 full)",
+  "OBSEL": "Write: bits 7-5 sprite sizes, small/large (0: 8x8/16x16, 1: 8x8/32x32, 2: 8x8/64x64, 3: 16x16/32x32, 4: 16x16/64x64, 5: 32x32/64x64), 4-3 gap between the two sprite tile tables (8 KiB steps), 2-0 sprite tile base (16 KiB steps)",
+  "OAMADDL": "Write: OAM word address, low 8 bits (the byte address is twice it). Reloaded into the OAM address at the start of every vertical blank",
+  "OAMADDH": "Write: bit 0 OAM address bit 8 (1: the high table), bit 7 priority rotation (the sprite at the OAM address gets the highest priority)",
+  "OAMDATA": "Write: OAM data at the OAM address, which advances. The low table takes bytes in pairs (the first is held until the second arrives); the high table takes single bytes",
+  "BGMODE": "Write: bits 7-4 16x16 tiles for BG4-BG1, 3 BG3 on top of everything in mode 1, 2-0 BG mode (0: four 4-colour BGs; 1: two 16-colour and one 4-colour; 2: two 16-colour with offset-per-tile; 3: 256 + 16 colours; 4: 256 + 4 colours with offset-per-tile; 5 and 6: 512-pixel hi-res; 7: one rotated and scaled 256-colour BG)",
+  "MOSAIC": "Write: bits 7-4 block size minus 1 (1x1 to 16x16 pixels), 3-0 mosaic on BG4-BG1",
+  "BG1SC": "Write: bits 7-2 BG1 tilemap address (VRAM word address / $400: 2 KiB steps), 1-0 tilemap size (0: 32x32 tiles, 1: 64x32, 2: 32x64, 3: 64x64)",
+  "BG2SC": "Write: BG2 tilemap address and size (as BG1SC)",
+  "BG3SC": "Write: BG3 tilemap address and size (as BG1SC)",
+  "BG4SC": "Write: BG4 tilemap address and size (as BG1SC)",
+  "BG12NBA": "Write: bits 7-4 BG2 tile base, 3-0 BG1 tile base (VRAM word address / $1000: 8 KiB steps)",
+  "BG34NBA": "Write: bits 7-4 BG4 tile base, 3-0 BG3 tile base (as BG12NBA)",
+  "BG1HOFS": "Write twice: BG1 horizontal scroll, 10 bits; in mode 7, the 13-bit signed mode 7 scroll",
+  "BG1VOFS": "Write twice: BG1 vertical scroll, 10 bits; in mode 7, the 13-bit signed mode 7 scroll",
+  "BG2HOFS": "Write twice: BG2 horizontal scroll",
+  "BG2VOFS": "Write twice: BG2 vertical scroll",
+  "BG3HOFS": "Write twice: BG3 horizontal scroll",
+  "BG3VOFS": "Write twice: BG3 vertical scroll",
+  "BG4HOFS": "Write twice: BG4 horizontal scroll",
+  "BG4VOFS": "Write twice: BG4 vertical scroll",
+  "VMAIN": "Write: bit 7 advance the VRAM address after VMDATAH / RDVRAMH (1) or after VMDATAL / RDVRAML (0), 3-2 address remapping for bitmap graphics (usually 0), 1-0 step (0: 1 word, 1: 32 words, 2 and 3: 128 words). $80 suits 16-bit writes",
+  "VMADDL": "Write: VRAM word address, low byte",
+  "VMADDH": "Write: VRAM word address, high byte; setting the address also refills the read buffer",
+  "VMDATAL": "Write: VRAM data, low byte of the word at the VRAM address",
+  "VMDATAH": "Write: VRAM data, high byte of the word at the VRAM address",
+  "M7SEL": "Write: bits 7-6 outside the mode 7 map (0 and 1: wrap, 2: transparent, 3: tile 0), 1 vertical flip, 0 horizontal flip",
+  "M7A": "Write twice: mode 7 matrix A (signed 8.8 fixed point; cos × scale); also the 16-bit signed multiplicand for MPYL-MPYH",
+  "M7B": "Write twice: mode 7 matrix B (sin × scale); every write also multiplies M7A by the byte written, signed, into MPYL-MPYH",
+  "M7C": "Write twice: mode 7 matrix C (-sin × scale)",
+  "M7D": "Write twice: mode 7 matrix D (cos × scale)",
+  "M7X": "Write twice: mode 7 centre X, 13-bit signed",
+  "M7Y": "Write twice: mode 7 centre Y, 13-bit signed",
+  "CGADD": "Write: colour number (0-255) for CGDATA and RDCGRAM",
+  "CGDATA": "Write twice: the colour, low byte then high byte (bits 14-10 blue, 9-5 green, 4-0 red); the colour number then advances",
+  "W12SEL": "Write: windows on BG1 (bits 3-0) and BG2 (7-4): for each, bit 1/3 uses window 1/2, bit 0/2 inverts it (masks outside instead of inside)",
+  "W34SEL": "Write: windows on BG3 (bits 3-0) and BG4 (7-4), as W12SEL",
+  "WOBJSEL": "Write: windows on the sprites (bits 3-0) and the colour window used by colour math (7-4), as W12SEL",
+  "TM": "Write: layers on the main screen: bit 4 sprites, 3-0 BG4-BG1",
+  "TS": "Write: layers on the sub screen (as TM)",
+  "TMW": "Write: layers the windows mask on the main screen (as TM)",
+  "TSW": "Write: layers the windows mask on the sub screen (as TM)",
+  "CGWSEL": "Write: bits 7-6 force the main screen black (0 never, 1 outside the colour window, 2 inside, 3 always), 5-4 allow colour math (0 always, 1 inside the colour window, 2 outside, 3 never), 1 colour math with the sub screen (1) or the fixed colour (0), 0 direct colour for 256-colour BGs",
+  "CGADSUB": "Write: bit 7 subtract (1) or add (0), 6 halve the result, 5-0 colour math on the backdrop, the sprites (palettes 4-7 only), BG4, BG3, BG2 and BG1",
+  "COLDATA": "Write: the fixed colour: bits 7-5 select blue, green and red, 4-0 the intensity given to the selected components ($E0 is black)",
+  "SETINI": "Write: bit 7 external sync, 6 EXTBG (mode 7 BG2 with per-pixel priority), 3 pseudo hi-res (512 pixels wide), 2 overscan (239 lines instead of 224), 1 interlaced sprites, 0 interlace",
+  "MPYL": "Read: the signed product of M7A and the last byte written to M7B, bits 7-0 (not usable while mode 7 is drawing)",
+  "MPYM": "Read: the signed product, bits 15-8",
+  "MPYH": "Read: the signed product, bits 23-16",
+  "SLHV": "Read: latches the H and V counters into OPHCT/OPVCT (the value read is meaningless)",
+  "RDOAM": "Read: OAM data at the OAM address, which then advances",
+  "RDVRAML": "Read: VRAM data, low byte, from a read buffer that is refilled when the address is set and when it advances (by VMAIN)",
+  "RDVRAMH": "Read: VRAM data, high byte",
+  "RDCGRAM": "Read twice: the colour at CGADD, low byte then high byte (bit 7 of the high byte is open bus)",
+  "OPHCT": "Read twice (low byte, then bit 8): the latched horizontal counter, 0-339",
+  "OPVCT": "Read twice (low byte, then bit 8): the latched vertical counter, 0-261 (NTSC) or 0-311 (PAL)",
+  "STAT77": "Read: bit 7 sprite time over (more than 34 slivers of 8 pixels on a line), 6 sprite range over (more than 32 sprites on a line), 3-0 PPU1 version",
+  "STAT78": "Read: bit 7 interlace field, 6 counters latched (cleared by the read, which also resets the OPHCT/OPVCT byte order), 4 0 NTSC / 1 PAL, 3-0 PPU2 version",
+  "APUIO0": "Read/write: port 0 to the sound CPU. A write is what the SPC700 reads at $F4; a read is what it wrote to $F4 (the two directions are separate)",
+  "APUIO1": "Read/write: port 1 to the sound CPU ($F5 on its side)",
+  "APUIO2": "Read/write: port 2 to the sound CPU ($F6 on its side)",
+  "APUIO3": "Read/write: port 3 to the sound CPU ($F7 on its side)",
+  "WMDATA": "Read/write: the work RAM byte at the WMADD address, which then advances; lets DMA copy to or from work RAM through the B bus",
+  "WMADDL": "Write: work RAM address for WMDATA, bits 7-0",
+  "WMADDM": "Write: work RAM address, bits 15-8",
+  "WMADDH": "Write: work RAM address, bit 0 = bit 16 (0: $7E0000-$7EFFFF, 1: $7F0000-$7FFFFF)",
+  "JOYSER0": "Write: bit 0 latch: 1 then 0 latches both controllers. Read: bit 0 the next bit of controller 1 (buttons in the order B, Y, Select, Start, Up, Down, Left, Right, A, X, L, R), bit 1 the second line of port 1 (a multitap's controller 3)",
+  "JOYSER1": "Read: bit 0 the next bit of controller 2, bit 1 the second line of port 2; bits 4-2 always read 1",
+  "NMITIMEN": "Write: bit 7 NMI at the start of the vertical blank, 5-4 H/V timer IRQ (0 off, 1 at H = HTIME on every line, 2 at the start of line VTIME, 3 at H = HTIME on line VTIME), 0 automatic controller reading",
+  "WRIO": "Write: programmable I/O port, 1 = input. Bit 7 is pin 6 of controller port 2 and the light gun line: going from 1 to 0 latches the H/V counters. Keep bits 7-6 at 1",
+  "WRMPYA": "Write: unsigned 8-bit multiplicand (kept after the multiplication)",
+  "WRMPYB": "Write: unsigned 8-bit multiplier; starts WRMPYA × WRMPYB, with the 16-bit product in RDMPYL/RDMPYH 8 CPU cycles later",
+  "WRDIVL": "Write: unsigned 16-bit dividend, low byte",
+  "WRDIVH": "Write: unsigned 16-bit dividend, high byte",
+  "WRDIVB": "Write: unsigned 8-bit divisor; starts the division: quotient in RDDIVL/RDDIVH and remainder in RDMPYL/RDMPYH 16 CPU cycles later (dividing by 0 gives $FFFF and the dividend)",
+  "HTIMEL": "Write: the dot (0-339) of the H timer IRQ, low 8 bits",
+  "HTIMEH": "Write: bit 0 = bit 8 of the H timer",
+  "VTIMEL": "Write: the line of the V timer IRQ, low 8 bits",
+  "VTIMEH": "Write: bit 0 = bit 8 of the V timer",
+  "MDMAEN": "Write: bits 7-0 start general purpose DMA on channels 7-0. The CPU stops until all are done, lowest channel first",
+  "HDMAEN": "Write: bits 7-0 enable HDMA on channels 7-0: each enabled channel restarts its table at the top of every frame and transfers in every horizontal blank",
+  "MEMSEL": "Write: bit 0 FastROM: ROM at $80-$BF:$8000-$FFFF and $C0-$FF takes 6 master clocks per cycle instead of 8 (needs a fast ROM; declare it in the header with `.cartridge_fastrom`)",
+  "RDNMI": "Read: bit 7 NMI flag, set at the start of the vertical blank even when the NMI is off and cleared by the read; 3-0 CPU version. Read it in the NMI handler to acknowledge it",
+  "TIMEUP": "Read: bit 7 H/V timer IRQ flag; the read acknowledges the IRQ",
+  "HVBJOY": "Read: bit 7 in the vertical blank, 6 in the horizontal blank, 0 automatic controller reading in progress (wait for 0 before reading JOY1L-JOY2H)",
+  "RDIO": "Read: the programmable I/O port (bit 7 pin 6 of controller port 2, bit 6 of port 1)",
+  "RDDIVL": "Read: quotient of the division, low byte",
+  "RDDIVH": "Read: quotient of the division, high byte",
+  "RDMPYL": "Read: product of the multiplication, or remainder of the division, low byte",
+  "RDMPYH": "Read: product or remainder, high byte",
+  "JOY1L": "Read: controller 1 from the automatic reading, low byte: bit 7 A, 6 X, 5 L, 4 R, 3-0 the controller's signature (0 for a standard pad); 1 = pressed",
+  "JOY1H": "Read: controller 1, high byte: bit 7 B, 6 Y, 5 Select, 4 Start, 3 Up, 2 Down, 1 Left, 0 Right",
+  "JOY2L": "Read: controller 2, low byte (as JOY1L)",
+  "JOY2H": "Read: controller 2, high byte (as JOY1H)",
+  "DMAP0": "DMA parameters: bit 7 direction (0: CPU memory to the $21xx register, 1: the register to memory), 6 HDMA indirect table, 4-3 memory address step (0 increment, 2 decrement, 1 and 3 fixed), 2-0 transfer pattern (0: 1 register; 1: 2 registers, L H; 2: 1 register twice; 3: 2 registers twice each, L L H H; 4: 4 registers)",
+  "BBAD0": "B bus address: the low byte of the $21xx register ($18 VMDATAL, $22 CGDATA, $04 OAMDATA, $80 WMDATA)",
+  "A1T0L": "Memory address of the transfer (or of the HDMA table), low byte",
+  "A1T0H": "Memory address, high byte",
+  "A1B0": "Memory address bank (DMA, and the HDMA table)",
+  "DAS0L": "DMA byte count, low byte (0 means 65536); for indirect HDMA, the current data address",
+  "DAS0H": "DMA byte count, high byte",
+  "DASB0": "Indirect HDMA: bank of the data",
+  "A2A0L": "HDMA: current table address, low byte (set from A1T at the top of the frame)",
+  "A2A0H": "HDMA: current table address, high byte",
+  "NLTR0": "HDMA: bit 7 repeat (transfer on every line), 6-0 lines left in the current table entry",
+  "WRAM": "The start of work RAM ($7E0000-$7FFFFF, 128 KiB). Its first 8 KiB also appear at $0000-$1FFF of banks $00-$3F and $80-$BF"
+ },
+ "notes": [
+  {
+   "title": "Starting up",
+   "text": "The CPU starts in emulation mode at the reset vector in bank $00, with the program and data banks at 0, the screen in an undefined state and interrupts masked. The usual start: `SEI`, `CLC` / `XCE` (native mode), `REP #$38` (16-bit A, X and Y, decimal off), set S (`LDX #$1FFF` / `TXS`) and D (`LDA #$0000` / `TCD`), write $80 to INIDISP (forced blank) and 0 to NMITIMEN, set the PPU and CPU registers to known values, clear work RAM, VRAM, CGRAM and OAM (DMA from a fixed zero byte is quickest), then upload the sound program and turn on the NMI and the screen. For FastROM, set MEMSEL to 1 and `JML` to the code's mirror in bank $80 or above. With `.smart`, the assembler follows the `REP` and `SEP` widths; otherwise state them with `.a16` / `.i16`."
+  },
+  {
+   "title": "Vertical blank and DMA",
+   "text": "VRAM, CGRAM and OAM accept writes only in the vertical blank or with forced blank. The NTSC vertical blank (lines 225-261) is about 50,000 master clocks: at 8 clocks a byte, DMA moves about 6 KiB in it, minus the time taken by the NMI handler. A VRAM transfer: VMAIN = $80, VMADDL/H = the destination word address, DMAP0 = $01 (two registers, L H), BBAD0 = $18 (VMDATAL), A1T0L/H and A1B0 = the source, DAS0L/H = the byte count, then write 1 to MDMAEN. The sprite table is copied the same way (DMAP0 = $00, BBAD0 = $04, 544 bytes after setting OAMADDL/H to 0)."
+  },
+  {
+   "title": "Reaching the registers",
+   "text": "The registers are at $2100-$437F of the system banks ($00-$3F and $80-$BF): 16-bit addresses like `STA INIDISP` work while the data bank register is one of those banks, whatever bank the code runs in. With the data bank at $7E, write them with long addresses (`STA f:INIDISP`) or switch the bank with `PHB` / `PLB`. Labels in work RAM have 24-bit values ($7Exxxx), so the assembler uses long addressing for them unless `a:` forces a 16-bit address in the data bank (for low RAM, $7E0000-$7E1FFF, any of the system banks will do). Pointing D at $2100 (`LDA #$2100` / `TCD`) lets direct page instructions reach the PPU registers in 2 bytes."
+  },
+  {
+   "title": "Uploading the sound program",
+   "text": "After reset the SPC700 runs its IPL ROM, which writes $AA to $F4 and $BB to $F5 and waits. The main CPU: (1) waits until APUIO0 reads $AA and APUIO1 reads $BB; (2) writes the destination address (usually $0200) to APUIO2/APUIO3, a non-zero value to APUIO1 and $CC to APUIO0, and waits for APUIO0 to read back $CC; (3) for each byte, writes it to APUIO1 and the low 8 bits of its index (starting at 0) to APUIO0, and waits for APUIO0 to echo the index; (4) writes the start address to APUIO2/APUIO3, 0 to APUIO1 and (byte count + 2) OR 1 to APUIO0, and waits for the echo: the ROM jumps to the start address. With a non-zero APUIO1, step 4 starts another block at the address in APUIO2/APUIO3 instead, and continues with step 3. Keep interrupts off during the upload: the echo of the last byte lasts only a few cycles. In the source, the SPC700 code goes after `.spc700`, inside `.logical $0200` ... `.endlogical`, and `.p816` returns to the 65816."
+  },
+  {
+   "title": "Sound CPU timing",
+   "text": "The SPC700 and the DSP run from their own 24.576 MHz oscillator, not from the master clock, so the two CPUs drift against each other: code that talks through the ports must wait for the other side's answer (as the IPL protocol does), never count cycles."
+  }
+ ],
+ "cpus": [
+  {
+   "cpu": "65816",
+   "role": "Ricoh 5A22 main CPU",
+   "clock": "a cycle takes 6, 8 or 12 master clocks (3.58, 2.68 or 1.79 MHz NTSC), depending on the address (see Timing); 8-bit and 16-bit modes, starting in emulation mode."
+  },
+  {
+   "cpu": "spc700",
+   "role": "S-SMP sound CPU",
+   "clock": "1.024 MHz (24.576 MHz / 24), with 64 KiB of RAM shared with the DSP and the 64-byte IPL boot ROM."
+  }
+ ],
+ "sources": [
+  "Martin Korth, *fullsnes*: memory map, memory speeds, I/O map, PPU, DMA, CPU and APU registers, S-DSP, cartridge header and mappings, the IPL boot protocol: https://problemkaputt.de/fullsnes.htm"
+ ]
+}

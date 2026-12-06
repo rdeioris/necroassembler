@@ -1,0 +1,2393 @@
+{
+ "title": "Motorola 68000",
+ "target": "68000",
+ "summary": "16/32-bit CPU with eight 32-bit data registers, eight 32-bit address registers (A7 is the stack pointer), a 24-bit address bus (16 MiB) and a 16-bit data bus; big-endian. Instructions are one to five 16-bit words and must be at even addresses, as must word and long data. A bus access takes 4 clocks, and most of an instruction's time is bus accesses, so the time depends on the addressing modes.",
+ "setup": "imm = $12\nq = 3\nd16 = $100\nd8 = $10\nabs = $1234\nlabel:",
+ "cycleUnit": "Clocks",
+ "flagsTitle": "Flags (X N Z V C)",
+ "registers": [
+  {
+   "name": "D0-D7",
+   "size": "32",
+   "use": "Data registers: arithmetic and logic on a byte (.B, bits 7-0), word (.W, bits 15-0) or long (.L). A byte or word operation leaves the rest of the register unchanged"
+  },
+  {
+   "name": "A0-A6",
+   "size": "32",
+   "use": "Address registers: pointers and index registers. Word operations are sign-extended to 32 bits, and writing them does not change the flags"
+  },
+  {
+   "name": "A7 / SP",
+   "size": "32",
+   "use": "Stack pointer; grows down and stays even (a byte push moves it by 2). Two copies: USP in user mode, SSP in supervisor mode"
+  },
+  {
+   "name": "PC",
+   "size": "32",
+   "use": "Program counter; only the low 24 bits reach the address bus"
+  },
+  {
+   "name": "SR",
+   "size": "16",
+   "use": "Status register: T (bit 15), S (13), interrupt mask I2-I0 (10-8); the low byte is the CCR: X N Z V C (bits 4-0)"
+  }
+ ],
+ "flags": [
+  {
+   "name": "X",
+   "title": "Extend",
+   "meaning": "The carry for multi-precision arithmetic (ADDX, SUBX, NEGX, ABCD, SBCD, NBCD, ROXL, ROXR). Set like C by arithmetic and shifts; moves, logic and compares leave it alone"
+  },
+  {
+   "name": "N",
+   "title": "Negative",
+   "meaning": "The top bit of the result for the operation's size"
+  },
+  {
+   "name": "Z",
+   "title": "Zero",
+   "meaning": "The result is 0"
+  },
+  {
+   "name": "V",
+   "title": "Overflow",
+   "meaning": "Signed overflow"
+  },
+  {
+   "name": "C",
+   "title": "Carry",
+   "meaning": "Carry out of an addition, borrow of a subtraction or compare, the last bit shifted out"
+  },
+  {
+   "name": "I2-I0",
+   "title": "Interrupt mask",
+   "meaning": "Interrupt levels at or below the mask are held off, except level 7 (non-maskable). Set to 7 at reset; an interrupt raises it to its own level"
+  },
+  {
+   "name": "S",
+   "title": "Supervisor",
+   "meaning": "1 in supervisor mode: A7 is the SSP and privileged instructions are allowed. Reset and every exception set it"
+  },
+  {
+   "name": "T",
+   "title": "Trace",
+   "meaning": "1: a trace exception after every instruction"
+  }
+ ],
+ "syntaxNotes": [
+  "In the syntax column `Dn`, `Dm`, `Dx`, `Dy` stand for D0-D7; `An`, `Ax`, `Ay` for A0-A7 (A7 can be written SP); `Rx`, `Ry` for either; `Xn` for an index register written `D0.W`, `D0.L`, `A0.W` or `A0.L` (plain `D0` means .W); `#imm` for an immediate value and `#q` for 1-8; `d16` and `d8` for 16- and 8-bit signed displacements; `abs` for an address; `label` for a branch target; `list` for a MOVEM register list such as `D0-D3/A0/A5-A6`.",
+  "`<ea>` is an effective address and the form's note says which modes it accepts. *Data* modes are all modes except An; *memory* modes exclude Dn and An; *alterable* modes exclude d16(PC), d8(PC,Xn) and #imm; *control* modes are (An), d16(An), d8(An,Xn), abs.W, abs.L, d16(PC) and d8(PC,Xn).",
+  "`.B/.W/.L` lists the sizes an instruction accepts. With no suffix the size is .W, except where an instruction has a single size (LEA, MOVEQ, EXG, BTST Dn,Dm ...). Branches take `.S` (8-bit displacement) or `.W`.",
+  "Displacements can also be written `(d16,An)` and `(d8,An,Xn)`, and registers may have a `%` prefix (`%d0`). `0(An)` is assembled as `(An)`.",
+  "An absolute address that fits in a sign-extended word ($0000-$7FFF, $FFFF8000-$FFFFFFFF) uses the short `abs.W` form unless written with `.L` (`$1000.L`); `.W` forces the short form. On targets with relocatable output (Amiga) absolute addresses are always long.",
+  "For `d16(PC)` and `d8(PC,Xn)` write the target address (`table(PC)`); the assembler computes the displacement.",
+  "As in GNU as: `ADD`/`SUB #1..8` become ADDQ/SUBQ, `MOVE.L #-128..127,Dn` becomes MOVEQ, `MOVE <ea>,An` is MOVEA, and `ADD`/`SUB`/`CMP`/`AND`/`OR`/`EOR` with an immediate source become the I forms. Write ADDI, SUBI or CMPI explicitly to keep the immediate encoding."
+ ],
+ "timing": [
+  "Times are periods of the CPU clock. A bus access (one word read or written) takes 4 clocks without wait states. In the tables, clocks(r/w) also gives the number of bus reads and writes, which is what a shared or slowed bus stretches. Every time includes fetching the next instruction word (the 68000 prefetches two words).",
+  "**a / b** in the Clocks column: byte or word / long, or the cases the note names (taken / not taken, bit 0-15 / 16-31 ...).",
+  "**+ea**: add the effective address time of the operand's mode and size, from the table below. **+ext** in the Bytes column: add that mode's extension bytes (#imm: 2 for .B and .W, 4 for .L). The Bytes figure is measured on the example; `4 / 6` means byte or word / long.",
+  "**n**: the shift count for shifts and rotates, the number of registers for MOVEM, a count of source bits for MULU and MULS.",
+  "Instructions that change memory (ADD Dn,<ea>, NOT, BSET, Scc ...) read the operand first and write it back. CLR and MOVE from SR also read the location, although they only need to write it.",
+  "Times are for a bus without wait states; DMA, slow memory or wait states on a particular machine stretch each access. See that machine's notes."
+ ],
+ "tables": [
+  {
+   "title": "Effective address times",
+   "notes": "The `ea` term: clocks to fetch a mode's extension words and read the operand, with bus reads/writes in parentheses. Use the byte/word column for .B and .W and the long column for .L. The size of the index register makes no difference. The extension bytes are what the mode adds to the instruction (`+ext`).",
+   "columns": [
+    "Mode",
+    "Name",
+    "Example",
+    "Extension bytes",
+    "Byte, word",
+    "Long"
+   ],
+   "rows": [
+    [
+     "`Dn`",
+     "Data register direct",
+     "`D0`",
+     "0",
+     "0(0/0)",
+     "0(0/0)"
+    ],
+    [
+     "`An`",
+     "Address register direct",
+     "`A0`",
+     "0",
+     "0(0/0)",
+     "0(0/0)"
+    ],
+    [
+     "`(An)`",
+     "Address register indirect",
+     "`(A0)`",
+     "0",
+     "4(1/0)",
+     "8(2/0)"
+    ],
+    [
+     "`(An)+`",
+     "Indirect with postincrement",
+     "`(A0)+`",
+     "0",
+     "4(1/0)",
+     "8(2/0)"
+    ],
+    [
+     "`-(An)`",
+     "Indirect with predecrement",
+     "`-(A0)`",
+     "0",
+     "6(1/0)",
+     "10(2/0)"
+    ],
+    [
+     "`d16(An)`",
+     "Indirect with 16-bit displacement",
+     "`8(A0)`",
+     "2",
+     "8(2/0)",
+     "12(3/0)"
+    ],
+    [
+     "`d8(An,Xn)`",
+     "Indirect with index and 8-bit displacement",
+     "`8(A0,D1.W)`",
+     "2",
+     "10(2/0)",
+     "14(3/0)"
+    ],
+    [
+     "`abs.W`",
+     "Absolute short (sign-extended)",
+     "`$1234.W`",
+     "2",
+     "8(2/0)",
+     "12(3/0)"
+    ],
+    [
+     "`abs.L`",
+     "Absolute long",
+     "`$123456.L`",
+     "4",
+     "12(3/0)",
+     "16(4/0)"
+    ],
+    [
+     "`d16(PC)`",
+     "PC-relative with 16-bit displacement",
+     "`label(PC)`",
+     "2",
+     "8(2/0)",
+     "12(3/0)"
+    ],
+    [
+     "`d8(PC,Xn)`",
+     "PC-relative with index",
+     "`label(PC,D0.W)`",
+     "2",
+     "10(2/0)",
+     "14(3/0)"
+    ],
+    [
+     "`#imm`",
+     "Immediate",
+     "`#$12`",
+     "2 / 4",
+     "4(1/0)",
+     "8(2/0)"
+    ]
+   ]
+  },
+  {
+   "title": "MOVE byte and word times",
+   "notes": "MOVE.B and MOVE.W from the source mode in the row to the destination in the column (to An: MOVEA), in clocks(reads/writes), including the instruction fetch.",
+   "columns": [
+    "Source \\ destination",
+    "`Dn`",
+    "`An`",
+    "`(An)`",
+    "`(An)+`",
+    "`-(An)`",
+    "`d16(An)`",
+    "`d8(An,Xn)`",
+    "`abs.W`",
+    "`abs.L`"
+   ],
+   "rows": [
+    [
+     "`Dn`",
+     "4(1/0)",
+     "4(1/0)",
+     "8(1/1)",
+     "8(1/1)",
+     "8(1/1)",
+     "12(2/1)",
+     "14(2/1)",
+     "12(2/1)",
+     "16(3/1)"
+    ],
+    [
+     "`An`",
+     "4(1/0)",
+     "4(1/0)",
+     "8(1/1)",
+     "8(1/1)",
+     "8(1/1)",
+     "12(2/1)",
+     "14(2/1)",
+     "12(2/1)",
+     "16(3/1)"
+    ],
+    [
+     "`(An)`",
+     "8(2/0)",
+     "8(2/0)",
+     "12(2/1)",
+     "12(2/1)",
+     "12(2/1)",
+     "16(3/1)",
+     "18(3/1)",
+     "16(3/1)",
+     "20(4/1)"
+    ],
+    [
+     "`(An)+`",
+     "8(2/0)",
+     "8(2/0)",
+     "12(2/1)",
+     "12(2/1)",
+     "12(2/1)",
+     "16(3/1)",
+     "18(3/1)",
+     "16(3/1)",
+     "20(4/1)"
+    ],
+    [
+     "`-(An)`",
+     "10(2/0)",
+     "10(2/0)",
+     "14(2/1)",
+     "14(2/1)",
+     "14(2/1)",
+     "18(3/1)",
+     "20(3/1)",
+     "18(3/1)",
+     "22(4/1)"
+    ],
+    [
+     "`d16(An)`",
+     "12(3/0)",
+     "12(3/0)",
+     "16(3/1)",
+     "16(3/1)",
+     "16(3/1)",
+     "20(4/1)",
+     "22(4/1)",
+     "20(4/1)",
+     "24(5/1)"
+    ],
+    [
+     "`d8(An,Xn)`",
+     "14(3/0)",
+     "14(3/0)",
+     "18(3/1)",
+     "18(3/1)",
+     "18(3/1)",
+     "22(4/1)",
+     "24(4/1)",
+     "22(4/1)",
+     "26(5/1)"
+    ],
+    [
+     "`abs.W`",
+     "12(3/0)",
+     "12(3/0)",
+     "16(3/1)",
+     "16(3/1)",
+     "16(3/1)",
+     "20(4/1)",
+     "22(4/1)",
+     "20(4/1)",
+     "24(5/1)"
+    ],
+    [
+     "`abs.L`",
+     "16(4/0)",
+     "16(4/0)",
+     "20(4/1)",
+     "20(4/1)",
+     "20(4/1)",
+     "24(5/1)",
+     "26(5/1)",
+     "24(5/1)",
+     "28(6/1)"
+    ],
+    [
+     "`d16(PC)`",
+     "12(3/0)",
+     "12(3/0)",
+     "16(3/1)",
+     "16(3/1)",
+     "16(3/1)",
+     "20(4/1)",
+     "22(4/1)",
+     "20(4/1)",
+     "24(5/1)"
+    ],
+    [
+     "`d8(PC,Xn)`",
+     "14(3/0)",
+     "14(3/0)",
+     "18(3/1)",
+     "18(3/1)",
+     "18(3/1)",
+     "22(4/1)",
+     "24(4/1)",
+     "22(4/1)",
+     "26(5/1)"
+    ],
+    [
+     "`#imm`",
+     "8(2/0)",
+     "8(2/0)",
+     "12(2/1)",
+     "12(2/1)",
+     "12(2/1)",
+     "16(3/1)",
+     "18(3/1)",
+     "16(3/1)",
+     "20(4/1)"
+    ]
+   ]
+  },
+  {
+   "title": "MOVE long times",
+   "notes": "MOVE.L from the source mode in the row to the destination in the column (to An: MOVEA), in clocks(reads/writes), including the instruction fetch.",
+   "columns": [
+    "Source \\ destination",
+    "`Dn`",
+    "`An`",
+    "`(An)`",
+    "`(An)+`",
+    "`-(An)`",
+    "`d16(An)`",
+    "`d8(An,Xn)`",
+    "`abs.W`",
+    "`abs.L`"
+   ],
+   "rows": [
+    [
+     "`Dn`",
+     "4(1/0)",
+     "4(1/0)",
+     "12(1/2)",
+     "12(1/2)",
+     "12(1/2)",
+     "16(2/2)",
+     "18(2/2)",
+     "16(2/2)",
+     "20(3/2)"
+    ],
+    [
+     "`An`",
+     "4(1/0)",
+     "4(1/0)",
+     "12(1/2)",
+     "12(1/2)",
+     "12(1/2)",
+     "16(2/2)",
+     "18(2/2)",
+     "16(2/2)",
+     "20(3/2)"
+    ],
+    [
+     "`(An)`",
+     "12(3/0)",
+     "12(3/0)",
+     "20(3/2)",
+     "20(3/2)",
+     "20(3/2)",
+     "24(4/2)",
+     "26(4/2)",
+     "24(4/2)",
+     "28(5/2)"
+    ],
+    [
+     "`(An)+`",
+     "12(3/0)",
+     "12(3/0)",
+     "20(3/2)",
+     "20(3/2)",
+     "20(3/2)",
+     "24(4/2)",
+     "26(4/2)",
+     "24(4/2)",
+     "28(5/2)"
+    ],
+    [
+     "`-(An)`",
+     "14(3/0)",
+     "14(3/0)",
+     "22(3/2)",
+     "22(3/2)",
+     "22(3/2)",
+     "26(4/2)",
+     "28(4/2)",
+     "26(4/2)",
+     "30(5/2)"
+    ],
+    [
+     "`d16(An)`",
+     "16(4/0)",
+     "16(4/0)",
+     "24(4/2)",
+     "24(4/2)",
+     "24(4/2)",
+     "28(5/2)",
+     "30(5/2)",
+     "28(5/2)",
+     "32(6/2)"
+    ],
+    [
+     "`d8(An,Xn)`",
+     "18(4/0)",
+     "18(4/0)",
+     "26(4/2)",
+     "26(4/2)",
+     "26(4/2)",
+     "30(5/2)",
+     "32(5/2)",
+     "30(5/2)",
+     "34(6/2)"
+    ],
+    [
+     "`abs.W`",
+     "16(4/0)",
+     "16(4/0)",
+     "24(4/2)",
+     "24(4/2)",
+     "24(4/2)",
+     "28(5/2)",
+     "30(5/2)",
+     "28(5/2)",
+     "32(6/2)"
+    ],
+    [
+     "`abs.L`",
+     "20(5/0)",
+     "20(5/0)",
+     "28(5/2)",
+     "28(5/2)",
+     "28(5/2)",
+     "32(6/2)",
+     "34(6/2)",
+     "32(6/2)",
+     "36(7/2)"
+    ],
+    [
+     "`d16(PC)`",
+     "16(4/0)",
+     "16(4/0)",
+     "24(4/2)",
+     "24(4/2)",
+     "24(4/2)",
+     "28(5/2)",
+     "30(5/2)",
+     "28(5/2)",
+     "32(6/2)"
+    ],
+    [
+     "`d8(PC,Xn)`",
+     "18(4/0)",
+     "18(4/0)",
+     "26(4/2)",
+     "26(4/2)",
+     "26(4/2)",
+     "30(5/2)",
+     "32(5/2)",
+     "30(5/2)",
+     "34(6/2)"
+    ],
+    [
+     "`#imm`",
+     "12(3/0)",
+     "12(3/0)",
+     "20(3/2)",
+     "20(3/2)",
+     "20(3/2)",
+     "24(4/2)",
+     "26(4/2)",
+     "24(4/2)",
+     "28(5/2)"
+    ]
+   ]
+  },
+  {
+   "title": "Exceptions",
+   "notes": "Clocks from the exception to the first instruction of the handler, including stacking PC and SR on the supervisor stack (6 bytes; 14 for bus and address errors), fetching the vector and the handler's first two words. The vector table is 256 longs at address 0.",
+   "columns": [
+    "Exception",
+    "Vector (address)",
+    "Clocks"
+   ],
+   "rows": [
+    [
+     "Reset: initial SSP, then initial PC",
+     "0, 1 ($000, $004)",
+     "40(6/0) after RESET and HALT are released"
+    ],
+    [
+     "Bus error, address error (odd word access)",
+     "2, 3 ($008, $00C)",
+     "50(4/7)"
+    ],
+    [
+     "Illegal instruction, ILLEGAL",
+     "4 ($010)",
+     "34(4/3)"
+    ],
+    [
+     "Divide by zero",
+     "5 ($014)",
+     "38(4/3)+ea"
+    ],
+    [
+     "CHK out of bounds",
+     "6 ($018)",
+     "40(4/3)+ea"
+    ],
+    [
+     "TRAPV with V set",
+     "7 ($01C)",
+     "34(5/3)"
+    ],
+    [
+     "Privilege violation",
+     "8 ($020)",
+     "34(4/3)"
+    ],
+    [
+     "Trace",
+     "9 ($024)",
+     "34(4/3)"
+    ],
+    [
+     "Line A / line F opcodes ($Axxx, $Fxxx)",
+     "10, 11 ($028, $02C)",
+     "34(4/3)"
+    ],
+    [
+     "Spurious interrupt",
+     "24 ($060)",
+     "44(5/3)"
+    ],
+    [
+     "Autovectored interrupt, level 1-7",
+     "25-31 ($064-$07C)",
+     "44(5/3); level 7 cannot be masked"
+    ],
+    [
+     "TRAP #0-15",
+     "32-47 ($080-$0BC)",
+     "34(4/3)"
+    ]
+   ]
+  }
+ ],
+ "groups": [
+  {
+   "title": "Moves",
+   "notes": "A MOVE's time is the destination's figure below plus the source's effective address time; the MOVE tables above give every combination.",
+   "instructions": [
+    {
+     "mnemonic": "MOVE",
+     "description": "Copy the source to the destination",
+     "flags": "N Z; V C = 0",
+     "forms": [
+      {
+       "syntax": "MOVE.B/.W/.L <ea>,Dn",
+       "example": "move.w (a0),d1",
+       "cycles": "4+ea / 4+ea",
+       "notes": "source: all modes (An only .W/.L)",
+       "bytesText": "2+ext",
+       "size": 2
+      },
+      {
+       "syntax": "MOVE.B/.W/.L <ea>,(An)",
+       "example": "move.w d0,(a1)",
+       "cycles": "8+ea / 12+ea",
+       "bytesText": "2+ext",
+       "size": 2
+      },
+      {
+       "syntax": "MOVE.B/.W/.L <ea>,(An)+",
+       "example": "move.w d0,(a1)+",
+       "cycles": "8+ea / 12+ea",
+       "bytesText": "2+ext",
+       "size": 2
+      },
+      {
+       "syntax": "MOVE.B/.W/.L <ea>,-(An)",
+       "example": "move.w d0,-(a1)",
+       "cycles": "8+ea / 12+ea",
+       "bytesText": "2+ext",
+       "size": 2
+      },
+      {
+       "syntax": "MOVE.B/.W/.L <ea>,d16(An)",
+       "example": "move.w d0,d16(a1)",
+       "cycles": "12+ea / 16+ea",
+       "bytesText": "4+ext",
+       "size": 4
+      },
+      {
+       "syntax": "MOVE.B/.W/.L <ea>,d8(An,Xn)",
+       "example": "move.w d0,d8(a1,d2.w)",
+       "cycles": "14+ea / 18+ea",
+       "bytesText": "4+ext",
+       "size": 4
+      },
+      {
+       "syntax": "MOVE.B/.W/.L <ea>,abs.W",
+       "example": "move.w d0,abs.W",
+       "cycles": "12+ea / 16+ea",
+       "bytesText": "4+ext",
+       "size": 4
+      },
+      {
+       "syntax": "MOVE.B/.W/.L <ea>,abs.L",
+       "example": "move.w d0,abs.L",
+       "cycles": "16+ea / 20+ea",
+       "bytesText": "6+ext",
+       "size": 6
+      },
+      {
+       "syntax": "MOVE.B/.W/.L #imm,Dn",
+       "example": "move.w #imm,d0",
+       "cycles": "8 / 12",
+       "notes": "MOVE.L #-128..127,Dn is assembled as MOVEQ",
+       "bytesText": "4 / 6",
+       "size": 4
+      }
+     ]
+    },
+    {
+     "mnemonic": "MOVEA",
+     "description": "Copy to an address register; a word is sign-extended to 32 bits",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "MOVEA.W/.L <ea>,An",
+       "example": "movea.w (a0),a1",
+       "cycles": "4+ea / 4+ea",
+       "notes": "all modes; `MOVE <ea>,An` is the same instruction",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "MOVEQ",
+     "description": "Load a sign-extended 8-bit value into all 32 bits of Dn",
+     "flags": "N Z; V C = 0",
+     "forms": [
+      {
+       "syntax": "MOVEQ #imm,Dn",
+       "example": "moveq #imm,d0",
+       "cycles": "4",
+       "notes": "-128..127"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MOVEM",
+     "description": "Move a register list (`D0-D3/A0/A5-A6`) to or from memory. Registers occupy increasing addresses in the order D0-D7, A0-A7; words loaded into registers are sign-extended to 32 bits",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "MOVEM.W/.L list,(An)",
+       "example": "movem.l d0-d3/a0,(a1)",
+       "cycles": "8+4n / 8+8n",
+       "notes": "n = number of registers"
+      },
+      {
+       "syntax": "MOVEM.W/.L list,-(An)",
+       "example": "movem.l d0-d3/a0,-(sp)",
+       "cycles": "8+4n / 8+8n",
+       "notes": "the usual push; An ends at the lowest address"
+      },
+      {
+       "syntax": "MOVEM.W/.L list,d16(An)",
+       "example": "movem.l d0-d3,d16(a1)",
+       "cycles": "12+4n / 12+8n"
+      },
+      {
+       "syntax": "MOVEM.W/.L list,d8(An,Xn)",
+       "example": "movem.l d0-d3,d8(a1,d4.w)",
+       "cycles": "14+4n / 14+8n"
+      },
+      {
+       "syntax": "MOVEM.W/.L list,abs.W",
+       "example": "movem.l d0-d3,abs.W",
+       "cycles": "12+4n / 12+8n"
+      },
+      {
+       "syntax": "MOVEM.W/.L list,abs.L",
+       "example": "movem.l d0-d3,abs.L",
+       "cycles": "16+4n / 16+8n"
+      },
+      {
+       "syntax": "MOVEM.W/.L (An),list",
+       "example": "movem.l (a1),d0-d3/a0",
+       "cycles": "12+4n / 12+8n",
+       "notes": "every memory-to-register form reads one extra word after the last register"
+      },
+      {
+       "syntax": "MOVEM.W/.L (An)+,list",
+       "example": "movem.l (sp)+,d0-d3/a0",
+       "cycles": "12+4n / 12+8n",
+       "notes": "the usual pop"
+      },
+      {
+       "syntax": "MOVEM.W/.L d16(An),list",
+       "example": "movem.l d16(a1),d0-d3",
+       "cycles": "16+4n / 16+8n"
+      },
+      {
+       "syntax": "MOVEM.W/.L d8(An,Xn),list",
+       "example": "movem.l d8(a1,d4.w),d0-d3",
+       "cycles": "18+4n / 18+8n"
+      },
+      {
+       "syntax": "MOVEM.W/.L abs.W,list",
+       "example": "movem.l abs.W,d0-d3",
+       "cycles": "16+4n / 16+8n"
+      },
+      {
+       "syntax": "MOVEM.W/.L abs.L,list",
+       "example": "movem.l abs.L,d0-d3",
+       "cycles": "20+4n / 20+8n"
+      },
+      {
+       "syntax": "MOVEM.W/.L d16(PC),list",
+       "example": "movem.l label(pc),d0-d3",
+       "cycles": "16+4n / 16+8n"
+      },
+      {
+       "syntax": "MOVEM.W/.L d8(PC,Xn),list",
+       "example": "movem.l label(pc,d4.w),d0-d3",
+       "cycles": "18+4n / 18+8n"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MOVEP",
+     "description": "Move a word or long to or from alternate bytes (d16(Ay), d16+2(Ay), ...), high byte first: for 8-bit peripherals wired to one half of the data bus",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "MOVEP.W/.L Dx,d16(Ay)",
+       "example": "movep.w d0,d16(a1)",
+       "cycles": "16 / 24"
+      },
+      {
+       "syntax": "MOVEP.W/.L d16(Ay),Dx",
+       "example": "movep.l d16(a1),d0",
+       "cycles": "16 / 24"
+      }
+     ]
+    },
+    {
+     "mnemonic": "MOVE to CCR",
+     "description": "Load the condition codes from the low byte of the source word",
+     "flags": "X N Z V C",
+     "forms": [
+      {
+       "syntax": "MOVE.W <ea>,CCR",
+       "example": "move.w (a0),ccr",
+       "cycles": "12+ea",
+       "notes": "data modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ],
+     "mnemonics": [
+      "MOVE"
+     ]
+    },
+    {
+     "mnemonic": "MOVE to/from SR",
+     "description": "Read or write the whole status register. Writing it is privileged (supervisor mode only); reading it is not on the 68000",
+     "flags": "all (to SR)",
+     "forms": [
+      {
+       "syntax": "MOVE.W <ea>,SR",
+       "example": "move.w #$2700,sr",
+       "cycles": "12+ea",
+       "notes": "data modes",
+       "bytesText": "2+ext",
+       "size": 4
+      },
+      {
+       "syntax": "MOVE.W SR,Dn",
+       "example": "move.w sr,d0",
+       "cycles": "6"
+      },
+      {
+       "syntax": "MOVE.W SR,<ea>",
+       "example": "move.w sr,(a0)",
+       "cycles": "8+ea",
+       "notes": "data alterable memory modes; reads the destination before writing it",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ],
+     "mnemonics": [
+      "MOVE"
+     ]
+    },
+    {
+     "mnemonic": "MOVE USP",
+     "description": "Copy between An and the user stack pointer (privileged)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "MOVE.L USP,An",
+       "example": "move.l usp,a0",
+       "cycles": "4"
+      },
+      {
+       "syntax": "MOVE.L An,USP",
+       "example": "move.l a0,usp",
+       "cycles": "4"
+      }
+     ],
+     "mnemonics": [
+      "MOVE"
+     ]
+    },
+    {
+     "mnemonic": "EXG",
+     "description": "Exchange two 32-bit registers",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "EXG Rx,Ry",
+       "example": "exg d0,a1",
+       "cycles": "6",
+       "notes": "Dx,Dy, Ax,Ay or Dx,Ay"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SWAP",
+     "description": "Exchange the two 16-bit halves of Dn",
+     "flags": "N Z; V C = 0",
+     "forms": [
+      {
+       "syntax": "SWAP Dn",
+       "example": "swap d0",
+       "cycles": "4",
+       "notes": "N and Z from the 32-bit result"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LEA",
+     "description": "Load the computed address (not the data there) into An",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "LEA (An),An",
+       "example": "lea (a0),a1",
+       "cycles": "4"
+      },
+      {
+       "syntax": "LEA d16(An),An",
+       "example": "lea d16(a0),a1",
+       "cycles": "8",
+       "notes": "also a fast way to add a 16-bit constant to An"
+      },
+      {
+       "syntax": "LEA d8(An,Xn),An",
+       "example": "lea d8(a0,d0.w),a1",
+       "cycles": "12"
+      },
+      {
+       "syntax": "LEA abs.W,An",
+       "example": "lea abs.W,a1",
+       "cycles": "8"
+      },
+      {
+       "syntax": "LEA abs.L,An",
+       "example": "lea abs.L,a1",
+       "cycles": "12"
+      },
+      {
+       "syntax": "LEA d16(PC),An",
+       "example": "lea label(pc),a1",
+       "cycles": "8",
+       "notes": "position-independent address of a label"
+      },
+      {
+       "syntax": "LEA d8(PC,Xn),An",
+       "example": "lea label(pc,d0.w),a1",
+       "cycles": "12"
+      }
+     ]
+    },
+    {
+     "mnemonic": "PEA",
+     "description": "Push the computed address onto the stack as a long",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "PEA (An)",
+       "example": "pea (a0)",
+       "cycles": "12"
+      },
+      {
+       "syntax": "PEA d16(An)",
+       "example": "pea d16(a0)",
+       "cycles": "16"
+      },
+      {
+       "syntax": "PEA d8(An,Xn)",
+       "example": "pea d8(a0,d0.w)",
+       "cycles": "20"
+      },
+      {
+       "syntax": "PEA abs.W",
+       "example": "pea abs.W",
+       "cycles": "16"
+      },
+      {
+       "syntax": "PEA abs.L",
+       "example": "pea abs.L",
+       "cycles": "20"
+      },
+      {
+       "syntax": "PEA d16(PC)",
+       "example": "pea label(pc)",
+       "cycles": "16"
+      },
+      {
+       "syntax": "PEA d8(PC,Xn)",
+       "example": "pea label(pc,d0.w)",
+       "cycles": "20"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LINK",
+     "description": "Push An, copy SP to An, then add the (negative) displacement to SP: sets up a stack frame",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "LINK An,#disp",
+       "example": "link a6,#-8",
+       "cycles": "16",
+       "notes": "disp: 16-bit signed"
+      }
+     ]
+    },
+    {
+     "mnemonic": "UNLK",
+     "description": "Copy An to SP, then pop An: releases a LINK frame",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "UNLK An",
+       "example": "unlk a6",
+       "cycles": "12"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CLR",
+     "description": "Set the operand to 0",
+     "flags": "N = 0, Z = 1, V C = 0",
+     "forms": [
+      {
+       "syntax": "CLR.B/.W/.L Dn",
+       "example": "clr.w d0",
+       "cycles": "4 / 6"
+      },
+      {
+       "syntax": "CLR.B/.W/.L <ea>",
+       "example": "clr.w (a0)",
+       "cycles": "8+ea / 12+ea",
+       "notes": "data alterable memory modes. Reads the location before writing 0, which matters for hardware registers",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "Scc",
+     "description": "Set the byte to $FF if the condition is true, $00 if it is false (ST: always $FF, SF: always $00)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "Scc.B Dn",
+       "example": "seq d0",
+       "cycles": "4 / 6",
+       "notes": "false / true"
+      },
+      {
+       "syntax": "Scc.B <ea>",
+       "example": "sne (a0)",
+       "cycles": "8+ea",
+       "notes": "data alterable memory modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ],
+     "mnemonics": [
+      "ST",
+      "SF",
+      "SHI",
+      "SLS",
+      "SCC",
+      "SHS",
+      "SCS",
+      "SLO",
+      "SNE",
+      "SEQ",
+      "SVC",
+      "SVS",
+      "SPL",
+      "SMI",
+      "SGE",
+      "SLT",
+      "SGT",
+      "SLE"
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Integer arithmetic",
+   "notes": "`ADD`/`SUB` with an immediate source are assembled as ADDQ/SUBQ (values 1-8), ADDA/SUBA (An destination) or ADDI/SUBI; `CMP #imm` as CMPA or CMPI.",
+   "instructions": [
+    {
+     "mnemonic": "ADD",
+     "description": "Add the source to the destination",
+     "flags": "X N Z V C",
+     "forms": [
+      {
+       "syntax": "ADD.B/.W/.L <ea>,Dn",
+       "example": "add.w (a0),d0",
+       "cycles": "4+ea / 6+ea",
+       "notes": "all modes (An only .W/.L). The .L time is 8+ea when <ea> is Dn, An or #imm",
+       "bytesText": "2+ext",
+       "size": 2
+      },
+      {
+       "syntax": "ADD.B/.W/.L Dn,<ea>",
+       "example": "add.w d0,(a0)",
+       "cycles": "8+ea / 12+ea",
+       "notes": "memory alterable modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADDA",
+     "description": "Add the source to the destination into an address register; a word source is sign-extended first. The flags do not change",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "ADDA.W/.L <ea>,An",
+       "example": "adda.w (a0),a1",
+       "cycles": "8+ea / 6+ea",
+       "notes": "all modes. The .L time is 8+ea when <ea> is Dn, An or #imm",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADDI",
+     "description": "Add the source to the destination, with an immediate value",
+     "flags": "X N Z V C",
+     "forms": [
+      {
+       "syntax": "ADDI.B/.W/.L #imm,Dn",
+       "example": "addi.w #imm,d0",
+       "cycles": "8 / 16",
+       "bytesText": "4 / 6",
+       "size": 4
+      },
+      {
+       "syntax": "ADDI.B/.W/.L #imm,<ea>",
+       "example": "addi.w #imm,(a0)",
+       "cycles": "12+ea / 20+ea",
+       "notes": "data alterable memory modes",
+       "bytesText": "4+ext / 6+ext",
+       "size": 4
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADDQ",
+     "description": "Add the source to the destination, with a value of 1-8 held in the opcode",
+     "flags": "X N Z V C (none for An)",
+     "forms": [
+      {
+       "syntax": "ADDQ.B/.W/.L #q,Dn",
+       "example": "addq.w #q,d0",
+       "cycles": "4 / 8"
+      },
+      {
+       "syntax": "ADDQ.W/.L #q,An",
+       "example": "addq.w #q,a0",
+       "cycles": "8 / 8",
+       "notes": "the whole 32-bit An changes, even with .W (the manual's 4 for .W is wrong)"
+      },
+      {
+       "syntax": "ADDQ.B/.W/.L #q,<ea>",
+       "example": "addq.w #q,(a0)",
+       "cycles": "8+ea / 12+ea",
+       "notes": "alterable memory modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "ADDX",
+     "description": "Add the source to the destination, plus X, for multi-precision arithmetic. Z is only ever cleared, so after a chain it tells whether the whole result is 0",
+     "flags": "X N Z V C",
+     "forms": [
+      {
+       "syntax": "ADDX.B/.W/.L Dy,Dx",
+       "example": "addx.w d1,d0",
+       "cycles": "4 / 8"
+      },
+      {
+       "syntax": "ADDX.B/.W/.L -(Ay),-(Ax)",
+       "example": "addx.l -(a0),-(a1)",
+       "cycles": "18 / 30",
+       "notes": "works from the high addresses down"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SUB",
+     "description": "Subtract the source from the destination",
+     "flags": "X N Z V C",
+     "forms": [
+      {
+       "syntax": "SUB.B/.W/.L <ea>,Dn",
+       "example": "sub.w (a0),d0",
+       "cycles": "4+ea / 6+ea",
+       "notes": "all modes (An only .W/.L). The .L time is 8+ea when <ea> is Dn, An or #imm",
+       "bytesText": "2+ext",
+       "size": 2
+      },
+      {
+       "syntax": "SUB.B/.W/.L Dn,<ea>",
+       "example": "sub.w d0,(a0)",
+       "cycles": "8+ea / 12+ea",
+       "notes": "memory alterable modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "SUBA",
+     "description": "Subtract the source from the destination into an address register; a word source is sign-extended first. The flags do not change",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "SUBA.W/.L <ea>,An",
+       "example": "suba.w (a0),a1",
+       "cycles": "8+ea / 6+ea",
+       "notes": "all modes. The .L time is 8+ea when <ea> is Dn, An or #imm",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "SUBI",
+     "description": "Subtract the source from the destination, with an immediate value",
+     "flags": "X N Z V C",
+     "forms": [
+      {
+       "syntax": "SUBI.B/.W/.L #imm,Dn",
+       "example": "subi.w #imm,d0",
+       "cycles": "8 / 16",
+       "bytesText": "4 / 6",
+       "size": 4
+      },
+      {
+       "syntax": "SUBI.B/.W/.L #imm,<ea>",
+       "example": "subi.w #imm,(a0)",
+       "cycles": "12+ea / 20+ea",
+       "notes": "data alterable memory modes",
+       "bytesText": "4+ext / 6+ext",
+       "size": 4
+      }
+     ]
+    },
+    {
+     "mnemonic": "SUBQ",
+     "description": "Subtract the source from the destination, with a value of 1-8 held in the opcode",
+     "flags": "X N Z V C (none for An)",
+     "forms": [
+      {
+       "syntax": "SUBQ.B/.W/.L #q,Dn",
+       "example": "subq.w #q,d0",
+       "cycles": "4 / 8"
+      },
+      {
+       "syntax": "SUBQ.W/.L #q,An",
+       "example": "subq.w #q,a0",
+       "cycles": "8 / 8",
+       "notes": "the whole 32-bit An changes, even with .W (the manual's 4 for .W is wrong)"
+      },
+      {
+       "syntax": "SUBQ.B/.W/.L #q,<ea>",
+       "example": "subq.w #q,(a0)",
+       "cycles": "8+ea / 12+ea",
+       "notes": "alterable memory modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "SUBX",
+     "description": "Subtract the source from the destination, minus X, for multi-precision arithmetic. Z is only ever cleared, so after a chain it tells whether the whole result is 0",
+     "flags": "X N Z V C",
+     "forms": [
+      {
+       "syntax": "SUBX.B/.W/.L Dy,Dx",
+       "example": "subx.w d1,d0",
+       "cycles": "4 / 8"
+      },
+      {
+       "syntax": "SUBX.B/.W/.L -(Ay),-(Ax)",
+       "example": "subx.l -(a0),-(a1)",
+       "cycles": "18 / 30",
+       "notes": "works from the high addresses down"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NEG",
+     "description": "Negate: 0 - operand",
+     "flags": "X N Z V C",
+     "forms": [
+      {
+       "syntax": "NEG.B/.W/.L Dn",
+       "example": "neg.w d0",
+       "cycles": "4 / 6"
+      },
+      {
+       "syntax": "NEG.B/.W/.L <ea>",
+       "example": "neg.w (a0)",
+       "cycles": "8+ea / 12+ea",
+       "notes": "data alterable memory modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "NEGX",
+     "description": "Negate with extend: 0 - operand - X",
+     "flags": "X N Z V C",
+     "forms": [
+      {
+       "syntax": "NEGX.B/.W/.L Dn",
+       "example": "negx.w d0",
+       "cycles": "4 / 6"
+      },
+      {
+       "syntax": "NEGX.B/.W/.L <ea>",
+       "example": "negx.w (a0)",
+       "cycles": "8+ea / 12+ea",
+       "notes": "data alterable memory modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMP",
+     "description": "Compare: set the flags for destination - source",
+     "flags": "N Z V C",
+     "forms": [
+      {
+       "syntax": "CMP.B/.W/.L <ea>,Dn",
+       "example": "cmp.w (a0),d0",
+       "cycles": "4+ea / 6+ea",
+       "notes": "all modes (An only .W/.L)",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMPA",
+     "description": "Compare with an address register (a word source is sign-extended, the compare is 32-bit)",
+     "flags": "N Z V C",
+     "forms": [
+      {
+       "syntax": "CMPA.W/.L <ea>,An",
+       "example": "cmpa.w (a0),a1",
+       "cycles": "6+ea / 6+ea",
+       "notes": "all modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMPI",
+     "description": "Compare with an immediate value",
+     "flags": "N Z V C",
+     "forms": [
+      {
+       "syntax": "CMPI.B/.W/.L #imm,Dn",
+       "example": "cmpi.w #imm,d0",
+       "cycles": "8 / 14",
+       "bytesText": "4 / 6",
+       "size": 4
+      },
+      {
+       "syntax": "CMPI.B/.W/.L #imm,<ea>",
+       "example": "cmpi.w #imm,(a0)",
+       "cycles": "8+ea / 12+ea",
+       "notes": "data alterable memory modes",
+       "bytesText": "4+ext / 6+ext",
+       "size": 4
+      }
+     ]
+    },
+    {
+     "mnemonic": "CMPM",
+     "description": "Compare memory with memory, advancing both pointers",
+     "flags": "N Z V C",
+     "forms": [
+      {
+       "syntax": "CMPM.B/.W/.L (Ay)+,(Ax)+",
+       "example": "cmpm.b (a0)+,(a1)+",
+       "cycles": "12 / 20",
+       "notes": "`CMP (Ay)+,(Ax)+` is accepted too"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TST",
+     "description": "Set N and Z from the operand",
+     "flags": "N Z; V C = 0",
+     "forms": [
+      {
+       "syntax": "TST.B/.W/.L Dn",
+       "example": "tst.w d0",
+       "cycles": "4 / 4"
+      },
+      {
+       "syntax": "TST.B/.W/.L <ea>",
+       "example": "tst.w (a0)",
+       "cycles": "4+ea / 4+ea",
+       "notes": "data alterable modes (the 68000 cannot test An, PC-relative or #imm)",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "MULU",
+     "description": "Unsigned 16 x 16 -> 32-bit multiply: Dn = Dn.W x source.W",
+     "flags": "N Z; V C = 0",
+     "forms": [
+      {
+       "syntax": "MULU.W <ea>,Dn",
+       "example": "mulu.w (a0),d0",
+       "cycles": "38+2n+ea",
+       "notes": "data modes; n = number of 1 bits in the source, so 38 to 70 plus ea",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "MULS",
+     "description": "Signed 16 x 16 -> 32-bit multiply",
+     "flags": "N Z; V C = 0",
+     "forms": [
+      {
+       "syntax": "MULS.W <ea>,Dn",
+       "example": "muls.w (a0),d0",
+       "cycles": "38+2n+ea",
+       "notes": "data modes; n = number of 01 or 10 bit pairs in the source with a 0 appended below bit 0, so 38 ($0000, $FFFF) to 70 ($5555) plus ea",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "DIVU",
+     "description": "Unsigned 32 / 16 divide: low word of Dn = quotient, high word = remainder",
+     "flags": "N Z V; C = 0",
+     "forms": [
+      {
+       "syntax": "DIVU.W <ea>,Dn",
+       "example": "divu.w (a0),d0",
+       "cycles": "140+ea max.",
+       "notes": "data modes. 76 to 136 plus ea measured, depending on the bits of the quotient; 10 plus ea when the quotient does not fit in 16 bits (V set, Dn unchanged); dividing by zero takes the exception (38+ea)",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "DIVS",
+     "description": "Signed 32 / 16 divide; the remainder has the dividend's sign",
+     "flags": "N Z V; C = 0",
+     "forms": [
+      {
+       "syntax": "DIVS.W <ea>,Dn",
+       "example": "divs.w (a0),d0",
+       "cycles": "158+ea max.",
+       "notes": "data modes. 120 to 156 plus ea measured; 16 or 18 plus ea on overflow",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "EXT",
+     "description": "Sign-extend a byte to a word (.W) or a word to a long (.L)",
+     "flags": "N Z; V C = 0",
+     "forms": [
+      {
+       "syntax": "EXT.W/.L Dn",
+       "example": "ext.w d0",
+       "cycles": "4 / 4"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ABCD",
+     "description": "Add packed BCD bytes and X. Z is only ever cleared",
+     "flags": "X Z C (N V undefined)",
+     "forms": [
+      {
+       "syntax": "ABCD.B Dy,Dx",
+       "example": "abcd d1,d0",
+       "cycles": "6"
+      },
+      {
+       "syntax": "ABCD.B -(Ay),-(Ax)",
+       "example": "abcd -(a0),-(a1)",
+       "cycles": "18"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SBCD",
+     "description": "Subtract packed BCD bytes and X. Z is only ever cleared",
+     "flags": "X Z C (N V undefined)",
+     "forms": [
+      {
+       "syntax": "SBCD.B Dy,Dx",
+       "example": "sbcd d1,d0",
+       "cycles": "6"
+      },
+      {
+       "syntax": "SBCD.B -(Ay),-(Ax)",
+       "example": "sbcd -(a0),-(a1)",
+       "cycles": "18"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NBCD",
+     "description": "Negate packed BCD: 0 - operand - X",
+     "flags": "X Z C (N V undefined)",
+     "forms": [
+      {
+       "syntax": "NBCD.B Dn",
+       "example": "nbcd d0",
+       "cycles": "6"
+      },
+      {
+       "syntax": "NBCD.B <ea>",
+       "example": "nbcd (a0)",
+       "cycles": "8+ea",
+       "notes": "data alterable memory modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Logic",
+   "notes": "`AND`/`OR`/`EOR` with an immediate source are assembled as ANDI/ORI/EORI, including the CCR and SR forms.",
+   "instructions": [
+    {
+     "mnemonic": "AND",
+     "description": "Bitwise AND",
+     "flags": "N Z; V C = 0",
+     "forms": [
+      {
+       "syntax": "AND.B/.W/.L <ea>,Dn",
+       "example": "and.w (a0),d0",
+       "cycles": "4+ea / 6+ea",
+       "notes": "data modes. The .L time is 8+ea when <ea> is Dn or #imm",
+       "bytesText": "2+ext",
+       "size": 2
+      },
+      {
+       "syntax": "AND.B/.W/.L Dn,<ea>",
+       "example": "and.w d0,(a0)",
+       "cycles": "8+ea / 12+ea",
+       "notes": "memory alterable modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "ANDI",
+     "description": "Bitwise AND with an immediate value; the CCR and SR forms change the flags or the whole status register",
+     "flags": "N Z; V C = 0",
+     "forms": [
+      {
+       "syntax": "ANDI.B/.W/.L #imm,Dn",
+       "example": "andi.w #imm,d0",
+       "cycles": "8 / 16",
+       "notes": "the manual gives 14 for ANDI.L; it takes 16, like ORI.L and EORI.L",
+       "bytesText": "4 / 6",
+       "size": 4
+      },
+      {
+       "syntax": "ANDI.B/.W/.L #imm,<ea>",
+       "example": "andi.w #imm,(a0)",
+       "cycles": "12+ea / 20+ea",
+       "notes": "data alterable memory modes",
+       "bytesText": "4+ext / 6+ext",
+       "size": 4
+      },
+      {
+       "syntax": "ANDI.B #imm,CCR",
+       "example": "andi.b #imm,ccr",
+       "cycles": "20",
+       "notes": "changes X N Z V C"
+      },
+      {
+       "syntax": "ANDI.W #imm,SR",
+       "example": "andi.w #$0700,sr",
+       "cycles": "20",
+       "notes": "privileged"
+      }
+     ]
+    },
+    {
+     "mnemonic": "OR",
+     "description": "Bitwise OR",
+     "flags": "N Z; V C = 0",
+     "forms": [
+      {
+       "syntax": "OR.B/.W/.L <ea>,Dn",
+       "example": "or.w (a0),d0",
+       "cycles": "4+ea / 6+ea",
+       "notes": "data modes. The .L time is 8+ea when <ea> is Dn or #imm",
+       "bytesText": "2+ext",
+       "size": 2
+      },
+      {
+       "syntax": "OR.B/.W/.L Dn,<ea>",
+       "example": "or.w d0,(a0)",
+       "cycles": "8+ea / 12+ea",
+       "notes": "memory alterable modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "ORI",
+     "description": "Bitwise OR with an immediate value; the CCR and SR forms change the flags or the whole status register",
+     "flags": "N Z; V C = 0",
+     "forms": [
+      {
+       "syntax": "ORI.B/.W/.L #imm,Dn",
+       "example": "ori.w #imm,d0",
+       "cycles": "8 / 16",
+       "bytesText": "4 / 6",
+       "size": 4
+      },
+      {
+       "syntax": "ORI.B/.W/.L #imm,<ea>",
+       "example": "ori.w #imm,(a0)",
+       "cycles": "12+ea / 20+ea",
+       "notes": "data alterable memory modes",
+       "bytesText": "4+ext / 6+ext",
+       "size": 4
+      },
+      {
+       "syntax": "ORI.B #imm,CCR",
+       "example": "ori.b #imm,ccr",
+       "cycles": "20",
+       "notes": "changes X N Z V C"
+      },
+      {
+       "syntax": "ORI.W #imm,SR",
+       "example": "ori.w #$0700,sr",
+       "cycles": "20",
+       "notes": "privileged"
+      }
+     ]
+    },
+    {
+     "mnemonic": "EOR",
+     "description": "Bitwise exclusive OR; the source must be a data register",
+     "flags": "N Z; V C = 0",
+     "forms": [
+      {
+       "syntax": "EOR.B/.W/.L Dn,Dm",
+       "example": "eor.w d0,d1",
+       "cycles": "4 / 8"
+      },
+      {
+       "syntax": "EOR.B/.W/.L Dn,<ea>",
+       "example": "eor.w d0,(a0)",
+       "cycles": "8+ea / 12+ea",
+       "notes": "data alterable memory modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "EORI",
+     "description": "Bitwise exclusive OR with an immediate value; the CCR and SR forms change the flags or the whole status register",
+     "flags": "N Z; V C = 0",
+     "forms": [
+      {
+       "syntax": "EORI.B/.W/.L #imm,Dn",
+       "example": "eori.w #imm,d0",
+       "cycles": "8 / 16",
+       "bytesText": "4 / 6",
+       "size": 4
+      },
+      {
+       "syntax": "EORI.B/.W/.L #imm,<ea>",
+       "example": "eori.w #imm,(a0)",
+       "cycles": "12+ea / 20+ea",
+       "notes": "data alterable memory modes",
+       "bytesText": "4+ext / 6+ext",
+       "size": 4
+      },
+      {
+       "syntax": "EORI.B #imm,CCR",
+       "example": "eori.b #imm,ccr",
+       "cycles": "20",
+       "notes": "changes X N Z V C"
+      },
+      {
+       "syntax": "EORI.W #imm,SR",
+       "example": "eori.w #$0700,sr",
+       "cycles": "20",
+       "notes": "privileged"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NOT",
+     "description": "Invert every bit",
+     "flags": "N Z; V C = 0",
+     "forms": [
+      {
+       "syntax": "NOT.B/.W/.L Dn",
+       "example": "not.w d0",
+       "cycles": "4 / 6"
+      },
+      {
+       "syntax": "NOT.B/.W/.L <ea>",
+       "example": "not.w (a0)",
+       "cycles": "8+ea / 12+ea",
+       "notes": "data alterable memory modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Shifts and rotates",
+   "notes": "Each pair is the left (…L) and right (…R) version, with the same forms and times; the syntax column shows the first. A register count of 0 shifts nothing and clears C (ROXL/ROXR copy X to C instead).",
+   "instructions": [
+    {
+     "mnemonic": "ASL, ASR",
+     "description": "Arithmetic shift. ASR copies the sign bit down; ASL shifts in zeros and sets V if the sign bit changed at any step. The last bit out goes to C and X",
+     "flags": "X N Z V C",
+     "forms": [
+      {
+       "syntax": "ASL.B/.W/.L Dx,Dy",
+       "example": "asl.w d1,d0",
+       "cycles": "6+2n / 8+2n",
+       "notes": "n = Dx modulo 64"
+      },
+      {
+       "syntax": "ASL.B/.W/.L #q,Dy",
+       "example": "asl.w #q,d0",
+       "cycles": "6+2n / 8+2n",
+       "notes": "n = 1-8"
+      },
+      {
+       "syntax": "ASL.B/.W/.L Dy",
+       "example": "asl.w d0",
+       "cycles": "8 / 10",
+       "notes": "by one bit (same as #1)"
+      },
+      {
+       "syntax": "ASL.W <ea>",
+       "example": "asl.w (a0)",
+       "cycles": "8+ea",
+       "notes": "a memory word, by one bit; memory alterable modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ],
+     "mnemonics": [
+      "ASL",
+      "ASR"
+     ]
+    },
+    {
+     "mnemonic": "LSL, LSR",
+     "description": "Logical shift: zeros are shifted in; the last bit out goes to C and X",
+     "flags": "X N Z C; V = 0",
+     "forms": [
+      {
+       "syntax": "LSL.B/.W/.L Dx,Dy",
+       "example": "lsl.w d1,d0",
+       "cycles": "6+2n / 8+2n",
+       "notes": "n = Dx modulo 64"
+      },
+      {
+       "syntax": "LSL.B/.W/.L #q,Dy",
+       "example": "lsl.w #q,d0",
+       "cycles": "6+2n / 8+2n",
+       "notes": "n = 1-8"
+      },
+      {
+       "syntax": "LSL.B/.W/.L Dy",
+       "example": "lsl.w d0",
+       "cycles": "8 / 10",
+       "notes": "by one bit (same as #1)"
+      },
+      {
+       "syntax": "LSL.W <ea>",
+       "example": "lsl.w (a0)",
+       "cycles": "8+ea",
+       "notes": "a memory word, by one bit; memory alterable modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ],
+     "mnemonics": [
+      "LSL",
+      "LSR"
+     ]
+    },
+    {
+     "mnemonic": "ROL, ROR",
+     "description": "Rotate: each bit out goes to C and into the other end",
+     "flags": "N Z C; V = 0",
+     "forms": [
+      {
+       "syntax": "ROL.B/.W/.L Dx,Dy",
+       "example": "rol.w d1,d0",
+       "cycles": "6+2n / 8+2n",
+       "notes": "n = Dx modulo 64"
+      },
+      {
+       "syntax": "ROL.B/.W/.L #q,Dy",
+       "example": "rol.w #q,d0",
+       "cycles": "6+2n / 8+2n",
+       "notes": "n = 1-8"
+      },
+      {
+       "syntax": "ROL.B/.W/.L Dy",
+       "example": "rol.w d0",
+       "cycles": "8 / 10",
+       "notes": "by one bit (same as #1)"
+      },
+      {
+       "syntax": "ROL.W <ea>",
+       "example": "rol.w (a0)",
+       "cycles": "8+ea",
+       "notes": "a memory word, by one bit; memory alterable modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ],
+     "mnemonics": [
+      "ROL",
+      "ROR"
+     ]
+    },
+    {
+     "mnemonic": "ROXL, ROXR",
+     "description": "Rotate through X, as a 9-, 17- or 33-bit value",
+     "flags": "X N Z C; V = 0",
+     "forms": [
+      {
+       "syntax": "ROXL.B/.W/.L Dx,Dy",
+       "example": "roxl.w d1,d0",
+       "cycles": "6+2n / 8+2n",
+       "notes": "n = Dx modulo 64"
+      },
+      {
+       "syntax": "ROXL.B/.W/.L #q,Dy",
+       "example": "roxl.w #q,d0",
+       "cycles": "6+2n / 8+2n",
+       "notes": "n = 1-8"
+      },
+      {
+       "syntax": "ROXL.B/.W/.L Dy",
+       "example": "roxl.w d0",
+       "cycles": "8 / 10",
+       "notes": "by one bit (same as #1)"
+      },
+      {
+       "syntax": "ROXL.W <ea>",
+       "example": "roxl.w (a0)",
+       "cycles": "8+ea",
+       "notes": "a memory word, by one bit; memory alterable modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ],
+     "mnemonics": [
+      "ROXL",
+      "ROXR"
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Bit operations",
+   "notes": "On a data register the bit number is taken modulo 32 and the operation is .L; on memory it is taken modulo 8 and the operation is .B, so the size suffix can be left out. Where a register form shows two times, the first is for bit numbers 0-15 and the second for 16-31.",
+   "instructions": [
+    {
+     "mnemonic": "BTST",
+     "description": "Test a bit: Z = 1 if it is 0",
+     "flags": "Z = old bit inverted",
+     "forms": [
+      {
+       "syntax": "BTST.L Dn,Dm",
+       "example": "btst d1,d0",
+       "cycles": "6",
+       "notes": "bit number = Dn modulo 32"
+      },
+      {
+       "syntax": "BTST.L #n,Dm",
+       "example": "btst #3,d0",
+       "cycles": "10",
+       "notes": "bit 0-31"
+      },
+      {
+       "syntax": "BTST.B Dn,<ea>",
+       "example": "btst d1,(a0)",
+       "cycles": "4+ea",
+       "notes": "bit number = Dn modulo 8; data modes (#imm too)",
+       "bytesText": "2+ext",
+       "size": 2
+      },
+      {
+       "syntax": "BTST.B #n,<ea>",
+       "example": "btst #3,(a0)",
+       "cycles": "8+ea",
+       "notes": "bit 0-7; data modes except #imm",
+       "bytesText": "4+ext",
+       "size": 4
+      }
+     ]
+    },
+    {
+     "mnemonic": "BCHG",
+     "description": "Test a bit, then invert it",
+     "flags": "Z = old bit inverted",
+     "forms": [
+      {
+       "syntax": "BCHG.L Dn,Dm",
+       "example": "bchg d1,d0",
+       "cycles": "6 / 8",
+       "notes": "bit number = Dn modulo 32"
+      },
+      {
+       "syntax": "BCHG.L #n,Dm",
+       "example": "bchg #3,d0",
+       "cycles": "10 / 12",
+       "notes": "bit 0-31"
+      },
+      {
+       "syntax": "BCHG.B Dn,<ea>",
+       "example": "bchg d1,(a0)",
+       "cycles": "8+ea",
+       "notes": "bit number = Dn modulo 8; data alterable memory modes",
+       "bytesText": "2+ext",
+       "size": 2
+      },
+      {
+       "syntax": "BCHG.B #n,<ea>",
+       "example": "bchg #3,(a0)",
+       "cycles": "12+ea",
+       "notes": "bit 0-7; data alterable memory modes",
+       "bytesText": "4+ext",
+       "size": 4
+      }
+     ]
+    },
+    {
+     "mnemonic": "BCLR",
+     "description": "Test a bit, then clear it",
+     "flags": "Z = old bit inverted",
+     "forms": [
+      {
+       "syntax": "BCLR.L Dn,Dm",
+       "example": "bclr d1,d0",
+       "cycles": "8 / 10",
+       "notes": "bit number = Dn modulo 32"
+      },
+      {
+       "syntax": "BCLR.L #n,Dm",
+       "example": "bclr #3,d0",
+       "cycles": "12 / 14",
+       "notes": "bit 0-31"
+      },
+      {
+       "syntax": "BCLR.B Dn,<ea>",
+       "example": "bclr d1,(a0)",
+       "cycles": "8+ea",
+       "notes": "bit number = Dn modulo 8; data alterable memory modes",
+       "bytesText": "2+ext",
+       "size": 2
+      },
+      {
+       "syntax": "BCLR.B #n,<ea>",
+       "example": "bclr #3,(a0)",
+       "cycles": "12+ea",
+       "notes": "bit 0-7; data alterable memory modes",
+       "bytesText": "4+ext",
+       "size": 4
+      }
+     ]
+    },
+    {
+     "mnemonic": "BSET",
+     "description": "Test a bit, then set it",
+     "flags": "Z = old bit inverted",
+     "forms": [
+      {
+       "syntax": "BSET.L Dn,Dm",
+       "example": "bset d1,d0",
+       "cycles": "6 / 8",
+       "notes": "bit number = Dn modulo 32"
+      },
+      {
+       "syntax": "BSET.L #n,Dm",
+       "example": "bset #3,d0",
+       "cycles": "10 / 12",
+       "notes": "bit 0-31"
+      },
+      {
+       "syntax": "BSET.B Dn,<ea>",
+       "example": "bset d1,(a0)",
+       "cycles": "8+ea",
+       "notes": "bit number = Dn modulo 8; data alterable memory modes",
+       "bytesText": "2+ext",
+       "size": 2
+      },
+      {
+       "syntax": "BSET.B #n,<ea>",
+       "example": "bset #3,(a0)",
+       "cycles": "12+ea",
+       "notes": "bit 0-7; data alterable memory modes",
+       "bytesText": "4+ext",
+       "size": 4
+      }
+     ]
+    },
+    {
+     "mnemonic": "TAS",
+     "description": "Test a byte (N, Z), then set its bit 7, in one indivisible read-modify-write bus cycle",
+     "flags": "N Z; V C = 0",
+     "forms": [
+      {
+       "syntax": "TAS.B Dn",
+       "example": "tas d0",
+       "cycles": "4"
+      },
+      {
+       "syntax": "TAS.B <ea>",
+       "example": "tas (a0)",
+       "cycles": "10+ea",
+       "notes": "data alterable memory modes. The manual says 14+ea; 10+ea is measured. Systems that cannot hold the bus for the whole cycle break it: on the Mega Drive the write is lost, on the Amiga it can collide with chip DMA",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Branches and jumps",
+   "notes": "Conditions (cc): **HI** higher, unsigned > (C = 0 and Z = 0), **LS** lower or same, unsigned <= (C = 1 or Z = 1), **CC/HS** carry clear, unsigned >= (C = 0), **CS/LO** carry set, unsigned < (C = 1), **NE** not equal (Z = 0), **EQ** equal (Z = 1), **VC** no overflow (V = 0), **VS** overflow (V = 1), **PL** plus (N = 0), **MI** minus (N = 1), **GE** signed >= (N = V), **LT** signed < (N != V), **GT** signed > (Z = 0 and N = V), **LE** signed <= (Z = 1 or N != V); DBcc and Scc also take **T** (true) and **F** (false). A branch target is a label or address and the assembler computes the displacement. An unsized branch is short (`.S`, 8-bit displacement) when the target is known and in reach, otherwise `.W` (16-bit); `.B` is accepted for `.S`. A short branch cannot jump to the very next instruction (a displacement of 0 means .W).",
+   "instructions": [
+    {
+     "mnemonic": "Bcc",
+     "description": "Branch if the condition is true",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "Bcc.S label",
+       "example": "beq.s label",
+       "cycles": "10 / 8",
+       "notes": "taken / not taken; -126..+129 bytes from the opcode"
+      },
+      {
+       "syntax": "Bcc.W label",
+       "example": "beq.w label",
+       "cycles": "10 / 12",
+       "notes": "taken / not taken; -32766..+32769 bytes"
+      }
+     ],
+     "mnemonics": [
+      "BHI",
+      "BLS",
+      "BCC",
+      "BHS",
+      "BCS",
+      "BLO",
+      "BNE",
+      "BEQ",
+      "BVC",
+      "BVS",
+      "BPL",
+      "BMI",
+      "BGE",
+      "BLT",
+      "BGT",
+      "BLE"
+     ]
+    },
+    {
+     "mnemonic": "BRA",
+     "description": "Branch always",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BRA.S label",
+       "example": "bra.s label",
+       "cycles": "10"
+      },
+      {
+       "syntax": "BRA.W label",
+       "example": "bra.w label",
+       "cycles": "10"
+      }
+     ]
+    },
+    {
+     "mnemonic": "BSR",
+     "description": "Push the return address, then branch",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "BSR.S label",
+       "example": "bsr.s label",
+       "cycles": "18"
+      },
+      {
+       "syntax": "BSR.W label",
+       "example": "bsr.w label",
+       "cycles": "18"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DBcc",
+     "description": "Loop primitive: if the condition is false, decrement Dn.W and branch unless it is now -1. DBRA (the same as DBF) is the plain counted loop: the body runs Dn+1 times",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "DBcc Dn,label",
+       "example": "dbra d0,label",
+       "cycles": "10 / 12 / 14",
+       "notes": "branches / condition true (no decrement, falls through) / counter expired; 16-bit displacement"
+      }
+     ],
+     "mnemonics": [
+      "DBT",
+      "DBF",
+      "DBRA",
+      "DBHI",
+      "DBLS",
+      "DBCC",
+      "DBHS",
+      "DBCS",
+      "DBLO",
+      "DBNE",
+      "DBEQ",
+      "DBVC",
+      "DBVS",
+      "DBPL",
+      "DBMI",
+      "DBGE",
+      "DBLT",
+      "DBGT",
+      "DBLE"
+     ]
+    },
+    {
+     "mnemonic": "JMP",
+     "description": "Jump to the computed address",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "JMP (An)",
+       "example": "jmp (a0)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "JMP d16(An)",
+       "example": "jmp d16(a0)",
+       "cycles": "10"
+      },
+      {
+       "syntax": "JMP d8(An,Xn)",
+       "example": "jmp d8(a0,d0.w)",
+       "cycles": "14"
+      },
+      {
+       "syntax": "JMP abs.W",
+       "example": "jmp abs.W",
+       "cycles": "10"
+      },
+      {
+       "syntax": "JMP abs.L",
+       "example": "jmp abs.L",
+       "cycles": "12"
+      },
+      {
+       "syntax": "JMP d16(PC)",
+       "example": "jmp label(pc)",
+       "cycles": "10"
+      },
+      {
+       "syntax": "JMP d8(PC,Xn)",
+       "example": "jmp label(pc,d0.w)",
+       "cycles": "14",
+       "notes": "jump tables"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JSR",
+     "description": "Push the return address, then jump to the computed address",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "JSR (An)",
+       "example": "jsr (a0)",
+       "cycles": "16"
+      },
+      {
+       "syntax": "JSR d16(An)",
+       "example": "jsr d16(a0)",
+       "cycles": "18"
+      },
+      {
+       "syntax": "JSR d8(An,Xn)",
+       "example": "jsr d8(a0,d0.w)",
+       "cycles": "22"
+      },
+      {
+       "syntax": "JSR abs.W",
+       "example": "jsr abs.W",
+       "cycles": "18"
+      },
+      {
+       "syntax": "JSR abs.L",
+       "example": "jsr abs.L",
+       "cycles": "20"
+      },
+      {
+       "syntax": "JSR d16(PC)",
+       "example": "jsr label(pc)",
+       "cycles": "18"
+      },
+      {
+       "syntax": "JSR d8(PC,Xn)",
+       "example": "jsr label(pc,d0.w)",
+       "cycles": "22"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RTS",
+     "description": "Return from subroutine: pop PC",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "RTS",
+       "example": "rts",
+       "cycles": "16"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RTR",
+     "description": "Pop the condition codes (a word; its low byte is used), then PC",
+     "flags": "X N Z V C",
+     "forms": [
+      {
+       "syntax": "RTR",
+       "example": "rtr",
+       "cycles": "20"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RTE",
+     "description": "Return from exception: pop SR, then PC (privileged)",
+     "flags": "all",
+     "forms": [
+      {
+       "syntax": "RTE",
+       "example": "rte",
+       "cycles": "20"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Exceptions and system control",
+   "instructions": [
+    {
+     "mnemonic": "TRAP",
+     "description": "Software exception through vector 32+n (address $80 + 4n)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "TRAP #n",
+       "example": "trap #15",
+       "cycles": "34",
+       "notes": "n = 0-15. Older printings of the manual say 38"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TRAPV",
+     "description": "Exception through vector 7 ($1C) if V is set",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "TRAPV",
+       "example": "trapv",
+       "cycles": "4 / 34",
+       "notes": "no trap / trap"
+      }
+     ]
+    },
+    {
+     "mnemonic": "CHK",
+     "description": "Exception through vector 6 ($18) if Dn.W is below 0 or above the source (signed)",
+     "flags": "N (Z V C undefined)",
+     "forms": [
+      {
+       "syntax": "CHK.W <ea>,Dn",
+       "example": "chk (a0),d0",
+       "cycles": "10+ea / 40+ea",
+       "notes": "no trap / trap; data modes",
+       "bytesText": "2+ext",
+       "size": 2
+      }
+     ]
+    },
+    {
+     "mnemonic": "ILLEGAL",
+     "description": "Illegal instruction exception, vector 4 ($10)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "ILLEGAL",
+       "example": "illegal",
+       "cycles": "34"
+      }
+     ]
+    },
+    {
+     "mnemonic": "STOP",
+     "description": "Load SR with the immediate value, then stop until an interrupt above the new mask, a trace or a reset (privileged)",
+     "flags": "all",
+     "forms": [
+      {
+       "syntax": "STOP #imm",
+       "example": "stop #$2000",
+       "cycles": "4",
+       "notes": "then waits"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RESET",
+     "description": "Assert the RESET line for 124 clocks to reset external devices (privileged); the CPU itself carries on",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "RESET",
+       "example": "reset",
+       "cycles": "132"
+      }
+     ]
+    },
+    {
+     "mnemonic": "NOP",
+     "description": "No operation",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "NOP",
+       "example": "nop",
+       "cycles": "4"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "ignore": [
+  "DC",
+  "DS",
+  "DCB",
+  "EVEN"
+ ],
+ "sources": [
+  "Motorola, *M68000 8-/16-/32-Bit Microprocessors User's Manual* (M68000UM/AD), section 8, *Instruction Execution Times*: https://www.nxp.com/docs/en/reference-manual/MC68000UM.pdf",
+  "Motorola, *M68000 Family Programmer's Reference Manual* (M68000PM/AD), for each instruction's operation and condition codes",
+  "The section 8 tables in text form: http://oldwww.nvg.ntnu.no/amiga/MC680x0_Sections/mc68000timing.HTML",
+  "*Yacht* (Yet Another Cycle Hunting Table), bus-cycle 68000 timing from Motorola patent US4325121 and hardware tests, with corrections to the manual (ANDI.L, ADDQ.W to An, TAS, exceptions, DIVU/DIVS ranges): https://gist.github.com/cbmeeks/e759c7061d61ec4ac354a7df44a4a8f1"
+ ]
+}
