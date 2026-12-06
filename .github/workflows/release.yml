@@ -122,10 +122,16 @@ jobs:
     permissions:
       id-token: write
     steps:
+      # only the Python packages: PyPI refuses anything else, such as the necro zips
       - uses: actions/download-artifact@v4
         with:
+          pattern: wheels-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdist
+          path: dist
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   crates:
