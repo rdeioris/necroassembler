@@ -123,6 +123,10 @@ the assembler accepts, its size and its clock cycles. The documents are generate
 the sizes are the assembler's own) and fails if the assembler knows an instruction the data leaves
 out. Cycle counts and memory maps come from the sources each document lists.
 
+The playground's **Reference** button shows the same documents, opened at the current target's
+section, with a search box that filters the instruction and register tables. The build also copies
+them to `web/reference` for it (`tools/build-web.sh` runs it when node is installed).
+
 ## Syntax
 
 * Numbers: `123`, `$7F`, `0x7F`, `7Fh`, `%1010`, `0b1010`, `1010b`, `@17`, `0o17`, `'A'`.

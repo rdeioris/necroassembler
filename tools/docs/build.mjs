@@ -1,6 +1,7 @@
 // Builds the hardware reference documents in docs/reference from tools/docs/data:
 //
-//   node tools/docs/build.mjs           writes docs/reference/*.md
+//   node tools/docs/build.mjs           writes docs/reference/*.md, and a copy for the playground
+//                                       in web/reference (not committed, like web/pkg)
 //   node tools/docs/build.mjs --check   fails if a document is out of date or the data is wrong
 //
 // Every example in the CPU data is assembled with the same WebAssembly assembler the
@@ -16,6 +17,7 @@ import { dirname, join } from "node:path";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const dataDir = join(root, "tools", "docs", "data");
 const outDir = join(root, "docs", "reference");
+const webDir = join(root, "web", "reference");
 const pkg = join(root, "web", "pkg");
 const wasm = await import("file://" + join(pkg, "necro_wasm.js").replace(/\\/g, "/"));
 await wasm.default({ module_or_path: readFileSync(join(pkg, "necro_wasm_bg.wasm")) });
@@ -217,6 +219,26 @@ for (const [f, text] of docs) {
   if (old === text) continue;
   if (check) { console.error(`stale: docs/reference/${f}`); stale++; }
   else { writeFileSync(path, text); console.log(`wrote docs/reference/${f}`); }
+}
+if (!check) {
+  // The playground's Reference window reads web/reference: the documents, and for every
+  // assembler target the document and section that describe it.
+  mkdirSync(webDir, { recursive: true });
+  for (const [f, text] of docs) writeFileSync(join(webDir, f), text);
+  if (!only.length) {
+    const targets = {};
+    for (const p of platforms) {
+      targets[p] = { doc: p };
+      for (const c of load("platform", p).cpus) {
+        const cpu = checkCpu(c.cpu);
+        const t = cpu.target || c.cpu;
+        targets[t] ??= { doc: p, section: slug(cpu.title + (c.role ? " — " + c.role : "")) };
+      }
+    }
+    const titles = Object.fromEntries(platforms.map((p) => [p, load("platform", p).title]));
+    writeFileSync(join(webDir, "index.json"), JSON.stringify({ titles, targets }, null, 1) + "\n");
+  }
+  console.log(`wrote web/reference (${docs.size} documents)`);
 }
 if (check && stale) process.exit(1);
 if (check) console.log(`docs/reference: ${docs.size} documents up to date`);

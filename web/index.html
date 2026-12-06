@@ -76,6 +76,21 @@
   .t-tracker td.cur { background:var(--glow); color:var(--bg); }
   .t-tracker .t-rownum { color:var(--dim); } .t-tracker .t-rownum.bar { color:var(--warn); }
   .t-tracker .t-note { border-left:1px solid var(--line); }
+  /* hardware reference */
+  .ref-bar { position:sticky; top:-12px; margin:-12px -16px 0; padding:10px 16px; background:var(--bg); border-bottom:1px solid var(--line); display:flex; gap:8px; align-items:center; z-index:1; }
+  .ref-bar input { flex:1; max-width:360px; }
+  .ref { max-width:1200px; font-family:system-ui, sans-serif; line-height:1.5; }
+  .ref h1, .ref h2, .ref h3, .ref h4 { font-family:ui-monospace, "Cascadia Code", Menlo, Consolas, monospace; color:var(--glow); scroll-margin-top:56px; }
+  .ref h1 { font-size:22px; } .ref h2 { font-size:18px; border-bottom:1px solid var(--line); padding-bottom:4px; margin-top:32px; } .ref h3 { font-size:15px; } .ref h4 { font-size:14px; color:var(--bone); }
+  .ref a { color:var(--glow); }
+  .ref code { font-family:ui-monospace, "Cascadia Code", Menlo, Consolas, monospace; font-size:12.5px; background:var(--panel); border-radius:3px; padding:0 3px; }
+  .ref pre { background:var(--panel); border:1px solid var(--line); border-radius:4px; padding:8px; overflow:auto; }
+  .ref table { border-collapse:collapse; margin:6px 0 14px; font-size:13px; }
+  .ref th { text-align:left; color:var(--dim); font-weight:normal; border-bottom:1px solid var(--glow); padding:3px 10px 3px 0; }
+  .ref td { border-bottom:1px solid var(--line); padding:3px 10px 3px 0; vertical-align:top; }
+  .ref td:first-child, .ref td:nth-child(2) { white-space:nowrap; }
+  .ref tr.hit td { background:#1d2a19; }
+  .ref .hidden { display:none; }
   @media (max-width: 800px) { main { grid-template-columns:1fr; grid-template-rows:1fr 1fr; } #right { border-left:0; border-top:1px solid var(--line); } }
 </style>
 </head>
@@ -87,6 +102,7 @@
   <select id="target" aria-label="Target"></select>
   <button id="run" class="primary" disabled>Assemble</button>
   <button id="tools" disabled>Tools ▾</button>
+  <button id="reference" title="Instructions, cycle counts, memory maps and registers of the current target">Reference</button>
   <button id="download" disabled>Download</button>
 </header>
 <main>
@@ -105,6 +121,7 @@
 import init, { assemble, targets } from "./pkg/necro_wasm.js";
 import { toolsFor, syntax, cpuOf, consoleOf } from "./tools/core.js";
 import { loadTools } from "./tools/index.js";
+import { render as renderMarkdown } from "./tools/markdown.js";
 
 const EXAMPLES = {
   "6502": "; MOS 6502\n.org $8000\nreset:\n    LDX #0\nloop:\n    LDA message,X\n    BEQ done\n    STA $0200,X\n    INX\n    BNE loop\ndone:\n    JMP done\nmessage:\n    .asciiz \"HELLO\"\n",
@@ -319,6 +336,74 @@ function showToolMenu() {
   menu.hidden = false;
 }
 
+// ------------------------------------------------------------------ hardware reference
+// docs/reference, copied to web/reference by tools/docs/build.mjs.
+let refIndex = null;
+async function openReference() {
+  $("toolmenu").hidden = true;
+  closeTool();
+  $("tooltitle").textContent = "Hardware reference";
+  $("tooldesc").textContent = "instructions, cycles, memory maps and registers";
+  $("toolwin").hidden = false;
+  const body = $("toolbody");
+  if (!refIndex) refIndex = await fetch("reference/index.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!refIndex) { body.textContent = "The reference has not been built: run node tools/docs/build.mjs."; return; }
+  const bar = document.createElement("div");
+  bar.className = "ref-bar";
+  const pick = document.createElement("select");
+  pick.setAttribute("aria-label", "Document");
+  for (const [doc, title] of Object.entries(refIndex.titles)) pick.append(new Option(`${doc} — ${title}`, doc));
+  const find = document.createElement("input");
+  find.type = "text";
+  find.placeholder = "Find an instruction or register…";
+  const count = document.createElement("span");
+  count.className = "t-dim";
+  bar.append(pick, find, count);
+  const page = document.createElement("article");
+  page.className = "ref";
+  body.replaceChildren(bar, page);
+
+  const jump = (id) => { const el = id && page.querySelector("#" + CSS.escape(id)); if (el) el.scrollIntoView(); else body.scrollTop = 0; };
+  async function show(doc, section) {
+    pick.value = doc;
+    const text = await fetch(`reference/${doc}.md`).then((r) => (r.ok ? r.text() : null)).catch(() => null);
+    page.innerHTML = text ? renderMarkdown(text) : `<p>reference/${doc}.md is missing.</p>`;
+    filter();
+    jump(section);
+  }
+  // Rows without an instruction name continue the instruction above, so they show and hide with it.
+  function filter() {
+    const q = find.value.trim().toLowerCase();
+    let hits = 0;
+    for (const table of page.querySelectorAll("table")) {
+      let group = [], any = false, visible = 0;
+      const close = () => { for (const r of group) r.classList.toggle("hidden", !!q && !any); if (any || !q) visible += group.length; group = []; any = false; };
+      for (const row of table.tBodies[0].rows) {
+        if (row.cells[0].textContent.trim()) close();
+        const hit = !!q && row.textContent.toLowerCase().includes(q);
+        row.classList.toggle("hit", hit);
+        if (hit) { any = true; hits++; }
+        group.push(row);
+      }
+      close();
+      table.classList.toggle("hidden", !visible);
+    }
+    count.textContent = q ? `${hits} matching row${hits === 1 ? "" : "s"}` : "";
+    if (q) page.querySelector("tr.hit")?.scrollIntoView({ block: "center" });
+  }
+  pick.onchange = () => show(pick.value);
+  find.oninput = filter;
+  page.onclick = (e) => {
+    const a = e.target.closest("a");
+    const href = a?.getAttribute("href") || "";
+    if (href.startsWith("#")) { e.preventDefault(); jump(href.slice(1)); }
+    else if (/^[\w-]+\.md(#.*)?$/.test(href)) { e.preventDefault(); const [f, s] = href.split("#"); show(f.slice(0, -3), s); }
+  };
+  const where = refIndex.targets[$("target").value] || { doc: Object.keys(refIndex.titles)[0] };
+  await show(where.doc, where.section);
+  find.focus();
+}
+
 document.addEventListener("mousedown", (e) => {
   if (!$("toolmenu").hidden && !e.target.closest("#toolmenu, #tools")) $("toolmenu").hidden = true;
 });
@@ -340,6 +425,7 @@ $("target").onchange = () => { $("src").value = EXAMPLES[$("target").value] || "
 $("src").addEventListener("input", () => { clearTimeout(saveState.timer); saveState.timer = setTimeout(saveState, 500); });
 $("tools").onclick = showToolMenu;
 $("toolclose").onclick = closeTool;
+$("reference").onclick = openReference;
 $("tools").disabled = false;
 showFiles();
 if (failedTools.length) toast(`${failedTools.length} tool module(s) failed to load: see the console`);
