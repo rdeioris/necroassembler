@@ -61,6 +61,9 @@ tests `--shm-size=1g`, as Dolphin keeps the emulated memory in `/dev/shm`).
 
 ## Command line
 
+Ready-to-run zips of `necro` for Linux, Windows and macOS are attached to every
+[GitHub release](https://github.com/rdeioris/necroassembler/releases); or install it with cargo:
+
 ```sh
 cargo install necro-cli        # or, from a checkout: cargo install --path crates/necro-cli
 necro -t gameboy game.s -o game.gb
@@ -634,7 +637,7 @@ git push origin v0.9.1
 
 The Release workflow tests the code, builds the Python wheels (Linux x86-64 and ARM64, Windows,
 macOS Intel and Apple Silicon) and the source package, publishes them on PyPI and the crates on
-crates.io, and makes a GitHub release with the wheels. Running it by hand from the Actions tab
+crates.io, and makes a GitHub release with the wheels and zips of the `necro` command line tool. Running it by hand from the Actions tab
 builds and tests everything without publishing.
 
 ## License
