@@ -44,6 +44,7 @@ jobs:
           npm ci --prefix editors/vscode
           node tools/editors/build.mjs
           node tools/editors/compare.mjs
+          node tools/editors/test.mjs
       - name: Package
         working-directory: editors/vscode
         run: npx --yes @vscode/vsce package --out necroassembler.vsix

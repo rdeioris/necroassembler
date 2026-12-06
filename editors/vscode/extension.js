@@ -1,15 +1,263 @@
-// Hover help for necroassembler sources: the row of the hardware reference (docs/reference) that
-// describes the instruction or hardware register under the mouse, found the way the playground's
-// Ctrl+click does it (web/tools/refsearch.js). tools/editors/build.mjs copies both into reference/.
+// necroassembler in VS Code: building with the assembler compiled to WebAssembly (the same one as
+// the online playground, bundled in lib/), errors as you type, each line's address, bytes and
+// cycles, running the output in an emulator, and hover help from the hardware reference.
+// src/core.mjs does the assembling and lib/refsearch.js the reference lookup; both are ES modules,
+// loaded when the extension starts.
 
 const vscode = require("vscode");
 const fs = require("fs");
 const path = require("path");
+const { spawn } = require("child_process");
 const { pathToFileURL } = require("url");
 
-const REF = path.join(__dirname, "reference");
-let refsearch = null, index = null, languages = null;
+const LIB = path.join(__dirname, "lib");
+let core = null, refsearch = null, index = null;
 const docs = new Map();
+let diagnostics, output, status, lineDecoration;
+/** fileName (normalised) -> { info: lineInfo map, version } for the files the last checks covered */
+const lineInfos = new Map();
+const timers = new Map();
+/** main file (normalised) -> the files its last check reported problems in */
+const reported = new Map();
+
+const isNecro = (document) => document && document.languageId.startsWith("necro-");
+const norm = (p) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+const config = (uri) => vscode.workspace.getConfiguration("necro", uri);
+
+// ------------------------------------------------------------------------------ assembling
+
+/** The workspace folder of a file, or the file's own folder. */
+function folderOf(uri) {
+  const ws = vscode.workspace.getWorkspaceFolder(uri);
+  return ws ? ws.uri.fsPath : path.dirname(uri.fsPath);
+}
+
+/** Expands ${workspaceFolder}, ${fileDirname}, ${fileBasenameNoExtension}, ${target} and ${output}. */
+function expand(text, vars) {
+  return text.replace(/\$\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
+}
+
+/** What a build of `document` assembles: the main file of the setting, or the document itself. */
+function buildPlan(document) {
+  const cfg = config(document.uri);
+  const folder = folderOf(document.uri);
+  const main = cfg.get("mainFile") ? path.resolve(folder, expand(cfg.get("mainFile"), { workspaceFolder: folder })) : document.fileName;
+  const mainDoc = vscode.workspace.textDocuments.find((d) => norm(d.fileName) === norm(main));
+  const target = core.targetFor(main, (mainDoc || document).languageId, cfg.get("target"));
+  return { cfg, folder, main, target, languageId: (mainDoc || document).languageId };
+}
+
+/** The text of a file, from its editor when it is open (unsaved changes included). */
+function textOf(fileName) {
+  const d = vscode.workspace.textDocuments.find((x) => norm(x.fileName) === norm(fileName));
+  if (d) return d.getText();
+  try { return fs.readFileSync(fileName, "utf8"); } catch { return null; }
+}
+
+/** Assembles what `document` belongs to. Returns { plan, result } or null without a target. */
+function assembleFor(document) {
+  const plan = buildPlan(document);
+  if (!plan.target) return null;
+  const source = textOf(plan.main);
+  if (source == null) return null;
+  const read = core.reader({
+    includePaths: plan.cfg.get("includePaths").map((p) => path.resolve(plan.folder, expand(p, { workspaceFolder: plan.folder }))),
+    open: (p) => {
+      const d = vscode.workspace.textDocuments.find((x) => norm(x.fileName) === norm(p));
+      return d ? d.getText() : null;
+    },
+  });
+  const result = core.assemble(source, plan.target, plan.main, { read, defines: plan.cfg.get("defines") });
+  return { plan, result };
+}
+
+/** Shows a result's problems, and remembers each file's line information. */
+function report(plan, result) {
+  const byFile = new Map();
+  for (const p of result.problems) {
+    const file = p.file || plan.main;
+    if (!byFile.has(file)) byFile.set(file, []);
+    const line = Math.max(0, p.line - 1), col = Math.max(0, p.column - 1);
+    const range = new vscode.Range(line, col, line, col + Math.max(1, p.length));
+    const d = new vscode.Diagnostic(range, p.message, p.severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning);
+    d.source = "necro";
+    byFile.get(file).push(d);
+  }
+  // replace what the previous check of this build reported
+  for (const file of reported.get(norm(plan.main)) || []) diagnostics.delete(vscode.Uri.file(file));
+  diagnostics.delete(vscode.Uri.file(plan.main));
+  for (const [file, list] of byFile) diagnostics.set(vscode.Uri.file(file), list);
+  reported.set(norm(plan.main), [...byFile.keys()]);
+  // line information for every file of the build
+  const files = new Set([plan.main, ...(result.ok ? result.listing.map((e) => e.file) : [])]);
+  for (const f of files) {
+    const info = result.ok ? core.lineInfo(result, plan.target, f, textOf) : null;
+    if (info) lineInfos.set(norm(f), { info, main: norm(plan.main) });
+    else if (!result.ok && lineInfos.has(norm(f))) lineInfos.get(norm(f)).stale = true;
+  }
+  refreshEditors();
+}
+
+/** Checks a document a moment after its last change. */
+function checkSoon(document) {
+  if (!isNecro(document) || !config(document.uri).get("liveCheck")) return;
+  clearTimeout(timers.get(document.uri.toString()));
+  timers.set(document.uri.toString(), setTimeout(() => {
+    try {
+      const a = assembleFor(document);
+      if (a) report(a.plan, a.result);
+    } catch (e) {
+      output.appendLine(`check failed: ${e.message}`);
+    }
+  }, config(document.uri).get("liveCheckDelay")));
+}
+
+/** Builds and writes the output file. Returns the output's path, or null if it failed. */
+function build(document, log = (s) => output.appendLine(s)) {
+  const a = assembleFor(document);
+  if (!a) {
+    log(`necro: no target for ${document.fileName} (name it game.<target>.s or set necro.target)`);
+    return null;
+  }
+  const { plan, result } = a;
+  report(plan, result);
+  const rel = (p) => path.relative(plan.folder, p) || p;
+  for (const p of result.problems) log(`${rel(p.file || plan.main)}:${p.line}:${p.column}: ${p.severity}: ${p.message}`);
+  if (!result.ok) {
+    log(`necro: ${rel(plan.main)} has ${result.problems.length} error${result.problems.length === 1 ? "" : "s"}`);
+    return null;
+  }
+  const vars = { workspaceFolder: plan.folder, fileDirname: path.dirname(plan.main), fileBasenameNoExtension: path.basename(plan.main).replace(/\.[^.]*$/, ""), target: plan.target };
+  const out = plan.cfg.get("outputFile") ? path.resolve(plan.folder, expand(plan.cfg.get("outputFile"), vars)) : core.outputFor(plan.main, plan.target);
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, result.bytes);
+  if (plan.cfg.get("symbolsFile")) {
+    const text = Object.entries(result.symbols).map(([k, v]) => `${(v >>> 0).toString(16).toUpperCase().padStart(8, "0")} ${k}\n`).join("");
+    fs.writeFileSync(path.resolve(plan.folder, expand(plan.cfg.get("symbolsFile"), { ...vars, output: out })), text);
+  }
+  log(`necro: ${rel(plan.main)} -> ${rel(out)} (${result.bytes.length} bytes, ${plan.target})`);
+  return { out, plan };
+}
+
+/** The document to build: the active necro editor, or the last one. */
+function documentToBuild() {
+  const e = vscode.window.activeTextEditor;
+  if (e && isNecro(e.document)) return e.document;
+  return vscode.workspace.textDocuments.find(isNecro) || null;
+}
+
+function buildCommand() {
+  const document = documentToBuild();
+  if (!document) return vscode.window.showWarningMessage("necroassembler: open a source file to build");
+  const r = build(document);
+  if (r) vscode.window.setStatusBarMessage(`$(check) necro: built ${path.basename(r.out)}`, 4000);
+  else { output.show(true); vscode.window.showErrorMessage("necroassembler: the build failed (see Problems)"); }
+  return r;
+}
+
+function runCommand() {
+  const r = buildCommand();
+  if (!r) return;
+  const commands = r.plan.cfg.get("run") || {};
+  const command = commands[r.plan.target] || commands["*"];
+  if (!command) {
+    vscode.window.showInformationMessage(`necroassembler: set necro.run to the emulator for ${r.plan.target}`, "Open settings")
+      .then((c) => c && vscode.commands.executeCommand("workbench.action.openSettings", "necro.run"));
+    return;
+  }
+  const line = expand(command, { output: r.out, workspaceFolder: r.plan.folder, target: r.plan.target, fileDirname: path.dirname(r.plan.main) });
+  output.appendLine(`necro: ${line}`);
+  const child = spawn(line, { shell: true, detached: true, stdio: "ignore", cwd: path.dirname(r.out) });
+  child.on("error", (e) => vscode.window.showErrorMessage(`necroassembler: cannot run ${line}: ${e.message}`));
+  child.unref();
+}
+
+// ------------------------------------------------------------------------------ tasks
+
+/** A `necro` task: { type: "necro", file?, target? }; Ctrl+Shift+B offers one for the open file. */
+class TaskProvider {
+  provideTasks() {
+    const document = documentToBuild();
+    return document ? [this.task({ type: "necro" }, vscode.TaskScope.Workspace)] : [];
+  }
+  resolveTask(task) {
+    return this.task(task.definition, task.scope || vscode.TaskScope.Workspace);
+  }
+  task(definition, scope) {
+    const exec = new vscode.CustomExecution(async () => {
+      const write = new vscode.EventEmitter(), close = new vscode.EventEmitter();
+      return {
+        onDidWrite: write.event,
+        onDidClose: close.event,
+        open: async () => {
+          let document = documentToBuild();
+          if (definition.file) {
+            const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "";
+            document = await vscode.workspace.openTextDocument(path.resolve(folder, definition.file));
+          }
+          if (!document) { write.fire("necro: no source file to build\r\n"); close.fire(1); return; }
+          const r = build(document, (s) => write.fire(s.replace(/\n/g, "\r\n") + "\r\n"));
+          close.fire(r ? 0 : 1);
+        },
+        close: () => {},
+      };
+    });
+    const task = new vscode.Task(definition, scope, definition.file ? `build ${definition.file}` : "build", "necro", exec);
+    task.group = vscode.TaskGroup.Build;
+    task.presentationOptions = { reveal: vscode.TaskRevealKind.Silent, clear: true };
+    return task;
+  }
+}
+
+// ------------------------------------------------------------------------------ line information
+
+function hex(n, digits) { return (n >>> 0).toString(16).toUpperCase().padStart(digits, "0"); }
+
+function refreshEditors() {
+  for (const e of vscode.window.visibleTextEditors) decorate(e);
+  updateStatus();
+}
+
+/** Each line's address, bytes and cycles after its text. */
+function decorate(editor) {
+  if (!isNecro(editor.document)) return;
+  const mode = config(editor.document.uri).get("lineInfo");
+  const entry = lineInfos.get(norm(editor.document.fileName));
+  if (mode === "off" || !entry) { editor.setDecorations(lineDecoration, []); return; }
+  const width = Math.max(4, ...[...entry.info.values()].map((i) => hex(i.address, 1).length));
+  const decorations = [];
+  for (const [line, i] of entry.info) {
+    if (line - 1 >= editor.document.lineCount) continue;
+    let text;
+    if (mode === "cycles") {
+      if (!i.cycles) continue;
+      text = i.cycles;
+    } else {
+      const bytes = Array.from(i.bytes.subarray(0, 6), (b) => hex(b, 2)).join(" ") + (i.bytes.length > 6 ? " …" : "");
+      text = `${hex(i.address, width)}  ${bytes}${i.cycles ? `  ⏱ ${i.cycles}` : ""}`;
+    }
+    const end = editor.document.lineAt(line - 1).range.end;
+    decorations.push({ range: new vscode.Range(end, end), renderOptions: { after: { contentText: text } } });
+  }
+  editor.setDecorations(lineDecoration, decorations);
+}
+
+/** The cycles of the selected lines (or the cursor's line) in the status bar. */
+function updateStatus() {
+  const e = vscode.window.activeTextEditor;
+  const entry = e && isNecro(e.document) && lineInfos.get(norm(e.document.fileName));
+  if (!entry) { status.hide(); return; }
+  const s = e.selection;
+  const a = s.start.line + 1;
+  const b = s.end.line + 1 - (s.end.character === 0 && s.end.line > s.start.line ? 1 : 0);
+  const text = core.cyclesOf(entry.info, a, b);
+  if (!text) { status.hide(); return; }
+  status.text = `$(watch) ${a === b ? "" : `lines ${a}-${b}: `}${text}`;
+  status.tooltip = "Cycles of the selected lines (variable terms such as a page crossing are kept)";
+  status.show();
+}
+
+// ------------------------------------------------------------------------------ hover help
 
 const headingId = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const cellsOf = (line) => line.split(/(?<!\\)\|/).slice(1, -1).map((c) => c.trim());
@@ -18,7 +266,7 @@ const isSeparator = (line) => /^\|\s*:?-/.test(line);
 /** A reference document as table rows: {cells (as findRow wants them), line, table} and its tables. */
 function loadDoc(name) {
   if (docs.has(name)) return docs.get(name);
-  const lines = fs.readFileSync(path.join(REF, name + ".md"), "utf8").split(/\r?\n/);
+  const lines = fs.readFileSync(path.join(LIB, "reference", name + ".md"), "utf8").split(/\r?\n/);
   const rows = [], tables = [], headings = [];
   let heading = "", table = -1;
   lines.forEach((line, i) => {
@@ -34,23 +282,12 @@ function loadDoc(name) {
   return doc;
 }
 
-/** The target whose reference a document looks up: the setting, the file name, or the language. */
-function targetOf(document) {
-  const setting = vscode.workspace.getConfiguration("necro", document.uri).get("target");
-  if (setting) return setting;
-  const known = languages[document.languageId] || [];
-  const parts = path.basename(document.fileName).toLowerCase().split(".");
-  const named = parts.slice(1, -1).find((p) => Object.values(languages).some((ts) => ts.includes(p)));
-  if (named) return named;
-  return known.find((t) => index.targets[t]) || null;
-}
-
-async function provideHover(document, position) {
+function provideHover(document, position) {
   const range = document.getWordRangeAtPosition(position, /[\w.]+/);
   if (!range) return null;
   const word = document.getText(range).replace(/^\.+|\.+$/g, "");
   if (!word || /^\d/.test(word)) return null;
-  const target = targetOf(document);
+  const target = core.targetFor(document.fileName, document.languageId, config(document.uri).get("target"));
   const where = target && index.targets[target];
   if (!where) return null;
   const doc = loadDoc(where.doc);
@@ -69,13 +306,47 @@ async function provideHover(document, position) {
   return new vscode.Hover(md, range);
 }
 
+// ------------------------------------------------------------------------------ activation
+
 async function activate(context) {
-  if (!fs.existsSync(path.join(REF, "index.json"))) return;
-  index = JSON.parse(fs.readFileSync(path.join(REF, "index.json"), "utf8"));
-  languages = JSON.parse(fs.readFileSync(path.join(REF, "languages.json"), "utf8"));
-  refsearch = await import(pathToFileURL(path.join(REF, "refsearch.mjs")).href);
-  const selector = Object.keys(languages).map((language) => ({ language }));
-  context.subscriptions.push(vscode.languages.registerHoverProvider(selector, { provideHover }));
+  core = await import(pathToFileURL(path.join(__dirname, "src", "core.mjs")).href);
+  refsearch = await import(pathToFileURL(path.join(LIB, "refsearch.js")).href);
+  index = JSON.parse(fs.readFileSync(path.join(LIB, "index.json"), "utf8"));
+
+  diagnostics = vscode.languages.createDiagnosticCollection("necro");
+  output = vscode.window.createOutputChannel("necroassembler");
+  status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+  lineDecoration = vscode.window.createTextEditorDecorationType({
+    after: { color: new vscode.ThemeColor("editorCodeLens.foreground"), margin: "0 0 0 3em", fontStyle: "normal" },
+    rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
+  });
+  output.appendLine(`necroassembler ${core.version} (WebAssembly)`);
+
+  const selector = Object.keys(core.languages).flatMap((language) => [{ language, scheme: "file" }, { language, scheme: "untitled" }]);
+  const sub = (...d) => context.subscriptions.push(...d);
+  sub(diagnostics, output, status, lineDecoration);
+  sub(vscode.languages.registerHoverProvider(selector, { provideHover }));
+  sub(vscode.tasks.registerTaskProvider("necro", new TaskProvider()));
+  sub(vscode.commands.registerCommand("necro.build", buildCommand));
+  sub(vscode.commands.registerCommand("necro.run", runCommand));
+  sub(vscode.commands.registerCommand("necro.toggleLineInfo", () => {
+    const cfg = config();
+    const next = { full: "cycles", cycles: "off", off: "full" }[cfg.get("lineInfo")] || "full";
+    cfg.update("lineInfo", next, vscode.ConfigurationTarget.Global);
+    vscode.window.setStatusBarMessage(`necro: line information ${next}`, 2000);
+  }));
+  sub(vscode.workspace.onDidOpenTextDocument(checkSoon));
+  sub(vscode.workspace.onDidChangeTextDocument((e) => checkSoon(e.document)));
+  sub(vscode.workspace.onDidCloseTextDocument((d) => { if (!config(d.uri).get("mainFile")) diagnostics.delete(d.uri); }));
+  sub(vscode.window.onDidChangeVisibleTextEditors(refreshEditors));
+  sub(vscode.window.onDidChangeTextEditorSelection(updateStatus));
+  sub(vscode.window.onDidChangeActiveTextEditor(updateStatus));
+  sub(vscode.workspace.onDidChangeConfiguration((e) => {
+    if (!e.affectsConfiguration("necro")) return;
+    vscode.workspace.textDocuments.forEach(checkSoon);
+    refreshEditors();
+  }));
+  vscode.workspace.textDocuments.forEach(checkSoon);
 }
 
 module.exports = { activate, deactivate() {} };

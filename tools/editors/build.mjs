@@ -170,14 +170,20 @@ if (check) {
   }
   console.log("editors/vscode is up to date");
 } else {
-  // the hover help: the hardware reference and its lookup, as the playground uses them
-  const ref = join(ext, "reference");
-  mkdirSync(ref, { recursive: true });
-  for (const f of readdirSync(join(root, "docs", "reference")).filter((f) => f.endsWith(".md"))) copyFileSync(join(root, "docs", "reference", f), join(ref, f));
-  copyFileSync(join(root, "web", "tools", "refsearch.js"), join(ref, "refsearch.mjs"));
-  const index = join(root, "web", "reference", "index.json");
-  writeFileSync(join(ref, "languages.json"), json(Object.fromEntries(Object.keys(CPUS).map((cpu) => [`necro-${cpu}`, CPUS[cpu].targets]))));
-  if (existsSync(index)) copyFileSync(index, join(ref, "index.json"));
-  else console.warn("web/reference/index.json is missing (node tools/docs/build.mjs): the hover help will not work");
+  // lib/: what the extension shares with the playground, ES modules as they are (its own
+  // package.json says so): the WASM assembler, the reference lookup and the cycle counts, the
+  // hardware reference and the languages' targets
+  const lib = join(ext, "lib");
+  mkdirSync(join(lib, "reference"), { recursive: true });
+  writeFileSync(join(lib, "package.json"), json({ type: "module" }));
+  for (const f of ["necro_wasm.js", "necro_wasm_bg.wasm"]) copyFileSync(join(pkg, f), join(lib, f));
+  for (const f of ["refsearch.js", "cycles.js"]) copyFileSync(join(root, "web", "tools", f), join(lib, f));
+  for (const f of readdirSync(join(root, "docs", "reference")).filter((f) => f.endsWith(".md"))) copyFileSync(join(root, "docs", "reference", f), join(lib, "reference", f));
+  writeFileSync(join(lib, "languages.json"), json(Object.fromEntries(Object.keys(CPUS).map((cpu) => [`necro-${cpu}`, { targets: CPUS[cpu].targets, comment: CPUS[cpu].comment }]))));
+  for (const f of ["index.json", "cycles.json"]) {
+    const from = join(root, "web", "reference", f);
+    if (!existsSync(from)) throw new Error(`web/reference/${f} is missing: run node tools/docs/build.mjs first`);
+    copyFileSync(from, join(lib, f));
+  }
   console.log(`wrote editors/vscode: ${languages.length} languages`);
 }

@@ -114,6 +114,10 @@ if (r.ok) save(r.bytes);                       // Uint8Array, plus r.symbols, r.
 else for (const d of r.diagnostics) mark(d.line, d.column, d.length, d.message);
 ```
 
+`files` can also be a function that reads each file when `.include` or `.incbin` asks for it,
+`(path, from) => ({ name, data })` (or null when it is missing), and a fourth argument names the
+source and predefines symbols: `assemble(text, "nes", read, { name: "/work/game.s", defines: { DEBUG: 1 } })`.
+
 The playground's **Tools** menu has asset and sound tools for the selected target: tile, map and
 palette editors, image converters, sound designers, trackers and header builders for each console,
 plus a memory map, a cycle counter, a table generator and a font builder for any target. Every tool
@@ -154,8 +158,9 @@ node tools/editors/compare.mjs          # the grammars colour like the playgroun
 ```
 
 [editors/vscode](editors/vscode/README.md) is a Visual Studio Code extension with those grammars,
-one language per CPU picked from the file name (`game.nes.s`, `demo.amiga.s`), and hover help
-from the hardware reference.
+one language per CPU picked from the file name (`game.nes.s`, `demo.amiga.s`), and the assembler
+built in as WebAssembly: it builds, shows errors as you type and each line's address, bytes and
+cycles, runs the output in an emulator, and has hover help from the hardware reference.
 
 ## Syntax
 

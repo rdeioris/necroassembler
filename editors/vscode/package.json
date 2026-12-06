@@ -1,8 +1,8 @@
 {
   "name": "necroassembler",
   "displayName": "necroassembler",
-  "description": "Syntax colouring and hardware reference for necroassembler sources: 6502, 65816, SPC700, Z80, Game Boy, 68000, ARM, MIPS, PowerPC, SH-2 and 8086 for retro consoles and computers",
-  "version": "0.1.0",
+  "description": "Build, check and look up necroassembler sources for retro consoles and computers (6502, 65816, SPC700, Z80, Game Boy, 68000, ARM, MIPS, PowerPC, SH-2, 8086), with the assembler built in",
+  "version": "0.2.0",
   "publisher": "rdeioris",
   "license": "MIT",
   "repository": {
@@ -34,7 +34,7 @@
   "icon": "icon.png",
   "scripts": {
     "build": "node ../../tools/editors/build.mjs",
-    "test": "node ../../tools/editors/compare.mjs",
+    "test": "node ../../tools/editors/compare.mjs && node ../../tools/editors/test.mjs",
     "vscode:prepublish": "node ../../tools/editors/build.mjs"
   },
   "activationEvents": [
@@ -50,6 +50,19 @@
     "onLanguage:necro-ppc",
     "onLanguage:necro-sh2"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In an untrusted folder the folder's own settings cannot choose the commands to run, the files to write or the directories to read.",
+      "restrictedConfigurations": [
+        "necro.run",
+        "necro.outputFile",
+        "necro.symbolsFile",
+        "necro.includePaths",
+        "necro.mainFile"
+      ]
+    }
+  },
   "contributes": {
     "configuration": {
       "title": "necroassembler",
@@ -57,10 +70,150 @@
         "necro.target": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The necroassembler target whose hardware reference the hover help uses (`nes`, `amiga`, `gba`…). When empty it comes from the file name (`game.nes.s`), or from the language."
+          "markdownDescription": "The necroassembler target (`nes`, `amiga`, `gba`…; `necro --targets` lists them). When empty it comes from the file name (`game.nes.s`), or from the language.",
+          "scope": "resource"
+        },
+        "necro.mainFile": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "The file a build assembles (relative to the workspace folder, `${workspaceFolder}` allowed), when a program is split over several files with `.include`. When empty, a build assembles the file being edited."
+        },
+        "necro.includePaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "markdownDescription": "Directories where `.include` and `.incbin` look for files after the including file's own (relative to the workspace folder), like the command line's `-I`."
+        },
+        "necro.defines": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "default": {},
+          "scope": "resource",
+          "markdownDescription": "Predefined symbols, like the command line's `-D`: `{ \"DEBUG\": 1 }`."
+        },
+        "necro.outputFile": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "Where a build writes its output: `${workspaceFolder}`, `${fileDirname}`, `${fileBasenameNoExtension}` and `${target}` are replaced. When empty it goes next to the source, with the target's extension (`game.nes.s` → `game.nes`, `demo.amiga.s` → `demo.exe`)."
+        },
+        "necro.symbolsFile": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "Also write the symbols (`ADDRESS name` lines) to this file, for emulators' debuggers. Same variables as `necro.outputFile`, plus `${output}`."
+        },
+        "necro.run": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "scope": "resource",
+          "markdownDescription": "The command that runs a build's output, by target (`*` for any): `{ \"nes\": \"Mesen \\\"${output}\\\"\", \"gba\": \"mgba-qt \\\"${output}\\\"\" }`. `${output}`, `${workspaceFolder}` and `${target}` are replaced."
+        },
+        "necro.liveCheck": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Assemble while typing and show the errors in the Problems panel.",
+          "scope": "resource"
+        },
+        "necro.liveCheckDelay": {
+          "type": "number",
+          "default": 300,
+          "markdownDescription": "Milliseconds after the last change before the live check assembles.",
+          "scope": "resource"
+        },
+        "necro.lineInfo": {
+          "type": "string",
+          "enum": [
+            "full",
+            "cycles",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Address, bytes and cycles after each line",
+            "Only the cycles",
+            "Nothing"
+          ],
+          "default": "full",
+          "markdownDescription": "What to show after each line of source that assembles to something.",
+          "scope": "resource"
         }
       }
     },
+    "commands": [
+      {
+        "command": "necro.build",
+        "title": "Build",
+        "category": "necroassembler",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "necro.run",
+        "title": "Build and Run",
+        "category": "necroassembler",
+        "icon": "$(play)"
+      },
+      {
+        "command": "necro.toggleLineInfo",
+        "title": "Toggle Line Addresses, Bytes and Cycles",
+        "category": "necroassembler"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "necro.build",
+          "when": "editorLangId =~ /^necro-/",
+          "group": "navigation@1"
+        },
+        {
+          "command": "necro.run",
+          "when": "editorLangId =~ /^necro-/",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "necro.build",
+          "when": "editorLangId =~ /^necro-/"
+        },
+        {
+          "command": "necro.run",
+          "when": "editorLangId =~ /^necro-/"
+        },
+        {
+          "command": "necro.toggleLineInfo",
+          "when": "editorLangId =~ /^necro-/"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "necro.run",
+        "key": "ctrl+f5",
+        "mac": "cmd+f5",
+        "when": "editorLangId =~ /^necro-/"
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "necro",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The source to build (relative to the workspace folder); the open file when omitted"
+          }
+        }
+      }
+    ],
     "languages": [
       {
         "id": "necro-6502",

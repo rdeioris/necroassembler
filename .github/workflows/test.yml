@@ -48,3 +48,7 @@ jobs:
           node tools/editors/build.mjs --check
           npm ci --prefix editors/vscode
           node tools/editors/compare.mjs
+      - name: The VS Code extension builds through the bundled assembler
+        run: |
+          node tools/editors/build.mjs
+          node tools/editors/test.mjs
