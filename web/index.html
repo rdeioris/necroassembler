@@ -105,7 +105,7 @@
   <select id="target" aria-label="Target"></select>
   <button id="run" class="primary" disabled>Assemble</button>
   <button id="tools" disabled>Tools ▾</button>
-  <button id="reference" title="Instructions, cycle counts, memory maps and registers of the current target">Reference</button>
+  <button id="reference" title="Instructions, cycle counts, memory maps and registers of the current target. In the editor, Ctrl+click a word or press F1 to look it up.">Reference</button>
   <button id="download" disabled>Download</button>
   <a id="repo" href="https://github.com/rdeioris/necroassembler" target="_blank" rel="noopener" title="Source code on GitHub"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</a>
 </header>
@@ -126,6 +126,7 @@ import init, { assemble, targets } from "./pkg/necro_wasm.js";
 import { toolsFor, syntax, cpuOf, consoleOf } from "./tools/core.js";
 import { loadTools } from "./tools/index.js";
 import { render as renderMarkdown } from "./tools/markdown.js";
+import { wordAt, findRow } from "./tools/refsearch.js";
 
 const EXAMPLES = {
   "6502": "; MOS 6502\n.org $8000\nreset:\n    LDX #0\nloop:\n    LDA message,X\n    BEQ done\n    STA $0200,X\n    INX\n    BNE loop\ndone:\n    JMP done\nmessage:\n    .asciiz \"HELLO\"\n",
@@ -343,7 +344,7 @@ function showToolMenu() {
 // ------------------------------------------------------------------ hardware reference
 // docs/reference, copied to web/reference by tools/docs/build.mjs.
 let refIndex = null;
-async function openReference() {
+async function openReference(word) {
   $("toolmenu").hidden = true;
   closeTool();
   $("tooltitle").textContent = "Hardware reference";
@@ -403,9 +404,31 @@ async function openReference() {
     if (href.startsWith("#")) { e.preventDefault(); jump(href.slice(1)); }
     else if (/^[\w-]+\.md(#.*)?$/.test(href)) { e.preventDefault(); const [f, s] = href.split("#"); show(f.slice(0, -3), s); }
   };
+  // The row for a word of the source: its whole instruction (the rows below without a name) lights up.
+  function locate(w) {
+    const rows = [...page.querySelectorAll("table")].flatMap((t) => [...t.tBodies[0].rows]);
+    const head = where.section && page.querySelector("#" + CSS.escape(where.section));
+    const from = head ? rows.findIndex((r) => head.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING) : 0;
+    const i = findRow(w, rows.map((r) => [r.cells[0]?.textContent || "", r.cells[1]?.textContent || ""]), Math.max(0, from));
+    if (i < 0) { find.value = w; filter(); return; }
+    let j = i;
+    while (j > 0 && !rows[j].cells[0].textContent.trim()) j--;
+    rows[j].classList.add("hit");
+    for (let k = j + 1; k < rows.length && rows[k].parentNode === rows[j].parentNode && !rows[k].cells[0].textContent.trim(); k++) rows[k].classList.add("hit");
+    rows[i].scrollIntoView({ block: "center" });
+    count.textContent = w;
+  }
   const where = refIndex.targets[$("target").value] || { doc: Object.keys(refIndex.titles)[0] };
   await show(where.doc, where.section);
-  find.focus();
+  if (typeof word === "string" && word) locate(word);
+  find.focus({ preventScroll: true });
+}
+
+/** Opens the reference at the instruction or register under the editor's cursor. */
+function referenceAtCursor() {
+  const ta = $("src");
+  const w = wordAt(ta.value, ta.selectionStart);
+  if (w) openReference(w);
 }
 
 document.addEventListener("mousedown", (e) => {
@@ -429,7 +452,10 @@ $("target").onchange = () => { $("src").value = EXAMPLES[$("target").value] || "
 $("src").addEventListener("input", () => { clearTimeout(saveState.timer); saveState.timer = setTimeout(saveState, 500); });
 $("tools").onclick = showToolMenu;
 $("toolclose").onclick = closeTool;
-$("reference").onclick = openReference;
+$("reference").onclick = () => openReference();
+// Ctrl+click (Cmd+click) or F1 on a word of the source looks it up in the reference.
+$("src").addEventListener("click", (e) => { if (e.ctrlKey || e.metaKey) referenceAtCursor(); });
+$("src").addEventListener("keydown", (e) => { if (e.key === "F1") { e.preventDefault(); referenceAtCursor(); } });
 $("tools").disabled = false;
 showFiles();
 if (failedTools.length) toast(`${failedTools.length} tool module(s) failed to load: see the console`);
