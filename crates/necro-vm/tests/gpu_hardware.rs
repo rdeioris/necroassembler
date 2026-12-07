@@ -247,6 +247,7 @@ fn lines() {
     // circle(200, 200, 140, 16)
     let (cx, cy, scale, segs) = (200, 200, 140, 16);
     let angle = 2 * 2048 / segs;
+    // exact rounded sine and cosine, not the SDK's table: dividing by 140 hides the difference
     let isin = |a: i32| (4096.0 * (a as f64 * std::f64::consts::PI / 2048.0).sin()).round() as i32;
     let icos = |a: i32| (4096.0 * (a as f64 * std::f64::consts::PI / 2048.0).cos()).round() as i32;
     for s in 0..segs {
@@ -326,8 +327,9 @@ fn rectangles() {
 fn transparency() {
     let mut f = Feed::new();
     init_video(&mut f);
-    // main.c's clearScreen() is black, but the reference is white outside the strips and tiles (the VRAM
-    // the previous program left, on the console), so the white is reproduced here
+    // main.c's clearScreen() fills VRAM black, yet the reference is white everywhere outside the 320x240
+    // screen (exactly 1024x512 - 320x240 pixels; the image and main.c differ for a reason not known), so the
+    // off-screen white is reproduced here
     f.clear_screen(0xFF_FFFF);
     for (i, c) in [0u32, 64, 128, 255].into_iter().enumerate() {
         f.fill(80 * i as u32, 0, 80, 240, rgb(c, c, c));
@@ -407,6 +409,7 @@ fn clipping() {
         tile(f, 0x60, rgb(0xFF, 0, 0), l, t, (r - l) as u32, (b - t) as u32);
         clip(f, l, t, r, b);
     };
+    // the C argument order of rand() calls is unspecified; the image decided r, g, b
     let random = |rand: &mut Rand| rgb(rand.next() % 255, rand.next() % 255, rand.next() % 255);
     let quad = |f: &mut Feed, rand: &mut Rand, x: i32, y: i32, w: i32, h: i32| {
         let c = random(rand);

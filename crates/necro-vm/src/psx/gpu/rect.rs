@@ -3,7 +3,9 @@
 //! dithered. A fill ignores the drawing area and the mask bits: x is rounded down to 16 and the
 //! width up to 16, and the colour is cut to 15 bits. A copy goes row by row, each row read
 //! whole before it is written (so a copy shifted sideways onto itself is clean, while one shifted
-//! down smears: ps1-tests' gpu/vram-to-vram-overlap), with the mask check and set.
+//! down smears: ps1-tests' gpu/vram-to-vram-overlap), with the mask check and set. Every copy in
+//! that reference is at most 16 pixels wide, so reading a row whole and reading it in 16-pixel
+//! chunks look the same there; wider overlapping copies are not pinned by any reference.
 
 use super::pixel::{plot, Env, Shade};
 use super::vram;
@@ -12,7 +14,10 @@ use crate::PagedMem;
 
 /// GP0(60h..7Fh): a rectangle of w x h at (x, y) (offset already added), from texture
 /// coordinate uv. Never dithered.
-pub fn rectangle(vram: &mut PagedMem, env: &Env, s: &Shade, x: i32, y: i32, w: i32, h: i32, rgb: [u8; 3], uv: (u8, u8)) -> Work {
+#[allow(clippy::too_many_arguments)]
+pub fn rectangle(
+    vram: &mut PagedMem, env: &Env, s: &Shade, x: i32, y: i32, w: i32, h: i32, rgb: [u8; 3], uv: (u8, u8),
+) -> Work {
     let s = Shade { dither: false, ..*s };
     let mut work = Work::default();
     for r in 0..h {
@@ -56,7 +61,10 @@ pub fn copy(vram: &mut PagedMem, env: &Env, words: &[u32]) -> Work {
     let h = (((words[3] >> 16).wrapping_sub(1) & 0x1FF) + 1) as i32;
     let set = if env.set_mask { 0x8000 } else { 0 };
     for y in 0..h {
-        let row: Vec<u16> = (0..w).map(|x| vram::get(vram, sx + x, sy + y)).collect();
+        let mut row = [0u16; 1024];
+        for x in 0..w {
+            row[x as usize] = vram::get(vram, sx + x, sy + y);
+        }
         for x in 0..w {
             let v = row[x as usize];
             if env.check_mask && vram::get(vram, dx + x, dy + y) & 0x8000 != 0 {
