@@ -36,33 +36,42 @@ CLOCK = 33868800
 VECTORS = (0x80000080, 0xBFC00180)
 
 
-def cells(program, ks, why, rows=range(32)):
-    """KNOWN_MAME_DIFFERENCES entries for cells of tests/vm/psx/gpu.s's read-back: 32x32 pixel cells
-    of the 512x64 VRAM area at (0,256), 16 to a row, read into RAM at 80100000h (1024 bytes a line)."""
-    return [(program, a, a + 64, why)
+def cells(ks, rows=range(32), cols=range(32)):
+    """The RAM ranges of cells of tests/vm/psx/gpu.s's read-back (32x32 pixel cells of the 512x64 VRAM
+    area at (0,256), 16 to a row, read into RAM at 80100000h, 1024 bytes a line): the given rows and
+    columns of each cell (columns in whole words: even start and stop)."""
+    return [(a + cols.start * 2, a + cols.stop * 2)
             for k in ks for r in rows
             for a in [0x80100000 + ((k // 16 * 32 + r) * 512 + k % 16 * 32) * 2]]
 
 
-# RAM where MAME is known to be wrong, by program: (source file name, start, end (excluded), why,
-# and the reference that decides it). A difference inside one is listed but doesn't fail. The
-# ps1-tests references (tests/gpu_hardware.rs) are captures of real hardware.
+# RAM where MAME is known to be wrong, by program: (source file name, RAM ranges (end excluded),
+# the number of words that differ there, why and the reference that decides it). Those words are
+# listed but don't fail; a different number of them does, so a change inside an excused area is
+# seen. The ps1-tests references (tests/gpu_hardware.rs) are captures of real hardware.
 KNOWN_MAME_DIFFERENCES = [
-    *cells("gpu.s", [1, 3], "Gouraud colours and triangle edges: ps1-tests gpu/triangle (bit-exact) and gpu/quad"),
-    *cells("gpu.s", [2], "triangle edges, at a quad's sides and its diagonal: ps1-tests gpu/quad and gpu/triangle"),
-    *cells("gpu.s", [4, 5, 6, 7], "texture coordinates across a polygon, and its edges: ps1-tests gpu/uv-interpolation"),
-    *cells("gpu.s", [24], "texture coordinates across a semi-transparent polygon: ps1-tests gpu/uv-interpolation",
-           rows=range(17)),
-    *cells("gpu.s", [8, 9, 10, 11], "Gouraud colours under the four blend modes (the blended rectangles above "
-           "them match): ps1-tests gpu/triangle and gpu/quad", rows=range(7, 32)),
-    *cells("gpu.s", [12], "MAME doesn't dither: ps1-tests gpu/triangle's dithered triangle decides it for Gouraud "
-           "polygons; that modulated textured polygons are dithered too is psx-spx's"),
-    *cells("gpu.s", [16, 17], "line rounding: MAME truncates the minor axis and leaves out the last point; "
-           "ps1-tests gpu/lines decides both (the line drawn backwards differs in the same way)"),
-    *cells("gpu.s", [21], "with the drawing offset: triangle edges (ps1-tests gpu/triangle) and the line's "
-           "last point (ps1-tests gpu/lines)"),
-    *cells("gpu.s", [22], "MAME draws a triangle 600 tall and a line 1200 wide; the hardware leaves out primitives "
-           "wider than 1023 or taller than 511 (psx-spx; no ps1-tests reference)"),
+    ("gpu.s", cells([1, 3]), 542, "Gouraud colours and triangle edges: ps1-tests gpu/triangle (bit-exact Gouraud "
+     "triangles, edges), gpu/uv-interpolation (its Gouraud quads, 38h) and gpu/quad (quad edges)"),
+    ("gpu.s", cells([2]), 48, "triangle edges, at a quad's sides and its diagonal: ps1-tests gpu/quad and gpu/triangle"),
+    ("gpu.s", cells([4, 5, 6, 7]), 1191, "texture coordinates across polygons: ps1-tests gpu/uv-interpolation decides "
+     "how u steps along x (one-pixel-high 15-bit quads), gpu/triangle and gpu/quad the edges; v stepping and skewed "
+     "quads are pinned by no reference (they use the same gradients). The texel lookup itself is compared strictly: 4-bit in cells 14, 15, "
+     "19, 24 and 25, 8-bit in cell 25"),
+    ("gpu.s", cells([24], rows=range(17)), 188, "texture coordinates across a semi-transparent 15-bit quad: as in "
+     "cells 4-7 (the blending of bit-15 texels is compared strictly in the rectangle below it)"),
+    ("gpu.s", cells([8, 9, 10, 11], rows=range(7, 32)), 927, "Gouraud colours under the four blend modes (the blended "
+     "rectangles above them match): ps1-tests gpu/triangle, and gpu/uv-interpolation's Gouraud quads"),
+    ("gpu.s", cells([12]), 335, "MAME doesn't dither: ps1-tests gpu/triangle's dithered triangle decides it for "
+     "Gouraud polygons; that modulated textured polygons are dithered too is psx-spx's"),
+    ("gpu.s", cells([16, 17]), 140, "line rounding: MAME truncates the minor axis and leaves out the last point; "
+     "ps1-tests gpu/lines decides both (the line drawn backwards differs in the same way)"),
+    ("gpu.s", cells([21], rows=range(18)) + cells([21], rows=range(18, 29), cols=range(20)) + cells([21], rows=[30]),
+     48, "with the drawing offset: triangle edges (ps1-tests gpu/triangle) and the line's last point (ps1-tests "
+     "gpu/lines); the offset rectangle is compared strictly"),
+    ("gpu.s", cells([22]), 31, "MAME draws a triangle 600 tall and a line 1200 wide; the hardware leaves out "
+     "primitives wider than 1023 or taller than 511 (psx-spx; no ps1-tests reference)"),
+    ("gpu.s", [(0x801F0000, 0x801F0004)], 1, "RESULT: check 5 (cell 22's too-big primitives left out) gives 5 "
+     "under MAME, which draws them; it is made without a branch so the instructions still match"),
 ]
 
 # MAME's own quickload hook never fires under OpenBIOS (it waits for the Sony BIOS's way into the
@@ -304,18 +313,18 @@ def main():
             diffs = [i for i in diffs if load <= i < load + size]
         if outside:
             print(f"{len(outside)} words differ outside the program, in the BIOS's area (not a failure)")
-        known = [(s, e, why) for p, s, e, why in KNOWN_MAME_DIFFERENCES if p == os.path.basename(args.program)]
-        reasons = {}
-        for i in diffs:
-            why = next((w for s, e, w in known if s <= 0x80000000 + i < e), None)
-            if why:
-                reasons.setdefault(why, []).append(i)
-        if reasons:
-            print("known MAME differences (not a failure):")
-            for why, words in reasons.items():
-                print(f"  {len(words)} words from {0x80000000 + words[0]:08X}: {why}")
-        listed = {i for words in reasons.values() for i in words}
-        diffs = [i for i in diffs if i not in listed]
+        found = set()
+        for p, ranges, count, why in KNOWN_MAME_DIFFERENCES:
+            if p != os.path.basename(args.program):
+                continue
+            words = [i for i in diffs if any(s <= 0x80000000 + i < e for s, e in ranges)]
+            found.update(words)
+            if len(words) == count:
+                print(f"known MAME difference (not a failure): {count} word{'s' if count != 1 else ''}: {why}")
+            else:
+                ok = False
+                print(f"known difference changed: expected {count}, got {len(words)}: {why}")
+        diffs = [i for i in diffs if i not in found]
         if diffs:
             print(f"RAM differs in {len(diffs)} words, first at: " + ", ".join(f"{0x80000000 + i:08X}" for i in diffs[:8]))
             ok = ok and not strict_ram

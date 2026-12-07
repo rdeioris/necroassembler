@@ -146,6 +146,16 @@ mod tests {
     }
 
     #[test]
+    fn a_triangle_too_tall_is_not_drawn() {
+        let mut g = Gpu::new();
+        feed(&mut g, &ALL);
+        feed(&mut g, &[0x2000_00FF, 0x0000_0000, 0x0000_0008, 0x0200_0000]); // 512 tall
+        assert_eq!(count(&g, 0, 0, 8, 512), 0);
+        feed(&mut g, &[0x2000_00FF, 0x0000_0000, 0x0000_0008, 0x01FF_0000]); // 511 tall
+        assert!(count(&g, 0, 0, 8, 512) > 0);
+    }
+
+    #[test]
     fn the_drawing_offset_moves_vertices() {
         let mut g = Gpu::new();
         feed(&mut g, &ALL);
