@@ -158,8 +158,9 @@ line, address and length of each statement), and that is the debug information.
 ## OpenBIOS
 
 - **Building it.** `tools/bios/build-openbios.sh` runs in the `necro-tools` Docker image, which gains
-  the `g++-mipsel-linux-gnu` cross compiler. It checks out pcsx-redux at a pinned commit and runs
-  `make -C src/mips/openbios`. It writes `build/bios/openbios.bin` (512 KB), `openbios.sym` (the
+  the `g++-mipsel-linux-gnu` cross compiler. It checks out `https://github.com/pcsx-redux/nugget` at the pinned commit and runs
+  `make -C openbios PREFIX=mipsel-linux-gnu FORMAT=elf32-tradlittlemips` (the format is named that
+  way because Debian's cross binutils call it so). It writes `build/bios/openbios.bin` (512 KB), `openbios.sym` (the
   ELF's function symbols as `address name` lines, from `mipsel-linux-gnu-nm`) and the licence text.
   `tools/build-web.sh` copies the three files into `web/bios/`, which is not committed, like
   `web/pkg`.
@@ -172,7 +173,8 @@ line, address and length of each statement), and that is the debug information.
 - **Kernel calls.** With OpenBIOS, `syscall` and the A0/B0/C0 tables work. Events record each call
   with its name, e.g. "B0:3D putchar", from the call tables.
 - **No source lines.** Code without a source line, such as BIOS code, shows its disassembly in the
-  source panel, labelled with the nearest name from `openbios.sym`, e.g. `ResetEntryInt+0x1C`.
+  pipeline panel, labelled with the nearest name from `openbios.sym`, e.g. `ResetEntryInt+0x1C`. The
+  editor keeps showing the program's own source.
 - **Hangs.** If the BIOS waits on hardware the stubs don't answer, a watchdog stops the run when the
   PC stays in a loop of under 16 instructions for 5 million cycles without reaching the shell. It
   reports the loop's address and its name, so a missing stub reply is easy to find.
@@ -193,13 +195,13 @@ line, address and length of each statement), and that is the debug information.
 - **Seeking to cycle N.** Restore the nearest snapshot at or before N, then run forward to N with
   tracing off. Stepping one instruction back means seeking to the cycle where the previous
   instruction entered its stage.
-- **Trace events.** Recording during a run fills a ring buffer of recent events. Older ranges are
-  replayed from a snapshot with tracing on, and the events are cached for the visible window. A
-  search replays one snapshot range at a time until it finds a match.
+- **Trace events.** Runs record nothing. `events()` replays the range it is asked for from the
+  nearest snapshot (at most 100,000 cycles of extra work) and caches the last window; a search
+  replays one snapshot range at a time until it finds a match.
 - **Input log.** Changes are stored with the cycle they happened on. It is empty in this milestone,
   since the controller stub answers "nothing present", but the structure exists from the start.
-- **Self-check.** `state_hash()` hashes the whole machine. In debug builds, the timeline can verify
-  every seek against a forward run.
+- **Self-check.** `state_hash()` hashes the whole machine. `tests/psx_snapshots.rs` checks seeks against forward runs, and stepping back over a whole frame
+  against stepping forwards.
 
 ## WASM API
 
@@ -208,14 +210,20 @@ The bindings are in `crates/necro-wasm`. A `Debugger` object is exported:
 | Call | Does |
 |---|---|
 | `Debugger.load(target, exe, listing, options)` | creates a session; only `psx` is accepted for now. `options.bios` is either absent (no BIOS) or `{ rom, symbols }`, the OpenBIOS files. |
-| `run(max_cycles)` | runs; returns `{ cycle, reason }`, where `reason` is a breakpoint, the limit, or an error (GTE, unmapped write, BIOS call) |
+| `run(max_cycles)` | runs; returns `{ cycle, stop }`, where `stop` is null or `{ kind: "breakpoint" | "error", text }` |
 | `step_cycle(n)`, `step_instr(n)` | steps forwards (positive `n`) or backwards (negative `n`); returns the new cycle |
 | `seek(cycle)` | jumps to any cycle |
 | `set_breakpoints(list)` | a source line or address, a memory read or write of a range, an IRQ raised, a DMA channel starting, a GP0 or GP1 command |
 | `state()` | JSON at the cursor: registers, COP0, the 5 stages (instruction, source line, stall cause), bus owner, timers, DMA, `I_STAT`/`I_MASK`, `GPUSTAT` |
-| `memory(addr, len)` | raw bytes at the cursor; `addr` can also name VRAM or sound RAM |
-| `events(from, to, lanes, width)` | runs and points per lane. When the range has more cycles than `width` pixels, runs are merged in Rust before they are sent. |
+| `memory(addr, len, space)` | raw bytes at the cursor; `space` is "cpu", "vram" or "spu" |
+| `events(from, to, lanes, width)` | runs and points per lane. When the range has more cycles than `width` pixels, runs are merged in Rust before they are sent. It also returns `too_wide`, true past 4,000,000 cycles. |
 | `find(kind, query, from, dir)` | the cycle of the next or previous match |
+| `lanes()`, `cycle()`, `frontier()` | the lane names, the cursor's cycle, and the furthest cycle run so far |
+
+A search result and a breakpoint leave the cursor just after the event (`cycle + 1`), so the panels
+show its effect. Breakpoints are strings (`pc:80010010`, `write:801F0000-801F0003`, `irq:0`,
+`dma:2`, `gp0:28`, `gp1:08`, `unmapped`, `sideload`); the playground maps source lines to addresses
+itself.
 
 The JS side keeps no copy of the machine; it asks for what it shows.
 
@@ -229,7 +237,8 @@ target already outputs a PS-X EXE) and opens the debugger with layout B:
   and remembered, restarts the session through the BIOS. It is disabled with a tooltip when
   `web/bios/openbios.bin` isn't there.
 - **Left:** the existing source editor. It highlights the line of the instruction in each pipeline
-  stage, with WB the strongest. Clicking the gutter sets a breakpoint.
+  stage, with WB the strongest. F9 on the caret's line sets or clears a breakpoint (the editor has no gutter); breakpoints are
+  tinted in the editor and listed in the right column.
 - **Right column:** the pipeline (the 5 stages and the stall cause), the registers (changed ones
   highlighted), a memory view (RAM, scratchpad, VRAM, sound RAM), and the events at the cursor.
 - **Bottom:** the timeline strip, resizable, with the lanes listed under "Framework". It zooms with
@@ -253,6 +262,10 @@ target already outputs a PS-X EXE) and opens the debugger with layout B:
   - The instruction trace and the final registers and RAM must match.
   - Cycle-count differences are reported rather than failing the run, since MAME's timing isn't exact
     either.
+  - Final registers aren't compared directly: the test programs store their results in RAM, which is.
+  - Under OpenBIOS, MAME's quickload does not load the EXE, so a Lua script side-loads it once the
+    kernel reaches the shell (80030000h), and the comparison then checks only the program's own
+    memory.
 - **Examples:** every PSX example runs for 2 frames with no error, apart from "GTE not emulated yet",
   both without a BIOS and through OpenBIOS (when `build/bios/openbios.bin` exists; skipped with a
   message otherwise).

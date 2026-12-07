@@ -70,6 +70,8 @@ Every CPU of the legacy Python version is now ported (x86 as the 16-bit 8086 onl
   python3 tools/emulator/snap.py --necro target/release/necro examples/nes/input.s \
       -o out/nes-input --seconds 6 --at 1,3,5 --press "P1 Right@2-4"
   ```
+* **The PlayStation debugger's machine**: unit tests per component, test programs, and an
+  instruction-by-instruction comparison with MAME (tools/vm/compare.py)
 
 The tools run in a Docker image: `docker build -t necro-tools tools/docker` (give the emulator
 tests `--shm-size=1g`, as Dolphin keeps the emulated memory in `/dev/shm`).
@@ -140,6 +142,24 @@ ends in source code for the target (tables, constants, `.incbin` of a project fi
 the editor. Project files are kept in the browser and passed to the assembler for `.incbin` and
 `.include`. [web/tools/README.md](web/tools/README.md) explains how the tools are built;
 `node tools/web/run_tests.mjs` checks that what they emit assembles.
+
+### Debugger
+
+For the PlayStation, the playground's **Debug** button runs the program on a cycle-level machine
+(`crates/necro-vm`): the editor tints the line of the instruction in each of the R3000A's five
+pipeline stages, the right column shows the stages with the cause of any stall, the registers,
+the system's state and memory (RAM, scratchpad, VRAM, sound RAM), and the bottom strip is a
+timeline of the pipeline, the bus, DMA, interrupts, timers, the GPU, SPU, MDEC, CD-ROM and
+controller ports. ←/→ step by instruction and Shift+←/→ by cycle, both ways (the machine keeps
+snapshots and replays from them); F5 runs to a breakpoint, set with F9 on a line. The GTE isn't
+emulated yet: a GTE instruction stops the run.
+
+Programs start directly, without a BIOS, or through OpenBIOS, PCSX-Redux's free BIOS (MIT
+licence), which `tools/bios/build-openbios.sh` builds from source in the tools image into
+`build/bios` (`tools/build-web.sh` copies it to `web/bios`). The machine is checked by its own
+tests (`cargo test -p necro-vm`), by test programs in `tests/vm/psx`, and against MAME with
+`tools/vm/compare.py`, which compares the instructions executed and the RAM. The PlayStation
+emulator tests also run under OpenBIOS in MAME.
 
 ## Hardware reference
 
