@@ -33,7 +33,7 @@ In:
 - WASM bindings and the Debug view in the playground.
 
 Out, for later milestones: GTE instructions (reported as "not emulated yet" and stopping the run), GPU
-rendering, SPU audio, MDEC decoding, CD and controller emulation, PAL timing, and the other
+rendering (done: `2026-12-07-psx-gpu-design.md`), SPU audio, MDEC decoding, CD and controller emulation, PAL timing, and the other
 platforms.
 
 ## Legal ground rules
@@ -143,7 +143,7 @@ line, address and length of each statement), and that is the debug information.
     the CPU and DMA don't alternate between request slices or linked-list nodes as psx-spx
     describes; the bus lane under-shows that interleaving until it is built, which will change
     DMA timings and the CPU's DMA stalls.
-- **GPU stub.**
+- **GPU stub.** Replaced by the GPU of `2026-12-07-psx-gpu-design.md`.
   - Every GP0 and GP1 command is decoded into readable text, e.g. "Gouraud triangle (10,20) (300,40)
     (160,220)", together with its parameter words.
   - VRAM uploads (CPU to VRAM) are kept in a 1 MB VRAM buffer, so the memory view can show them.

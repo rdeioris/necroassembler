@@ -1,10 +1,24 @@
-//! The GPU: it takes GP0 words into a 16-word FIFO and, in its own tick, starts a command when the
-//! FIFO holds all of it. A command does its drawing when it starts, then keeps the GPU busy for
-//! its cost (timing.rs, in GPU cycles; busy time is counted in 1/7 GPU cycle, so 11 units go by
-//! each CPU cycle). A write to a full FIFO is lost, and the bus tells the breakpoints. VRAM
-//! (1024x512 16-bit pixels) holds what is uploaded (GP0(A0h)), filled (02h) or copied (80h), and
-//! can be read back (C0h, then GPUREAD). GPUSTAT's ready bits follow the FIFO and the busy time.
-//! Rectangles, fills and copies draw (rect.rs), and so do triangles and quads (raster.rs); and so do lines and polylines (line.rs).
+//! The GPU: it draws into VRAM (1024x512 16-bit pixels) from the GP0 command words it is sent.
+//!
+//! Words go into a 16-word FIFO ([`FIFO_WORDS`]); a CPU write to a full FIFO is lost, and the bus
+//! tells the breakpoints (`gpufull`). In its own tick (one CPU cycle) the GPU runs down its busy
+//! time and, when idle, starts a command once the FIFO holds all of it. A command is drawn when it
+//! starts and then keeps the GPU busy for its cost (draw-then-busy): the costs are in timing.rs, in
+//! GPU cycles, which are ESTIMATEs; busy time is counted in 1/7 GPU cycle, so 11 units go by each
+//! CPU cycle. A CPU-to-VRAM upload (A0h) stays one drawing until its last word; VRAM-to-CPU reads
+//! (C0h) are fetched with GPUREAD, and copies (80h) read each row whole before writing it.
+//!
+//! GPUSTAT's ready bits follow the FIFO and the busy time: bit 26 (ready for a command) when idle,
+//! bit 27 when a read is ready, bit 28 (FIFO not full, ready for DMA) and bit 25 by the direction
+//! of GP1(04h); bit 24 is the interrupt GP0(1Fh) asks for, until GP1(02h).
+//!
+//! Submodules: `command` decodes words (names, roles, parameters), `raster` draws triangles and
+//! quads (Gouraud, UV interpolation), `line` lines and polylines, `rect` rectangles, fills and
+//! copies, `pixel` the pixel path (modulate, clamp, dither, 5-bit cut, 5-bit blend, mask, write;
+//! raw texture only for textured primitives) and `vram` the pixel store.
+//!
+//! Known gaps: the texture and CLUT caches are not modelled (every fetch reads VRAM), interlace is
+//! not drawn, GP1(09h) is ignored, and the timing constants are estimates.
 
 use std::collections::VecDeque;
 

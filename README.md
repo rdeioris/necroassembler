@@ -154,6 +154,17 @@ controller ports. ←/→ step by instruction and Shift+←/→ by cycle, both w
 snapshots and replays from them); F5 runs to a breakpoint, set with F9 on a line. The GTE isn't
 emulated yet: a GTE instruction stops the run.
 
+The GPU draws into VRAM: triangles, quads, lines, rectangles, fills and copies, with Gouraud
+shading, textures, transparency and dithering. Its drawing is checked bit for bit against the
+VRAM images of ps1-tests' hardware runs (`crates/necro-vm/tests/gpu_hardware.rs`) and against
+MAME (`tests/vm/psx/gpu.s` and `gpu_dma.s`). The timeline has a "GPU FIFO" lane, and the right
+column a GPU panel that shows VRAM or the display, with the display area, the drawing area, the
+texture page, the CLUT and the primitive being drawn outlined; hovering shows a pixel, and a
+button enlarges the view. Under it, the FIFO's words are grouped by command, each with its role.
+A CPU write to the GPU's full 16-word FIFO is lost, and it stops the run (the `gpufull`
+breakpoint, always on); the PlayStation examples wait for GPUSTAT bit 28 before each word. The
+search finds "GPU drawing" and "GP0 write lost" events.
+
 Programs start directly, without a BIOS, or through OpenBIOS, PCSX-Redux's free BIOS (MIT
 licence), which `tools/bios/build-openbios.sh` builds from source in the tools image into
 `build/bios` (`tools/build-web.sh` copies it to `web/bios`). The machine is checked by its own

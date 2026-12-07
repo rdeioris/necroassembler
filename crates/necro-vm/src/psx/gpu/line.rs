@@ -38,7 +38,7 @@ pub fn line(vram: &mut PagedMem, env: &Env, s: &Shade, a: Vertex, b: Vertex) -> 
         let n = (d as i64) << 32;
         let (step, bias) =
             if ceil_step { (-(-n).div_euclid(steps), 1i64 << 31) } else { (n.div_euclid(steps), (1i64 << 31) - 1) };
-        (((p as i64) << 32) + bias + step * i >> 32) as i32
+        ((((p as i64) << 32) + bias + step * i) >> 32) as i32
     };
     let col = |k: usize, i: i64| -> u8 {
         if steps == 0 {
