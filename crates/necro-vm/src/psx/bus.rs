@@ -44,6 +44,8 @@ pub struct Happened {
     pub dma_started: u8,
     pub gp0: Option<u8>,
     pub gp1: Option<u8>,
+    /// A GP0 write was lost: the GPU's FIFO was full.
+    pub gpufull: bool,
     pub unmapped: Option<u32>,
     pub sideload: bool,
 }
@@ -271,6 +273,7 @@ impl System {
         let c = self.cycle;
         self.happened = Happened::default();
         self.video.tick(self.gpu.dot_divider(), self.gpu.vrange(), c, trace);
+        self.gpu.tick(c, trace);
         if self.video.vblank_start {
             self.irq.raise(irq::VBLANK, c, trace);
         }
@@ -307,6 +310,7 @@ impl System {
         }
         self.happened.gp0 = self.gpu.started0.take();
         self.happened.gp1 = self.gpu.started1.take();
+        self.happened.gpufull = std::mem::take(&mut self.gpu.lost);
         self.happened.irq_raised = self.irq.take_raised();
     }
 }

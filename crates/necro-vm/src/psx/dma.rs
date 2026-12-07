@@ -358,6 +358,7 @@ mod tests {
         r.w(0x24, 0);
         r.w(0x28, 0x0100_0401);
         assert_eq!(r.run(), 3, "header, one word, last header");
+        r.gpu.tick(10, &mut r.t); // the word waits in the GPU's FIFO until it starts the command
         assert!(r.t.points.iter().any(|p| p.text == "Drawing area top left (0,0)"));
         assert_ne!(r.dma.read(0x74) & (1 << 26), 0, "DMA2 flag");
         assert_ne!(r.dma.read(0x74) & (1 << 31), 0, "master flag");

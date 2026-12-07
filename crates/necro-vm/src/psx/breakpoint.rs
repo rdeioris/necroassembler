@@ -16,6 +16,7 @@ pub enum Breakpoint {
     DmaStart(u8),
     Gp0(u8),
     Gp1(u8),
+    GpuFull,
     Unmapped,
     SideLoad,
 }
@@ -45,6 +46,7 @@ impl Breakpoint {
             "dma" => Breakpoint::DmaStart(small(6)?),
             "gp0" => Breakpoint::Gp0(hex(arg)? as u8),
             "gp1" => Breakpoint::Gp1(hex(arg)? as u8),
+            "gpufull" => Breakpoint::GpuFull,
             "unmapped" => Breakpoint::Unmapped,
             "sideload" => Breakpoint::SideLoad,
             _ => return Err(format!("unknown breakpoint '{s}'")),
@@ -76,6 +78,7 @@ impl Breakpoint {
             }
             Breakpoint::Gp0(c) => (h.gp0 == Some(c)).then(|| format!("GP0({c:02X}h)")),
             Breakpoint::Gp1(c) => (h.gp1 == Some(c)).then(|| format!("GP1({c:02X}h)")),
+            Breakpoint::GpuFull => h.gpufull.then(|| "GP0 write lost: the GPU's FIFO is full".to_string()),
             Breakpoint::Unmapped => h.unmapped.map(|a| format!("access to unmapped address {a:08X}")),
             Breakpoint::SideLoad => h.sideload.then(|| "EXE side-loaded".to_string()),
         }
@@ -97,6 +100,7 @@ mod tests {
         assert_eq!(Breakpoint::parse("dma:2"), Ok(Breakpoint::DmaStart(2)));
         assert_eq!(Breakpoint::parse("gp0:28"), Ok(Breakpoint::Gp0(0x28)));
         assert_eq!(Breakpoint::parse("gp1:08"), Ok(Breakpoint::Gp1(0x08)));
+        assert_eq!(Breakpoint::parse("gpufull"), Ok(Breakpoint::GpuFull));
         assert_eq!(Breakpoint::parse("unmapped"), Ok(Breakpoint::Unmapped));
         assert_eq!(Breakpoint::parse("sideload"), Ok(Breakpoint::SideLoad));
         assert!(Breakpoint::parse("irq:11").is_err());

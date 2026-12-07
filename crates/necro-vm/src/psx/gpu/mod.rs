@@ -1,32 +1,76 @@
-//! GPU stub: it doesn't draw, but takes every GP0 and GP1 command, counts its parameters and
-//! reports it as readable text ("Gouraud triangle (10,20) (300,40) (160,220)"). VRAM (1024x512
-//! 16-bit pixels) holds what is uploaded (GP0(A0h)), filled (02h) or copied (80h), and can be read
-//! back (C0h, then GPUREAD). GPUSTAT always says ready for commands and DMA.
+//! The GPU: it takes GP0 words into a 16-word FIFO and, in its own tick, starts a command when the
+//! FIFO holds all of it. A command does its drawing when it starts, then keeps the GPU busy for
+//! its cost (timing.rs, in GPU cycles; busy time is counted in 1/7 GPU cycle, so 11 units go by
+//! each CPU cycle). A write to a full FIFO is lost, and the bus tells the breakpoints. VRAM
+//! (1024x512 16-bit pixels) holds what is uploaded (GP0(A0h)), filled (02h) or copied (80h), and
+//! can be read back (C0h, then GPUREAD). GPUSTAT's ready bits follow the FIFO and the busy time.
+//! Drawing primitives is still to come: they only take their command time for now.
 
-use super::video::Video;
+use std::collections::VecDeque;
+
+use super::timing;
+use super::video::{self, Video};
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 pub mod command;
 pub mod vram;
 
-use command::{describe, params, rgb15, Xfer};
+use command::{describe, params, rgb15, xy, Xfer};
+
+/// Words the GP0 FIFO holds.
+pub const FIFO_WORDS: usize = 16;
+
+/// What a command asks of the GPU, for its cost: the lines it spans and the pixels it draws.
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
+pub struct Work {
+    pub lines: u32,
+    pub pixels: u32,
+}
+
+/// What the GPU is drawing: its text, and what the debugger outlines.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Drawing {
+    pub text: String,
+    pub outline: Vec<(i32, i32)>,
+    pub page: Option<(i32, i32)>,
+    pub clut: Option<(i32, i32)>,
+}
+
+/// A polyline in progress: its command word and its last point (colour, position).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Polyline {
+    pub cmd: u32,
+    pub colour: u32,
+    pub xy: u32,
+}
 
 pub struct Gpu {
     pub vram: PagedMem,
-    fifo: Vec<u32>,
-    need: usize,
-    polyline: bool,
+    /// GP0 words waiting, oldest first.
+    pub(crate) fifo: VecDeque<u32>,
+    /// Units (1/7 GPU cycle) of the current command still to go; 11 go by each CPU cycle.
+    pub(crate) busy: u32,
+    /// Counts the commands started, so two in a row are two runs on the GPU lane.
+    seq: u64,
+    /// The command being drawn, for the lane and the debugger.
+    drawing: Option<Drawing>,
+    /// A polyline between its command and its terminator.
+    polyline: Option<Polyline>,
     upload: Option<Xfer>,
     download: Option<Xfer>,
     /// E1h..E6h as last written.
-    e: [u32; 6],
+    pub(crate) e: [u32; 6],
     display_on: bool,
     dma_dir: u32,
     display_mode: u32,
+    display_start: u32,
+    hrange_reg: u32,
     vrange_reg: u32,
     read_latch: u32,
     irq: bool,
     irq_raised: bool,
+    /// A GP0 write was lost this cycle (the FIFO was full); the bus takes it.
+    pub lost: bool,
     pub started0: Option<u8>,
     pub started1: Option<u8>,
 }
@@ -35,19 +79,24 @@ impl Gpu {
     pub fn new() -> Gpu {
         let mut g = Gpu {
             vram: PagedMem::new(1024 * 512 * 2),
-            fifo: vec![],
-            need: 0,
-            polyline: false,
+            fifo: VecDeque::new(),
+            busy: 0,
+            seq: 0,
+            drawing: None,
+            polyline: None,
             upload: None,
             download: None,
             e: [0; 6],
             display_on: false,
             dma_dir: 0,
             display_mode: 0,
+            display_start: 0,
+            hrange_reg: 0,
             vrange_reg: 0,
             read_latch: 0,
             irq: false,
             irq_raised: false,
+            lost: false,
             started0: None,
             started1: None,
         };
@@ -57,57 +106,116 @@ impl Gpu {
 
     fn reset(&mut self) {
         self.fifo.clear();
-        self.polyline = false;
+        self.busy = 0;
+        self.drawing = None;
+        self.polyline = None;
         self.upload = None;
         self.download = None;
         self.e = [0; 6];
         self.display_on = false;
         self.dma_dir = 0;
         self.display_mode = 0;
+        self.display_start = 0;
+        self.hrange_reg = 0x200 | (0xC00 << 12);
         self.vrange_reg = 0x10 | (0x100 << 10);
         self.irq = false;
         self.irq_raised = false;
     }
 
+    /// A GP0 write by the CPU or DMA: it only queues the word. A full FIFO loses it.
     pub fn gp0(&mut self, w: u32, c: u64, trace: &mut Trace) {
+        if self.fifo.len() == FIFO_WORDS {
+            self.lost = true;
+            trace.point(Lane::Gpu, c, "lost", || format!("GP0 write lost: FIFO full ({w:08X})"));
+            return;
+        }
+        self.fifo.push_back(w);
+    }
+
+    /// One CPU cycle of the GPU: the busy time runs down, and an idle GPU starts its next work.
+    pub fn tick(&mut self, c: u64, trace: &mut Trace) {
+        self.busy = self.busy.saturating_sub(video::UNITS_PER_CPU_CYCLE);
+        if self.busy == 0 {
+            // an upload is one run, from its command to its last word
+            if self.upload.is_none() {
+                self.drawing = None;
+            }
+            self.next(c, trace);
+        }
+        if let Some(d) = &self.drawing {
+            let (seq, text) = (self.seq, &d.text);
+            trace.span(Lane::Gpu, c, "draw", seq, || text.clone());
+        }
+        let n = self.fifo.len();
+        if n > 0 {
+            trace.span(Lane::GpuFifo, c, "fifo", n as u64, || format!("FIFO {n}/{FIFO_WORDS}"));
+        }
+    }
+
+    /// Starts the next piece of work, if the FIFO holds it whole.
+    fn next(&mut self, c: u64, trace: &mut Trace) {
         if let Some(mut x) = self.upload {
+            let Some(w) = self.fifo.pop_front() else { return };
             for half in [w & 0xFFFF, w >> 16] {
                 let (a, done) = x.next();
                 self.vram.write16(a, half as u16);
                 if done {
                     self.upload = None;
-                    return;
+                    return self.busy_for(timing::GPU_UPLOAD_WORD);
                 }
             }
             self.upload = Some(x);
+            return self.busy_for(timing::GPU_UPLOAD_WORD);
+        }
+        if let Some(p) = self.polyline {
+            return self.polyline_next(p);
+        }
+        let Some(&w0) = self.fifo.front() else { return };
+        let cmd = w0 >> 24;
+        let need = params(cmd).min(polyline_start(cmd));
+        if self.fifo.len() < need {
             return;
         }
-        if self.polyline {
-            if w & 0xF000_F000 == 0x5000_5000 && self.fifo.len() >= 3 {
-                let words = std::mem::take(&mut self.fifo);
-                trace.point(Lane::Gpu, c, "gp0", || describe(&words));
-                self.polyline = false;
-            } else {
-                self.fifo.push(w);
-            }
-            return;
-        }
-        if self.fifo.is_empty() {
-            let cmd = w >> 24;
-            self.need = params(cmd);
-            self.started0 = Some(cmd as u8);
-            self.polyline = self.need == usize::MAX;
-        }
-        self.fifo.push(w);
-        if self.fifo.len() == self.need {
-            let words = std::mem::take(&mut self.fifo);
-            trace.point(Lane::Gpu, c, "gp0", || describe(&words));
-            self.execute(&words);
-        }
+        let words: Vec<u32> = self.fifo.drain(..need).collect();
+        self.started0 = Some(cmd as u8);
+        self.seq += 1;
+        trace.point(Lane::Gpu, c, "gp0", || describe(&words));
+        let (gpu_cycles, drawing) = self.execute(&words);
+        self.drawing = Some(drawing);
+        self.busy_for(gpu_cycles);
     }
 
-    fn execute(&mut self, words: &[u32]) {
+    fn busy_for(&mut self, gpu_cycles: u32) {
+        self.busy = gpu_cycles * 7;
+    }
+
+    /// The next point of a polyline, or its terminator.
+    fn polyline_next(&mut self, p: Polyline) {
+        let gouraud = p.cmd & 0x1000_0000 != 0;
+        let Some(&head) = self.fifo.front() else { return };
+        if head & 0xF000_F000 == 0x5000_5000 {
+            self.fifo.pop_front();
+            self.polyline = None;
+            return self.busy_for(timing::GPU_COMMAND);
+        }
+        if self.fifo.len() < 1 + gouraud as usize {
+            return;
+        }
+        let colour = if gouraud { self.fifo.pop_front().unwrap() } else { p.colour };
+        let to = self.fifo.pop_front().unwrap();
+        self.seq += 1;
+        self.drawing = Some(Drawing {
+            text: format!("{} polyline segment {} {}", if gouraud { "Gouraud" } else { "Flat" }, xy(p.xy), xy(to)),
+            ..Default::default()
+        });
+        self.polyline = Some(Polyline { colour, xy: to, ..p });
+        self.busy_for(timing::GPU_COMMAND);
+    }
+
+    /// Does a command's work and returns its cost in GPU cycles and what to show for it.
+    fn execute(&mut self, words: &[u32]) -> (u32, Drawing) {
         let w0 = words[0];
+        let mut cost = timing::GPU_COMMAND;
         match w0 >> 24 {
             0x02 => {
                 let (x0, y0) = (words[1] & 0x3F0, (words[1] >> 16) & 0x1FF);
@@ -118,8 +226,14 @@ impl Gpu {
                         self.vram.write16(vram::at((x0 + x) as i32, (y0 + y) as i32), colour);
                     }
                 }
+                cost = timing::GPU_FILL_SETUP + h * timing::GPU_PER_LINE + w * h * timing::GPU_PIXEL;
             }
             0x1F => self.irq = true,
+            0x40..=0x5F if w0 & 0x0800_0000 != 0 => {
+                let g = w0 & 0x1000_0000 != 0;
+                let (colour, last) = if g { (words[2], words[3]) } else { (w0 & 0xFF_FFFF, words[2]) };
+                self.polyline = Some(Polyline { cmd: w0, colour, xy: last });
+            }
             0x80..=0x9F => {
                 let (sx, sy) = (words[1] & 0x3FF, (words[1] >> 16) & 0x1FF);
                 let (dx, dy) = (words[2] & 0x3FF, (words[2] >> 16) & 0x1FF);
@@ -131,12 +245,17 @@ impl Gpu {
                         self.vram.write16(vram::at((dx + x) as i32, (dy + y) as i32), v);
                     }
                 }
+                cost = timing::GPU_COPY_SETUP + h * timing::GPU_PER_LINE + w * h * timing::GPU_COPY_PIXEL;
             }
             0xA0..=0xBF => self.upload = Some(Xfer::from(words)),
-            0xC0..=0xDF => self.download = Some(Xfer::from(words)),
+            0xC0..=0xDF => {
+                self.download = Some(Xfer::from(words));
+                cost = timing::GPU_DOWNLOAD_SETUP;
+            }
             c @ 0xE1..=0xE6 => self.e[(c - 0xE1) as usize] = w0 & 0xFF_FFFF,
             _ => {}
         }
+        (cost, Drawing { text: describe(words), ..Default::default() })
     }
 
     pub fn gp1(&mut self, w: u32, c: u64, trace: &mut Trace) {
@@ -149,7 +268,7 @@ impl Gpu {
             }
             0x01 => {
                 self.fifo.clear();
-                self.polyline = false;
+                self.polyline = None;
                 self.upload = None;
                 "reset command buffer".into()
             }
@@ -166,8 +285,14 @@ impl Gpu {
                 self.dma_dir = w & 3;
                 format!("DMA direction {}", ["off", "FIFO", "CPU to GPU", "GPU to CPU"][self.dma_dir as usize])
             }
-            0x05 => format!("display start ({},{})", w & 0x3FF, (w >> 10) & 0x1FF),
-            0x06 => format!("horizontal display range {}..{}", w & 0xFFF, (w >> 12) & 0xFFF),
+            0x05 => {
+                self.display_start = w & 0x7FFFF;
+                format!("display start ({},{})", w & 0x3FF, (w >> 10) & 0x1FF)
+            }
+            0x06 => {
+                self.hrange_reg = w & 0xFF_FFFF;
+                format!("horizontal display range {}..{}", w & 0xFFF, (w >> 12) & 0xFFF)
+            }
             0x07 => {
                 self.vrange_reg = w & 0xF_FFFF;
                 format!("vertical display range {}..{}", w & 0x3FF, (w >> 10) & 0x3FF)
@@ -218,15 +343,27 @@ impl Gpu {
         s |= ((m >> 4) & 1) << 21 | ((m >> 5) & 1) << 22;
         s |= (!self.display_on as u32) << 23;
         s |= (self.irq as u32) << 24;
-        let request = match self.dma_dir {
-            0 => 0,
-            3 => self.download.is_some() as u32,
-            _ => 1,
-        };
-        s |= request << 25 | 1 << 26 | (self.download.is_some() as u32) << 27 | 1 << 28;
+        let idle = self.busy == 0;
+        s |= (self.dma_request() as u32) << 25 | ((self.fifo.is_empty() && idle) as u32) << 26;
+        s |= ((self.download.is_some() && idle) as u32) << 27 | ((self.fifo.len() < FIFO_WORDS) as u32) << 28;
         s |= self.dma_dir << 29;
         s |= (video.odd as u32) << 31;
         s
+    }
+
+    /// GPUSTAT bit 25, by the DMA direction (GP1(04h)): off, the FIFO isn't full, ready for a DMA
+    /// block (bit 28), ready to send VRAM (bit 27).
+    pub fn dma_request(&self) -> bool {
+        match self.dma_dir {
+            0 => false,
+            1 | 2 => self.fifo.len() < FIFO_WORDS,
+            _ => self.download.is_some() && self.busy == 0,
+        }
+    }
+
+    /// CPU cycles until the current command is done.
+    pub fn busy_cycles(&self) -> u32 {
+        self.busy.div_ceil(video::UNITS_PER_CPU_CYCLE)
     }
 
     pub fn read(&mut self, off: u32, video: &Video) -> u32 {
@@ -254,6 +391,15 @@ impl Gpu {
     }
 }
 
+/// The first words of a polyline (command, first point, second point); usize::MAX otherwise.
+fn polyline_start(cmd: u32) -> usize {
+    match cmd {
+        0x48..=0x4F => 3,
+        0x58..=0x5F => 4,
+        _ => usize::MAX,
+    }
+}
+
 fn put_xfer(w: &mut Writer, x: &Option<Xfer>) {
     w.bool(x.is_some());
     let x = x.unwrap_or_default();
@@ -268,17 +414,41 @@ fn get_xfer(r: &mut Reader) -> Option<Xfer> {
     some.then_some(x)
 }
 
+fn pack(p: Option<(i32, i32)>) -> Option<u32> {
+    p.map(|(x, y)| (x as u32) << 16 | (y as u32 & 0xFFFF))
+}
+
+fn unpack(v: Option<u32>) -> Option<(i32, i32)> {
+    v.map(|v| ((v >> 16) as i16 as i32, v as u16 as i16 as i32))
+}
+
 impl Component for Gpu {
     fn save(&self, w: &mut Writer) {
         w.u32(self.fifo.len() as u32);
         self.fifo.iter().for_each(|&v| w.u32(v));
-        w.u64(self.need as u64);
-        w.bool(self.polyline);
+        w.u32(self.busy);
+        w.u64(self.seq);
+        w.bool(self.drawing.is_some());
+        if let Some(d) = &self.drawing {
+            w.bytes(d.text.as_bytes());
+            w.u32(d.outline.len() as u32);
+            for &(x, y) in &d.outline {
+                w.u32(x as u32);
+                w.u32(y as u32);
+            }
+            w.opt_u32(pack(d.page));
+            w.opt_u32(pack(d.clut));
+        }
+        w.bool(self.polyline.is_some());
+        let p = self.polyline.unwrap_or(Polyline { cmd: 0, colour: 0, xy: 0 });
+        for v in [p.cmd, p.colour, p.xy] {
+            w.u32(v);
+        }
         put_xfer(w, &self.upload);
         put_xfer(w, &self.download);
         self.e.iter().for_each(|&v| w.u32(v));
         w.bool(self.display_on);
-        for v in [self.dma_dir, self.display_mode, self.vrange_reg, self.read_latch] {
+        for v in [self.dma_dir, self.display_mode, self.display_start, self.hrange_reg, self.vrange_reg, self.read_latch] {
             w.u32(v);
         }
         w.bool(self.irq);
@@ -287,8 +457,17 @@ impl Component for Gpu {
     fn restore(&mut self, r: &mut Reader) {
         let n = r.u32();
         self.fifo = (0..n).map(|_| r.u32()).collect();
-        self.need = r.u64() as usize;
-        self.polyline = r.bool();
+        self.busy = r.u32();
+        self.seq = r.u64();
+        self.drawing = r.bool().then(|| {
+            let text = String::from_utf8_lossy(r.bytes()).into_owned();
+            let n = r.u32();
+            let outline = (0..n).map(|_| (r.u32() as i32, r.u32() as i32)).collect();
+            Drawing { text, outline, page: unpack(r.opt_u32()), clut: unpack(r.opt_u32()) }
+        });
+        let some = r.bool();
+        let p = Polyline { cmd: r.u32(), colour: r.u32(), xy: r.u32() };
+        self.polyline = some.then_some(p);
         self.upload = get_xfer(r);
         self.download = get_xfer(r);
         for v in &mut self.e {
@@ -297,20 +476,50 @@ impl Component for Gpu {
         self.display_on = r.bool();
         self.dma_dir = r.u32();
         self.display_mode = r.u32();
+        self.display_start = r.u32();
+        self.hrange_reg = r.u32();
         self.vrange_reg = r.u32();
         self.read_latch = r.u32();
         self.irq = r.bool();
         self.irq_raised = r.bool();
+        self.lost = false;
         self.started0 = None;
         self.started1 = None;
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::psx::video::Video;
+pub(crate) mod testing {
+    use super::Gpu;
     use crate::Trace;
+
+    /// Writes each word as the CPU would, waiting while the FIFO is full, then runs the GPU until
+    /// it is idle with an empty FIFO. Returns the cycles it took.
+    pub(crate) fn feed(g: &mut Gpu, words: &[u32]) -> u64 {
+        let mut t = Trace::default();
+        let mut c = 0u64;
+        for &w in words {
+            while g.fifo.len() == super::FIFO_WORDS {
+                g.tick(c, &mut t);
+                c += 1;
+            }
+            g.gp0(w, c, &mut t);
+        }
+        while !g.fifo.is_empty() || g.busy > 0 {
+            g.tick(c, &mut t);
+            c += 1;
+        }
+        c
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::feed;
+    use super::*;
+    use crate::psx::timing;
+    use crate::psx::video::Video;
+    use crate::{Lane, Trace};
 
     #[test]
     fn counts_parameters_and_reports_each_command() {
@@ -319,6 +528,7 @@ mod tests {
         for w in [0x2800_00FF, 0, 0x0000_0010, 0x0010_0000, 0x0010_0010] {
             g.gp0(w, 7, &mut t);
         }
+        g.tick(8, &mut t);
         assert_eq!(t.points.len(), 1);
         assert_eq!(t.points[0].text, "Flat quad (0,0) (16,0) (0,16) (16,16)");
         assert_eq!(g.started0, Some(0x28));
@@ -327,15 +537,10 @@ mod tests {
     #[test]
     fn uploads_and_downloads_vram() {
         let mut g = Gpu::new();
-        let mut t = Trace::default();
-        for w in [0xA000_0000, 0x0002_0004, 0x0002_0002, 0x2222_1111, 0x4444_3333] {
-            g.gp0(w, 0, &mut t);
-        }
+        feed(&mut g, &[0xA000_0000, 0x0002_0004, 0x0002_0002, 0x2222_1111, 0x4444_3333]);
         assert_eq!(g.vram.read16((2 * 1024 + 4) * 2), 0x1111);
         assert_eq!(g.vram.read16((3 * 1024 + 5) * 2), 0x4444);
-        for w in [0xC000_0000, 0x0002_0004, 0x0002_0002] {
-            g.gp0(w, 0, &mut t);
-        }
+        feed(&mut g, &[0xC000_0000, 0x0002_0004, 0x0002_0002]);
         assert_ne!(g.stat(&Video::default()) & (1 << 27), 0, "ready to send VRAM");
         assert_eq!(g.gpuread(), 0x2222_1111);
         assert_eq!(g.gpuread(), 0x4444_3333);
@@ -346,10 +551,14 @@ mod tests {
     fn polylines_end_at_the_terminator() {
         let mut g = Gpu::new();
         let mut t = Trace::on();
-        for w in [0x4800_FFFF, 0, 0x0010_0010, 0x0020_0000, 0x5555_5555, 0x0200_0000, 0, 0x0001_0001] {
+        let words = [0x4800_FFFF, 0, 0x0010_0010, 0x0020_0000, 0x5555_5555, 0x0200_0000, 0, 0x0001_0001];
+        for &w in &words {
             g.gp0(w, 0, &mut t);
         }
-        assert_eq!(t.points[0].text, "Flat polyline, 3 points");
+        for c in 0..300 {
+            g.tick(c, &mut t);
+        }
+        assert_eq!(t.points[0].text, "Flat polyline from (0,0)");
         assert_eq!(t.points[1].text, "Fill (0,0) 16x1 with colour 000000");
     }
 
@@ -368,11 +577,137 @@ mod tests {
         assert_eq!((s >> 17) & 3, 1);
         assert_eq!(s & ((1 << 26) | (1 << 28)), (1 << 26) | (1 << 28));
         assert_eq!(g.dot_divider(), 8);
-        g.gp0(0x1F00_0000, 0, &mut t);
+        feed(&mut g, &[0x1F00_0000]);
         assert!(g.take_irq());
         assert!(!g.take_irq(), "raised once");
         assert_ne!(g.stat(&v) & (1 << 24), 0, "the flag stays");
         g.gp1(0x0200_0000, 0, &mut t);
         assert_eq!(g.stat(&v) & (1 << 24), 0);
+    }
+
+    #[test]
+    fn a_command_waits_in_the_fifo_until_the_gpu_ticks() {
+        let mut g = Gpu::new();
+        let mut t = Trace::on();
+        for w in [0x0200_00FF, 0x0000_0000, 0x0001_0010] {
+            g.gp0(w, 0, &mut t);
+        }
+        assert_eq!(g.vram.read16(0), 0, "nothing drawn before the tick");
+        assert_eq!(g.fifo.len(), 3);
+        g.tick(1, &mut t);
+        assert_eq!(g.vram.read16(0), 0x001F, "drawn when it starts");
+        assert!(g.fifo.is_empty());
+        assert!(g.busy > 0, "then busy");
+        assert_eq!(t.points[0].text, "Fill (0,0) 16x1 with colour 0000FF");
+    }
+
+    #[test]
+    fn a_fill_stays_busy_for_its_cost() {
+        let mut g = Gpu::new();
+        // 16x2: setup + 2 lines + 32 pixels, in GPU cycles; 7 units each, 11 units per CPU cycle
+        let gpu = timing::GPU_FILL_SETUP + 2 * timing::GPU_PER_LINE + 32 * timing::GPU_PIXEL;
+        let cycles = feed(&mut g, &[0x0200_0000, 0, 0x0002_0010]);
+        // the writes take no cycle in feed(); one tick starts the fill, then the busy time runs out
+        assert_eq!(cycles, 1 + (gpu as u64 * 7).div_ceil(11));
+    }
+
+    #[test]
+    fn gpustat_ready_bits_follow_the_fifo_and_the_busy_time() {
+        let mut g = Gpu::new();
+        let mut t = Trace::default();
+        let v = Video::default();
+        let s = g.stat(&v);
+        assert_ne!(s & (1 << 26), 0, "idle: ready for a command");
+        assert_ne!(s & (1 << 28), 0, "ready for DMA");
+        g.gp0(0x0200_0000, 0, &mut t);
+        assert_eq!(g.stat(&v) & (1 << 26), 0, "a word in the FIFO");
+        for w in [0, 0x0010_0010] {
+            g.gp0(w, 0, &mut t);
+        }
+        g.tick(1, &mut t);
+        assert_eq!(g.stat(&v) & (1 << 26), 0, "busy");
+        for _ in 0..16 {
+            g.gp0(0xE100_0000, 0, &mut t);
+        }
+        assert_eq!(g.stat(&v) & (1 << 28), 0, "FIFO full");
+        g.gp1(0x0400_0001, 0, &mut t);
+        assert!(!g.dma_request(), "direction 1: the FIFO is full");
+        g.gp1(0x0100_0000, 0, &mut t);
+        assert!(g.dma_request(), "GP1(01h) emptied it");
+    }
+
+    #[test]
+    fn a_write_to_a_full_fifo_is_lost_and_flagged() {
+        let mut g = Gpu::new();
+        let mut t = Trace::on();
+        for _ in 0..16 {
+            g.gp0(0xE100_0000, 0, &mut t);
+        }
+        assert!(!g.lost);
+        g.gp0(0xE200_0000, 5, &mut t);
+        assert!(g.lost);
+        assert_eq!(g.fifo.len(), 16);
+        assert!(t.points.iter().any(|p| p.kind == "lost" && p.text == "GP0 write lost: FIFO full (E2000000)"));
+    }
+
+    #[test]
+    fn an_upload_streams_through_the_fifo() {
+        let mut g = Gpu::new();
+        let words = [0xA000_0000, 0x0002_0004, 0x0002_0002, 0x2222_1111, 0x4444_3333];
+        feed(&mut g, &words);
+        assert_eq!(g.vram.read16((2 * 1024 + 4) * 2), 0x1111);
+        assert_eq!(g.vram.read16((3 * 1024 + 5) * 2), 0x4444);
+    }
+
+    #[test]
+    fn a_download_is_ready_after_its_setup() {
+        let mut g = Gpu::new();
+        let mut t = Trace::default();
+        let v = Video::default();
+        feed(&mut g, &[0xA000_0000, 0, 0x0001_0002, 0x2222_1111]);
+        for w in [0xC000_0000, 0, 0x0001_0002] {
+            g.gp0(w, 0, &mut t);
+        }
+        g.tick(0, &mut t);
+        assert_eq!(g.stat(&v) & (1 << 27), 0, "not yet");
+        while g.busy > 0 {
+            g.tick(0, &mut t);
+        }
+        assert_ne!(g.stat(&v) & (1 << 27), 0);
+        assert_eq!(g.gpuread(), 0x2222_1111);
+    }
+
+    #[test]
+    fn the_gpu_lane_shows_each_command_for_its_busy_time() {
+        let mut g = Gpu::new();
+        let mut t = Trace::on();
+        for w in [0x0200_0000, 0, 0x0001_0010, 0xE100_0000] {
+            g.gp0(w, 0, &mut t);
+        }
+        for c in 1..200 {
+            g.tick(c, &mut t);
+        }
+        let runs: Vec<_> = t.runs.iter().filter(|r| r.lane == Lane::Gpu).collect();
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert_eq!(runs[0].kind, "draw");
+        assert!(runs[0].text.starts_with("Fill"));
+        assert!(runs[1].from > runs[0].to, "the second starts after the first is done");
+        assert!(t.runs.iter().any(|r| r.lane == Lane::GpuFifo && r.text == "FIFO 1/16"), "the E1h waits");
+    }
+
+    #[test]
+    fn an_upload_is_one_run_on_the_gpu_lane() {
+        let mut g = Gpu::new();
+        let mut t = Trace::on();
+        for w in [0xA000_0000, 0, 0x0001_0008, 1, 2, 3, 4] {
+            g.gp0(w, 0, &mut t);
+        }
+        for c in 1..100 {
+            g.tick(c, &mut t);
+        }
+        let runs: Vec<_> = t.runs.iter().filter(|r| r.lane == Lane::Gpu).collect();
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert!(runs[0].text.starts_with("CPU to VRAM"));
+        assert!(g.drawing.is_none(), "cleared when the transfer is done");
     }
 }

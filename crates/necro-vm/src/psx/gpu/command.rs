@@ -104,8 +104,7 @@ pub fn describe(words: &[u32]) -> String {
         0x40..=0x5F => {
             let g = cmd & 0x10 != 0;
             if cmd & 8 != 0 {
-                let points = if g { words.len() / 2 } else { words.len() - 1 };
-                format!("{} polyline, {points} points", attrs(g, false, cmd & 2 != 0))
+                format!("{} polyline from {}", attrs(g, false, cmd & 2 != 0), xy(words[1]))
             } else {
                 format!("{} line {} {}", attrs(g, false, cmd & 2 != 0), xy(words[1]), xy(words[if g { 3 } else { 2 }]))
             }

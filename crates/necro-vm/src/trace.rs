@@ -18,6 +18,7 @@ pub enum Lane {
     Irq,
     Timer(u8),
     Gpu,
+    GpuFifo,
     Spu,
     Mdec,
     Cd,
@@ -39,6 +40,7 @@ impl Lane {
             Lane::Irq => "IRQ".into(),
             Lane::Timer(n) => format!("timer{n}"),
             Lane::Gpu => "GPU".into(),
+            Lane::GpuFifo => "GPU FIFO".into(),
             Lane::Spu => "SPU".into(),
             Lane::Mdec => "MDEC".into(),
             Lane::Cd => "CD".into(),
@@ -55,7 +57,7 @@ impl Lane {
         v.extend((0..7).map(Lane::Dma));
         v.push(Lane::Irq);
         v.extend((0..3).map(Lane::Timer));
-        v.extend([Lane::Gpu, Lane::Spu, Lane::Mdec, Lane::Cd, Lane::Pad, Lane::Bios]);
+        v.extend([Lane::Gpu, Lane::GpuFifo, Lane::Spu, Lane::Mdec, Lane::Cd, Lane::Pad, Lane::Bios]);
         v
     }
 }
