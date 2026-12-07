@@ -14,11 +14,13 @@ use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 pub mod command;
 pub mod pixel;
+pub mod raster;
 pub mod rect;
 pub mod vram;
 
 use command::{describe, params, xy, Xfer};
 use pixel::{Env, Shade};
+use raster::Vertex;
 
 /// Words the GP0 FIFO holds.
 pub const FIFO_WORDS: usize = 16;
@@ -225,6 +227,56 @@ impl Gpu {
                 cost = timing::GPU_FILL_SETUP + work.lines * timing::GPU_PER_LINE + work.pixels * timing::GPU_PIXEL;
             }
             0x1F => self.irq = true,
+            0x20..=0x3F => {
+                let cmd = w0 >> 24;
+                let (g, q, t) = (cmd & 0x10 != 0, cmd & 8 != 0, cmd & 4 != 0);
+                let n = if q { 4 } else { 3 };
+                // flat: cmd, xy0, [uv0], xy1, [uv1], ...  Gouraud: cmd(colour0), xy0, [uv0], colour1, xy1, [uv1], ...
+                let xy_at = |k: usize| if g { k * (2 + t as usize) + 1 } else { 1 + k * (1 + t as usize) };
+                let offset = Env::from(&self.e).offset;
+                let mut vs = [Vertex::default(); 4];
+                let mut clut = (0, 0);
+                for k in 0..n {
+                    let i = xy_at(k);
+                    let colour = if g && k > 0 { words[i - 1] } else { w0 };
+                    let uvw = if t { words[i + 1] } else { 0 };
+                    vs[k] = Vertex {
+                        x: sext11(words[i]) + offset.0,
+                        y: sext11(words[i] >> 16) + offset.1,
+                        rgb: rgb8(colour),
+                        uv: (uvw as u8, (uvw >> 8) as u8),
+                    };
+                    if t && k == 0 {
+                        clut = pixel::clut_attr(uvw >> 16);
+                    }
+                    if t && k == 1 {
+                        // the polygon's texture page becomes the drawing mode's (and GPUSTAT's)
+                        self.e[0] = (self.e[0] & !0x9FF) | ((uvw >> 16) & 0x9FF);
+                    }
+                }
+                let env = Env::from(&self.e);
+                let s = Shade {
+                    textured: t,
+                    raw: cmd & 1 != 0,
+                    semi: cmd & 2 != 0,
+                    dither: env.dither && (g || (t && cmd & 1 == 0)),
+                    page: env.page,
+                    clut,
+                    depth: env.depth,
+                    blend: env.blend,
+                };
+                let mut work = raster::triangle(&mut self.vram, &env, &s, [vs[0], vs[1], vs[2]]);
+                if q {
+                    let w2 = raster::triangle(&mut self.vram, &env, &s, [vs[1], vs[2], vs[3]]);
+                    work = Work { lines: work.lines + w2.lines, pixels: work.pixels + w2.pixels };
+                }
+                let per = timing::GPU_POLY_SETUP
+                    + if g { timing::GPU_GOURAUD_SETUP } else { 0 }
+                    + if t { timing::GPU_TEXTURE_SETUP } else { 0 };
+                let cost = (n as u32 - 2) * per + work.lines * timing::GPU_PER_LINE + work.pixels * pixel_cost(&s);
+                let outline = vs[..n].iter().map(|p| (p.x, p.y)).collect();
+                return (cost, Drawing { text: describe(words), outline, page: t.then_some(env.page), clut: t.then_some(clut) });
+            }
             0x40..=0x5F if w0 & 0x0800_0000 != 0 => {
                 let g = w0 & 0x1000_0000 != 0;
                 let (colour, last) = if g { (words[2], words[3]) } else { (w0 & 0xFF_FFFF, words[2]) };
