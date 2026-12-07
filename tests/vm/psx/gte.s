@@ -118,10 +118,11 @@ start:  mfc0    $t0, $12                # SR bit 30: COP2 usable
         nop
         expect  $t0, 0x078040BF, 16
 
-        # function 0 is no command: FLAG is cleared, nothing else changes
+        # function 2 is no command: FLAG is cleared, nothing else changes (00h and 1Ah are RTPS and
+        # DCPL: the random cases cover them)
         la      $a0, p_flag
         jal     fixed
-        li      $a1, 0
+        li      $a1, 2
         lw      $t0, -256+4*63($s0)
         nop
         expect  $t0, 0, 17

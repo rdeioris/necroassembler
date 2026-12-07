@@ -41,11 +41,13 @@ pub fn device_access(delay: u32, size: u32) -> u32 {
 }
 
 /// GTE commands' times by function number (bits 0-5 of the command word), from psx-spx; 0 marks a
-/// function that is not a command. A command keeps the GTE busy for this many cycles after the
+/// function that is not a command. 00h and 1Ah are aliases of RTPS and DCPL. A command keeps the GTE busy for this many cycles after the
 /// one in which it leaves the ALU stage. ESTIMATE: whether psx-spx's counts include that cycle is
 /// checked against MAME's cycle totals by compare.py.
 pub const GTE_CYCLES: [u32; 64] = {
     let mut t = [0; 64];
+    t[0x00] = 15; // RTPS's alias. ESTIMATE: psx-spx gives no count, DuckStation's table reportedly says 16
+    t[0x1A] = 8; // DCPL's alias. ESTIMATE: as above, DuckStation's table reportedly says 0
     t[0x01] = 15; // RTPS
     t[0x06] = 8; // NCLIP
     t[0x0C] = 6; // OP
@@ -70,8 +72,8 @@ pub const GTE_CYCLES: [u32; 64] = {
     t[0x3F] = 39; // NCCT
     t
 };
-/// A function number that is no command: it only clears FLAG. ESTIMATE (programs don't use them;
-/// MAME treats them the same way).
+/// A function number that is no command (not 00h or 1Ah, which run RTPS and DCPL): it only clears
+/// FLAG. ESTIMATE (programs don't use them).
 pub const GTE_UNKNOWN: u32 = 1; // ESTIMATE
 /// Whether mtc2, ctc2 and lwc2 wait for a busy GTE, as commands, mfc2, cfc2 and swc2 do. psx-spx
 /// doesn't say. ESTIMATE.
@@ -109,7 +111,9 @@ mod tests {
         assert_eq!(gte_cycles(0x01), 15, "RTPS");
         assert_eq!(gte_cycles(0x30), 23, "RTPT");
         assert_eq!(gte_cycles(0x16), 44, "NCDT");
-        assert_eq!(gte_cycles(0x00), GTE_UNKNOWN, "not a command");
-        assert_eq!(GTE_CYCLES.iter().filter(|&&n| n > 0).count(), 22);
+        assert_eq!(gte_cycles(0x00), 15, "RTPS's alias");
+        assert_eq!(gte_cycles(0x1A), 8, "DCPL's alias");
+        assert_eq!(gte_cycles(0x02), GTE_UNKNOWN, "not a command");
+        assert_eq!(GTE_CYCLES.iter().filter(|&&n| n > 0).count(), 24);
     }
 }

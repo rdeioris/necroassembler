@@ -2,7 +2,8 @@
 //! Calculation Commands", "GTE Color Calculation Commands"), on top of math.rs. The command word:
 //! `sf` (bit 19) shifts results right by 12, `mx`/`v`/`cv` (bits 17-18, 15-16, 13-14) pick
 //! MVMVA's matrix, vector and translation, `lm` (bit 10) limits IR1-3 to positive values, and
-//! the function is bits 0-5. Any other function changes nothing but FLAG (cleared).
+//! the function is bits 0-5. Function 00h runs RTPS and 1Ah runs DCPL (as MAME and DuckStation do);
+//! any other function that is no command changes nothing but FLAG (cleared).
 
 use super::Gte;
 
@@ -19,6 +20,8 @@ enum Light {
 pub fn describe(word: u32) -> String {
     let (sf, lm, f) = ((word >> 19) & 1, (word >> 10) & 1, word & 63);
     let name = match f {
+        0x00 => return format!("RTPS sf={sf} lm={lm} (function 00h)"),
+        0x1A => return format!("DCPL sf={sf} lm={lm} (function 1Ah)"),
         0x01 => "RTPS",
         0x06 => return "NCLIP".into(),
         0x0C => "OP",
@@ -57,7 +60,7 @@ impl Gte {
         let shift = if word & (1 << 19) != 0 { 12 } else { 0 };
         let lm = word & (1 << 10) != 0;
         match word & 63 {
-            0x01 => self.rtp(0, shift, lm, true),
+            0x00 | 0x01 => self.rtp(0, shift, lm, true),
             0x06 => self.nclip(),
             0x0C => self.outer_product(shift, lm),
             0x10 => self.dpc(self.rgbc, shift, lm),
@@ -71,7 +74,7 @@ impl Gte {
             0x1E => self.nc(0, shift, lm, Light::Plain),
             0x20 => (0..3).for_each(|n| self.nc(n, shift, lm, Light::Plain)),
             0x28 => self.sqr(shift, lm),
-            0x29 => self.colour(shift, lm, true),
+            0x1A | 0x29 => self.colour(shift, lm, true),
             0x2A => (0..3).for_each(|_| self.dpc(self.rgb[0], shift, lm)),
             0x2D => self.set_otz(self.zsf3 as i64 * (self.sz[1] as i64 + self.sz[2] as i64 + self.sz[3] as i64)),
             0x2E => {
@@ -421,6 +424,30 @@ mod tests {
         assert_eq!(g.command(SF | 0x07), 1);
         assert_eq!((0..63).map(|r| g.read(r)).collect::<Vec<_>>(), before);
         assert_eq!(g.read(63), 0);
+    }
+
+    #[test]
+    fn functions_00h_and_1ah_run_rtps_and_dcpl() {
+        let regs = [
+            &RT_ONE[..],
+            &SCREEN,
+            &[(0, xy(100, -50)), (1, 1000), (6, 0x2040_6080), (8, 0x800), (9, 0x1234), (10, 0x7FFF), (11, 0x80)],
+            &[(21, 0x1234), (53, 0xFF0), (54, 0x20), (55, 0x7FFF_FFFF), (63, 0xFFFF_FFFF)],
+        ]
+        .concat();
+        for (alias, real) in [(0x00, 0x01), (0x1A, 0x29)] {
+            for flags in [0, SF, LM, SF | LM] {
+                let (mut a, mut b) = (gte(&regs), gte(&regs));
+                assert_eq!(a.command(flags | alias), b.command(flags | real));
+                assert!((0..64).all(|r| a.read(r) == b.read(r)), "function {alias:02X}h, flags {flags:X}");
+            }
+        }
+    }
+
+    #[test]
+    fn functions_00h_and_1ah_are_labelled_with_the_function_used() {
+        assert_eq!(describe(SF | 0x00), "RTPS sf=1 lm=0 (function 00h)");
+        assert_eq!(describe(LM | 0x1A), "DCPL sf=0 lm=1 (function 1Ah)");
     }
 
     #[test]

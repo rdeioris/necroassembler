@@ -76,8 +76,9 @@ of every command.
 | 3Fh | NCCT | 39 |
 
 The cycle counts come from psx-spx and live in `timing.rs` as `GTE_CYCLES`, like every other timing.
-Any other function number changes nothing but FLAG (cleared) and takes 1 cycle; it is marked
-ESTIMATE (programs don't use them, and MAME treats them the same way).
+Function 00h runs RTPS and 1Ah runs DCPL (as in MAME and DuckStation), with the real command's
+cycles (ESTIMATE: psx-spx gives no count for them). Any other function that is no command changes
+nothing but FLAG (cleared) and takes 1 cycle (ESTIMATE).
 
 The divide (RTPS/RTPT): `H * 20000h / SZ3`, rounded, computed the way hardware does it — the
 unsigned Newton–Raphson reciprocal with its 257-entry table — and limited to 1FFFFh with the divide
