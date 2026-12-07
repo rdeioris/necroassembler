@@ -66,28 +66,36 @@ end)
 
 
 # MAME's own quickload hook never fires under OpenBIOS (it waits for the Sony BIOS's way into the
-# shell), so the program is side-loaded here: at frame {LOAD}, OpenBIOS is idling in its shell, and
-# this copies the PS-X EXE into RAM and jumps to it, as the kernel's Exec would.
+# shell), so the program is side-loaded here: on the first frame from {LOAD} on that ends with the
+# PC in the shell (80030000h and up), this copies the PS-X EXE into RAM and jumps to it, as the
+# kernel's Exec would.
 LUA_SIDELOAD = """
 local f = assert(io.open("{EXE}", "rb"))
 local exe = f:read("a")
 f:close()
+assert(exe:sub(1, 8) == "PS-X EXE", "not a PS-X EXE")
 local entry, gp, load, size = string.unpack("<I4I4I4I4", exe, 0x11)
+size = math.min(size, #exe - 0x800)
 local base, off = string.unpack("<I4I4", exe, 0x31)
-local sp = base ~= 0 and base + off or 0x801FFFF0
 local frames = 0
+local loaded = false
 local checks = {CHECKS}
 sub = emu.add_machine_frame_notifier(function()
     frames = frames + 1
     local cpu = manager.machine.devices[":maincpu"]
     local mem = cpu.spaces["program"]
-    if frames == {LOAD} then
+    local pc = cpu.state["pc"].value
+    if not loaded and frames >= {LOAD} and pc >= 0x80030000 and pc < 0x80100000 then
+        loaded = true
+        print("SIDELOAD")
         for i = 0, size - 1 do
             mem:write_u8(load + i, exe:byte(0x801 + i))
         end
         cpu.state["gp"].value = gp
-        cpu.state["sp"].value = sp
-        cpu.state["fp"].value = sp
+        if base ~= 0 then
+            cpu.state["sp"].value = base + off
+            cpu.state["fp"].value = base + off
+        end
         cpu.state["delayr"].value = 0
         cpu.state["pc"].value = entry
     end
@@ -156,7 +164,7 @@ def bios_modes(meta):
 
 
 def run_openbios(necro, path, rompath, tmp, meta):
-    """The program as an EXE, side-loaded by MAME's quickload once OpenBIOS reaches its shell."""
+    """The program as an EXE, side-loaded by a Lua script once OpenBIOS reaches its shell."""
     if not os.path.exists(OPENBIOS):
         return None, "build/bios/openbios.bin is missing: tools/bios/build-openbios.sh builds it"
     exe = os.path.join(tmp, "program.exe")
@@ -181,6 +189,8 @@ def run_openbios(necro, path, rompath, tmp, meta):
         m = re.match(r"MEM ([0-9A-F]+) (.*)", line)
         if m:
             got[int(m.group(1), 16)] = [int(b, 16) for b in m.group(2).split()]
+    if "SIDELOAD" not in r.stdout.split():
+        return False, "never reached the shell: the program was not side-loaded\n" + (r.stdout + r.stderr)[-1500:]
     return compare(meta, got, r.stdout + r.stderr)
 
 

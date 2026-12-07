@@ -8,7 +8,11 @@ only reported: MAME's timing is not exact either. Runs in the necro-tools Docker
 
 Without --bios, MAME boots the stand-in BIOS (tests/emulator/support/psx_bios.s) with the
 program built in, and necro-vm loads the program directly. With --bios (OpenBIOS), both boot it
-and side-load the program at the shell (by Lua: MAME's quickload doesn't fire under OpenBIOS); 180 frames are added for the boot. Loops are folded
+and side-load the program at the shell; 180 frames are added for the boot. MAME's quickload
+doesn't fire under OpenBIOS, so MAME side-loads from a Lua script at the first frame boundary with
+OpenBIOS in its shell, while necro-vm side-loads at the exact shell entry: that is the source of
+the constant cycle drift, and of RAM differences in the BIOS's area, which under --bios are
+reported but only the program's own memory is compared. Loops are folded
 before comparing (a block of up to 8 instructions repeated is kept once), since a loop waiting
 for hardware runs a different number of times when timing differs. Exits 1 if the instructions
 differ, or the RAM does for a tests/vm program.
@@ -37,9 +41,10 @@ LOADER = """
 local f = assert(io.open("{EXE}", "rb"))
 local exe = f:read("a")
 f:close()
+assert(exe:sub(1, 8) == "PS-X EXE", "not a PS-X EXE")
 local entry, gp, load, size = string.unpack("<I4I4I4I4", exe, 0x11)
+size = math.min(size, #exe - 0x800)
 local base, off = string.unpack("<I4I4", exe, 0x31)
-local sp = base ~= 0 and base + off or 0x801FFFF0
 local loaded = false
 local function sideload()
     local cpu = manager.machine.devices[":maincpu"]
@@ -51,8 +56,10 @@ local function sideload()
         mem:write_u8(load + i, exe:byte(0x801 + i))
     end
     cpu.state["gp"].value = gp
-    cpu.state["sp"].value = sp
-    cpu.state["fp"].value = sp
+    if base ~= 0 then
+        cpu.state["sp"].value = base + off
+        cpu.state["fp"].value = base + off
+    end
     cpu.state["delayr"].value = 0
     cpu.state["pc"].value = entry
 end
@@ -255,6 +262,17 @@ def main():
 
         ra, rb = open(vm_ram, "rb").read(), open(mame_ram, "rb").read()
         diffs = [i for i in range(0, min(len(ra), len(rb)), 4) if ra[i:i + 4] != rb[i:i + 4]]
+        outside = []
+        if args.bios:
+            # under OpenBIOS only the program's own memory is compared; the kernel's area differs
+            # because MAME side-loads at a frame boundary
+            hdr = open(exe, "rb").read()
+            load = int.from_bytes(hdr[0x18:0x1C], "little") & 0x1FFFFFFF
+            size = min(int.from_bytes(hdr[0x1C:0x20], "little"), len(hdr) - 0x800)
+            outside = [i for i in diffs if not load <= i < load + size]
+            diffs = [i for i in diffs if load <= i < load + size]
+        if outside:
+            print(f"{len(outside)} words differ outside the program, in the BIOS's area (not a failure)")
         if diffs:
             print(f"RAM differs in {len(diffs)} words, first at: " + ", ".join(f"{0x80000000 + i:08X}" for i in diffs[:8]))
             ok = ok and not strict_ram
