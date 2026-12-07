@@ -41,6 +41,8 @@ pub struct Timeline<M: Machine> {
     since_full: u32,
     inputs: Vec<(u64, u32, u32)>,
     cache: Option<(u64, u64, Trace)>,
+    /// Where the next thinning removal happens; persists so removals sweep the whole range.
+    thin_at: usize,
 }
 
 impl<M: Machine> Timeline<M> {
@@ -56,6 +58,7 @@ impl<M: Machine> Timeline<M> {
             since_full: 0,
             inputs: vec![],
             cache: None,
+            thin_at: 1,
         };
         t.frontier = t.m.cycle();
         t.snapshot();
@@ -100,13 +103,12 @@ impl<M: Machine> Timeline<M> {
     /// Removes every second snapshot, oldest first (keeping the first and the newest), and
     /// starts over when it reaches the end, until the snapshots fit the budget.
     fn thin(&mut self) {
-        let mut i = 1;
         while self.used > self.budget && self.snaps.len() > 2 {
-            if i >= self.snaps.len() - 1 {
-                i = 1;
+            if self.thin_at >= self.snaps.len() - 1 {
+                self.thin_at = 1;
             }
-            self.remove(i);
-            i += 1;
+            self.remove(self.thin_at);
+            self.thin_at += 1;
         }
     }
 
@@ -160,6 +162,7 @@ impl<M: Machine> Timeline<M> {
             }
         }
         self.m.tick(trace);
+        let stop = self.m.take_stop();
         let c = self.m.cycle();
         if c > self.frontier {
             self.frontier = c;
@@ -167,7 +170,7 @@ impl<M: Machine> Timeline<M> {
                 self.snapshot();
             }
         }
-        self.m.take_stop()
+        stop
     }
 
     /// Runs up to `max` cycles; stops early at a breakpoint or error.
@@ -234,9 +237,9 @@ impl<M: Machine> Timeline<M> {
                 self.seek(c);
                 return c;
             }
-            if start == 0 {
-                self.seek(0);
-                return 0;
+            if k == 0 {
+                self.seek(start);
+                return start;
             }
             end = start;
         }
@@ -417,6 +420,16 @@ mod tests {
             t.seek(c);
             assert_eq!(t.m.state_hash(), hash_at(c), "cycle {c}");
         }
+    }
+
+    #[test]
+    fn thinning_spreads_the_snapshots_over_the_whole_run() {
+        let mut t = timeline();
+        t.budget = 1000 * 1024;
+        t.run(50_000);
+        let cycles: Vec<u64> = t.snaps.iter().map(|s| s.cycle).collect();
+        let gap = cycles.windows(2).map(|w| w[1] - w[0]).max().unwrap();
+        assert!(gap <= 12_500, "largest gap {gap} in {cycles:?}");
     }
 
     #[test]
