@@ -281,12 +281,13 @@ impl System {
         self.cd.tick(&mut self.irq, c, trace);
         self.pad.tick(c);
         self.owner = Owner::Idle;
+        let ready = 0x7F & !(((!self.gpu.dma_request()) as u8) << 2);
         if self.dma_wait > 0 {
             self.dma_wait -= 1;
-            if let Some((n, _)) = self.dma.active(c, trace) {
+            if let Some((n, _)) = self.dma.active(ready, c, trace) {
                 self.owner = Owner::Dma(n as u8);
             }
-        } else if let Some((n, started)) = self.dma.active(c, trace) {
+        } else if let Some((n, started)) = self.dma.active(ready, c, trace) {
             if started {
                 self.happened.dma_started |= 1 << n;
             }
@@ -461,5 +462,31 @@ mod tests {
             s.cycle += 1;
         }
         assert!(raised);
+    }
+
+    #[test]
+    fn a_linked_list_longer_than_the_fifo_waits_for_the_gpu() {
+        let mut s = sys();
+        let mut t = Trace::on();
+        s.ram.write32(0x1000, (39 << 24) | 0xFF_FFFF);
+        for k in 0..13u32 {
+            let a = 0x1004 + 12 * k as usize;
+            s.ram.write32(a, 0x0200_00FF); // fill, red
+            s.ram.write32(a + 4, k * 16); // at (16k, 0)
+            s.ram.write32(a + 8, 0x0010_0010); // 16x16
+        }
+        s.write(0x1F80_1814, 4, 0x0400_0002, 0xFFFF_FFFF, &mut t); // GP1(04h): DMA CPU to GPU
+        s.write(0x1F80_10F0, 4, 0x0765_4B21, 0xFFFF_FFFF, &mut t); // DPCR: channel 2 on
+        s.write(0x1F80_10A0, 4, 0x1000, 0xFFFF_FFFF, &mut t);
+        s.write(0x1F80_10A8, 4, 0x0100_0401, 0xFFFF_FFFF, &mut t); // linked list, from RAM
+        for _ in 0..20_000 {
+            s.tick(&mut t);
+            s.end_tick(&mut t);
+            s.cycle += 1;
+        }
+        assert_eq!(s.read(0x1F80_10A8, 4, &mut t).0 & (1 << 24), 0, "done");
+        assert!(t.runs.iter().any(|r| r.lane == Lane::Dma(2) && r.kind == "wait"), "it waited");
+        assert!(!t.points.iter().any(|p| p.kind == "lost"), "no word lost");
+        assert_eq!(s.gpu.vram.read16(12 * 16 * 2), 0x1F, "the last fill was drawn");
     }
 }

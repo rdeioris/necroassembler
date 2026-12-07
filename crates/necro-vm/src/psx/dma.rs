@@ -6,7 +6,9 @@
 //! nodes of a header (word count in bits 24-31, next node in 0-23, end when bit 23 is set) and
 //! that many words. OTC writes, from MADR down, the address of the word below; the last is
 //! FFFFFFh. While a channel runs it owns the bus: one word per cycle (ESTIMATE), and the CPU waits
-//! for any bus access it needs. Devices are always ready in this machine.
+//! for any bus access it needs. In request and linked-list modes a channel moves a word only while
+//! its device asks for one (the GPU's GPUSTAT bit 25); the others' devices always ask. Block mode
+//! doesn't wait.
 
 use super::cdrom::Cdrom;
 use super::gpu::Gpu;
@@ -111,18 +113,25 @@ impl Dma {
         }
     }
 
-    fn wants(&self, n: usize) -> bool {
+    /// Whether channel `n` is enabled, started and busy, and whether its device asks for a word.
+    fn wants(&self, n: usize, ready: u8) -> bool {
         let ch = &self.ch[n];
-        let go = (ch.chcr >> 9) & 3 != 0 || ch.chcr & (1 << 28) != 0 || ch.started;
-        self.dpcr & (8 << (n * 4)) != 0 && ch.chcr & (1 << 24) != 0 && go
+        let mode = (ch.chcr >> 9) & 3;
+        let go = mode != 0 || ch.chcr & (1 << 28) != 0 || ch.started;
+        let asked = mode == 0 || ready & (1 << n) != 0;
+        self.dpcr & (8 << (n * 4)) != 0 && ch.chcr & (1 << 24) != 0 && go && asked
     }
 
     /// The channel that owns the bus this cycle, the highest priority one (lowest DPCR value; on
     /// a tie, the higher channel), and whether it starts now.
-    pub fn active(&mut self, c: u64, trace: &mut Trace) -> Option<(usize, bool)> {
+    /// Bit n of `ready` is set when channel n's device asks for a word.
+    pub fn active(&mut self, ready: u8, c: u64, trace: &mut Trace) -> Option<(usize, bool)> {
         let mut best: Option<(u32, usize)> = None;
         for n in 0..7 {
-            if self.wants(n) {
+            if !self.wants(n, ready) && self.wants(n, 0x7F) {
+                trace.span(Lane::Dma(n as u8), c, "wait", 2, || format!("DMA{n} {} waiting for the device", NAMES[n]));
+            }
+            if self.wants(n, ready) {
                 let p = (self.dpcr >> (n * 4)) & 7;
                 if best.is_none_or(|(bp, _)| p <= bp) {
                     best = Some((p, n));
@@ -298,6 +307,7 @@ mod tests {
         cd: Cdrom,
         irq: Irq,
         t: Trace,
+        ready: u8,
     }
 
     impl Rig {
@@ -311,6 +321,7 @@ mod tests {
                 cd: Cdrom::default(),
                 irq: Irq::default(),
                 t: Trace::on(),
+                ready: 0x7F,
             }
         }
         fn w(&mut self, off: u32, v: u32) {
@@ -319,7 +330,7 @@ mod tests {
         /// Runs until no channel wants the bus; returns the cycles used.
         fn run(&mut self) -> u64 {
             let mut c = 0;
-            while let Some((n, _)) = self.dma.active(c, &mut self.t) {
+            while let Some((n, _)) = self.dma.active(self.ready, c, &mut self.t) {
                 let mut p = Ports { ram: &mut self.ram, gpu: &mut self.gpu, spu: &mut self.spu, mdec: &mut self.mdec, cd: &mut self.cd };
                 if self.dma.step(n, &mut p, c, &mut self.t) {
                     self.dma.finish(n, &mut self.irq, c, &mut self.t);
@@ -392,6 +403,27 @@ mod tests {
         r.w(0x60, 0x200);
         r.w(0x64, 4);
         r.w(0x68, 0x1100_0000);
-        assert_eq!(r.dma.active(0, &mut r.t), Some((6, true)));
+        assert_eq!(r.dma.active(r.ready, 0, &mut r.t), Some((6, true)));
+    }
+
+    #[test]
+    fn a_request_mode_channel_waits_while_its_device_does_not_ask() {
+        let mut r = Rig::new();
+        r.ram.write32(0x1000, 0xE100_0000);
+        r.w(0x70, 0x0765_4321 | (8 << 8));
+        r.w(0x20, 0x1000);
+        r.w(0x24, 0x0001_0001); // 1 block of 1 word
+        r.w(0x28, 0x0100_0201); // request mode, from RAM
+        assert_eq!(r.dma.active(0x7F & !4, 0, &mut r.t), None, "waits");
+        assert!(r.dma.active(0x7F, 1, &mut r.t).is_some(), "goes on when asked");
+    }
+
+    #[test]
+    fn block_mode_does_not_wait_for_the_device() {
+        let mut r = Rig::new();
+        r.w(0x70, 0x0765_4321 | (8 << 8));
+        r.w(0x24, 1);
+        r.w(0x28, 0x1100_0001); // manual mode, start
+        assert!(r.dma.active(0, 0, &mut r.t).is_some());
     }
 }
