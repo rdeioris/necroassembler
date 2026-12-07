@@ -9,6 +9,7 @@
 pub mod cop0;
 pub mod decode;
 mod execute;
+pub mod gte;
 pub mod icache;
 pub mod wbuf;
 
