@@ -156,10 +156,14 @@ def build_support(necro, target, src, dest, include=None):
 
 
 def bios_modes(meta):
-    """How to run a test: under its own BOOT/BIOS ROMs ("own"), OpenBIOS, or both."""
+    """How to run a test: under its own BOOT/BIOS ROMs ("own"), OpenBIOS, or both. Raises
+    ValueError for a one-word `; BIOS` value it doesn't know."""
     word = meta.get("bios", "").split()
     if len(word) == 1:
-        return {"openbios": ["openbios"], "both": ["own", "openbios"]}[word[0]]
+        modes = {"openbios": ["openbios"], "both": ["own", "openbios"]}
+        if word[0] not in modes:
+            raise ValueError(f"; BIOS {word[0]}: expected openbios, both, or a target, source and ROM name")
+        return modes[word[0]]
     return ["own"]
 
 
@@ -408,7 +412,15 @@ def main():
         skipped = 0
         runs = 0
         for t in tests:
-            for mode in bios_modes(parse_header(t)):
+            try:
+                modes = bios_modes(parse_header(t))
+            except ValueError as e:
+                runs += 1
+                failed += 1
+                print(f"FAIL {os.path.relpath(t, ROOT)}")
+                print(e)
+                continue
+            for mode in modes:
                 runs += 1
                 ok, msg = run_test(necro, t, rompath, tmp, mode)
                 label = os.path.relpath(t, ROOT) + (" (OpenBIOS)" if mode == "openbios" else "")
