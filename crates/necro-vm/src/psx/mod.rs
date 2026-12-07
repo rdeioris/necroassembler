@@ -9,3 +9,4 @@ pub mod spu;
 pub mod mdec;
 pub mod cdrom;
 pub mod pad;
+pub mod dma;
