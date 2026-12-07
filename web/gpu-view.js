@@ -1,0 +1,108 @@
+// The debugger's GPU panel: VRAM or the display on a canvas, with outlines for the display area,
+// the drawing area, the texture page, the CLUT and the command being drawn; hovering shows a
+// pixel; and the FIFO's words grouped by command. It asks the Debugger for what it draws and keeps
+// nothing between refreshes.
+
+const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+
+export function vramImage(bytes) {
+  const out = new Uint8ClampedArray(1024 * 512 * 4);
+  for (let i = 0; i < 1024 * 512; i++) {
+    const p = bytes[i * 2] | (bytes[i * 2 + 1] << 8);
+    out[i * 4] = (p & 31) << 3;
+    out[i * 4 + 1] = ((p >> 5) & 31) << 3;
+    out[i * 4 + 2] = ((p >> 10) & 31) << 3;
+    out[i * 4 + 3] = 255;
+  }
+  return out;
+}
+
+export function displayImage(bytes, { start: [sx, sy], width, height, depth24 }) {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    const row = (((sy + y) & 511) * 1024) * 2;
+    for (let x = 0; x < width; x++) {
+      const o = (y * width + x) * 4;
+      if (depth24) {
+        // pixel x of the line takes bytes sx * 2 + x * 3 .. + 2 of the line, wrapping at 2048
+        for (let k = 0; k < 3; k++) data[o + k] = bytes[row + ((sx * 2 + x * 3 + k) & 2047)];
+      } else {
+        const a = row + (((sx + x) & 1023) * 2);
+        const p = bytes[a] | (bytes[a + 1] << 8);
+        data[o] = (p & 31) << 3; data[o + 1] = ((p >> 5) & 31) << 3; data[o + 2] = ((p >> 10) & 31) << 3;
+      }
+      data[o + 3] = 255;
+    }
+  }
+  return { width, height, data };
+}
+
+export function fifoRows(gpu) {
+  const rows = [{ cls: gpu.depth >= 16 ? "full" : "head", text: `FIFO ${gpu.depth}/16` }];
+  if (gpu.drawing) rows.push({ cls: "now", text: `Drawing: ${gpu.drawing.text} — ${gpu.drawing.cycles_left} cycles left` });
+  for (const [label, x] of [["Upload", gpu.upload], ["Download", gpu.download]]) {
+    if (x) rows.push({ cls: "now", text: `${label}: ${x.text}: ${x.done.toLocaleString()} of ${x.total.toLocaleString()} halfwords` });
+  }
+  for (const g of gpu.fifo) {
+    rows.push({ cls: "cmd", text: g.missing ? `${g.name} — needs ${g.missing} more word${g.missing > 1 ? "s" : ""}` : g.name });
+    for (const w of g.words) rows.push({ cls: "word", text: `${w.hex}  ${w.role}` });
+  }
+  return rows;
+}
+
+export function mountGpuView($) {
+  const canvas = $("dbggpucanvas"), mode = $("dbggpumode"), info = $("dbggpuinfo"), list = $("dbgfifo");
+  const ctx = canvas.getContext("2d");
+  let last = null; // { s, bytes } of the last draw, for hovering
+
+  function outline(g, pts, colour, sx = 1, sy = 1) {
+    if (!pts?.length) return;
+    g.strokeStyle = colour;
+    g.beginPath();
+    pts.forEach(([x, y], k) => (k ? g.lineTo(x * sx + 0.5, y * sy + 0.5) : g.moveTo(x * sx + 0.5, y * sy + 0.5)));
+    g.closePath();
+    g.stroke();
+  }
+  const rect = ([x1, y1, x2, y2]) => [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+
+  function draw(s, dbg) {
+    const gpu = s.gpu;
+    const bytes = dbg.memory(0, 1024 * 512 * 2, "vram");
+    last = { s, bytes };
+    if (mode.value === "display") {
+      const d = displayImage(bytes, gpu.display);
+      canvas.width = d.width; canvas.height = d.height;
+      ctx.putImageData(new ImageData(d.data, d.width, d.height), 0, 0);
+    } else {
+      canvas.width = 1024; canvas.height = 512;
+      ctx.putImageData(new ImageData(vramImage(bytes), 1024, 512), 0, 0);
+      const [dx, dy] = gpu.display.start;
+      outline(ctx, rect([dx, dy, dx + gpu.display.width, dy + gpu.display.height]), "#7dff4f");
+      outline(ctx, rect(gpu.env.area.map((v, k) => v + (k > 1 ? 1 : 0))), "#ffd24f");
+      const [px, py] = gpu.drawing?.page ?? gpu.env.page;
+      outline(ctx, rect([px, py, px + 64, py + 256]), "#4fc3ff");
+      if (gpu.drawing?.clut) {
+        const [cx, cy] = gpu.drawing.clut;
+        outline(ctx, rect([cx, cy, cx + 256, cy + 1]), "#ff4fd8");
+      }
+      if (gpu.drawing) outline(ctx, gpu.drawing.outline, "#ffffff");
+    }
+    list.innerHTML = fifoRows(gpu).map((r) => `<li class="${r.cls}">${esc(r.text)}</li>`).join("");
+  }
+
+  canvas.addEventListener("mousemove", (e) => {
+    if (!last) return;
+    const r = canvas.getBoundingClientRect();
+    let x = Math.floor(((e.clientX - r.left) / r.width) * canvas.width);
+    let y = Math.floor(((e.clientY - r.top) / r.height) * canvas.height);
+    if (mode.value === "display") {
+      x += last.s.gpu.display.start[0];
+      y += last.s.gpu.display.start[1];
+    }
+    const a = ((y & 511) * 1024 + (x & 1023)) * 2;
+    const p = last.bytes[a] | (last.bytes[a + 1] << 8);
+    info.textContent = `(${x},${y}) ${p.toString(16).toUpperCase().padStart(4, "0")} · R${p & 31} G${(p >> 5) & 31} B${(p >> 10) & 31}${p & 0x8000 ? " · mask" : ""}`;
+  });
+  $("dbggpubig").addEventListener("click", () => $("dbggpu").classList.toggle("big"));
+  return { draw, clear: () => { last = null; list.innerHTML = ""; } };
+}

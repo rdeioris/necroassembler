@@ -123,6 +123,11 @@
   #dbgregs { display:grid; grid-template-columns:repeat(4, max-content); gap:0 16px; white-space:pre; }
   #dbgregs .chg { color:var(--glow); }
   #dbgsys, #dbgmem { margin:0; white-space:pre; }
+  #dbggpu canvas { width:100%; image-rendering:pixelated; background:#000; display:block; }
+  #dbggpu.big { position:fixed; inset:40px; z-index:20; background:var(--bg); border:1px solid var(--line); padding:8px; overflow:auto; }
+  #dbgfifo { margin:4px 0 0; padding:0; list-style:none; white-space:pre; }
+  #dbgfifo .head { color:var(--dim); } #dbgfifo .full { color:var(--err); } #dbgfifo .cmd { color:var(--glow); }
+  #dbgfifo .now { color:var(--warn); } #dbgfifo .word { padding-left:12px; }
   #dbgevents, #dbgbps { margin:0; padding:0; list-style:none; }
   #dbgbps button { padding:0 6px; margin-left:4px; }
   #dbglines { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
@@ -176,6 +181,7 @@
         <option value="">any event</option><option value="irq">IRQ raised</option><option value="interrupt">interrupt taken</option>
         <option value="exception">exception</option><option value="kcall">BIOS call</option><option value="gp0">GP0</option>
         <option value="gp1">GP1</option><option value="start">DMA start</option><option value="stall">stall</option>
+        <option value="draw">GPU drawing</option><option value="lost">GP0 write lost</option>
         <option value="unmapped">unmapped access</option><option value="instr">instruction</option>
       </select>
       <input id="dbgquery" type="text" placeholder="text to find (Enter: next, Shift+Enter: previous)">
@@ -186,6 +192,9 @@
       <h3>Pipeline</h3><table id="dbgpipe"></table>
       <h3>Registers</h3><div id="dbgregs"></div>
       <h3>System</h3><pre id="dbgsys"></pre>
+      <h3>GPU <select id="dbggpumode"><option value="vram">VRAM</option><option value="display">display</option></select>
+        <button id="dbggpubig" title="Enlarge">⤢</button></h3>
+      <div id="dbggpu"><canvas id="dbggpucanvas" width="1024" height="512"></canvas><div id="dbggpuinfo" class="t-dim"></div><ul id="dbgfifo"></ul></div>
       <h3>Memory <select id="dbgspace"><option value="cpu">CPU (RAM, scratchpad, BIOS)</option><option value="vram">VRAM</option><option value="spu">sound RAM</option></select>
         <input id="dbgaddr" type="text" value="80010000" size="9" aria-label="Address"></h3>
       <pre id="dbgmem"></pre>

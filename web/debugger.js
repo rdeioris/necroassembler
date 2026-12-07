@@ -6,6 +6,8 @@
 // Keys while it is open: ←/→ step by instruction, Shift+←/→ by cycle, F5 runs or stops, F9
 // sets or clears a breakpoint on the caret's line.
 
+import { mountGpuView } from "./gpu-view.js";
+
 export const STAGES = ["IF", "RD", "ALU", "MEM", "WB"];
 /** Cycles per animation frame while running (about 15 ms of PlayStation time). */
 export const RUN_CHUNK = 500_000;
@@ -94,6 +96,8 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   const ta = $("src"), canvas = $("dbgcanvas");
   const ac = new AbortController();
   const on = (el, ev, fn, opts = {}) => el.addEventListener(ev, fn, { ...opts, signal: ac.signal });
+  const gpuView = mountGpuView($);
+  on($("dbggpumode"), "change", () => refresh({ light: true }));
   const lineAddr = lineAddresses(listing);
   const breakpoints = new Map(); // line -> address
   const lanes = Debugger.lanes();
@@ -143,7 +147,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
 
   function applyBreakpoints() {
     if (!dbg) return;
-    const list = ["unmapped", ...[...breakpoints.values()].map((a) => "pc:" + hex8(a))];
+    const list = ["unmapped", "gpufull", ...[...breakpoints.values()].map((a) => "pc:" + hex8(a))];
     if (tempLine !== null && lineAddr.has(tempLine)) list.push("pc:" + hex8(lineAddr.get(tempLine)));
     dbg.set_breakpoints(list);
   }
@@ -155,6 +159,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     drawPipeline(s);
     drawRegs(s);
     drawSystem(s);
+    if (s.gpu) gpuView.draw(s, dbg);
     drawMemory();
     drawLines(s, !running);
     if (!light) {
@@ -404,6 +409,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     $("dbgrun").textContent = "Run";
     tempLine = null;
     ac.abort();
+    gpuView.clear();
     dbg?.free();
     dbg = null;
     document.body.classList.remove("debugging");
