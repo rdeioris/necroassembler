@@ -31,3 +31,29 @@ fn every_example_runs_two_frames() {
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
+
+/// Three NTSC frames: enough for every example to draw a whole frame.
+const LOSS_CYCLES: u64 = 3 * 571_212;
+
+/// No example loses a GP0 word: their senders wait for room in the GPU's FIFO (GPUSTAT bit 28).
+#[test]
+fn no_example_loses_a_gp0_word() {
+    let mut failures = vec![];
+    let mut names: Vec<_> = std::fs::read_dir(repo("examples/psx"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "s"))
+        .collect();
+    names.sort();
+    for path in names {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let exe = assemble(&format!("examples/psx/{name}"));
+        let mut t = Timeline::new(Psx::new(&exe, None).unwrap());
+        let lost = t.events(0, LOSS_CYCLES).points.iter().filter(|p| p.kind == "lost").count();
+        println!("{name}: {lost} words lost");
+        if lost > 0 {
+            failures.push(format!("{name}: {lost} GP0 words lost"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}

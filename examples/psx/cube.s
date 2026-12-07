@@ -224,14 +224,20 @@ gpu_ready:
         jr      $ra
         nop
 
-# Sends the $a1 words at $a0 to GP0.
+# Sends the $a1 words at $a0 to GP0 when it is ready for a command, waiting for room in the FIFO
+# (GPUSTAT bit 28) before every word, so none is lost.
 gp0_send:
         lw      $t9, GPUSTAT-IO($fp)
         lui     $t8, 0x0400
         and     $t9, $t9, $t8
         beqz    $t9, gp0_send
         nop
-send:   lw      $t0, 0($a0)
+send:   lw      $t9, GPUSTAT-IO($fp)
+        lui     $t8, 0x1000             # bit 28: room in the FIFO for a word
+        and     $t9, $t9, $t8
+        beqz    $t9, send
+        nop
+        lw      $t0, 0($a0)
         addiu   $a0, $a0, 4
         addiu   $a1, $a1, -1
         bnez    $a1, send
