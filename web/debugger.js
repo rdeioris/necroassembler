@@ -64,12 +64,16 @@ async function loadBios() {
 }
 
 let current = null;
+/** True while an open is waiting for the BIOS, so a double click doesn't open twice. */
+let opening = false;
 
 export function closeDebugger() {
   current?.close();
 }
 
 export async function openDebugger({ Debugger, $, exe, listing }) {
+  if (opening) return current;
+  opening = true;
   closeDebugger();
   const ta = $("src"), canvas = $("dbgcanvas");
   const ac = new AbortController();
@@ -79,8 +83,15 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   const lanes = Debugger.lanes();
   let dbg = null, running = false, prev = null, tempLine = null, hits = [], drag = null;
   let view = [0, 20_000];
+  const queued = []; // steps waiting for the next frame (held arrow keys)
+  let framePending = false;
 
-  const bios = await loadBios();
+  let bios;
+  try {
+    bios = await loadBios();
+  } finally {
+    opening = false;
+  }
   const biosBox = $("dbgbios");
   biosBox.disabled = !bios;
   $("dbgbioslabel").title = bios
@@ -99,6 +110,9 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
 
   function start() {
     running = false;
+    $("dbgrun").textContent = "Run";
+    tempLine = null;
+    queued.length = 0;
     dbg?.free();
     dbg = null;
     dbg = Debugger.load("psx", exe, listing, biosBox.checked ? { bios } : {});
@@ -110,12 +124,14 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   }
 
   function applyBreakpoints() {
+    if (!dbg) return;
     const list = ["unmapped", ...[...breakpoints.values()].map((a) => "pc:" + hex8(a))];
     if (tempLine !== null && lineAddr.has(tempLine)) list.push("pc:" + hex8(lineAddr.get(tempLine)));
     dbg.set_breakpoints(list);
   }
 
   function refresh({ light = false } = {}) {
+    if (!dbg) return;
     const s = JSON.parse(dbg.state());
     $("dbgpos").textContent = `cycle ${s.cycle.toLocaleString()} · frame ${s.frame} · line ${s.scanline}`;
     drawPipeline(s);
@@ -266,13 +282,26 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     g.fillStyle = "#7dff4f";
     g.fillRect(x(s.cycle) - 1, RULER_H, 2, H);
   }
-  const redrawTimeline = () => prev && drawTimeline(prev);
+  const redrawTimeline = () => dbg && prev && drawTimeline(prev);
   const cycleAt = (px) => view[0] + ((px - LABEL_W) / (canvas.clientWidth - LABEL_W)) * (view[1] - view[0]);
 
+  // Steps are applied together on the next animation frame, one refresh for all of them, so a held
+  // key (many repeats a second) can't pile up more redraws of the timeline than the page can do.
   function step(f) {
-    if (running) return;
-    f();
-    refresh();
+    if (running || !dbg) return;
+    queued.push(f);
+    if (framePending) return;
+    framePending = true;
+    requestAnimationFrame(() => {
+      framePending = false;
+      if (!dbg || running) return void (queued.length = 0);
+      const fs = queued.splice(0);
+      try {
+        for (const g of fs) g();
+      } finally {
+        refresh();
+      }
+    });
   }
 
   function runLoop() {
@@ -336,7 +365,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   }
 
   function find(forward) {
-    if (running) return;
+    if (running || !dbg) return;
     const c = dbg.find($("dbgkind").value, $("dbgquery").value, dbg.cycle(), forward);
     if (c === undefined || c === null) return message("no match", "");
     dbg.seek(c);
@@ -346,6 +375,9 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
 
   function close() {
     running = false;
+    queued.length = 0;
+    $("dbgrun").textContent = "Run";
+    tempLine = null;
     ac.abort();
     dbg?.free();
     dbg = null;
@@ -397,7 +429,8 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   on(ta, "scroll", () => prev && drawLines(prev, false));
   on(window, "resize", redrawTimeline);
   on(document, "keydown", (e) => {
-    if (e.target.matches?.("input, select")) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return; // the browser's own shortcuts
+    if (e.target !== ta && e.target.closest?.("input, select, textarea, [contenteditable]")) return;
     if (e.key === "F5") {
       e.preventDefault();
       running ? (stop(), refresh()) : runLoop();
@@ -412,9 +445,10 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   });
   on(canvas, "wheel", (e) => {
     e.preventDefault();
+    if (!dbg) return;
     const r = canvas.getBoundingClientRect();
     view = zoom(view, cycleAt(e.clientX - r.left), e.deltaY > 0 ? 1.25 : 0.8, Math.max(dbg.frontier(), view[1]));
-    redrawTimeline();
+    if (!running) redrawTimeline();
   }, { passive: false });
   on(canvas, "mousedown", (e) => { drag = { x: e.clientX, view: [...view], moved: false }; });
   on(window, "mousemove", (e) => {
@@ -425,7 +459,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
       const per = (drag.view[1] - drag.view[0]) / (canvas.clientWidth - LABEL_W);
       const a = Math.max(0, Math.round(drag.view[0] - dx * per));
       view = [a, a + drag.view[1] - drag.view[0]];
-      redrawTimeline();
+      if (!running) redrawTimeline();
     } else if (e.target === canvas) {
       const r = canvas.getBoundingClientRect();
       const px = e.clientX - r.left, py = e.clientY - r.top;
@@ -434,7 +468,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     }
   });
   on(window, "mouseup", (e) => {
-    if (drag && !drag.moved && e.target === canvas && !running) {
+    if (dbg && drag && !drag.moved && e.target === canvas && !running) {
       const r = canvas.getBoundingClientRect();
       const c = Math.round(cycleAt(e.clientX - r.left));
       if (c >= 0 && c <= dbg.frontier()) {
@@ -451,10 +485,10 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     const up = () => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
-      redrawTimeline();
+      if (dbg) redrawTimeline();
     };
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
+    window.addEventListener("mousemove", move, { signal: ac.signal });
+    window.addEventListener("mouseup", up, { signal: ac.signal });
   });
 
   drawBreakpoints();
