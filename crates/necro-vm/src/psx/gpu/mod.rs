@@ -13,6 +13,7 @@ use super::video::{self, Video};
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 pub mod command;
+pub mod pixel;
 pub mod vram;
 
 use command::{describe, params, rgb15, xy, Xfer};
