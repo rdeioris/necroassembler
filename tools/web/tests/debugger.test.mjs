@@ -63,3 +63,20 @@ test("debugger: only the PlayStation, and bad breakpoints are refused", () => {
   assert(err && err.includes("bogus"), err);
   d.free();
 });
+
+import { lineAddresses, zoom, dumpLines, colourOf } from "../../../web/debugger.js";
+
+test("debugger view: helpers", () => {
+  const m = lineAddresses([
+    { file: "main.s", line: 3, address: 0x80010000, length: 0 },
+    { file: "main.s", line: 3, address: 0x80010000, length: 8 },
+    { file: "main.s", line: 4, address: 0x80010008, length: 4 },
+    { file: "lib.s", line: 1, address: 0x8001000c, length: 4 },
+  ]);
+  assertEqual([...m], [[3, 0x80010000], [4, 0x80010008]], "main.s lines with code");
+  assertEqual(zoom([0, 1000], 500, 0.5, 10_000), [250, 750], "zoom in around the mouse");
+  assertEqual(zoom([0, 1000], 0, 2, 1500), [0, 2000], "zoom out, clamped at 0");
+  assertEqual(dumpLines(0x80010000, new Uint8Array([0x41, 0x42, 0, 0xff])), ["80010000  41 42 00 ff  AB.."], "dump");
+  assertEqual(colourOf("stall"), "#ff6b5b", "stalls are red");
+  assertEqual(colourOf("gp0"), colourOf("gp0"), "stable colours");
+});
