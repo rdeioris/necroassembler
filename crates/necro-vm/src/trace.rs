@@ -116,19 +116,35 @@ impl Trace {
             self.points.push(Point { lane, cycle, kind, text: text() });
         }
     }
+
+    /// Forgets what was recorded, except the last run of each lane, which can still grow: a long
+    /// replay can be looked at piece by piece without a run that crosses a piece looking new.
+    pub fn keep_open(&mut self) {
+        let mut runs = Vec::with_capacity(self.open.len());
+        for i in self.open.values_mut() {
+            runs.push(std::mem::replace(&mut self.runs[*i], Run { lane: Lane::If, from: 0, to: 0, kind: "", text: String::new(), key: 0 }));
+            *i = runs.len() - 1;
+        }
+        self.runs = runs;
+        self.points.clear();
+    }
 }
 
 /// Runs to draw `from..=to` on `width` pixels: in each lane, runs narrower than a pixel that
 /// follow each other closely become one run of kind "many", so a zoomed-out view stays small.
-pub fn merge(runs: &[Run], from: u64, to: u64, width: u32) -> Vec<Run> {
+/// `runs` is iterated once per lane and never copied, so it can be a filter over a large trace.
+pub fn merge<'a, I>(runs: I, from: u64, to: u64, width: u32) -> Vec<Run>
+where
+    I: IntoIterator<Item = &'a Run> + Clone,
+{
     let pixel = ((to - from + 1) / width.max(1) as u64).max(1);
-    let mut lanes: Vec<Lane> = runs.iter().map(|r| r.lane).collect();
+    let mut lanes: Vec<Lane> = runs.clone().into_iter().map(|r| r.lane).collect();
     lanes.sort();
     lanes.dedup();
     let mut out = vec![];
     for lane in lanes {
         let mut group: Option<(Run, u32)> = None;
-        for r in runs.iter().filter(|r| r.lane == lane && r.to >= from && r.from <= to) {
+        for r in runs.clone().into_iter().filter(|r| r.lane == lane && r.to >= from && r.from <= to) {
             let narrow = r.to - r.from + 1 < pixel;
             match (&mut group, narrow) {
                 (Some((g, n)), true) if r.from <= g.to + pixel => {
@@ -219,5 +235,22 @@ mod tests {
         assert_eq!((m[0].from, m[0].to, m[0].kind), (0, 991, "many"));
         assert_eq!(m[0].text, "100 events");
         assert_eq!(m[1].kind, "long");
+    }
+
+    #[test]
+    fn keeping_the_open_runs_lets_them_grow() {
+        let mut t = Trace::on();
+        t.span(Lane::Stall, 1, "stall", 3, || "a".into());
+        t.span(Lane::Stall, 2, "stall", 4, || "b".into());
+        t.span(Lane::If, 2, "instr", 1, || "c".into());
+        t.point(Lane::Irq, 2, "irq", || "d".into());
+        t.keep_open();
+        assert_eq!(t.runs.len(), 2);
+        assert!(t.points.is_empty());
+        t.span(Lane::Stall, 3, "stall", 4, || "b".into());
+        t.span(Lane::If, 3, "instr", 2, || "e".into());
+        let mut runs: Vec<_> = t.runs.iter().map(|r| (r.lane, r.from, r.to)).collect();
+        runs.sort();
+        assert_eq!(runs, [(Lane::If, 2, 2), (Lane::If, 3, 3), (Lane::Stall, 2, 3)]);
     }
 }

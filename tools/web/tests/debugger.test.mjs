@@ -53,6 +53,41 @@ test("debugger: events, search and memory", () => {
   d.free();
 });
 
+test("debugger: chained searches go from run to run, and a long one goes on where it stopped", () => {
+  const { d } = session();
+  d.run(300_000);
+  // the first stalls are instruction cache misses at cycles 1-7, 12-18...: Next goes to where
+  // each one starts, not one cycle further into the same stall
+  const a = d.find("stall", "", 0, true);
+  const b = d.find("stall", "", a, true);
+  const c = d.find("stall", "", b, true);
+  assertEqual([a, b], [2, 13], "the first stalls");
+  assert(c > b + 1, `the third stall at ${c}`);
+  assertEqual(d.find("stall", "", c, false), b, "Previous goes back to the start of the one before");
+  // nothing matches: each call searches 20 snapshot intervals (2,000,000 cycles), then says
+  // where to go on from, up to 50 intervals past the furthest the cursor has been (300,000)
+  assertEqual(d.find("irq", "no such event", 0, true), undefined, "not found yet");
+  assertEqual(d.resume(), 2_000_000, "forwards it stopped at");
+  assertEqual(d.find("irq", "no such event", 2_000_000, true), undefined, "not found yet");
+  assertEqual(d.resume(), 4_000_000, "and then at");
+  assertEqual(d.find("irq", "no such event", 4_000_000, true), undefined, "not found at all");
+  assertEqual(d.resume(), undefined, "50 intervals past the cursor is as far as it goes");
+  assertEqual(d.find("stall", "", 2, false), undefined, "nothing before the first");
+  assertEqual(d.resume(), undefined, "and nothing more to search");
+  assertEqual(d.cycle(), 300_000, "the cursor stays");
+  d.free();
+});
+
+test("debugger: the events window is at most 500,000 cycles wide", () => {
+  const { d } = session();
+  d.run(600_000);
+  assertEqual(JSON.parse(d.events(0, 500_001, ["WB"], 800)).too_wide, true, "wider");
+  const ev = JSON.parse(d.events(0, 500_000, lanes(), 800));
+  assertEqual(ev.too_wide, false, "the widest");
+  assert(ev.runs.length > 0 && ev.runs.length < 100_000, `runs merged to the width: ${ev.runs.length}`);
+  d.free();
+});
+
 test("debugger: only the PlayStation, and bad breakpoints are refused", () => {
   let err = null;
   try { necro.Debugger.load("nes", new Uint8Array(16), [], {}); } catch (e) { err = String(e); }
@@ -64,7 +99,8 @@ test("debugger: only the PlayStation, and bad breakpoints are refused", () => {
   d.free();
 });
 
-import { lineAddresses, zoom, dumpLines, colourOf } from "../../../web/debugger.js";
+import { lineAddresses, zoom, dumpLines, colourOf, searchStart, stoppedText, EVENTS_MAX } from "../../../web/debugger.js";
+const lanes = () => necro.Debugger.lanes();
 
 test("debugger view: helpers", () => {
   const m = lineAddresses([
@@ -79,4 +115,12 @@ test("debugger view: helpers", () => {
   assertEqual(dumpLines(0x80010000, new Uint8Array([0x41, 0x42, 0, 0xff])), ["80010000  41 42 00 ff  AB.."], "dump");
   assertEqual(colourOf("stall"), "#ff6b5b", "stalls are red");
   assertEqual(colourOf("gp0"), colourOf("gp0"), "stable colours");
+  assertEqual(EVENTS_MAX, 500_000, "the same widest view as necro-vm's");
+  const s = { kind: "stall", query: "", forward: true, cursor: 100 };
+  assertEqual(searchStart(null, s), 100, "a new search starts at the cursor");
+  assertEqual(searchStart({ ...s, resume: 2_000_100 }, s), 2_000_100, "searching again goes on");
+  assertEqual(searchStart({ ...s, resume: 2_000_100 }, { ...s, cursor: 5 }), 5, "the cursor moved: start again");
+  assertEqual(searchStart({ ...s, resume: 2_000_100 }, { ...s, forward: false }), 100, "the other way: start again");
+  assertEqual(stoppedText(true, 2_000_100), "not found up to cycle 2000100 — search again to continue", "forwards");
+  assertEqual(stoppedText(false, 1_000_002), "not found back to cycle 1000001 — search again to continue", "backwards");
 });

@@ -406,6 +406,8 @@ impl Component for Cpu {
         w.u32(self.pending.map_or(0, |(_, v)| v));
         w.opt_u32(self.retired);
         w.opt_u32(self.gte);
+        // what the last cycle stalled on, for the state shown at a snapshot's cycle
+        w.opt_u32(self.stall_now.map(|s| STALLS.iter().position(|x| *x == s).unwrap() as u32));
     }
     fn restore(&mut self, r: &mut Reader) {
         for v in &mut self.regs {
@@ -430,7 +432,7 @@ impl Component for Cpu {
         self.pending = reg.map(|reg| (reg as u8, v));
         self.retired = r.opt_u32();
         self.gte = r.opt_u32();
-        self.stall_now = None;
+        self.stall_now = r.opt_u32().map(|k| STALLS[k as usize]);
         self.mem_access = None;
         self.exception = None;
     }

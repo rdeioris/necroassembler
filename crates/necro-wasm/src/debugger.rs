@@ -15,6 +15,7 @@ use js_sys::{Array, Reflect, Uint8Array};
 use necro_vm::psx::session::{Line, Session};
 use necro_vm::psx::symbols::Symbols;
 use necro_vm::psx::Bios;
+use necro_vm::timeline::Found;
 use necro_vm::Lane;
 use wasm_bindgen::prelude::*;
 
@@ -25,6 +26,8 @@ fn get(o: &JsValue, key: &str) -> JsValue {
 #[wasm_bindgen]
 pub struct Debugger {
     s: Session,
+    /// Where the last search stopped short, to go on from.
+    resume: Option<u64>,
 }
 
 #[wasm_bindgen]
@@ -55,7 +58,7 @@ impl Debugger {
             rom: Uint8Array::new(&get(&b, "rom")).to_vec(),
             symbols: Symbols::parse(&get(&b, "symbols").as_string().unwrap_or_default()),
         });
-        Session::new(exe, bios, &lines).map(|s| Debugger { s }).map_err(|e| JsValue::from_str(&e))
+        Session::new(exe, bios, &lines).map(|s| Debugger { s, resume: None }).map_err(|e| JsValue::from_str(&e))
     }
 
     /// The timeline's lane names, in display order.
@@ -101,9 +104,24 @@ impl Debugger {
         self.s.events(from as u64, to as u64, &lanes, width)
     }
 
-    /// The cycle just after the next (or previous) matching event, or undefined.
+    /// The cycle just after the next (or previous) matching event, or undefined. One call
+    /// replays a bounded number of cycles: when it found nothing, `resume()` says whether there
+    /// is more to search.
     pub fn find(&mut self, kind: &str, query: &str, from: f64, forward: bool) -> Option<f64> {
-        self.s.find(kind, query, from as u64, forward).map(|c| c as f64)
+        let (at, resume) = match self.s.find(kind, query, from as u64, forward) {
+            Found::At(c) => (Some(c as f64), None),
+            Found::Stopped(c) => (None, Some(c)),
+            Found::NotFound => (None, None),
+        };
+        self.resume = resume;
+        at
+    }
+
+    /// After a `find` that returned undefined: the `from` that goes on with the search where it
+    /// stopped (forwards it searched the cycles before it; backwards the cycles from one before
+    /// it on), or undefined when there is nothing more to search.
+    pub fn resume(&self) -> Option<f64> {
+        self.resume.map(|c| c as f64)
     }
 
     pub fn cycle(&self) -> f64 {

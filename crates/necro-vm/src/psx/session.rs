@@ -6,11 +6,13 @@ use super::breakpoint::Breakpoint;
 use super::bus::physical;
 use super::{Bios, Psx};
 use crate::json::{arr, obj, str};
+use crate::timeline::Found;
 use crate::{merge, Lane, Stop, Timeline};
 use std::collections::HashMap;
 
-/// The widest range `events` replays; wider views get nothing until zoomed in.
-pub const EVENTS_MAX: u64 = 4_000_000;
+/// The widest range `events` replays; wider views get nothing until zoomed in. The pipeline
+/// starts a run almost every cycle, so this many cycles already make a couple of million runs.
+pub const EVENTS_MAX: u64 = 500_000;
 /// The most points `events` returns.
 const POINTS_MAX: usize = 5000;
 /// The most bytes `memory` returns in one call: VRAM's size, the largest space.
@@ -127,8 +129,8 @@ impl Session {
         }
         let want: Vec<Lane> = lanes.iter().filter_map(|l| Lane::parse(l)).collect();
         let trace = self.t.events(from, to);
-        let runs: Vec<_> = trace.runs.iter().filter(|r| want.contains(&r.lane)).cloned().collect();
-        let runs = arr(merge(&runs, from, to - 1, width).iter().map(|r| {
+        let runs = trace.runs.iter().filter(|r| want.contains(&r.lane));
+        let runs = arr(merge(runs, from, to - 1, width).iter().map(|r| {
             obj(&[
                 ("lane", str(&r.lane.name())),
                 ("from", r.from.to_string()),
@@ -144,8 +146,8 @@ impl Session {
     }
 
     /// The cycle just after the next (or previous) event of `kind` (any if empty) whose text
-    /// contains `query` (any case).
-    pub fn find(&mut self, kind: &str, query: &str, from: u64, forward: bool) -> Option<u64> {
+    /// contains `query` (any case); see Timeline::find, which stops after a budget of replays.
+    pub fn find(&mut self, kind: &str, query: &str, from: u64, forward: bool) -> Found {
         let q = query.to_lowercase();
         self.t.find(from, forward, &|k, text| (kind.is_empty() || k == kind) && (q.is_empty() || text.to_lowercase().contains(&q)))
     }
@@ -225,7 +227,11 @@ mod tests {
         assert!(e.ends_with("\"too_wide\":false}"));
         let wide = s.events(0, EVENTS_MAX + 5, &["WB".into()], 100);
         assert!(wide.contains("\"too_wide\":true"));
-        assert_eq!(s.find("instr", "ADDIU", 0, true).map(|c| c > 0), Some(true), "case-insensitive");
-        assert_eq!(s.find("instr", "no such text", 0, true), None);
+        assert!(matches!(s.find("instr", "ADDIU", 0, true), Found::At(c) if c > 0), "case-insensitive");
+        // 20 intervals a call, up to 50 past the cursor's 2,000
+        assert_eq!(s.find("instr", "no such text", 0, true), Found::Stopped(20_000));
+        assert_eq!(s.find("instr", "no such text", 20_000, true), Found::Stopped(40_000));
+        assert_eq!(s.find("instr", "no such text", 40_000, true), Found::NotFound);
+        assert_eq!(s.t.cycle(), 2000);
     }
 }

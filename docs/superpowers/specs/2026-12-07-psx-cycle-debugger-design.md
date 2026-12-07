@@ -1,6 +1,6 @@
 # PlayStation cycle debugger — design
 
-Date: 2026-12-07. Status: approved in brainstorming, awaiting spec review.
+Date: 2026-12-07.
 
 ## Goal
 
@@ -138,8 +138,11 @@ line, address and length of each statement), and that is the debug information.
 - **DMA.** The 7 channels (MDEC in and out, GPU, CD, SPU, PIO, OT clear):
   - **Modes:** block, request (slices) and linked-list.
   - **Control:** priorities, `DPCR`, and `DICR` with its per-channel flags and master interrupt.
-  - **Bus sharing:** the CPU and DMA alternate on the bus as psx-spx describes, and DMA owning the
-    bus stalls the CPU's memory accesses.
+  - **Bus sharing:** a DMA transfer owns the bus from its start until it ends, and while it does
+    the CPU's memory accesses (and fetches that miss the instruction cache) stall. **Known gap:**
+    the CPU and DMA don't alternate between request slices or linked-list nodes as psx-spx
+    describes; the bus lane under-shows that interleaving until it is built, which will change
+    DMA timings and the CPU's DMA stalls.
 - **GPU stub.**
   - Every GP0 and GP1 command is decoded into readable text, e.g. "Gouraud triangle (10,20) (300,40)
     (160,220)", together with its parameter words.
@@ -196,8 +199,13 @@ line, address and length of each statement), and that is the debug information.
   tracing off. Stepping one instruction back means seeking to the cycle where the previous
   instruction entered its stage.
 - **Trace events.** Runs record nothing. `events()` replays the range it is asked for from the
-  nearest snapshot (at most 100,000 cycles of extra work) and caches the last window; a search
-  replays one snapshot range at a time until it finds a match.
+  nearest snapshot (at most 100,000 cycles of extra work) and caches the last window, at most
+  500,000 cycles wide (the pipeline starts a run almost every cycle, so a wider window would not
+  fit in the browser's memory). A search replays one snapshot range at a time; a run matches
+  only where it starts, so one still going at the start of a range is not a new match. One
+  search replays at most 20 snapshot ranges (2,000,000 cycles), seeks back to the cursor once,
+  and says where it stopped, so searching again goes on from there. Forwards it goes up to 50
+  ranges past the furthest cycle the cursor has been.
 - **Input log.** Changes are stored with the cycle they happened on. It is empty in this milestone,
   since the controller stub answers "nothing present", but the structure exists from the start.
 - **Self-check.** `state_hash()` hashes the whole machine. `tests/psx_snapshots.rs` checks seeks against forward runs, and stepping back over a whole frame
@@ -216,9 +224,10 @@ The bindings are in `crates/necro-wasm`. A `Debugger` object is exported:
 | `set_breakpoints(list)` | a source line or address, a memory read or write of a range, an IRQ raised, a DMA channel starting, a GP0 or GP1 command |
 | `state()` | JSON at the cursor: registers, COP0, the 5 stages (instruction, source line, stall cause), bus owner, timers, DMA, `I_STAT`/`I_MASK`, `GPUSTAT` |
 | `memory(addr, len, space)` | raw bytes at the cursor; `space` is "cpu", "vram" or "spu" |
-| `events(from, to, lanes, width)` | runs and points per lane. When the range has more cycles than `width` pixels, runs are merged in Rust before they are sent. It also returns `too_wide`, true past 4,000,000 cycles. |
-| `find(kind, query, from, dir)` | the cycle of the next or previous match |
-| `lanes()`, `cycle()`, `frontier()` | the lane names, the cursor's cycle, and the furthest cycle run so far |
+| `events(from, to, lanes, width)` | runs and points per lane. When the range has more cycles than `width` pixels, runs are merged in Rust before they are sent. It also returns `too_wide`, true past 500,000 cycles. |
+| `find(kind, query, from, forward)` | the cycle of the next (`forward` true) or previous match, or undefined. One call searches at most 20 snapshot ranges. |
+| `resume()` | after a `find` that returned undefined: the `from` that goes on with the search where it stopped, or undefined when there is nothing more to search |
+| `Debugger.lanes()` (static), `cycle()`, `frontier()` | the lane names, the cursor's cycle, and the furthest cycle run so far |
 
 A search result and a breakpoint leave the cursor just after the event (`cycle + 1`), so the panels
 show its effect. Breakpoints are strings (`pc:80010010`, `write:801F0000-801F0003`, `irq:0`,
@@ -272,8 +281,8 @@ target already outputs a PS-X EXE) and opens the debugger with layout B:
 - **OpenBIOS boot:** OpenBIOS reaches the shell entry in the machine within 100 million cycles,
   without the watchdog firing.
 - **Emulator tests with OpenBIOS:** `tools/emulator/run_tests.py` also runs every PSX test in MAME
-  booting OpenBIOS as the `psu` BIOS (`ps-20a.bin`), with the program side-loaded by MAME's
-  quickload. A test header line `; BIOS openbios` (or `both`) chooses it; `cpu_test.s` runs with
+  booting OpenBIOS as the `psu` BIOS (`ps-20a.bin`), with the program side-loaded by a Lua
+  script once the shell is reached. A test header line `; BIOS openbios` (or `both`) chooses it; `cpu_test.s` runs with
   both. `tools/vm/compare.py` can compare through OpenBIOS too, starting both traces at the
   side-load.
 - **Snapshots:**

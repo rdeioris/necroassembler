@@ -9,6 +9,8 @@
 export const STAGES = ["IF", "RD", "ALU", "MEM", "WB"];
 /** Cycles per animation frame while running (about 15 ms of PlayStation time). */
 export const RUN_CHUNK = 500_000;
+/** The widest view the timeline draws (necro_vm::psx::session::EVENTS_MAX). */
+export const EVENTS_MAX = 500_000;
 const LANE_H = 16, LABEL_W = 64, RULER_H = 18;
 const PALETTE = ["#6fc3ff", "#f2c14e", "#b9a3ff", "#ffb86c", "#c3e88d", "#ff9fd8"];
 
@@ -52,6 +54,20 @@ export function colourOf(kind) {
   return PALETTE[h % PALETTE.length];
 }
 
+/** Where a search starts: where the last one stopped short, when it is the same search from
+ * the same cursor (the user asked again to go on), otherwise at the cursor. */
+export function searchStart(last, search) {
+  const same = last && ["kind", "query", "forward", "cursor"].every((k) => last[k] === search[k]);
+  return same ? last.resume : search.cursor;
+}
+
+/** What to say when a search stopped after its budget; `resume` is Debugger.resume(). */
+export function stoppedText(forward, resume) {
+  return forward
+    ? `not found up to cycle ${resume} — search again to continue`
+    : `not found back to cycle ${resume - 1} — search again to continue`;
+}
+
 /** OpenBIOS from web/bios (tools/build-web.sh copies it there), or null. */
 async function loadBios() {
   try {
@@ -83,6 +99,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   const lanes = Debugger.lanes();
   let dbg = null, running = false, prev = null, tempLine = null, hits = [], drag = null;
   let view = [0, 20_000];
+  let lastSearch = null; // a search that stopped short, to go on with
   const queued = []; // steps waiting for the next frame (held arrow keys)
   let framePending = false;
 
@@ -117,6 +134,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     dbg = null;
     dbg = Debugger.load("psx", exe, listing, biosBox.checked ? { bios } : {});
     prev = null;
+    lastSearch = null;
     view = [0, 20_000];
     applyBreakpoints();
     message(biosBox.checked ? "Booting OpenBIOS: run (F5) to reach the program" : "");
@@ -248,7 +266,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     const ev = JSON.parse(dbg.events(a, Math.min(b, s.frontier), lanes, Math.max(1, Math.round(W - LABEL_W))));
     if (ev.too_wide) {
       g.fillStyle = "#f2c14e";
-      g.fillText("zoom in to see events (4,000,000 cycles at most)", LABEL_W + 8, RULER_H + LANE_H / 2);
+      g.fillText(`zoom in to see events (${EVENTS_MAX.toLocaleString("en-US")} cycles at most)`, LABEL_W + 8, RULER_H + LANE_H / 2);
     }
     for (const r of ev.runs) {
       const y = row.get(r.lane);
@@ -366,8 +384,15 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
 
   function find(forward) {
     if (running || !dbg) return;
-    const c = dbg.find($("dbgkind").value, $("dbgquery").value, dbg.cycle(), forward);
-    if (c === undefined || c === null) return message("no match", "");
+    const search = { kind: $("dbgkind").value, query: $("dbgquery").value, forward, cursor: dbg.cycle() };
+    const c = dbg.find(search.kind, search.query, searchStart(lastSearch, search), forward);
+    lastSearch = null;
+    if (c === undefined || c === null) {
+      const resume = dbg.resume();
+      if (resume === undefined || resume === null) return message("no match", "");
+      lastSearch = { ...search, resume };
+      return message(stoppedText(forward, resume), "");
+    }
     dbg.seek(c);
     message("");
     refresh();

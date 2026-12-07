@@ -5,6 +5,7 @@ mod common;
 
 use common::assemble;
 use necro_vm::psx::Psx;
+use necro_vm::timeline::Found;
 use necro_vm::{Machine, Timeline, Trace};
 
 fn program() -> Vec<u8> {
@@ -51,4 +52,73 @@ fn stepping_back_over_a_frame_matches_forwards() {
     }
     back.reverse();
     assert_eq!(forward, back);
+}
+
+/// Where each run of `kind` starts in cycles `0..cycles`, from one trace of the whole range.
+fn run_starts(exe: &[u8], cycles: u64, kind: &str) -> Vec<u64> {
+    let mut p = Psx::new(exe, None).unwrap();
+    let mut t = Trace::on();
+    while p.cycle() < cycles {
+        p.tick(&mut t);
+    }
+    let mut starts: Vec<u64> = t.runs.iter().filter(|r| r.kind == kind).map(|r| r.from).collect();
+    starts.sort();
+    starts.dedup();
+    starts
+}
+
+/// Chains searches as the debugger's Next and Previous buttons do, going on after each stop.
+fn chain(t: &mut Timeline<Psx>, from: u64, forward: bool, kind: &str, until: impl Fn(u64) -> bool) -> Vec<u64> {
+    let mut hits = vec![];
+    let mut c = from;
+    loop {
+        match t.find(c, forward, &|k, _| k == kind) {
+            Found::At(n) if !until(n) => {
+                hits.push(n - 1);
+                c = n;
+            }
+            Found::Stopped(n) if !until(n) => c = n,
+            _ => return hits,
+        }
+    }
+}
+
+#[test]
+fn chained_searches_find_each_run_once_where_it_starts() {
+    let exe = assemble("examples/psx/dma.s");
+    // dma.s stalls every few cycles from about 70,000 on
+    let (start, end) = (80_000, 100_000);
+    let stalls: Vec<u64> = run_starts(&exe, end, "stall").into_iter().filter(|&c| c >= start).collect();
+    assert!(stalls.len() > 1000, "dma.s stalls: {}", stalls.len());
+    let mut t = Timeline::new(Psx::new(&exe, None).unwrap());
+    // short intervals, so searches go on across many piece boundaries
+    t.every = 200;
+    t.run(end);
+    let forward = chain(&mut t, start, true, "stall", |n| n > end);
+    assert_eq!(forward, stalls, "forwards");
+    let mut back = chain(&mut t, end + 1, false, "stall", |n| n <= start);
+    back.reverse();
+    assert_eq!(back, stalls, "backwards");
+    assert_eq!(t.cycle(), end, "the cursor stays");
+}
+
+#[test]
+fn the_stall_at_a_snapshot_is_the_one_seen_running() {
+    let exe = assemble("examples/psx/dma.s");
+    let mut t = Timeline::new(Psx::new(&exe, None).unwrap());
+    t.every = 97; // dma.s stalls in a loop of 6 cycles: snapshots must not keep its phase
+    t.run(80_000);
+    let mut seen = vec![];
+    while t.cycle() < 100_000 {
+        t.run(1);
+        if t.cycle() % 97 == 0 {
+            seen.push((t.cycle(), t.m.cpu.stall_now));
+        }
+    }
+    assert!(seen.iter().filter(|s| s.1.is_some()).count() > 5, "stalls at snapshot cycles: {seen:?}");
+    for &(c, stall) in &seen {
+        t.seek(0);
+        t.seek(c); // lands on the snapshot taken at c
+        assert_eq!(t.m.cpu.stall_now, stall, "cycle {c}");
+    }
 }

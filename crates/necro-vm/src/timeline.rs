@@ -12,6 +12,20 @@ use crate::{Machine, Reader, Stop, Trace, Writer};
 const KEYFRAME_EVERY: u32 = 16;
 /// How far `find` looks past the furthest cycle reached, in snapshot intervals.
 const FIND_AHEAD: u64 = 50;
+/// The most snapshot intervals one `find` replays before it stops and says where it got to.
+pub const FIND_BUDGET: u64 = 20;
+
+/// What `find` found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// The cursor just after the matching event.
+    At(u64),
+    /// No match in the cycles replayed, but there are more: `find` from this cycle, the same
+    /// way, goes on where this search stopped.
+    Stopped(u64),
+    /// No match anywhere.
+    NotFound,
+}
 
 pub struct Snapshot {
     pub cycle: u64,
@@ -36,6 +50,9 @@ pub struct Timeline<M: Machine> {
     snaps: Vec<Snapshot>,
     used: usize,
     frontier: u64,
+    /// The furthest cycle the cursor has been at: a search looks ahead of it, not of its own
+    /// replays, so searching again and again doesn't run on forever.
+    reached: u64,
     /// The next snapshot must be full: dirty bits are only relative to a restore.
     next_full: bool,
     since_full: u32,
@@ -54,6 +71,7 @@ impl<M: Machine> Timeline<M> {
             snaps: vec![],
             used: 0,
             frontier: 0,
+            reached: 0,
             next_full: true,
             since_full: 0,
             inputs: vec![],
@@ -61,6 +79,7 @@ impl<M: Machine> Timeline<M> {
             thin_at: 1,
         };
         t.frontier = t.m.cycle();
+        t.reached = t.frontier;
         t.snapshot();
         t
     }
@@ -175,6 +194,12 @@ impl<M: Machine> Timeline<M> {
 
     /// Runs up to `max` cycles; stops early at a breakpoint or error.
     pub fn run(&mut self, max: u64) -> Option<Stop> {
+        let stop = self.run_quiet(max);
+        self.reached = self.reached.max(self.cycle());
+        stop
+    }
+
+    fn run_quiet(&mut self, max: u64) -> Option<Stop> {
         let mut quiet = Trace::default();
         for _ in 0..max {
             if let Some(why) = self.m.halted() {
@@ -189,6 +214,12 @@ impl<M: Machine> Timeline<M> {
 
     /// Goes to `target` (breakpoints are ignored on the way). Stops early if the machine halts.
     pub fn seek(&mut self, target: u64) {
+        self.goto(target);
+        self.reached = self.reached.max(self.cycle());
+    }
+
+    /// `seek` for the timeline's own replays, which don't count as the cursor going there.
+    fn goto(&mut self, target: u64) {
         let c = self.m.cycle();
         if target < c || target - c > self.every {
             let k = self.snaps.partition_point(|s| s.cycle <= target).max(1) - 1;
@@ -214,6 +245,7 @@ impl<M: Machine> Timeline<M> {
                 break;
             }
         }
+        self.reached = self.reached.max(self.cycle());
         self.cycle()
     }
 
@@ -250,53 +282,92 @@ impl<M: Machine> Timeline<M> {
         let hit = matches!(&self.cache, Some((f, t, _)) if *f == from && *t == to);
         if !hit {
             let cur = self.cycle();
-            self.seek(from);
+            self.goto(from);
             let mut t = Trace::on();
             while self.cycle() < to && self.m.halted().is_none() {
                 self.step_with(&mut t);
             }
-            self.seek(cur);
+            self.goto(cur);
             self.cache = Some((from, to, t));
         }
         &self.cache.as_ref().unwrap().2
     }
 
-    /// The cursor just after the first event (forwards) or the last one (backwards) from `from`
-    /// whose kind and text match. Forwards it looks up to 50 snapshot intervals past the
-    /// furthest cycle reached.
-    pub fn find(&mut self, from: u64, forward: bool, pred: &dyn Fn(&str, &str) -> bool) -> Option<u64> {
+    /// The first event (forwards) or the last one (backwards) from `from` whose kind and text
+    /// match; the cursor doesn't move. A run matches where it starts, so one that is still going
+    /// at `from` is not a new match. Forwards it looks at cycles `from..`, up to 50 snapshot
+    /// intervals past the furthest cycle the cursor has been; backwards at cycles before `from - 1` (the
+    /// cursor of the last match), down to the start. One call replays at most `FIND_BUDGET`
+    /// snapshot intervals: past that it answers `Found::Stopped` with where to go on from.
+    pub fn find(&mut self, from: u64, forward: bool, pred: &dyn Fn(&str, &str) -> bool) -> Found {
+        let cur = self.cycle();
+        let found = if forward { self.find_forward(from, pred) } else { self.find_backward(from, pred) };
+        self.goto(cur);
+        found
+    }
+
+    /// Replays from `from - 1` with one trace, looking at it a snapshot interval at a time.
+    fn find_forward(&mut self, from: u64, pred: &dyn Fn(&str, &str) -> bool) -> Found {
         let chunk = self.every;
-        let hits = |t: &Trace, a: u64, b: u64| -> Vec<u64> {
+        let limit = self.reached + FIND_AHEAD * chunk;
+        self.goto(from.saturating_sub(1));
+        let mut t = Trace::on();
+        let mut a = from;
+        for _ in 0..FIND_BUDGET {
+            if a >= limit {
+                return Found::NotFound;
+            }
+            let b = a + chunk;
+            while self.cycle() < b && self.m.halted().is_none() {
+                self.step_with(&mut t);
+            }
             let p = t.points.iter().filter(|p| p.cycle >= a && p.cycle < b && pred(p.kind, &p.text)).map(|p| p.cycle);
             let r = t.runs.iter().filter(|r| r.from >= a && r.from < b && pred(r.kind, &r.text)).map(|r| r.from);
-            p.chain(r).collect()
-        };
-        if forward {
-            let limit = self.frontier.max(from) + FIND_AHEAD * chunk;
-            let mut a = from;
-            while a < limit {
-                let b = a + chunk;
-                let t = self.events(a, b).clone();
-                if let Some(c) = hits(&t, a, b).into_iter().min() {
-                    return Some(c + 1);
-                }
-                if self.m.halted().is_some() && self.frontier < b {
-                    return None;
-                }
-                a = b;
+            if let Some(c) = p.chain(r).min() {
+                return Found::At(c + 1);
             }
-        } else {
-            let mut b = from.saturating_sub(1);
-            while b > 0 {
-                let a = b.saturating_sub(chunk);
-                let t = self.events(a, b).clone();
-                if let Some(c) = hits(&t, a, b).into_iter().max() {
-                    return Some(c + 1);
-                }
-                b = a;
+            if self.cycle() < b {
+                return Found::NotFound; // halted
             }
+            t.keep_open();
+            a = b;
         }
-        None
+        if a >= limit {
+            Found::NotFound
+        } else {
+            Found::Stopped(a)
+        }
+    }
+
+    /// Replays the cycles before the cursor a snapshot interval at a time, newest first. Each
+    /// piece `lo..=hi` starts at a snapshot `lo` and keeps only the runs that start after it (a
+    /// run seen at `lo` may have started before); `lo` is looked at with the piece before it.
+    fn find_backward(&mut self, from: u64, pred: &dyn Fn(&str, &str) -> bool) -> Found {
+        let first = self.snaps[0].cycle;
+        if from < 2 || from - 2 < first {
+            return Found::NotFound;
+        }
+        let mut hi = from - 2;
+        for _ in 0..FIND_BUDGET {
+            let k = self.snaps.partition_point(|s| s.cycle < hi).max(1) - 1;
+            let lo = self.snaps[k].cycle.max(hi.saturating_sub(self.every));
+            self.goto(lo);
+            let mut t = Trace::on();
+            while self.cycle() <= hi && self.m.halted().is_none() {
+                self.step_with(&mut t);
+            }
+            let keep = |c: u64| (c > lo || lo == first) && c <= hi;
+            let p = t.points.iter().filter(|p| keep(p.cycle) && pred(p.kind, &p.text)).map(|p| p.cycle);
+            let r = t.runs.iter().filter(|r| keep(r.from) && pred(r.kind, &r.text)).map(|r| r.from);
+            if let Some(c) = p.chain(r).max() {
+                return Found::At(c + 1);
+            }
+            if lo == first {
+                return Found::NotFound;
+            }
+            hi = lo;
+        }
+        Found::Stopped(hi + 2)
     }
 
     /// Changes an input at the cursor. Later snapshots are dropped: the future changed.
@@ -310,6 +381,7 @@ impl<M: Machine> Timeline<M> {
             self.used -= s.size();
         }
         self.frontier = c;
+        self.reached = c;
         self.next_full = true;
         self.cache = None;
     }
@@ -352,6 +424,7 @@ mod tests {
             self.retired = (self.cycle % 3 == 0).then_some(self.cycle as u32);
             let c = self.cycle;
             t.point(Lane::Bios, c, "write", || format!("{a:x}"));
+            t.span(Lane::Stall, c, "busy", c / 1500, || format!("busy {}", c / 1500));
             self.cycle += 1;
             if self.cycle == self.halt_at {
                 self.stop = Some(Stop::Error("halt".into()));
@@ -470,8 +543,71 @@ mod tests {
         t.run(3000);
         let text = t.events(250, 251).points[0].text.clone();
         let q = text.clone();
-        assert_eq!(t.find(100, true, &|k, s| k == "write" && s == q), Some(251));
-        assert_eq!(t.find(2000, false, &|k, s| k == "write" && s == text), Some(251));
+        assert_eq!(t.find(100, true, &|k, s| k == "write" && s == q), Found::At(251));
+        assert_eq!(t.find(2000, false, &|k, s| k == "write" && s == text), Found::At(251));
+        assert_eq!(t.cycle(), 3000, "the cursor stays");
+    }
+
+    #[test]
+    fn find_matches_a_run_where_it_starts_only() {
+        // runs of 1,500 cycles start at 0, 1500, 3000...; snapshots every 1,000 cycles cut them
+        let mut t = timeline();
+        t.run(5000);
+        let busy = |k: &str, _: &str| k == "busy";
+        let mut hits = vec![];
+        let mut c = 0;
+        while let Found::At(n) = t.find(c, true, &busy) {
+            hits.push(n);
+            c = n;
+            if hits.len() == 4 {
+                break;
+            }
+        }
+        assert_eq!(hits, [1, 1501, 3001, 4501]);
+        let mut hits = vec![];
+        let mut c = 4501;
+        while let Found::At(n) = t.find(c, false, &busy) {
+            hits.push(n);
+            c = n;
+        }
+        assert_eq!(hits, [3001, 1501, 1]);
+        assert_eq!(t.cycle(), 5000);
+    }
+
+    #[test]
+    fn find_stops_after_its_budget_and_goes_on_from_there() {
+        let mut t = timeline();
+        t.run(30_000);
+        let none = |_: &str, _: &str| false;
+        // forwards: 20 intervals a call, until 50 intervals past the furthest cursor (30,000)
+        assert_eq!(t.find(0, true, &none), Found::Stopped(20_000));
+        assert_eq!(t.find(20_000, true, &none), Found::Stopped(40_000));
+        assert_eq!(t.find(40_000, true, &none), Found::Stopped(60_000));
+        assert_eq!(t.find(60_000, true, &none), Found::NotFound);
+        assert_eq!(t.cycle(), 30_000, "the cursor stays");
+        // backwards from 80,000: 20 intervals a call, down to the start
+        let (mut from, mut calls) = (80_000, 0);
+        loop {
+            calls += 1;
+            match t.find(from, false, &none) {
+                Found::Stopped(n) => {
+                    assert!(n < from && from - n <= 20 * 1000 + 2, "{from} -> {n}");
+                    from = n;
+                }
+                f => {
+                    assert_eq!(f, Found::NotFound);
+                    break;
+                }
+            }
+        }
+        assert_eq!(calls, 4);
+        // going on after a stop finds what one long search would
+        let far = |k: &str, s: &str| k == "busy" && s == "busy 40"; // the run from 60,000
+        assert_eq!(t.find(0, true, &far), Found::Stopped(20_000));
+        assert_eq!(t.find(20_000, true, &far), Found::Stopped(40_000));
+        assert_eq!(t.find(40_000, true, &far), Found::Stopped(60_000));
+        assert_eq!(t.find(60_000, true, &far), Found::At(60_001));
+        assert_eq!(t.find(79_000, false, &far), Found::At(60_001));
     }
 
     #[test]
