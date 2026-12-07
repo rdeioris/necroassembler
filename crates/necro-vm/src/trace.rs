@@ -1,0 +1,223 @@
+//! What a machine did, cycle by cycle: runs (a span of cycles in one lane, e.g. a stall and its
+//! cause) and points (one event, e.g. an interrupt raised). Runs with the same key in consecutive
+//! cycles grow instead of repeating. When a trace is off, recording costs one branch and the text
+//! is never built.
+
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Lane {
+    If,
+    Rd,
+    Alu,
+    Mem,
+    Wb,
+    Stall,
+    Bus,
+    Dma(u8),
+    Irq,
+    Timer(u8),
+    Gpu,
+    Spu,
+    Mdec,
+    Cd,
+    Pad,
+    Bios,
+}
+
+impl Lane {
+    pub fn name(&self) -> String {
+        match self {
+            Lane::If => "IF".into(),
+            Lane::Rd => "RD".into(),
+            Lane::Alu => "ALU".into(),
+            Lane::Mem => "MEM".into(),
+            Lane::Wb => "WB".into(),
+            Lane::Stall => "stall".into(),
+            Lane::Bus => "bus".into(),
+            Lane::Dma(n) => format!("DMA{n}"),
+            Lane::Irq => "IRQ".into(),
+            Lane::Timer(n) => format!("timer{n}"),
+            Lane::Gpu => "GPU".into(),
+            Lane::Spu => "SPU".into(),
+            Lane::Mdec => "MDEC".into(),
+            Lane::Cd => "CD".into(),
+            Lane::Pad => "pad".into(),
+            Lane::Bios => "BIOS".into(),
+        }
+    }
+    pub fn parse(s: &str) -> Option<Lane> {
+        Lane::all().into_iter().find(|l| l.name() == s)
+    }
+    /// Every lane, in display order.
+    pub fn all() -> Vec<Lane> {
+        let mut v = vec![Lane::If, Lane::Rd, Lane::Alu, Lane::Mem, Lane::Wb, Lane::Stall, Lane::Bus];
+        v.extend((0..7).map(Lane::Dma));
+        v.push(Lane::Irq);
+        v.extend((0..3).map(Lane::Timer));
+        v.extend([Lane::Gpu, Lane::Spu, Lane::Mdec, Lane::Cd, Lane::Pad, Lane::Bios]);
+        v
+    }
+}
+
+/// Cycles `from..=to` in one lane.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    pub lane: Lane,
+    pub from: u64,
+    pub to: u64,
+    pub kind: &'static str,
+    pub text: String,
+    pub key: u64,
+}
+
+/// One event.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Point {
+    pub lane: Lane,
+    pub cycle: u64,
+    pub kind: &'static str,
+    pub text: String,
+}
+
+#[derive(Clone, Default)]
+pub struct Trace {
+    pub enabled: bool,
+    pub runs: Vec<Run>,
+    pub points: Vec<Point>,
+    open: HashMap<Lane, usize>,
+}
+
+impl Trace {
+    pub fn on() -> Self {
+        Trace { enabled: true, ..Default::default() }
+    }
+
+    /// Records that `lane` is doing `kind` (identified by `key`) at `cycle`.
+    #[inline]
+    pub fn span(&mut self, lane: Lane, cycle: u64, kind: &'static str, key: u64, text: impl FnOnce() -> String) {
+        if !self.enabled {
+            return;
+        }
+        if let Some(&i) = self.open.get(&lane) {
+            let r = &mut self.runs[i];
+            if r.key == key && r.kind == kind && r.to + 1 == cycle {
+                r.to = cycle;
+                return;
+            }
+        }
+        self.runs.push(Run { lane, from: cycle, to: cycle, kind, text: text(), key });
+        self.open.insert(lane, self.runs.len() - 1);
+    }
+
+    #[inline]
+    pub fn point(&mut self, lane: Lane, cycle: u64, kind: &'static str, text: impl FnOnce() -> String) {
+        if self.enabled {
+            self.points.push(Point { lane, cycle, kind, text: text() });
+        }
+    }
+}
+
+/// Runs to draw `from..=to` on `width` pixels: in each lane, runs narrower than a pixel that
+/// follow each other closely become one run of kind "many", so a zoomed-out view stays small.
+pub fn merge(runs: &[Run], from: u64, to: u64, width: u32) -> Vec<Run> {
+    let pixel = ((to - from + 1) / width.max(1) as u64).max(1);
+    let mut lanes: Vec<Lane> = runs.iter().map(|r| r.lane).collect();
+    lanes.sort();
+    lanes.dedup();
+    let mut out = vec![];
+    for lane in lanes {
+        let mut group: Option<(Run, u32)> = None;
+        for r in runs.iter().filter(|r| r.lane == lane && r.to >= from && r.from <= to) {
+            let narrow = r.to - r.from + 1 < pixel;
+            match (&mut group, narrow) {
+                (Some((g, n)), true) if r.from <= g.to + pixel => {
+                    g.to = r.to;
+                    *n += 1;
+                }
+                _ => {
+                    if let Some(g) = group.take() {
+                        out.push(finish(g));
+                    }
+                    if narrow {
+                        group = Some((r.clone(), 1));
+                    } else {
+                        out.push(r.clone());
+                    }
+                }
+            }
+        }
+        if let Some(g) = group {
+            out.push(finish(g));
+        }
+    }
+    out
+}
+
+fn finish((mut r, n): (Run, u32)) -> Run {
+    if n > 1 {
+        r.kind = "many";
+        r.text = format!("{n} events");
+    }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_span_with_the_same_key_grows() {
+        let mut t = Trace::on();
+        for c in 10..15 {
+            t.span(Lane::Stall, c, "stall", 3, || "bus owned by DMA".into());
+        }
+        t.span(Lane::Stall, 15, "stall", 4, || "load".into());
+        t.span(Lane::Stall, 17, "stall", 4, || "load".into()); // a gap: a new run
+        assert_eq!(t.runs.len(), 3);
+        assert_eq!((t.runs[0].from, t.runs[0].to), (10, 14));
+        assert_eq!(t.runs[0].text, "bus owned by DMA");
+        assert_eq!((t.runs[2].from, t.runs[2].to), (17, 17));
+    }
+
+    #[test]
+    fn lanes_do_not_mix() {
+        let mut t = Trace::on();
+        t.span(Lane::If, 1, "instr", 1, || "a".into());
+        t.span(Lane::Rd, 2, "instr", 1, || "b".into());
+        t.span(Lane::If, 2, "instr", 1, || "a".into());
+        assert_eq!(t.runs.len(), 2);
+        assert_eq!(t.runs[0].to, 2);
+    }
+
+    #[test]
+    fn an_off_trace_never_builds_text() {
+        let mut t = Trace::default();
+        t.span(Lane::Bus, 1, "dma", 0, || panic!("text built"));
+        t.point(Lane::Irq, 1, "irq", || panic!("text built"));
+        assert!(t.runs.is_empty() && t.points.is_empty());
+    }
+
+    #[test]
+    fn lane_names_round_trip() {
+        for l in Lane::all() {
+            assert_eq!(Lane::parse(&l.name()), Some(l));
+        }
+        assert_eq!(Lane::Dma(2).name(), "DMA2");
+    }
+
+    #[test]
+    fn merging_joins_runs_narrower_than_a_pixel() {
+        let mut runs = vec![];
+        for k in 0..100u64 {
+            runs.push(Run { lane: Lane::Gpu, from: k * 10, to: k * 10 + 1, kind: "gp0", text: "x".into(), key: k });
+        }
+        runs.push(Run { lane: Lane::Gpu, from: 2000, to: 5000, kind: "long", text: "long".into(), key: 0 });
+        // 10,000 cycles on 100 pixels: a pixel is 100 cycles
+        let m = merge(&runs, 0, 9_999, 100);
+        assert_eq!(m.len(), 2);
+        assert_eq!((m[0].from, m[0].to, m[0].kind), (0, 991, "many"));
+        assert_eq!(m[0].text, "100 events");
+        assert_eq!(m[1].kind, "long");
+    }
+}

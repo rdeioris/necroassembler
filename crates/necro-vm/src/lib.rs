@@ -4,6 +4,8 @@
 
 pub mod component;
 pub mod mem;
+pub mod trace;
 
 pub use component::{Component, Reader, Writer};
 pub use mem::PagedMem;
+pub use trace::{merge, Lane, Point, Run, Trace};
