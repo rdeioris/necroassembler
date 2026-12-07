@@ -25,8 +25,10 @@ In:
   channels, and video timing (vblank, hblank) for NTSC.
 - Stubs for the GPU, SPU and MDEC. They don't draw, play sound or decode, but they record and decode
   every command they are given (see "System").
-- The CD drive and controller ports, which answer "nothing present".
-- Loading a PS-X EXE straight into RAM, with no BIOS.
+- The CD drive and controller ports, which answer "nothing present", well enough for a BIOS to
+  boot past them.
+- Two ways to start a program: loading a PS-X EXE straight into RAM with no BIOS (the default), or
+  booting PCSX-Redux's OpenBIOS and side-loading the EXE when it reaches the shell (see "OpenBIOS").
 - Snapshots, replay and stepping backwards.
 - WASM bindings and the Debug view in the playground.
 
@@ -38,8 +40,10 @@ platforms.
 
 - Behaviour is implemented from public documentation, mainly psx-spx, and checked against MAME as a
   black box.
-- No BIOS images, keys or third-party test ROMs are used or shipped. The debugger boots a PS-X EXE
-  directly, and the test programs are written for this project.
+- No Sony BIOS images, keys or third-party test ROMs are used or shipped. The test programs are
+  written for this project.
+- The only BIOS is PCSX-Redux's OpenBIOS, a free reimplementation under the MIT licence. It is built
+  from source at a pinned commit, and its licence text is shipped next to the binary.
 
 ## Structure
 
@@ -68,8 +72,10 @@ crates/necro-vm/src/
     gpu.rs          stub: GP0/GP1 decoding, VRAM uploads, GPUSTAT
     spu.rs          stub: registers, key on/off, sound RAM transfers
     mdec.rs         stub: command recording
-    cdrom.rs        stub: "no disc"
-    pad.rs          stub: "no controller"
+    cdrom.rs        stub: "no disc", with the command and response protocol a BIOS needs
+    pad.rs          stub: SIO0 answering "no controller" and "no memory card"
+    exe.rs          PS-X EXE header, direct load and side-load
+    symbols.rs      address-to-name map for code without source lines (OpenBIOS)
 ```
 
 `necro-vm` doesn't depend on the assembler. The playground passes in the assembler's listing (file,
@@ -77,9 +83,11 @@ line, address and length of each statement), and that is the debug information.
 
 ### Framework
 
-- `Component` has `tick(&mut self, bus: &mut BusCycle, trace: &mut Trace)`, `save(&self, &mut
-  Writer)` and `restore(&mut self, &mut Reader)`. Save and restore must be exact: after a restore, the
-  next ticks are byte-for-byte what they would have been.
+- `Component` has `save(&self, &mut Writer)` and `restore(&mut self, &mut Reader)`. Save and
+  restore must be exact: after a restore, the next ticks are byte-for-byte what they would have
+  been. Each component also has a `tick` method, whose arguments are the neighbours it needs (the
+  timers need the video timing, DMA needs the bus and memory), called by the machine in a fixed
+  order every cycle.
 - Every component ticks once per CPU cycle (33.8688 MHz). Components whose clocks are slower
   (timers with the dot clock or hblank as source, video) keep fractional counters, so a clock never
   drifts.
@@ -87,7 +95,8 @@ line, address and length of each statement), and that is the debug information.
   busy, a stall and its cause, a DMA burst, a bus owner) and `Point { lane, cycle, kind, text }` for
   single events (an interrupt raised, a GP0 command, a register write). When tracing is off, it
   costs one branch per event.
-- Lanes: IF, RD, ALU, MEM, WB, stall, bus, one per DMA channel, IRQ, one per timer, GPU, SPU, MDEC.
+- Lanes: IF, RD, ALU, MEM, WB, stall, bus, one per DMA channel, IRQ, one per timer, GPU, SPU, MDEC,
+  CD, pad, BIOS (kernel calls and the side-load).
 
 ## CPU
 
@@ -96,7 +105,9 @@ line, address and length of each statement), and that is the debug information.
   its cause:
   - an instruction cache miss: fetching a 16-byte line from RAM or BIOS space, with the bus's wait
     states
-  - a load result used too early; scratchpad loads take one cycle
+  - a load waiting for memory: the pipeline waits in MEM for the bus access, and for the write
+    buffer to empty first; the scratchpad answers in one cycle without the bus. The load delay
+    slot itself never stalls: the next instruction sees the old value, as on the hardware.
   - the 4-entry write buffer is full
   - `mfhi` or `mflo` while the multiply or divide unit is busy. Multiply time depends on the
     operand's size (as psx-spx gives it); divide takes 36 cycles.
@@ -140,9 +151,31 @@ line, address and length of each statement), and that is the debug information.
 - **MDEC stub.** It records the commands and their data sizes, accepts DMA in and produces zeroed DMA
   out of the right size.
 - **CD and controller ports.** They answer "no disc" and "no controller".
-- **Loading.** A PS-X EXE header gives the initial PC, GP, SP and load address. The machine copies
-  the text section to RAM and starts there. There is no BIOS: `syscall`, `break` and calls into BIOS
-  space stop the run with a clear message.
+- **Loading without a BIOS (default).** A PS-X EXE header gives the initial PC, GP, SP and load
+  address. The machine copies the text section to RAM and starts there. BIOS space is empty:
+  `syscall`, `break` and calls into BIOS space stop the run with a clear message.
+
+## OpenBIOS
+
+- **Building it.** `tools/bios/build-openbios.sh` runs in the `necro-tools` Docker image, which gains
+  the `g++-mipsel-linux-gnu` cross compiler. It checks out pcsx-redux at a pinned commit and runs
+  `make -C src/mips/openbios`. It writes `build/bios/openbios.bin` (512 KB), `openbios.sym` (the
+  ELF's function symbols as `address name` lines, from `mipsel-linux-gnu-nm`) and the licence text.
+  `tools/build-web.sh` copies the three files into `web/bios/`, which is not committed, like
+  `web/pkg`.
+- **Booting with it.** The machine maps the binary at `$BFC00000` and starts at the reset vector, so
+  the kernel initialises itself through the real hardware paths: exception vectors, the GPU, SPU,
+  CD and pad stubs, and the timers. When the PC first reaches the shell entry at `$80030000`, the
+  machine side-loads the EXE the same way as without a BIOS (copy the text, set PC, GP, SP and FP)
+  and goes on. MAME's and PCSX-Redux's fast boot work the same way. The side-load shows on the
+  timeline as one event.
+- **Kernel calls.** With OpenBIOS, `syscall` and the A0/B0/C0 tables work. Events record each call
+  with its name, e.g. "B0:3D putchar", from the call tables.
+- **No source lines.** Code without a source line, such as BIOS code, shows its disassembly in the
+  source panel, labelled with the nearest name from `openbios.sym`, e.g. `ResetEntryInt+0x1C`.
+- **Hangs.** If the BIOS waits on hardware the stubs don't answer, a watchdog stops the run when the
+  PC stays in a loop of under 16 instructions for 5 million cycles without reaching the shell. It
+  reports the loop's address and its name, so a missing stub reply is easy to find.
 
 ## Snapshots and replay
 
@@ -174,7 +207,7 @@ The bindings are in `crates/necro-wasm`. A `Debugger` object is exported:
 
 | Call | Does |
 |---|---|
-| `Debugger.load(target, exe, listing)` | creates a session; only `psx` is accepted for now |
+| `Debugger.load(target, exe, listing, options)` | creates a session; only `psx` is accepted for now. `options.bios` is either absent (no BIOS) or `{ rom, symbols }`, the OpenBIOS files. |
 | `run(max_cycles)` | runs; returns `{ cycle, reason }`, where `reason` is a breakpoint, the limit, or an error (GTE, unmapped write, BIOS call) |
 | `step_cycle(n)`, `step_instr(n)` | steps forwards (positive `n`) or backwards (negative `n`); returns the new cycle |
 | `seek(cycle)` | jumps to any cycle |
@@ -192,7 +225,9 @@ The Debug button sits next to Assemble and is enabled for the `psx` target. It a
 target already outputs a PS-X EXE) and opens the debugger with layout B:
 
 - **Toolbar:** step back and forward by an instruction or a cycle, run and stop, run to the cursor,
-  search, and the current cycle, frame and scanline.
+  search, and the current cycle, frame and scanline. A "Boot with OpenBIOS" checkbox, off by default
+  and remembered, restarts the session through the BIOS. It is disabled with a tooltip when
+  `web/bios/openbios.bin` isn't there.
 - **Left:** the existing source editor. It highlights the line of the instruction in each pipeline
   stage, with WB the strongest. Clicking the gutter sets a breakpoint.
 - **Right column:** the pipeline (the 5 stages and the stall cause), the registers (changed ones
@@ -218,7 +253,16 @@ target already outputs a PS-X EXE) and opens the debugger with layout B:
   - The instruction trace and the final registers and RAM must match.
   - Cycle-count differences are reported rather than failing the run, since MAME's timing isn't exact
     either.
-- **Examples:** every PSX example runs for 2 frames with no error, apart from "GTE not emulated yet".
+- **Examples:** every PSX example runs for 2 frames with no error, apart from "GTE not emulated yet",
+  both without a BIOS and through OpenBIOS (when `build/bios/openbios.bin` exists; skipped with a
+  message otherwise).
+- **OpenBIOS boot:** OpenBIOS reaches the shell entry in the machine within 100 million cycles,
+  without the watchdog firing.
+- **Emulator tests with OpenBIOS:** `tools/emulator/run_tests.py` also runs every PSX test in MAME
+  booting OpenBIOS as the `psu` BIOS (`ps-20a.bin`), with the program side-loaded by MAME's
+  quickload. A test header line `; BIOS openbios` (or `both`) chooses it; `cpu_test.s` runs with
+  both. `tools/vm/compare.py` can compare through OpenBIOS too, starting both traces at the
+  side-load.
 - **Snapshots:**
   - reaching cycle N directly and through a snapshot gives the same `state_hash()`
   - stepping back one instruction at a time over a whole frame matches a forward run at every step
