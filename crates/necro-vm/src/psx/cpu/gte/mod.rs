@@ -10,6 +10,8 @@
 //! hardware bug. A command runs in one step (math.rs, commands.rs) and then keeps the GTE busy for
 //! its cycle count (timing.rs); the CPU waits for it like MFLO waits for the multiplier.
 
+mod math;
+
 use crate::{Component, Reader, Writer};
 
 /// FLAG's error bits, 30-23 and 18-13: bit 31 is their OR. IR3 (22), the colours (21-19) and IR0
