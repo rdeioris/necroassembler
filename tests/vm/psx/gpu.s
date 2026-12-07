@@ -1,8 +1,9 @@
 # necro-vm test: the GPU. One case per feature, each in a 32x32 cell from (0,256): every
 # primitive kind, every blend mode, dither on and off, mask set and check, the texture window,
 # 4-bit, 8-bit and 15-bit textures, flips, clipping to the drawing area, the drawing offset,
-# primitives too big to draw, and textured rectangles modulated by a colour. The cells are read
-# back into RAM at 80100000h, which compare.py checks against MAME.
+# CPU-to-VRAM uploads under the mask settings, primitives too big to draw, and textured
+# rectangles modulated by a colour. The cells are read back into RAM at 80100000h, which
+# compare.py checks against MAME.
 #
 # Cell k's top left is x = (k % 16) * 32, y = 256 + (k / 16) * 32. The cases are lists of GP0
 # words (`cases`, below): `send` waits for the GPU to be idle (GPUSTAT bit 26) before each case,
@@ -73,6 +74,21 @@ start:  la      $fp, IO
         expect  $t1, 0x1A9C1A9C, 2      # 30A0E0h: blue 6, green 20, red 28
         expect  $t2, BG << 16 | BG, 3   # nothing drawn: the triangles are too big
         expect  $t3, 0x4050 << 16 | BG, 4   # texel 0: CLUT entry 0, transparent; texel 16: entry 16, 4050h
+
+        # cell 26 (320,288): the uploads under the mask settings
+        li      $s1, BUF + (36 * 512 + 10 * 32 + 0) * 2
+        lw      $t4, 0($s1)                     # (320,292), (321,292): written by the "check" upload
+        li      $s1, BUF + (36 * 512 + 10 * 32 + 2) * 2
+        lw      $t5, 0($s1)                     # (322,292), (323,292): the rectangle's marked pixels, kept
+        li      $s1, BUF + (40 * 512 + 10 * 32 + 0) * 2
+        lw      $t6, 0($s1)                     # (320,296), (321,296): written by "check" and "set"
+        li      $s1, BUF + (46 * 512 + 10 * 32 + 2) * 2
+        lw      $t7, 0($s1)                     # (322,302), (323,302): written by the "set" upload
+        nop
+        expect  $t4, 0x0201 << 16 | 0x0200, 6   # no mask bit: the old pixels had none
+        expect  $t5, 0x83E0 << 16 | 0x83E0, 7   # the rectangle's green, bit 15 set, not overwritten
+        expect  $t6, 0x8301 << 16 | 0x8300, 8   # the bit set on what the upload wrote
+        expect  $t7, 0x8101 << 16 | 0x8100, 9   # the bit set by an upload alone
 
         # check 5, without a branch: the 600-tall triangle and the 1200-wide line in cell 22 aren't
         # drawn. MAME draws them, so this way it runs the same instructions as necro-vm and only
@@ -547,5 +563,36 @@ cases:
         .word   (Y1 + 2) << 16 | 9 * 32 + 20            #   (308,290)
         .word   CLUT4 << 16 | 0x0404    #   CLUT, v 4, u 4
         .word   DRAW                    # GP0(E1h): page 0
+9:
+# cell 26: CPU-to-VRAM uploads obey the mask settings (E6h). A green rectangle with the mask bit
+# at (2,2) 8x8; then a 8x2 upload with "set" on clean pixels; a 16x2 upload with "check" over the
+# rectangle's rows 4-5 (its pixels are kept); a 16x2 upload with "check" and "set" over its rows 8-9
+# (kept, the rest written with the bit set). Upload words: pixel pairs, the left one low.
+        .word   (9f - 8f) / 4           # the case: its number of words
+8:      .word   0xE6000001              # GP0(E6h): set bit 15 on every pixel drawn
+        .word   0x6000FF00              # GP0(60h): rectangle, green
+        .word   (Y1 + 2) << 16 | 10 * 32 + 2    #   (322,290)
+        .word   8 << 16 | 8             #   8x8
+        .word   0xA0000000              # GP0(A0h): CPU to VRAM, with the mask bit set
+        .word   (Y1 + 14) << 16 | 10 * 32 + 2   #   at (322,302)
+        .word   2 << 16 | 8             #   8x2
+        .repeat 16, n
+        .half   0x0100 + n
+        .endrepeat
+        .word   0xE6000002              # GP0(E6h): don't draw over pixels with bit 15
+        .word   0xA0000000              # GP0(A0h): CPU to VRAM, checking the mask bit
+        .word   (Y1 + 4) << 16 | 10 * 32 + 0    #   at (320,292)
+        .word   2 << 16 | 16            #   16x2
+        .repeat 32, n
+        .half   0x0200 + n
+        .endrepeat
+        .word   0xE6000003              # GP0(E6h): set bit 15, don't draw over pixels with it
+        .word   0xA0000000              # GP0(A0h): CPU to VRAM, checking and setting
+        .word   (Y1 + 8) << 16 | 10 * 32 + 0    #   at (320,296)
+        .word   2 << 16 | 16            #   16x2
+        .repeat 32, n
+        .half   0x0300 + n
+        .endrepeat
+        .word   0xE6000000              # GP0(E6h): no mask
 9:
         .word   0                       # the end

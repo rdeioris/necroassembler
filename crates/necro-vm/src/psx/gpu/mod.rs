@@ -5,7 +5,9 @@
 //! time and, when idle, starts a command once the FIFO holds all of it. A command is drawn when it
 //! starts and then keeps the GPU busy for its cost (draw-then-busy): the costs are in timing.rs, in
 //! GPU cycles, which are ESTIMATEs; busy time is counted in 1/7 GPU cycle, so 11 units go by each
-//! CPU cycle. A CPU-to-VRAM upload (A0h) stays one drawing until its last word; VRAM-to-CPU reads
+//! CPU cycle; a command's busy time is overwritten, not added, when it starts and the tick takes
+//! whole CPU cycles off it, so a command lasts ceil(7g/11) CPU cycles for g GPU cycles and the
+//! rounding remainder is not carried over. A CPU-to-VRAM upload (A0h) stays one drawing until its last word; VRAM-to-CPU reads
 //! (C0h) are fetched with GPUREAD, and copies (80h) read each row whole before writing it.
 //!
 //! GPUSTAT's ready bits follow the FIFO and the busy time: bit 26 (ready for a command) when idle,
@@ -92,6 +94,10 @@ pub struct Gpu {
     pub(crate) busy: u32,
     /// Counts the commands started, so two in a row are two runs on the GPU lane.
     seq: u64,
+    /// Odd while the FIFO holds words, and one more each time that changes: the key of the FIFO's run on
+    /// the timeline, so a run lasts from the FIFO's first word to its empty (its text shows the depth at
+    /// its start).
+    fifo_run: u64,
     /// The command being drawn, for the lane and the debugger.
     drawing: Option<Drawing>,
     /// A polyline between its command and its terminator.
@@ -122,6 +128,7 @@ impl Gpu {
             fifo: VecDeque::new(),
             busy: 0,
             seq: 0,
+            fifo_run: 0,
             drawing: None,
             polyline: None,
             upload: None,
@@ -187,8 +194,11 @@ impl Gpu {
             trace.span(Lane::Gpu, c, "draw", seq, || text.clone());
         }
         let n = self.fifo.len();
+        if (n > 0) == (self.fifo_run % 2 == 0) {
+            self.fifo_run += 1;
+        }
         if n > 0 {
-            trace.span(Lane::GpuFifo, c, "fifo", n as u64, || format!("FIFO {n}/{FIFO_WORDS}"));
+            trace.span(Lane::GpuFifo, c, "fifo", self.fifo_run, || format!("FIFO {n}/{FIFO_WORDS}"));
         }
     }
 
@@ -196,9 +206,14 @@ impl Gpu {
     fn next(&mut self, c: u64, trace: &mut Trace) {
         if let Some(mut x) = self.upload {
             let Some(w) = self.fifo.pop_front() else { return };
+            // E6h applies to each halfword: with "check" a pixel already marked is kept, with "set" the
+            // new one is marked (only the fill, 02h, ignores them)
+            let (set, check) = (self.e[5] & 1 != 0, self.e[5] & 2 != 0);
             for half in [w & 0xFFFF, w >> 16] {
                 let (a, done) = x.next();
-                self.vram.write16(a, half as u16);
+                if !(check && self.vram.read16(a) & 0x8000 != 0) {
+                    self.vram.write16(a, half as u16 | if set { 0x8000 } else { 0 });
+                }
                 if done {
                     self.upload = None;
                     return self.busy_for(timing::GPU_UPLOAD_WORD);
@@ -216,6 +231,8 @@ impl Gpu {
         if self.fifo.len() < need {
             return;
         }
+        // a command queued behind a C0h download starts and draws while the download is still pending
+        // (what hardware does there is unverified)
         let words: Vec<u32> = self.fifo.drain(..need).collect();
         self.started0 = Some(cmd as u8);
         self.seq += 1;
@@ -225,6 +242,8 @@ impl Gpu {
         self.busy_for(gpu_cycles);
     }
 
+    /// A command's busy time in units; the tick takes 11 units off whole, so a command lasts
+    /// ceil(7 * gpu_cycles / 11) CPU cycles and the remainder is dropped (no carry to the next one).
     fn busy_for(&mut self, gpu_cycles: u32) {
         self.busy = gpu_cycles * 7;
     }
@@ -411,6 +430,7 @@ impl Gpu {
                 self.fifo.clear();
                 self.polyline = None;
                 self.upload = None;
+                self.download = None;
                 "reset command buffer".into()
             }
             0x02 => {
@@ -440,11 +460,11 @@ impl Gpu {
             }
             0x08 => {
                 self.display_mode = w & 0xFF;
-                format!("display mode {}x{}", display_width(w), if w & 4 != 0 { 480 } else { 240 })
+                format!("display mode {}x{}", display_width(w), display_height(w))
             }
             0x10..=0x1F => {
                 self.read_latch = match w & 7 {
-                    2 => self.e[1],
+                    2 => self.e[1] & 0xF_FFFF,
                     3 => self.e[2] & 0xF_FFFF,
                     4 => self.e[3] & 0xF_FFFF,
                     5 => self.e[4] & 0x3F_FFFF,
@@ -539,7 +559,7 @@ impl Gpu {
         Display {
             start: ((self.display_start & 0x3FF) as i32, ((self.display_start >> 10) & 0x1FF) as i32),
             width: display_width(m),
-            height: if m & 0x24 == 0x24 { 480 } else { 240 },
+            height: display_height(m),
             depth24: m & 0x10 != 0,
             on: self.display_on,
             hrange: (self.hrange_reg & 0xFFF, (self.hrange_reg >> 12) & 0xFFF),
@@ -644,7 +664,7 @@ impl Gpu {
                 Next::Points(g) => {
                     let need = 1 + g as usize;
                     let n = need.min(rest.len());
-                    let roles = if g && n == 2 { vec!["colour", "next point"] } else { vec!["next point"] };
+                    let roles = if g { vec!["colour", "next point"] } else { vec!["next point"] };
                     let roles = roles.into_iter().take(n).map(String::from).collect();
                     groups.push(group("Polyline point", need - n, &rest[..n], roles));
                     pos += n;
@@ -682,6 +702,11 @@ impl Gpu {
 /// The displayed width for a GP1(08h) mode: bit 6 selects 368, else bits 0-1 pick 256, 320, 512 or 640.
 fn display_width(mode: u32) -> i32 {
     if mode & 0x40 != 0 { 368 } else { [256, 320, 512, 640][(mode & 3) as usize] }
+}
+
+/// The displayed height for a GP1(08h) mode: 480 only when bit 2 (480 lines) and bit 5 (interlace) are both set.
+fn display_height(mode: u32) -> i32 {
+    if mode & 0x24 == 0x24 { 480 } else { 240 }
 }
 
 /// The first words of a polyline (command, first point, second point); usize::MAX otherwise.
@@ -737,6 +762,7 @@ impl Component for Gpu {
         self.fifo.iter().for_each(|&v| w.u32(v));
         w.u32(self.busy);
         w.u64(self.seq);
+        w.u64(self.fifo_run);
         w.bool(self.drawing.is_some());
         if let Some(d) = &self.drawing {
             w.bytes(d.text.as_bytes());
@@ -768,6 +794,7 @@ impl Component for Gpu {
         self.fifo = (0..n).map(|_| r.u32()).collect();
         self.busy = r.u32();
         self.seq = r.u64();
+        self.fifo_run = r.u64();
         self.drawing = r.bool().then(|| {
             let text = String::from_utf8_lossy(r.bytes()).into_owned();
             let n = r.u32();
@@ -1005,6 +1032,30 @@ mod tests {
     }
 
     #[test]
+    fn the_fifo_is_one_run_while_it_holds_words_and_shows_its_first_depth() {
+        let mut g = Gpu::new();
+        let mut t = Trace::on();
+        let mut c = 0;
+        // DMA keeps topping the FIFO up, so its depth changes every cycle but it is never empty
+        for w in [0xE100_0000u32, 0xE100_0000, 0xE100_0000, 0xE100_0000] {
+            g.gp0(w, c, &mut t);
+            g.tick(c, &mut t);
+            c += 1;
+        }
+        for _ in 0..40 {
+            g.tick(c, &mut t);
+            c += 1;
+        }
+        for _ in 0..2 {
+            g.gp0(0xE100_0000, c, &mut t);
+        }
+        g.tick(c, &mut t);
+        let runs: Vec<_> = t.runs.iter().filter(|r| r.lane == Lane::GpuFifo).collect();
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert_eq!(runs[0].text, "FIFO 1/16");
+    }
+
+    #[test]
     fn an_upload_is_one_run_on_the_gpu_lane() {
         let mut g = Gpu::new();
         let mut t = Trace::on();
@@ -1185,5 +1236,71 @@ mod tests {
         assert_eq!(g.fifo.len(), 2, "words still in the FIFO");
         let r = restored(&g);
         same_after(g, r, &pixels[3..]);
+    }
+
+    #[test]
+    fn an_upload_sets_the_mask_bit_when_asked() {
+        let mut g = Gpu::new();
+        feed(&mut g, &[0xE600_0001, 0xA000_0000, 0, 0x0001_0002, 0x0002_0001]);
+        assert_eq!([0, 1].map(|x| g.vram.read16(x * 2)), [0x8001, 0x8002]);
+    }
+
+    #[test]
+    fn an_upload_keeps_marked_pixels_when_checking() {
+        let mut g = Gpu::new();
+        g.vram.write16(2, 0x8123);
+        feed(&mut g, &[0xE600_0002, 0xA000_0000, 0, 0x0001_0002, 0x0002_0001]);
+        assert_eq!([0, 1].map(|x| g.vram.read16(x * 2)), [0x0001, 0x8123], "the marked pixel is kept");
+    }
+
+    #[test]
+    fn an_upload_can_check_and_set_together() {
+        let mut g = Gpu::new();
+        g.vram.write16(0, 0x8123);
+        feed(&mut g, &[0xE600_0003, 0xA000_0000, 0, 0x0001_0002, 0x0002_0001]);
+        assert_eq!([0, 1].map(|x| g.vram.read16(x * 2)), [0x8123, 0x8002]);
+    }
+
+    #[test]
+    fn an_upload_ignores_the_mask_settings_by_default_and_a_fill_always_does() {
+        let mut g = Gpu::new();
+        g.vram.write16(0, 0x8123);
+        feed(&mut g, &[0xA000_0000, 0, 0x0001_0002, 0x0002_0001]);
+        assert_eq!([0, 1].map(|x| g.vram.read16(x * 2)), [0x0001, 0x0002]);
+        feed(&mut g, &[0xE600_0002, 0x0200_00FF, 0x0000_0000, 0x0001_0010]);
+        assert_eq!(g.vram.read16(0), 0x001F, "a fill overwrites marked pixels");
+    }
+
+    #[test]
+    fn gp1_10h_index_2_is_masked_like_the_others() {
+        let mut g = Gpu::new();
+        let mut t = Trace::default();
+        feed(&mut g, &[0xE2FF_FFFF]); // the word holds 24 bits, the setting 20
+        g.gp1(0x1000_0002, 0, &mut t);
+        assert_eq!(g.gpuread(), 0xF_FFFF);
+    }
+
+    #[test]
+    fn gp1_01h_ends_a_download() {
+        let mut g = Gpu::new();
+        let mut t = Trace::default();
+        g.vram.write16(0, 0x1234);
+        feed(&mut g, &[0xC000_0000, 0, 0x0001_0002]);
+        assert!(g.download.is_some());
+        g.gp1(0x0100_0000, 0, &mut t);
+        assert!(g.download.is_none());
+        assert_eq!(g.gpuread(), g.read_latch, "nothing left to read");
+    }
+
+    #[test]
+    fn a_lone_gouraud_polyline_colour_is_named_as_a_colour() {
+        let mut g = Gpu::new();
+        let mut t = Trace::default();
+        for w in [0x5800_FFFF, 0, 0x0000_FF00, 0x0010_0010, 0x00FF_0000] {
+            g.gp0(w, 0, &mut t);
+        }
+        g.tick(0, &mut t);
+        let s = g.state_json();
+        assert!(s.contains("{\"name\":\"Polyline point\",\"missing\":1,\"words\":[{\"hex\":\"00FF0000\",\"role\":\"colour\"}"), "{s}");
     }
 }
