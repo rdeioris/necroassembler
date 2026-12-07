@@ -5,6 +5,7 @@
 # Dolphin keeps the emulated memory in /dev/shm: run the emulator tests and recordings with
 # --shm-size=1g. Recording Dolphin and DOSBox needs Xvfb (they only draw into a window), ffmpeg and
 # xdotool (DOSBox starts its sound capture and reads its keys from key presses).
+# OpenBIOS is built with the MIPS cross compiler (tools/bios/build-openbios.sh).
 
 FROM debian:trixie-slim AS rgbds
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -21,7 +22,7 @@ RUN git clone --depth 1 --branch v10.8 https://github.com/vhelin/wla-dx.git /src
 
 FROM debian:trixie-slim
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      cc65 binutils-z80 binutils-m68k-linux-gnu binutils-mips-linux-gnu \
+      cc65 binutils-z80 binutils-m68k-linux-gnu binutils-mips-linux-gnu g++-mipsel-linux-gnu make git \
       binutils-powerpc-linux-gnu binutils-arm-none-eabi binutils-sh-elf llvm nasm \
       mame fs-uae mednafen mgba-sdl dolphin-emu dosbox xvfb xauth xdotool ffmpeg python3 ca-certificates libpng16-16t64 \
     && rm -rf /var/lib/apt/lists/*
