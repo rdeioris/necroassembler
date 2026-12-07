@@ -5,6 +5,7 @@ members = [
     "crates/necro-cli",
     "crates/necro-py",
     "crates/necro-wasm",
+    "crates/necro-vm",
 ]
 
 [workspace.package]
