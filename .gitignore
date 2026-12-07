@@ -8,3 +8,4 @@ build/
 web/pkg/
 web/reference/
 web/examples/
+.superpowers/
