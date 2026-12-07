@@ -124,3 +124,25 @@ test("debugger view: helpers", () => {
   assertEqual(stoppedText(true, 2_000_100), "not found up to cycle 2000100 — search again to continue", "forwards");
   assertEqual(stoppedText(false, 1_000_002), "not found back to cycle 1000001 — search again to continue", "backwards");
 });
+
+test("debugger: the polygons example draws into VRAM and shows the GPU's state", () => {
+  const r = check("psx", readFileSync(join(root, "examples/psx/polygons.s"), "utf8"));
+  const d = necro.Debugger.load("psx", r.bytes, r.listing, {});
+  d.set_breakpoints(["unmapped", "gpufull"]);
+  const res = JSON.parse(d.run(2 * 571_212));
+  assertEqual(res.stop, null, "no stop");
+  const s = JSON.parse(d.state());
+  assert(s.gpu && s.gpu.env && s.gpu.display, "a gpu object");
+  assertEqual(s.gpu.display.on, true, "display on");
+  const [x, y] = s.gpu.display.start;
+  const bytes = d.memory(0, 1024 * 512 * 2, "vram");
+  let lit = 0;
+  for (let yy = y; yy < y + s.gpu.display.height; yy++) {
+    for (let xx = x; xx < x + s.gpu.display.width; xx++) {
+      const a = (yy * 1024 + xx) * 2;
+      if (bytes[a] | bytes[a + 1]) lit++;
+    }
+  }
+  assert(lit > 1000, `the shown frame has drawing in it (${lit} pixels)`);
+  d.free();
+});
