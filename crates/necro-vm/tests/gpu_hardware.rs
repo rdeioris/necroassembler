@@ -12,7 +12,7 @@ fn reference(name: &str) -> Vec<u16> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gpu").join(format!("{name}.rle"));
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (run tools/vm/import-gpu-tests.py)", path.display()));
     let mut out = Vec::with_capacity(1024 * 512);
-    for pair in bytes.chunks_exact(4) {
+    for pair in bytes.as_chunks::<4>().0 {
         let (n, v) = (u16::from_le_bytes([pair[0], pair[1]]), u16::from_le_bytes([pair[2], pair[3]]));
         out.extend(std::iter::repeat_n(v, n as usize));
     }
@@ -144,7 +144,7 @@ fn tim(bytes: &[u8]) -> ((u32, u32, u32, u32), Vec<u16>) {
     assert_eq!(bytes[0], 0x10);
     assert_eq!(bytes[4], 2, "15-bit, no CLUT");
     let rect = (h(12), h(14), h(16), h(18));
-    let px = bytes[20..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>();
+    let px = bytes[20..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>();
     assert_eq!(px.len() as u32, rect.2 * rect.3);
     (rect, px)
 }
@@ -491,7 +491,7 @@ fn vram_to_vram_overlap() {
     compare_except("vram-to-vram-overlap", &f, &|x, y| {
         let (t, ry) = (y / 42, y % 42);
         let label_left = x < 42 && ry >= 12 && t < 7;
-        let label_under = x >= 42 && x < 42 * 22 && (x - 4) % 42 < 40 && (32..40).contains(&ry) && t < 7;
+        let label_under = (42..42 * 22).contains(&x) && (x - 4) % 42 < 40 && (32..40).contains(&ry) && t < 7;
         label_left || label_under || (x >= 960 && y < 48)
     });
 }

@@ -111,7 +111,7 @@ fn the_stall_at_a_snapshot_is_the_one_seen_running() {
     let mut seen = vec![];
     while t.cycle() < 100_000 {
         t.run(1);
-        if t.cycle() % 97 == 0 {
+        if t.cycle().is_multiple_of(97) {
             seen.push((t.cycle(), t.m.cpu.stall_now));
         }
     }
@@ -122,8 +122,6 @@ fn the_stall_at_a_snapshot_is_the_one_seen_running() {
         assert_eq!(t.m.cpu.stall_now, stall, "cycle {c}");
     }
 }
-
-
 
 #[test]
 fn seeking_into_gpu_work_matches_running() {
@@ -145,7 +143,7 @@ fn seeking_into_gpu_work_matches_running() {
     while p.cycle() < 1_190_000 && picks.len() < 8 {
         p.tick(&mut tr);
         let c = p.cycle();
-        if c % 1_000 != 0 || picks.last().is_some_and(|&(last, _)| c <= last + 50_000) {
+        if !c.is_multiple_of(1_000) || picks.last().is_some_and(|&(last, _)| c <= last + 50_000) {
             continue;
         }
         let s = p.state_json(&|_| None);

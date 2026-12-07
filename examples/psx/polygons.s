@@ -355,8 +355,9 @@ gpu_wait:
         nop
 
 # Sends the $a1 words at $a0 to GP0 when it is ready for a command; gp0_data does not wait for that
-# (GPUSTAT bit 26 stays clear while the GPU receives the data of a VRAM copy), but both wait for
-# room in the FIFO (bit 28) before every word, so none is lost.
+# (GPUSTAT bit 26 rises whenever the FIFO is empty and the GPU idle, also while a transfer still
+# waits for its data words, so there it is no sign the GPU takes a new command), but both wait
+# for room in the FIFO (bit 28) before every word, so none is lost.
 gp0_send:
         move    $t7, $ra
         jal     gpu_wait

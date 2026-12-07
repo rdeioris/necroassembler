@@ -8,7 +8,8 @@
 //! FFFFFFh. While a channel runs it owns the bus: one word per cycle (ESTIMATE), and the CPU waits
 //! for any bus access it needs. In request and linked-list modes a channel moves a word only while
 //! its device asks for one (the GPU's GPUSTAT bit 25); the others' devices always ask. Block mode
-//! doesn't wait.
+//! doesn't wait: in block mode (0) to the GPU there is no back-pressure, so the words past a full
+//! FIFO are lost (the `gpufull` breakpoint fires).
 
 use super::cdrom::Cdrom;
 use super::gpu::Gpu;
@@ -127,9 +128,9 @@ impl Dma {
     /// Bit n of `ready` is set when channel n's device asks for a word.
     pub fn active(&mut self, ready: u8, c: u64, trace: &mut Trace) -> Option<(usize, bool)> {
         let mut best: Option<(u32, usize)> = None;
-        for n in 0..7 {
+        for (n, name) in NAMES.iter().enumerate() {
             if !self.wants(n, ready) && self.wants(n, 0x7F) {
-                trace.span(Lane::Dma(n as u8), c, "wait", 2, || format!("DMA{n} {} waiting for the device", NAMES[n]));
+                trace.span(Lane::Dma(n as u8), c, "wait", 2, || format!("DMA{n} {name} waiting for the device"));
             }
             if self.wants(n, ready) {
                 let p = (self.dpcr >> (n * 4)) & 7;

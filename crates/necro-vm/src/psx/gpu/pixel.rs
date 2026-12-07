@@ -1,6 +1,7 @@
 //! One pixel's path, shared by every primitive: the texture window, the texel (through the CLUT
-//! for 4-bit and 8-bit textures), modulation by the colour, semi-transparency, dithering, the mask
-//! bits, and the write. Colours are worked on in 8 bits per channel and cut to 5 at the end.
+//! for 4-bit and 8-bit textures), then in this order: modulate by the colour, clamp, dither (unless
+//! raw), cut to 5 bits, blend in 5-bit space, apply the mask bits, write. Colours are worked on in 8
+//! bits per channel until the cut.
 //!
 //! - Texture window (E2h): u = (u & !(mask_x * 8)) | ((offset_x & mask_x) * 8), the same for v.
 //! - Texel 0000h is transparent: the pixel isn't drawn.

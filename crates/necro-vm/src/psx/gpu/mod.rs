@@ -194,7 +194,7 @@ impl Gpu {
             trace.span(Lane::Gpu, c, "draw", seq, || text.clone());
         }
         let n = self.fifo.len();
-        if (n > 0) == (self.fifo_run % 2 == 0) {
+        if (n > 0) == self.fifo_run.is_multiple_of(2) {
             self.fifo_run += 1;
         }
         if n > 0 {
@@ -310,11 +310,11 @@ impl Gpu {
                 let offset = Env::from(&self.e).offset;
                 let mut vs = [Vertex::default(); 4];
                 let mut clut = (0, 0);
-                for k in 0..n {
+                for (k, v) in vs.iter_mut().enumerate().take(n) {
                     let i = vertex_at(cmd, k);
                     let colour = if g && k > 0 { words[i - 1] } else { w0 };
                     let uvw = if t { words[i + 1] } else { 0 };
-                    vs[k] = Vertex {
+                    *v = Vertex {
                         x: sext11(words[i]) + offset.0,
                         y: sext11(words[i] >> 16) + offset.1,
                         rgb: rgb8(colour),
