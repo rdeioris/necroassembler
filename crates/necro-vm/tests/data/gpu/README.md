@@ -16,12 +16,13 @@ channel, so each channel is cut to its top 5 bits, and bit 15 is always 0.
 ## Imported
 
 triangle, quad, lines, rectangles, transparency, texture-overflow, uv-interpolation,
-vram-to-vram-overlap.
+vram-to-vram-overlap, clipping, and the two textures the programs upload, `lena.tim` and `cube.tim`
+(copied as they are from gpu/texture-overflow; gpu/rectangles' lena.h is the same image).
 
 ## Left out
 
 - `mask-bit` and `gp0-e1`: the directories have no `vram.png` at this commit (only a `psx.log`).
-- `clipping`: its `vram.png` is a 4-bit palette image, which the importer does not decode.
 - `texture-flip`: its image is noisy and encodes to 1.4 MB, more than all the others together;
-  not worth the repository size for one test.
+  not worth the repository size for one test. It is the only hardware reference for rectangle
+  flips (E1h bits 12 and 13), which the unit tests in `rect.rs` cover instead.
 - `gpustat`, `bandwidth`, `benchmark`: they measure timing and have no VRAM image.

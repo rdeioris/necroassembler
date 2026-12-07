@@ -1,8 +1,9 @@
 //! Rectangles (GP0(60h..7Fh)), fills (02h) and VRAM copies (80h). A rectangle's texture
 //! coordinates step by one per pixel, backwards when E1h's flip bits are set; it is never
 //! dithered. A fill ignores the drawing area and the mask bits: x is rounded down to 16 and the
-//! width up to 16, and the colour is cut to 15 bits. A copy goes pixel by pixel with the mask
-//! check and set.
+//! width up to 16, and the colour is cut to 15 bits. A copy goes row by row, each row read
+//! whole before it is written (so a copy shifted sideways onto itself is clean, while one shifted
+//! down smears: ps1-tests' gpu/vram-to-vram-overlap), with the mask check and set.
 
 use super::pixel::{plot, Env, Shade};
 use super::vram;
@@ -55,8 +56,9 @@ pub fn copy(vram: &mut PagedMem, env: &Env, words: &[u32]) -> Work {
     let h = (((words[3] >> 16).wrapping_sub(1) & 0x1FF) + 1) as i32;
     let set = if env.set_mask { 0x8000 } else { 0 };
     for y in 0..h {
+        let row: Vec<u16> = (0..w).map(|x| vram::get(vram, sx + x, sy + y)).collect();
         for x in 0..w {
-            let v = vram::get(vram, sx + x, sy + y);
+            let v = row[x as usize];
             if env.check_mask && vram::get(vram, dx + x, dy + y) & 0x8000 != 0 {
                 continue;
             }
@@ -116,6 +118,19 @@ mod tests {
         assert_eq!(vram::get(&g.vram, 20, 3), 0x1F, "mask ignored, bit 15 not set");
         assert_eq!(vram::get(&g.vram, 47, 3), 0x1F);
         assert_eq!(vram::get(&g.vram, 48, 3), 0);
+    }
+
+    #[test]
+    fn a_copy_reads_a_row_before_writing_it() {
+        let mut g = Gpu::new();
+        for x in 0..4 {
+            vram::set(&mut g.vram, x, 0, 0x11 * (x as u16 + 1));
+        }
+        feed(&mut g, &[0x8000_0000, 0, 1, 0x0001_0004]); // (0,0) to (1,0), 4 wide: a clean shift
+        assert_eq!([0, 1, 2, 3, 4].map(|x| vram::get(&g.vram, x, 0)), [0x11, 0x11, 0x22, 0x33, 0x44]);
+        vram::set(&mut g.vram, 10, 5, 7);
+        feed(&mut g, &[0x8000_0000, (5 << 16) | 10, (6 << 16) | 10, 0x0002_0001]); // down by one, 2 high: smears
+        assert_eq!([vram::get(&g.vram, 10, 6), vram::get(&g.vram, 10, 7)], [7, 7]);
     }
 
     #[test]

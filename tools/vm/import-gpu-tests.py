@@ -10,7 +10,8 @@ import os, struct, urllib.request, zlib
 
 COMMIT = "f727802fead11f1daa7549285548392ef87749cb"
 TESTS = ["triangle", "quad", "lines", "rectangles", "transparency", "texture-overflow",
-         "uv-interpolation", "vram-to-vram-overlap"]
+         "uv-interpolation", "vram-to-vram-overlap", "clipping"]
+TIMS = [("texture-overflow", "lena.tim"), ("texture-overflow", "cube.tim")]
 RAW = f"https://raw.githubusercontent.com/JaCzekanski/ps1-tests/{COMMIT}/"
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "crates", "necro-vm", "tests", "data", "gpu")
 
@@ -21,7 +22,7 @@ def fetch(path):
 
 
 def png_rgb(data):
-    """8-bit RGB, RGBA or palette, non-interlaced: rows of (r, g, b)."""
+    """8-bit RGB, RGBA, or palette of 1, 2, 4 or 8 bits, non-interlaced: rows of (r, g, b)."""
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     pos, idat, w, pal = 8, b"", 0, []
     while pos < len(data):
@@ -29,16 +30,18 @@ def png_rgb(data):
         body = data[pos + 8:pos + 8 + n]
         if kind == b"IHDR":
             w, h, depth, colour, _, _, interlace = struct.unpack(">IIBBBBB", body)
-            assert depth == 8 and colour in (2, 3, 6) and interlace == 0, (depth, colour, interlace)
+            assert (depth == 8 and colour in (2, 3, 6) or depth in (1, 2, 4, 8) and colour == 3) and interlace == 0, (depth, colour, interlace)
             bpp = {2: 3, 3: 1, 6: 4}[colour]
+            stride = (w * depth + 7) // 8 if colour == 3 else w * bpp
         elif kind == b"PLTE":
             pal = [tuple(body[i:i + 3]) for i in range(0, n, 3)]
         elif kind == b"IDAT":
             idat += body
         pos += 12 + n
-    raw, stride, rows, prev = zlib.decompress(idat), w * bpp, [], bytearray(w * bpp)
+    raw, rows, prev = zlib.decompress(idat), [], bytearray(stride)
     for y in range(h):
         f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        assert f <= 4, f
         for i in range(stride):
             a = line[i - bpp] if i >= bpp else 0
             b, c = prev[i], prev[i - bpp] if i >= bpp else 0
@@ -49,7 +52,11 @@ def png_rgb(data):
                 p = a + b - c
                 pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
                 line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
-        rows.append([pal[line[x]] for x in range(w)] if colour == 3 else [tuple(line[x * bpp:x * bpp + 3]) for x in range(w)])
+        if colour == 3:
+            idx = [(line[x * depth // 8] >> (8 - depth - (x * depth) % 8)) & ((1 << depth) - 1) for x in range(w)]
+            rows.append([pal[i] for i in idx])
+        else:
+            rows.append([tuple(line[x * bpp:x * bpp + 3]) for x in range(w)])
         prev = line
     return w, h, rows
 
@@ -78,6 +85,10 @@ def main():
         with open(os.path.join(OUT, t + ".rle"), "wb") as f:
             f.write(rle(*png_rgb(fetch(f"gpu/{t}/vram.png"))))
         print(t)
+    for d, name in TIMS:  # texture images the programs upload (rectangles' lena.h is the same bytes as lena.tim)
+        with open(os.path.join(OUT, name), "wb") as f:
+            f.write(fetch(f"gpu/{d}/{name}"))
+        print(name)
 
 
 main()
