@@ -55,6 +55,21 @@ Every CPU of the legacy Python version is now ported (x86 as the 16-bit 8086 onl
   (the Amiga one loads and relocates the test's AmigaOS executable, hunk by hunk, the PlayStation
   one the PS-X EXE and the Saturn one the program after its header, so the executable formats are
   tested too; the SNES one speaks the sound CPU's upload protocol).
+* **Examples** ([examples](examples)): every platform has a short, commented program for each
+  feature: `video`, `sprites`, `scroll`, `input`, `audio`, `interrupts` and `dma`, plus the
+  platform's own specialities (Mode 7 and HDMA on the SNES, the copper and the blitter on the
+  Amiga, the GTE on the PlayStation, the YM2612 and the Z80 on the Mega Drive, the slave SH-2 on
+  the Saturn, the AdLib on MS-DOS...). Where a platform has no such hardware (DMA on the Master
+  System, sprites on a VGA card) the example shows the usual alternative and says so. Each one
+  assembles in the playground's Examples menu, which the web tests check, and was run in its
+  emulator with [tools/emulator/snap.py](tools/emulator/snap.py): it runs a program for a few
+  seconds, presses buttons or keys at given times, and saves screenshots, a movie and how loud
+  the sound was.
+
+  ```
+  python3 tools/emulator/snap.py --necro target/release/necro examples/nes/input.s \
+      -o out/nes-input --seconds 6 --at 1,3,5 --press "P1 Right@2-4"
+  ```
 
 The tools run in a Docker image: `docker build -t necro-tools tools/docker` (give the emulator
 tests `--shm-size=1g`, as Dolphin keeps the emulated memory in `/dev/shm`).

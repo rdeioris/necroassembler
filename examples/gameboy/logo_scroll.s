@@ -1,3 +1,9 @@
+; Logo scroll: the necroassembler logo drifting diagonally across the screen.
+; .tiles converts docs/necroassembler_112x16.bmp to 28 tiles, the tile map places them at its
+; top-left corner, and the main loop raises SCX and SCY together, polling LY for line 144.
+;
+;   necro -t gameboy -o logo_scroll.gb examples/gameboy/logo_scroll.s
+
 .org $0000 $7fff ; the size of the cartridge must be 32k (second bank at $4000 can be bank-switched)
 
 .goto $100 ; cartridge header must be at $100

@@ -6,5 +6,5 @@ cd "$(dirname "$0")/.."
 cargo build --release --target wasm32-unknown-unknown -p necro-wasm
 wasm-bindgen --target web --out-dir web/pkg target/wasm32-unknown-unknown/release/necro_wasm.wasm
 if command -v wasm-opt >/dev/null; then wasm-opt -Oz -o web/pkg/necro_wasm_bg.wasm web/pkg/necro_wasm_bg.wasm; fi
-if command -v node >/dev/null; then node tools/docs/build.mjs; fi
+if command -v node >/dev/null; then node tools/docs/build.mjs && node tools/web/examples.mjs; fi
 ls -l web/pkg

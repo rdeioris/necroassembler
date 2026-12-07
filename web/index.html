@@ -117,6 +117,7 @@
   <div><h1>necroassembler</h1><div class="tag">assemblers for dead silicon</div></div>
   <div class="spacer"></div>
   <select id="target" aria-label="Target"></select>
+  <select id="example" aria-label="Examples" title="Load an example program: one for each feature of every platform"><option value="">Examples…</option></select>
   <button id="run" class="primary" disabled>Assemble</button>
   <button id="tools" disabled>Tools ▾</button>
   <button id="reference" title="Instructions, cycle counts, memory maps and registers of the current target. In the editor, Ctrl+click a word or press F1 to look it up.">Reference</button>
@@ -338,6 +339,72 @@ function download() {
 }
 
 // ------------------------------------------------------------------- project files
+
+// ------------------------------------------------------------------------------ examples
+// web/examples (written by tools/web/examples.mjs from examples/) holds a program for each
+// feature of every platform; the menu lists the current target's first.
+let exampleList = [];
+
+async function loadExampleIndex() {
+  try {
+    const r = await fetch("examples/index.json");
+    exampleList = r.ok ? await r.json() : [];
+  } catch {
+    exampleList = [];
+  }
+  fillExamples();
+}
+
+function fillExamples() {
+  const sel = $("example");
+  const target = $("target").value;
+  const first = document.createElement("option");
+  first.value = "";
+  first.textContent = "Examples…";
+  sel.replaceChildren(first);
+  const platforms = [...new Set(exampleList.map((e) => e.platform))];
+  const mine = (p) => exampleList.some((e) => e.platform === p && e.target === target);
+  platforms.sort((a, b) => mine(b) - mine(a) || a.localeCompare(b));
+  for (const p of platforms) {
+    const group = document.createElement("optgroup");
+    group.label = p;
+    for (const e of exampleList.filter((x) => x.platform === p)) {
+      const o = document.createElement("option");
+      o.value = e.path;
+      o.textContent = e.title;
+      o.title = e.description;
+      group.append(o);
+    }
+    sel.append(group);
+  }
+  sel.disabled = !exampleList.length;
+}
+
+async function loadExample() {
+  const e = exampleList.find((x) => x.path === $("example").value);
+  $("example").value = "";
+  if (!e) return;
+  try {
+    const r = await fetch(`examples/${e.path}`);
+    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    const text = await r.text();
+    // the files it reads (.incbin, .tiles...) go in the file list under the names it uses
+    for (const [name, path] of Object.entries(e.files || {})) {
+      const f = await fetch(`examples/${path}`);
+      if (!f.ok) throw new Error(`${path}: ${f.status} ${f.statusText}`);
+      files.set(name, new Uint8Array(await f.arrayBuffer()));
+    }
+    showFiles();
+    if ([...$("target").options].some((o) => o.value === e.target)) $("target").value = e.target;
+    $("src").value = text;
+    $("src").scrollTop = 0;
+    fillExamples();
+    saveState();
+    run();
+  } catch (err) {
+    toast(`could not load ${e.path}: ${err.message}`);
+  }
+}
 
 function saveState() {
   try {
@@ -571,7 +638,9 @@ loadState();
 const savedTarget = localStorage.getItem("necro.target");
 $("target").value = savedTarget && [...$("target").options].some((o) => o.value === savedTarget) ? savedTarget : "nes";
 $("src").value = localStorage.getItem("necro.src") ?? EXAMPLES[$("target").value] ?? "";
-$("target").onchange = () => { $("src").value = EXAMPLES[$("target").value] || ""; saveState(); run(); };
+$("target").onchange = () => { $("src").value = EXAMPLES[$("target").value] || ""; fillExamples(); saveState(); run(); };
+$("example").onchange = loadExample;
+loadExampleIndex();
 $("src").addEventListener("input", paintSoon);
 $("src").addEventListener("scroll", () => { $("srchl").scrollTop = $("src").scrollTop; $("srchl").scrollLeft = $("src").scrollLeft; });
 $("src").addEventListener("input", () => { clearTimeout(saveState.timer); saveState.timer = setTimeout(saveState, 500); });
