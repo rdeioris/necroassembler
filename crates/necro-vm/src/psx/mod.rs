@@ -10,3 +10,5 @@ pub mod mdec;
 pub mod cdrom;
 pub mod pad;
 pub mod dma;
+pub mod memctrl;
+pub mod bus;
