@@ -50,9 +50,10 @@ export function fifoRows(gpu) {
   return rows;
 }
 
-export function mountGpuView($) {
+export function mountGpuView($, signal) {
   const canvas = $("dbggpucanvas"), mode = $("dbggpumode"), info = $("dbggpuinfo"), list = $("dbgfifo");
   const ctx = canvas.getContext("2d");
+  const size = (w, h) => { if (canvas.width !== w) canvas.width = w; if (canvas.height !== h) canvas.height = h; };
   let last = null; // { s, bytes } of the last draw, for hovering
 
   function outline(g, pts, colour, sx = 1, sy = 1) {
@@ -71,13 +72,13 @@ export function mountGpuView($) {
     last = { s, bytes };
     if (mode.value === "display") {
       const d = displayImage(bytes, gpu.display);
-      canvas.width = d.width; canvas.height = d.height;
+      size(d.width, d.height);
       ctx.putImageData(new ImageData(d.data, d.width, d.height), 0, 0);
     } else {
-      canvas.width = 1024; canvas.height = 512;
+      size(1024, 512);
       ctx.putImageData(new ImageData(vramImage(bytes), 1024, 512), 0, 0);
       const [dx, dy] = gpu.display.start;
-      outline(ctx, rect([dx, dy, dx + gpu.display.width, dy + gpu.display.height]), "#7dff4f");
+      outline(ctx, rect([dx, dy, dx + (gpu.display.depth24 ? (gpu.display.width * 3) >> 1 : gpu.display.width), dy + gpu.display.height]), "#7dff4f");
       outline(ctx, rect(gpu.env.area.map((v, k) => v + (k > 1 ? 1 : 0))), "#ffd24f");
       const [px, py] = gpu.drawing?.page ?? gpu.env.page;
       outline(ctx, rect([px, py, px + 64, py + 256]), "#4fc3ff");
@@ -95,14 +96,22 @@ export function mountGpuView($) {
     const r = canvas.getBoundingClientRect();
     let x = Math.floor(((e.clientX - r.left) / r.width) * canvas.width);
     let y = Math.floor(((e.clientY - r.top) / r.height) * canvas.height);
+    const gpu = last.s.gpu;
+    if (mode.value === "display" && gpu.display.depth24) {
+      const [sx, sy] = gpu.display.start;
+      const row = (((sy + y) & 511) * 1024) * 2;
+      const [r, gr, b] = [0, 1, 2].map((k) => last.bytes[row + ((sx * 2 + x * 3 + k) & 2047)]);
+      info.textContent = `(${x},${y}) at VRAM x ${(sx + ((x * 3) >> 1)) & 1023} · 24-bit R${r} G${gr} B${b}`;
+      return;
+    }
     if (mode.value === "display") {
-      x += last.s.gpu.display.start[0];
-      y += last.s.gpu.display.start[1];
+      x += gpu.display.start[0];
+      y += gpu.display.start[1];
     }
     const a = ((y & 511) * 1024 + (x & 1023)) * 2;
     const p = last.bytes[a] | (last.bytes[a + 1] << 8);
     info.textContent = `(${x},${y}) ${p.toString(16).toUpperCase().padStart(4, "0")} · R${p & 31} G${(p >> 5) & 31} B${(p >> 10) & 31}${p & 0x8000 ? " · mask" : ""}`;
-  });
-  $("dbggpubig").addEventListener("click", () => $("dbggpu").classList.toggle("big"));
-  return { draw, clear: () => { last = null; list.innerHTML = ""; } };
+  }, { signal });
+  $("dbggpubig").addEventListener("click", () => $("dbggpu").classList.toggle("big"), { signal });
+  return { draw, clear: () => { last = null; list.innerHTML = ""; $("dbggpu").classList.remove("big"); } };
 }

@@ -96,7 +96,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   const ta = $("src"), canvas = $("dbgcanvas");
   const ac = new AbortController();
   const on = (el, ev, fn, opts = {}) => el.addEventListener(ev, fn, { ...opts, signal: ac.signal });
-  const gpuView = mountGpuView($);
+  const gpuView = mountGpuView($, ac.signal);
   on($("dbggpumode"), "change", () => refresh({ light: true }));
   const lineAddr = lineAddresses(listing);
   const breakpoints = new Map(); // line -> address
