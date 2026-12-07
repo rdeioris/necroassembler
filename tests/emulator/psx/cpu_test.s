@@ -1,17 +1,18 @@
 ; PLATFORM psx
 ; DRIVER psu
 ; BOOT mips psx_bios.s psu/ps-20a.bin
+; BIOS both
 ; FRAMES 30
-; EXPECT $80000100 37 02
-; EXPECT $80000104 00 78 56 34 12 F2 FE 00 00 F8
-; EXPECT $80000110 11 22 33 44 24 02
-; EXPECT $80000118 F0 00 F0 00 09 10 19 64 42
+; EXPECT $80100000 37 02
+; EXPECT $80100004 00 78 56 34 12 F2 FE 00 00 F8
+; EXPECT $80100010 11 22 33 44 24 02
+; EXPECT $80100018 F0 00 F0 00 09 10 19 64 42
 ;
 # MIPS code on the PlayStation, loaded by tests/emulator/support/psx_bios.s from a PS-X EXE.
 # Delay slots are filled by hand. Results go to RAM at RESULT.
 
         .set    noreorder
-RESULT = 0x80000100
+RESULT = 0x80100000
 
 start:  la      $s0, RESULT
 

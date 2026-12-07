@@ -8,7 +8,7 @@ only reported: MAME's timing is not exact either. Runs in the necro-tools Docker
 
 Without --bios, MAME boots the stand-in BIOS (tests/emulator/support/psx_bios.s) with the
 program built in, and necro-vm loads the program directly. With --bios (OpenBIOS), both boot it
-and side-load the program at the shell; 180 frames are added for the boot. Loops are folded
+and side-load the program at the shell (by Lua: MAME's quickload doesn't fire under OpenBIOS); 180 frames are added for the boot. Loops are folded
 before comparing (a block of up to 8 instructions repeated is kept once), since a loop waiting
 for hardware runs a different number of times when timing differs. Exits 1 if the instructions
 differ, or the RAM does for a tests/vm program.
@@ -30,13 +30,43 @@ CLOCK = 33868800
 # Where the CPU goes on an exception: with SR's BEV bit clear, then set.
 VECTORS = (0x80000080, 0xBFC00180)
 
+# MAME's own quickload hook never fires under OpenBIOS (it waits for the Sony BIOS's way into the
+# shell), so the program is side-loaded here, at the first frame that ends with OpenBIOS in its
+# shell (80030000h and up), as the kernel's Exec would: the EXE goes into RAM and the CPU jumps to it.
+LOADER = """
+local f = assert(io.open("{EXE}", "rb"))
+local exe = f:read("a")
+f:close()
+local entry, gp, load, size = string.unpack("<I4I4I4I4", exe, 0x11)
+local base, off = string.unpack("<I4I4", exe, 0x31)
+local sp = base ~= 0 and base + off or 0x801FFFF0
+local loaded = false
+local function sideload()
+    local cpu = manager.machine.devices[":maincpu"]
+    local pc = cpu.state["pc"].value
+    if loaded or pc < 0x80030000 or pc >= 0x80100000 then return end
+    loaded = true
+    local mem = cpu.spaces["program"]
+    for i = 0, size - 1 do
+        mem:write_u8(load + i, exe:byte(0x801 + i))
+    end
+    cpu.state["gp"].value = gp
+    cpu.state["sp"].value = sp
+    cpu.state["fp"].value = sp
+    cpu.state["delayr"].value = 0
+    cpu.state["pc"].value = entry
+end
+"""
+
 LUA = """
 local dbg = manager.machine.debugger
 dbg:command('bpset {ENTRY},1,{trace {TRACE},0,noloop,{tracelog "%d ",totalcycles};bpclear;g}')
 dbg:command('g')
 -- stop at the first frame that ends after necro-vm's last cycle: under the debugger the frame
 -- notifier runs once more than the frames shown, so count the time, not the calls
+{LOADER}
 sub = emu.add_machine_frame_notifier(function()
+    {SIDELOAD}
     if manager.machine.time:as_double() * {CLOCK} >= {CYCLES} then
         dbg:command('trace off')
         local mem = manager.machine.devices[":maincpu"].spaces["program"]
@@ -175,7 +205,7 @@ def main():
                 f.write(bytes(size))
         if args.bios:
             shutil.copy(args.bios, os.path.join(roms, "psu", "ps-20a.bin"))
-            media = ["-quik", exe]
+            media = []
         else:
             run([os.path.abspath(args.necro), "-t", "mips", "-I", tmp, "-o", os.path.join(roms, "psu", "ps-20a.bin"),
                  os.path.join(ROOT, "tests", "emulator", "support", "psx_bios.s")])
@@ -183,7 +213,9 @@ def main():
         mame_trace, mame_ram = os.path.join(tmp, "mame.txt"), os.path.join(tmp, "mame.bin")
         lua = os.path.join(tmp, "compare.lua")
         with open(lua, "w") as f:
-            f.write(LUA.replace("{ENTRY}", f"{entry:X}").replace("{TRACE}", mame_trace)
+            f.write(LUA.replace("{LOADER}", LOADER.replace("{EXE}", exe) if args.bios else "")
+                    .replace("{SIDELOAD}", "sideload()" if args.bios else "")
+                    .replace("{ENTRY}", f"{entry:X}").replace("{TRACE}", mame_trace)
                     .replace("{CLOCK}", str(CLOCK))
                     .replace("{CYCLES}", str(frames * FRAME)).replace("{RAM}", mame_ram))
         subprocess.run(["mame", "psu", "-rompath", roms, *media, "-debug", "-debugger", "none",

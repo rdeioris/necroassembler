@@ -19,6 +19,10 @@ Each test file declares, in comments at the top:
                                 assemble the test to program.exe, then build this ROM (for the
                                 given CPU) from tests/emulator/support with it and run without
                                 a cartridge
+    ; BIOS openbios | both      PlayStation: run under OpenBIOS (build/bios/openbios.bin, from
+                                tools/bios/build-openbios.sh) as MAME's BIOS, with the program
+                                side-loaded by the Lua script at the shell; "both" also runs it as
+                                BOOT/BIOS say. Skipped when OpenBIOS hasn't been built.
 """
 
 import argparse
@@ -37,6 +41,10 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 
 EXT = {"gameboy": ".gb", "nes": ".nes", "sms": ".sms", "genesis": ".md", "gba": ".gba", "gamecube": ".dol", "dos": ".com", "snes": ".sfc", "saturn": ".bin"}
 
+OPENBIOS = os.path.join(ROOT, "build", "bios", "openbios.bin")
+# OpenBIOS takes about 3 seconds to boot to the shell
+OPENBIOS_BOOT_FRAMES = 180
+
 LUA = """
 local frames = 0
 local checks = {CHECKS}
@@ -44,6 +52,46 @@ sub = emu.add_machine_frame_notifier(function()
     frames = frames + 1
     if frames == {FRAMES} then
         local mem = manager.machine.devices[":maincpu"].spaces["program"]
+        for _, c in ipairs(checks) do
+            local out = {}
+            for i = 0, c[2] - 1 do
+                out[#out + 1] = string.format("%02X", mem:read_u8(c[1] + i))
+            end
+            print(string.format("MEM %04X %s", c[1], table.concat(out, " ")))
+        end
+        manager.machine:exit()
+    end
+end)
+"""
+
+
+# MAME's own quickload hook never fires under OpenBIOS (it waits for the Sony BIOS's way into the
+# shell), so the program is side-loaded here: at frame {LOAD}, OpenBIOS is idling in its shell, and
+# this copies the PS-X EXE into RAM and jumps to it, as the kernel's Exec would.
+LUA_SIDELOAD = """
+local f = assert(io.open("{EXE}", "rb"))
+local exe = f:read("a")
+f:close()
+local entry, gp, load, size = string.unpack("<I4I4I4I4", exe, 0x11)
+local base, off = string.unpack("<I4I4", exe, 0x31)
+local sp = base ~= 0 and base + off or 0x801FFFF0
+local frames = 0
+local checks = {CHECKS}
+sub = emu.add_machine_frame_notifier(function()
+    frames = frames + 1
+    local cpu = manager.machine.devices[":maincpu"]
+    local mem = cpu.spaces["program"]
+    if frames == {LOAD} then
+        for i = 0, size - 1 do
+            mem:write_u8(load + i, exe:byte(0x801 + i))
+        end
+        cpu.state["gp"].value = gp
+        cpu.state["sp"].value = sp
+        cpu.state["fp"].value = sp
+        cpu.state["delayr"].value = 0
+        cpu.state["pc"].value = entry
+    end
+    if frames == {FRAMES} then
         for _, c in ipairs(checks) do
             local out = {}
             for i = 0, c[2] - 1 do
@@ -99,8 +147,47 @@ def build_support(necro, target, src, dest, include=None):
     return subprocess.run([necro, "-t", target, *args, "-o", dest, support], capture_output=True, text=True)
 
 
-def run_test(necro, path, rompath, tmp):
+def bios_modes(meta):
+    """How to run a test: under its own BOOT/BIOS ROMs ("own"), OpenBIOS, or both."""
+    word = meta.get("bios", "").split()
+    if len(word) == 1:
+        return {"openbios": ["openbios"], "both": ["own", "openbios"]}[word[0]]
+    return ["own"]
+
+
+def run_openbios(necro, path, rompath, tmp, meta):
+    """The program as an EXE, side-loaded by MAME's quickload once OpenBIOS reaches its shell."""
+    if not os.path.exists(OPENBIOS):
+        return None, "build/bios/openbios.bin is missing: tools/bios/build-openbios.sh builds it"
+    exe = os.path.join(tmp, "program.exe")
+    r = subprocess.run([necro, "-t", meta["platform"], "-o", exe, path], capture_output=True, text=True)
+    if r.returncode != 0:
+        return False, "assembly failed:\n" + r.stderr
+    bios_dir = os.path.join(tmp, "openbios-roms")
+    os.makedirs(os.path.join(bios_dir, "psu"), exist_ok=True)
+    shutil.copy(OPENBIOS, os.path.join(bios_dir, "psu", "ps-20a.bin"))
+    frames = int(meta.get("frames", "60")) + OPENBIOS_BOOT_FRAMES
+    checks = ", ".join(f"{{{a}, {len(d)}}}" for a, d in meta["expect"])
+    lua = os.path.join(tmp, "check.lua")
+    with open(lua, "w") as f:
+        f.write(LUA_SIDELOAD.replace("{CHECKS}", "{" + checks + "}").replace("{FRAMES}", str(frames))
+                .replace("{LOAD}", str(OPENBIOS_BOOT_FRAMES)).replace("{EXE}", exe))
+    cmd = ["mame", *meta["driver"].split(), "-rompath", bios_dir + ";" + rompath,
+           "-video", "none", "-sound", "none", "-nothrottle", "-skip_gameinfo", "-seconds_to_run", "90",
+           "-autoboot_script", lua]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    got = {}
+    for line in r.stdout.splitlines():
+        m = re.match(r"MEM ([0-9A-F]+) (.*)", line)
+        if m:
+            got[int(m.group(1), 16)] = [int(b, 16) for b in m.group(2).split()]
+    return compare(meta, got, r.stdout + r.stderr)
+
+
+def run_test(necro, path, rompath, tmp, mode="own"):
     meta = parse_header(path)
+    if mode == "openbios":
+        return run_openbios(necro, path, rompath, tmp, meta)
     boot = meta.get("boot", "").split()
     if boot:
         rom = os.path.join(tmp, "program.exe")
@@ -115,7 +202,7 @@ def run_test(necro, path, rompath, tmp):
         if r.returncode != 0:
             return False, "boot ROM assembly failed:\n" + r.stderr
     bios = meta.get("bios", "").split()
-    if bios:
+    if len(bios) == 3:
         # a system ROM built from our own source; the program still goes in as a cartridge
         target, src, dest = bios
         r = build_support(necro, target, src, os.path.join(rompath, dest))
@@ -308,13 +395,22 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         rompath = os.path.join(tmp, "roms")
         build_roms(necro, rompath)
+        skipped = 0
+        runs = 0
         for t in tests:
-            ok, msg = run_test(necro, t, rompath, tmp)
-            print(f"{'PASS' if ok else 'FAIL'} {os.path.relpath(t, ROOT)}")
-            if not ok:
-                print(msg)
-                failed += 1
-    print(f"{len(tests) - failed}/{len(tests)} passed")
+            for mode in bios_modes(parse_header(t)):
+                runs += 1
+                ok, msg = run_test(necro, t, rompath, tmp, mode)
+                label = os.path.relpath(t, ROOT) + (" (OpenBIOS)" if mode == "openbios" else "")
+                if ok is None:
+                    print(f"SKIP {label}: {msg}")
+                    skipped += 1
+                    continue
+                print(f"{'PASS' if ok else 'FAIL'} {label}")
+                if not ok:
+                    print(msg)
+                    failed += 1
+    print(f"{runs - failed - skipped}/{runs} passed" + (f", {skipped} skipped" if skipped else ""))
     sys.exit(1 if failed else 0)
 
 
