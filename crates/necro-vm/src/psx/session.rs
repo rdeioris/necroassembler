@@ -13,6 +13,8 @@ use std::collections::HashMap;
 pub const EVENTS_MAX: u64 = 4_000_000;
 /// The most points `events` returns.
 const POINTS_MAX: usize = 5000;
+/// The most bytes `memory` returns in one call: VRAM's size, the largest space.
+const MEMORY_MAX: u32 = 1024 * 1024;
 
 /// One line of the assembler's listing.
 pub struct Line {
@@ -91,10 +93,11 @@ impl Session {
 
     /// Bytes without side effects: "cpu" is the CPU's address space (RAM and its mirrors, the
     /// scratchpad, the BIOS ROM; anything else reads 0), "vram" and "spu" are offsets into VRAM
-    /// and sound RAM.
+    /// and sound RAM. At most `MEMORY_MAX` bytes (VRAM's size) are read, so a huge `len` from the
+    /// page cannot exhaust the WASM memory.
     pub fn memory(&self, addr: u32, len: u32, space: &str) -> Vec<u8> {
         let p = &self.t.m;
-        (0..len)
+        (0..len.min(MEMORY_MAX))
             .map(|k| {
                 let a = addr.wrapping_add(k);
                 match space {
@@ -208,6 +211,7 @@ mod tests {
         assert_eq!(s.memory(0xA001_0000, 4, "cpu"), vec![0x01, 0x00, 0x08, 0x3C], "KSEG1 is the same RAM");
         assert_eq!(s.memory(0, 8, "vram").len(), 8);
         assert_eq!(s.memory(0x1F00_0000, 2, "cpu"), vec![0, 0], "nothing to show there");
+        assert_eq!(s.memory(0, u32::MAX, "vram").len(), 1024 * 1024, "a huge length is capped");
     }
 
     #[test]
