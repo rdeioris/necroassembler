@@ -175,4 +175,33 @@ mod tests {
         assert_eq!(vram::get(&g.vram, 0, 0), 0x7C00);
         assert_eq!(g.e[0] & 0x1FF, page, "E1h's page bits follow the polygon");
     }
+
+    #[test]
+    fn bit_0_of_an_untextured_gouraud_polygon_does_not_stop_dithering() {
+        let draw = |cmd: u32| {
+            let mut g = Gpu::new();
+            feed(&mut g, &ALL);
+            feed(&mut g, &[0xE100_0200]); // dither on
+            feed(&mut g, &[(cmd << 24) | 0x0033_4455, 0, 0x0066_7788, 0x0000_0020, 0x0099_AABB, 0x0020_0000]);
+            g
+        };
+        let (a, b) = (draw(0x30), draw(0x31));
+        assert!(count(&a, 0, 0, 32, 32) > 0);
+        assert!((0..32).all(|y| (0..32).all(|x| vram::get(&a.vram, x, y) == vram::get(&b.vram, x, y))));
+    }
+
+    #[test]
+    fn a_gouraud_textured_triangle_reads_its_words_at_stride_three() {
+        let mut g = Gpu::new();
+        feed(&mut g, &ALL);
+        feed(&mut g, &[0xA000_0000, 64, 0x0001_0001, 0x0000_7C00]); // texel (0,0) = 7C00h at page (64,0)
+        let page = 1 | (2 << 7);
+        // colour0+xy0+(clut,uv0), colour1+xy1+(page,uv1), colour2+xy2+uv2, all distinct
+        feed(
+            &mut g,
+            &[0x3480_8080, 0x0000_0000, 0x0000_0000, 0x0010_2030, 0x0000_0008, (page << 16) | 0x0503, 0x0080_8000, 0x0008_0000, 0x0000_0305],
+        );
+        assert_eq!(vram::get(&g.vram, 0, 0), 0x7C00, "vertex 0 takes vertex 0's texel");
+        assert_eq!(g.e[0] & 0x1FF, page, "the page comes from vertex 1's word");
+    }
 }

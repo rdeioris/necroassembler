@@ -4,7 +4,7 @@
 //! each CPU cycle). A write to a full FIFO is lost, and the bus tells the breakpoints. VRAM
 //! (1024x512 16-bit pixels) holds what is uploaded (GP0(A0h)), filled (02h) or copied (80h), and
 //! can be read back (C0h, then GPUREAD). GPUSTAT's ready bits follow the FIFO and the busy time.
-//! Rectangles, fills and copies draw (rect.rs); polygons and lines only take their command time for now.
+//! Rectangles, fills and copies draw (rect.rs), and so do triangles and quads (raster.rs); lines only take their command time for now.
 
 use std::collections::VecDeque;
 
@@ -257,7 +257,7 @@ impl Gpu {
                 let env = Env::from(&self.e);
                 let s = Shade {
                     textured: t,
-                    raw: cmd & 1 != 0,
+                    raw: t && cmd & 1 != 0,
                     semi: cmd & 2 != 0,
                     dither: env.dither && (g || (t && cmd & 1 == 0)),
                     page: env.page,
@@ -301,7 +301,7 @@ impl Gpu {
                 // folded in here; rectangles are never dithered.
                 let s = Shade {
                     textured: t,
-                    raw: cmd & 1 != 0,
+                    raw: t && cmd & 1 != 0,
                     semi: cmd & 2 != 0,
                     dither: false,
                     page: env.page,
