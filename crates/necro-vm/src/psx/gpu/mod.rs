@@ -4,7 +4,7 @@
 //! each CPU cycle). A write to a full FIFO is lost, and the bus tells the breakpoints. VRAM
 //! (1024x512 16-bit pixels) holds what is uploaded (GP0(A0h)), filled (02h) or copied (80h), and
 //! can be read back (C0h, then GPUREAD). GPUSTAT's ready bits follow the FIFO and the busy time.
-//! Rectangles, fills and copies draw (rect.rs), and so do triangles and quads (raster.rs); lines only take their command time for now.
+//! Rectangles, fills and copies draw (rect.rs), and so do triangles and quads (raster.rs); and so do lines and polylines (line.rs).
 
 use std::collections::VecDeque;
 
@@ -13,6 +13,7 @@ use super::video::{self, Video};
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 pub mod command;
+pub mod line;
 pub mod pixel;
 pub mod raster;
 pub mod rect;
@@ -209,12 +210,30 @@ impl Gpu {
         let colour = if gouraud { self.fifo.pop_front().unwrap() } else { p.colour };
         let to = self.fifo.pop_front().unwrap();
         self.seq += 1;
+        let (cost, outline) = self.draw_line(p.cmd, p.colour, p.xy, colour, to);
         self.drawing = Some(Drawing {
             text: format!("{} polyline segment {} {}", if gouraud { "Gouraud" } else { "Flat" }, xy(p.xy), xy(to)),
+            outline,
             ..Default::default()
         });
         self.polyline = Some(Polyline { colour, xy: to, ..p });
-        self.busy_for(timing::GPU_COMMAND);
+        self.busy_for(cost);
+    }
+
+    /// Draws one line (a single line, or a polyline segment) and returns its cost in GPU cycles and
+    /// its end points for the outline.
+    fn draw_line(&mut self, cmd: u32, c0: u32, xy0: u32, c1: u32, xy1: u32) -> (u32, Vec<(i32, i32)>) {
+        let env = Env::from(&self.e);
+        let vertex = |c: u32, p: u32| Vertex {
+            x: sext11(p) + env.offset.0,
+            y: sext11(p >> 16) + env.offset.1,
+            rgb: rgb8(c),
+            uv: (0, 0),
+        };
+        let (a, b) = (vertex(c0, xy0), vertex(c1, xy1));
+        let s = Shade { semi: cmd & 0x0200_0000 != 0, dither: env.dither, blend: env.blend, ..Default::default() };
+        let work = line::line(&mut self.vram, &env, &s, a, b);
+        (timing::GPU_LINE_SETUP + work.pixels * pixel_cost(&s), vec![(a.x, a.y), (b.x, b.y)])
     }
 
     /// Does a command's work and returns its cost in GPU cycles and what to show for it.
@@ -277,10 +296,16 @@ impl Gpu {
                 let outline = vs[..n].iter().map(|p| (p.x, p.y)).collect();
                 return (cost, Drawing { text: describe(words), outline, page: t.then_some(env.page), clut: t.then_some(clut) });
             }
-            0x40..=0x5F if w0 & 0x0800_0000 != 0 => {
+            0x40..=0x5F => {
+                let poly = w0 & 0x0800_0000 != 0;
                 let g = w0 & 0x1000_0000 != 0;
-                let (colour, last) = if g { (words[2], words[3]) } else { (w0 & 0xFF_FFFF, words[2]) };
-                self.polyline = Some(Polyline { cmd: w0, colour, xy: last });
+                // flat: cmd, xy0, xy1.  Gouraud: cmd(colour0), xy0, colour1, xy1.
+                let (c1, xy1) = if g { (words[2], words[3]) } else { (w0, words[2]) };
+                let (cost, outline) = self.draw_line(w0, w0, words[1], c1, xy1);
+                if poly {
+                    self.polyline = Some(Polyline { cmd: w0, colour: c1, xy: xy1 });
+                }
+                return (cost, Drawing { text: describe(words), outline, ..Default::default() });
             }
             0x60..=0x7F => {
                 let cmd = w0 >> 24;
