@@ -122,3 +122,32 @@ fn the_stall_at_a_snapshot_is_the_one_seen_running() {
         assert_eq!(t.m.cpu.stall_now, stall, "cycle {c}");
     }
 }
+
+#[test]
+fn seeking_into_gpu_work_matches_running() {
+    let exe = assemble("examples/psx/polygons.s");
+    let mut t = Timeline::new(Psx::new(&exe, None).unwrap());
+    t.run(1_200_000);
+    // cycles where the GPU is drawing, found by running; state_json is slow, so it is only asked
+    // at every 97th cycle, and picks are kept more than 100,000 cycles apart so they fall in
+    // different snapshot ranges
+    let mut p = Psx::new(&exe, None).unwrap();
+    let mut tr = Trace::default();
+    let mut picks: Vec<u64> = vec![];
+    while p.cycle() < 1_200_000 && picks.len() < 6 {
+        p.tick(&mut tr);
+        let c = p.cycle();
+        if c % 97 != 0 || picks.last().is_some_and(|&last| c <= last + 100_000) {
+            continue;
+        }
+        let s = p.state_json(&|_| None);
+        if !s.contains("\"drawing\":null") {
+            picks.push(c);
+        }
+    }
+    assert!(!picks.is_empty(), "the example keeps the GPU busy");
+    for c in picks {
+        t.seek(c);
+        assert_eq!(t.m.state_hash(), hash_by_running(&exe, c), "cycle {c}");
+    }
+}
