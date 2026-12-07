@@ -82,8 +82,9 @@ def fetch():
 README = """# GTE hardware cases
 
 `gte-test-all.bin` holds the {count} cases of `gte/test-all/tests.c` from
-[ps1-tests]({repo}) by Jakub Czekański, at commit `{commit}`, under the MIT licence in
-`LICENSE`. `tools/vm/import-gte-tests.py` made it (see its docstring for the format);
+[ps1-tests]({repo}) by Jakub Czekański, at commit
+`{commit}`, under the MIT licence in `LICENSE`.
+`tools/vm/import-gte-tests.py` made it (see its docstring for the format);
 `crates/necro-vm/tests/gte_hardware.rs` runs it. The repository says its results are meant to be
 checked against a real console; MAME cross-checks them through `tests/vm/psx/gte.s`.
 """

@@ -746,15 +746,17 @@ mod tests {
             NOP,
             NOP,
             cop2(RTPT),
-            c2(4, T1, 9),        // mtc2 $t1, IR1
-            c2(6, T1, 59),       // ctc2 $t1, DQA
-            i(0x32, 0, 9, 0x100), // lwc2 $9, 100h($zero)
+            c2(4, T1, 20),        // mtc2 $t1, RGB0: RTPT leaves it alone
+            c2(6, T1, 59),        // ctc2 $t1, DQA
+            i(0x32, 0, 21, 0x100), // lwc2 $21, 100h($zero): RGB1
             HANG,
             NOP,
         ]);
+        sys.ram.write_slice(0x100, &0xCAFE_F00Du32.to_le_bytes());
         let stalls = run(&mut cpu, &mut sys, 300);
         assert!(!stalls.contains(&Stall::Gte), "{stalls:?}");
-        assert_eq!(cpu.gte.read(9), 0, "IR1: LWC2 of the 0 at 100h came last");
+        assert_eq!(cpu.gte.read(20), 0x1234, "RGB0, from MTC2");
+        assert_eq!(cpu.gte.read(21), 0xCAFE_F00D, "RGB1, from LWC2");
         assert_eq!(cpu.gte.read(59), 0x1234, "DQA, from CTC2");
     }
 
@@ -860,5 +862,50 @@ mod tests {
         run(&mut b, &mut sb, 500);
         assert_eq!(a.regs, b.regs);
         assert_eq!(sa.ram.bytes(), sb.ram.bytes());
+    }
+
+    #[test]
+    fn save_and_restore_in_the_middle_of_a_gte_command() {
+        let (mut a, mut sa) = gte_machine(&[
+            NOP,
+            NOP,
+            NOP,
+            cop2(RTPT),
+            i(0x32, 0, 21, 0x100), // lwc2 $21, 100h($zero): RGB1
+            c2(0, T0, 12),         // mfc2 $t0, SXY2: waits for the GTE
+            HANG,
+            NOP,
+        ]);
+        sa.ram.write_slice(0x100, &0xCAFE_F00Du32.to_le_bytes());
+        // stop with RTPT still running and the LWC2 value on its way to the GTE
+        let in_flight = |cpu: &Cpu| {
+            let lwc2 = cpu.stages.iter().flatten().any(|s| matches!(s.mem, Some(m) if m.kind == MemKind::Lwc2));
+            cpu.gte.busy() > 0 && lwc2
+        };
+        let mut cycles = 0;
+        while !in_flight(&a) {
+            run(&mut a, &mut sa, 1);
+            cycles += 1;
+            assert!(cycles < 300, "never caught LWC2 in flight while the GTE was busy");
+        }
+        let mut w = Writer::new();
+        a.save(&mut w);
+        sa.save(&mut w);
+        let (mut b, mut sb) = gte_machine(&[]);
+        let mut rd = Reader::new(&w.buf);
+        b.restore(&mut rd);
+        sb.restore(&mut rd);
+        sb.ram.write_slice(0, sa.ram.bytes());
+        b.scratch.write_slice(0, a.scratch.bytes());
+        let stalls_a = run(&mut a, &mut sa, 300);
+        let stalls_b = run(&mut b, &mut sb, 300);
+        assert!(stalls_a.contains(&Stall::Gte), "MFC2 waited for the GTE after the snapshot");
+        assert_eq!(stalls_a, stalls_b);
+        for reg in 0..64 {
+            assert_eq!(a.gte.read(reg), b.gte.read(reg), "GTE register {reg}");
+        }
+        assert_eq!(a.gte.read(21), 0xCAFE_F00D);
+        assert_eq!(a.regs, b.regs);
+        assert_eq!(sa.cycle, sb.cycle);
     }
 }

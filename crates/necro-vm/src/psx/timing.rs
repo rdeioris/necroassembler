@@ -40,10 +40,11 @@ pub fn device_access(delay: u32, size: u32) -> u32 {
     size.div_ceil(unit) * (((delay >> 4) & 0xF) + 2)
 }
 
-/// GTE commands' times by function number (bits 0-5 of the command word), from psx-spx; 0 marks a
-/// function that is not a command. 00h and 1Ah are aliases of RTPS and DCPL. A command keeps the GTE busy for this many cycles after the
-/// one in which it leaves the ALU stage. ESTIMATE: whether psx-spx's counts include that cycle is
-/// checked against MAME's cycle totals by compare.py.
+/// GTE commands' times by function number (bits 0-5 of the command word), from psx-spx; 0 marks a function that is
+/// not a command. 00h and 1Ah are aliases of RTPS and DCPL. A command keeps the GTE busy for this many cycles after
+/// the one in which it leaves the ALU stage. ESTIMATE: whether psx-spx's counts include the issue cycle is unresolved.
+/// A dependent instruction reaches ALU N+1 cycles after the command, and the comparison with MAME cannot settle
+/// this: necro-vm's overall cycle gap to MAME comes from load timing.
 pub const GTE_CYCLES: [u32; 64] = {
     let mut t = [0; 64];
     t[0x00] = 15; // RTPS's alias. ESTIMATE: psx-spx gives no count, DuckStation's table reportedly says 16
