@@ -15,7 +15,8 @@ the constant cycle drift, and of RAM differences in the BIOS's area, which under
 reported but only the program's own memory is compared. Loops are folded
 before comparing (a block of up to 8 instructions repeated is kept once), since a loop waiting
 for hardware runs a different number of times when timing differs. Exits 1 if the instructions
-differ, or the RAM does for a tests/vm program.
+differ, or the RAM does for a tests/vm program, except in the KNOWN_MAME_DIFFERENCES: RAM where
+MAME is known to be wrong, which is reported but doesn't fail.
 """
 
 import argparse
@@ -33,6 +34,36 @@ BOOT_FRAMES = 180
 CLOCK = 33868800
 # Where the CPU goes on an exception: with SR's BEV bit clear, then set.
 VECTORS = (0x80000080, 0xBFC00180)
+
+
+def cells(program, ks, why, rows=range(32)):
+    """KNOWN_MAME_DIFFERENCES entries for cells of tests/vm/psx/gpu.s's read-back: 32x32 pixel cells
+    of the 512x64 VRAM area at (0,256), 16 to a row, read into RAM at 80100000h (1024 bytes a line)."""
+    return [(program, a, a + 64, why)
+            for k in ks for r in rows
+            for a in [0x80100000 + ((k // 16 * 32 + r) * 512 + k % 16 * 32) * 2]]
+
+
+# RAM where MAME is known to be wrong, by program: (source file name, start, end (excluded), why,
+# and the reference that decides it). A difference inside one is listed but doesn't fail. The
+# ps1-tests references (tests/gpu_hardware.rs) are captures of real hardware.
+KNOWN_MAME_DIFFERENCES = [
+    *cells("gpu.s", [1, 3], "Gouraud colours and triangle edges: ps1-tests gpu/triangle (bit-exact) and gpu/quad"),
+    *cells("gpu.s", [2], "triangle edges, at a quad's sides and its diagonal: ps1-tests gpu/quad and gpu/triangle"),
+    *cells("gpu.s", [4, 5, 6, 7], "texture coordinates across a polygon, and its edges: ps1-tests gpu/uv-interpolation"),
+    *cells("gpu.s", [24], "texture coordinates across a semi-transparent polygon: ps1-tests gpu/uv-interpolation",
+           rows=range(17)),
+    *cells("gpu.s", [8, 9, 10, 11], "Gouraud colours under the four blend modes (the blended rectangles above "
+           "them match): ps1-tests gpu/triangle and gpu/quad", rows=range(7, 32)),
+    *cells("gpu.s", [12], "MAME doesn't dither: ps1-tests gpu/triangle's dithered triangle decides it for Gouraud "
+           "polygons; that modulated textured polygons are dithered too is psx-spx's"),
+    *cells("gpu.s", [16, 17], "line rounding: MAME truncates the minor axis and leaves out the last point; "
+           "ps1-tests gpu/lines decides both (the line drawn backwards differs in the same way)"),
+    *cells("gpu.s", [21], "with the drawing offset: triangle edges (ps1-tests gpu/triangle) and the line's "
+           "last point (ps1-tests gpu/lines)"),
+    *cells("gpu.s", [22], "MAME draws a triangle 600 tall and a line 1200 wide; the hardware leaves out primitives "
+           "wider than 1023 or taller than 511 (psx-spx; no ps1-tests reference)"),
+]
 
 # MAME's own quickload hook never fires under OpenBIOS (it waits for the Sony BIOS's way into the
 # shell), so the program is side-loaded here, at the first frame that ends with OpenBIOS in its
@@ -273,6 +304,18 @@ def main():
             diffs = [i for i in diffs if load <= i < load + size]
         if outside:
             print(f"{len(outside)} words differ outside the program, in the BIOS's area (not a failure)")
+        known = [(s, e, why) for p, s, e, why in KNOWN_MAME_DIFFERENCES if p == os.path.basename(args.program)]
+        reasons = {}
+        for i in diffs:
+            why = next((w for s, e, w in known if s <= 0x80000000 + i < e), None)
+            if why:
+                reasons.setdefault(why, []).append(i)
+        if reasons:
+            print("known MAME differences (not a failure):")
+            for why, words in reasons.items():
+                print(f"  {len(words)} words from {0x80000000 + words[0]:08X}: {why}")
+        listed = {i for words in reasons.values() for i in words}
+        diffs = [i for i in diffs if i not in listed]
         if diffs:
             print(f"RAM differs in {len(diffs)} words, first at: " + ", ".join(f"{0x80000000 + i:08X}" for i in diffs[:8]))
             ok = ok and not strict_ram

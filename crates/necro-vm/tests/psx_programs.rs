@@ -40,3 +40,13 @@ fn irq_timers() {
 fn dma() {
     check("dma");
 }
+
+#[test]
+fn gpu() {
+    check("gpu");
+}
+
+#[test]
+fn gpu_dma() {
+    check("gpu_dma");
+}
