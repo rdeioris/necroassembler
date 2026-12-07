@@ -207,7 +207,7 @@ cycles, runs the output in an emulator, and has hover help from the hardware ref
 | `.logical addr` … `.endlogical` (`.phase` / `.dephase`) | assemble for the address the code will be copied to, while the bytes stay where they are |
 | `.include "f"` / `.incbin "f" [,offset [,length]]` | source / binary inclusion |
 | `.inccsv`, `.inccsv_le16`, `.incjson` | numbers from CSV or JSON |
-| `.macro NAME a, b` … `.endmacro` | macros; `\@` makes labels unique per expansion |
+| `.macro NAME a, b` … `.endmacro` | macros (`.endm` also closes one); the parameters are used as `a` or, as in GNU as, `\a`; `\@` makes labels unique per expansion |
 | `.repeat n [, i]` … `.endrepeat` | repetition with an optional counter |
 | `.if` / `.elif` / `.else` / `.endif`, `.define` | conditional assembly |
 | `.error`, `.warning`, `.assert expr [, msg]` | diagnostics |
@@ -249,6 +249,8 @@ start   lea     CUSTOM,a6       a label in column 1 needs no colon
   `xref` and `opt` are accepted and ignored; `section` makes separate hunks on the `amiga` target
   and is ignored elsewhere.
 * `name equr d0` names a register and `name reg d0-d3/a0` a register list for `movem`.
+* As in Devpac and vasm, `dc.w`, `dc.l`, `ds.w`, `ds.l`, `dcb.w` and `dcb.l` start at an even
+  address, with the labels of their line: after an odd number of bytes a zero byte comes first.
 * `incdir "dir"` adds a directory where `include` and `incbin` look for files.
 * `*` starts a comment at the beginning of a line or after the operands.
 * Addressing modes: `d0`, `a0`, `(a0)`, `(a0)+`, `-(a0)`, `8(a0)` or `(8,a0)`, `8(a0,d1.w)` or
@@ -329,7 +331,9 @@ table:  .word   1, 2, 3
 ```
 
 * Instructions are never reordered: write what goes in each branch and load delay slot, as with
-  GNU's `.set noreorder` (`.set reorder` gets a warning).
+  GNU's `.set noreorder` (`.set reorder` gets a warning). A macro that becomes more than one
+  instruction in a delay slot (`li` or `la` with a 32-bit value) gets a warning, as only its first
+  instruction runs before the branch.
 * The GNU macros expand exactly as GNU as does (`li`, `la`, `move`, `b`, `blt`/`bgeu`..., `mul`,
   `abs`, `seq`..., `rol`/`ror`, `ulw`/`usw`, loads and stores from a label or a 32-bit address, ALU
   instructions with large immediates) and use `$at`. Labels always take two instructions

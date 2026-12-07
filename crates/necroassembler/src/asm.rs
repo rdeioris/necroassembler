@@ -124,6 +124,11 @@ pub struct Ctx<'a> {
     pub sections: Vec<Section>,
     pub section: usize,
     current_stmt: Option<Stmt>,
+    /// The statement being assembled, by its index, and the statements that had to take
+    /// their long form in this pass and the ones before (see `keep_long`).
+    stmt_index: usize,
+    long: std::collections::HashSet<usize>,
+    prev_long: &'a std::collections::HashSet<usize>,
 }
 
 impl Symbols for Ctx<'_> {
@@ -163,6 +168,18 @@ impl<'a> Ctx<'a> {
     }
 
     /// Address where the next byte will go.
+    /// For an instruction that chooses between a short and a long form by itself: true if it
+    /// must be long now (`long`), or had to be in an earlier pass. Without this, a form that
+    /// changes the address it depends on can flip between short and long forever (a 68000
+    /// `bra` to the next instruction: short, it would jump 0 bytes, which only .W can encode).
+    pub fn keep_long(&mut self, long: bool) -> bool {
+        let long = long || self.prev_long.contains(&self.stmt_index);
+        if long {
+            self.long.insert(self.stmt_index);
+        }
+        long
+    }
+
     pub fn cursor(&self) -> i64 {
         self.pc
     }
@@ -483,24 +500,26 @@ impl<'a> Assembler<'a> {
         let mut prev: HashMap<String, i64> = HashMap::new();
         let mut vars: std::collections::HashSet<String> = Default::default();
         let mut labels: std::collections::HashSet<String> = Default::default();
+        let mut long: std::collections::HashSet<usize> = Default::default();
         let mut pass = 1;
         loop {
-            let (ctx_symbols, unknown, assigned, new_labels) = {
-                let ctx = self.run_pass(stmts, &prev, &vars, &labels, predefined, files, &mut file_cache, pass, false, base);
-                (ctx.symbols, ctx.unknown_used, ctx.assigned, ctx.labels)
+            let (ctx_symbols, unknown, assigned, new_labels, new_long) = {
+                let ctx = self.run_pass(stmts, &prev, &vars, &labels, &long, predefined, files, &mut file_cache, pass, false, base);
+                (ctx.symbols, ctx.unknown_used, ctx.assigned, ctx.labels, ctx.long)
             };
             labels = new_labels;
             let new_vars: std::collections::HashSet<String> =
                 assigned.into_iter().filter(|(_, n)| *n > 1).map(|(k, _)| k).collect();
-            let stable = !unknown && ctx_symbols == prev && new_vars == vars;
+            let stable = !unknown && ctx_symbols == prev && new_vars == vars && new_long == long;
             prev = ctx_symbols;
             vars = new_vars;
+            long = new_long;
             if stable || pass >= self.max_passes {
                 break;
             }
             pass += 1;
         }
-        let ctx = self.run_pass(stmts, &prev, &vars, &labels, predefined, files, &mut file_cache, pass + 1, true, base);
+        let ctx = self.run_pass(stmts, &prev, &vars, &labels, &long, predefined, files, &mut file_cache, pass + 1, true, base);
         let mut errors = ctx.errors;
         if errors.is_empty() && ctx.symbols != prev {
             errors.push(Diagnostic::error(Span::default(), "label addresses did not settle; check for code whose size depends on its own position"));
@@ -518,6 +537,7 @@ impl<'a> Assembler<'a> {
         prev: &'b HashMap<String, i64>,
         vars: &'b std::collections::HashSet<String>,
         prev_labels: &'b std::collections::HashSet<String>,
+        prev_long: &'b std::collections::HashSet<usize>,
         predefined: &'b HashMap<String, i64>,
         files: &'b [String],
         file_cache: &'b mut HashMap<String, Vec<u8>>,
@@ -560,15 +580,19 @@ impl<'a> Assembler<'a> {
             sections: Vec::new(),
             section: 0,
             current_stmt: None,
+            stmt_index: 0,
+            long: Default::default(),
+            prev_long,
         };
         self.cpu.begin(&mut ctx);
         if let Some(p) = self.platform {
             p.begin(&mut ctx);
         }
-        for s in stmts {
+        for (index, s) in stmts.iter().enumerate() {
             if ctx.errors.len() >= MAX_ERRORS {
                 break;
             }
+            ctx.stmt_index = index;
             ctx.stmt_pc = ctx.pc;
             ctx.current_stmt = Some(s.clone());
             let offset = ctx.bytes.len();

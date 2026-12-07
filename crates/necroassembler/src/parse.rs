@@ -210,7 +210,10 @@ pub fn parse_line(line: &[Token], expanded_from: &[Span], nasm: bool, out: &mut 
                 let s = s.to_ascii_lowercase();
                 s == "equ" || s == ".equ" || s == ".set"
             });
-        if is_assign {
+        // `bra .set` and `jmp .equ`: an instruction whose operand is a local label named
+        // like the directive, as nothing follows it
+        let bare_name = rest.len() == 2 && rest[1].ident().is_some();
+        if is_assign && !bare_name {
             if rest.len() < 3 {
                 return err(rest[1].span, "expected a value after the assignment");
             }
@@ -478,7 +481,9 @@ impl<'a> Preprocessor<'a> {
         while i + 1 < line.len() && line[i].ident().is_some() && line[i + 1].is_punct(":") {
             i += 2;
         }
-        line.get(i)?.ident().filter(|s| s.starts_with('.')).map(|s| s[1..].to_ascii_lowercase())
+        let name = line.get(i)?.ident().filter(|s| s.starts_with('.'))?[1..].to_ascii_lowercase();
+        // GNU as closes a macro with `.endm`
+        Some(if name == "endm" { "endmacro".to_string() } else { name })
     }
 
     /// Finds the line index of the `end` directive matching a block opened at `start`.
@@ -695,6 +700,19 @@ impl<'a> Preprocessor<'a> {
                 i += 1;
                 continue;
             }
+            // Motorola word and longword data starts at an even address, as in Devpac and
+            // vasm, with the line's labels: an even before them (it does nothing when even)
+            if self.dialect.motorola {
+                let word_data = out[start..].iter().any(|s| match &s.kind {
+                    StmtKind::Directive(n, _) => matches!(n.as_str(), "dc.w" | "dc.l" | "ds.w" | "ds.l" | "dcb.w" | "dcb.l"),
+                    StmtKind::Instruction(n, _) => matches!(n.as_str(), "DC.W" | "DC.L" | "DS.W" | "DS.L" | "DCB.W" | "DCB.L"),
+                    _ => false,
+                });
+                if word_data {
+                    let even = Stmt { kind: StmtKind::Directive("even".into(), Vec::new()), span, expanded_from: from.to_vec() };
+                    out.insert(start, even);
+                }
+            }
             // record constants for `.repeat` counts
             if let Some(Stmt { kind: StmtKind::Assign(name, op), .. }) = out.last() {
                 if let Ok(Some(v)) = op.expr().and_then(|e| e.eval(&ConstLookup(&self.consts), 0)) {
@@ -752,7 +770,24 @@ impl<'a> Preprocessor<'a> {
         body.iter()
             .map(|line| {
                 let mut out = Vec::new();
-                for t in line {
+                let mut k = 0;
+                while k < line.len() {
+                    let t = &line[k];
+                    k += 1;
+                    // GNU as spells a parameter `\name`: the same as `name`
+                    if t.is_punct("\\") {
+                        if let Some(next) = line.get(k).filter(|n| !n.space_before && n.ident().is_some_and(|w| subst.contains_key(w))) {
+                            for (j, r) in subst[next.ident().unwrap()].iter().enumerate() {
+                                let mut r = r.clone();
+                                if j == 0 {
+                                    r.space_before = t.space_before;
+                                }
+                                out.push(r);
+                            }
+                            k += 1;
+                            continue;
+                        }
+                    }
                     match t.ident() {
                         Some(name) if subst.contains_key(name) => {
                             for (j, r) in subst[name].iter().enumerate() {

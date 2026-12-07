@@ -350,6 +350,11 @@ const OTHERS: &[&str] = &[
     "SLEU", "SGEU", "ROL", "ROR", "ULW", "USW",
 ];
 
+/// Branches and jumps, real and macro: the instruction after them is in their delay slot.
+fn is_jump(m: &str) -> bool {
+    (m.starts_with('B') && m != "BREAK") || matches!(m, "J" | "JAL" | "JR" | "JALR")
+}
+
 fn encode(m: &str, ops: &[Operand], span: Span, ctx: &mut Ctx) -> Result<()> {
     let mut args = Vec::with_capacity(ops.len());
     for o in ops {
@@ -935,7 +940,19 @@ impl Cpu for Mips {
     }
 
     fn encode(&self, mnemonic: &str, ops: &[Operand], span: Span, ctx: &mut Ctx) -> Result<()> {
-        encode(mnemonic, ops, span, ctx)
+        let start = ctx.cursor();
+        let in_delay_slot = ctx.flags.get("mips_delay_slot") == Some(&start);
+        encode(mnemonic, ops, span, ctx)?;
+        let words = (ctx.cursor() - start) / 4;
+        // a macro that becomes several instructions in a delay slot only has its first one
+        // run before the jump (GNU as warns too)
+        if in_delay_slot && words > 1 && ctx.final_pass {
+            ctx.warn(span, format!("'{}' is {} instructions here: only the first is in the delay slot, the rest run after the branch", mnemonic.to_ascii_lowercase(), words));
+        }
+        if is_jump(mnemonic) {
+            ctx.flags.insert("mips_delay_slot", ctx.cursor());
+        }
+        Ok(())
     }
 
     fn directive(&self, name: &str, args: &[Operand], span: Span, ctx: &mut Ctx) -> Option<Result<()>> {
@@ -1003,6 +1020,13 @@ mod tests {
         let v = words(src);
         assert_eq!(v.len(), 1, "{}", src);
         v[0]
+    }
+
+    #[test]
+    fn macros_of_several_instructions_in_a_delay_slot_warn() {
+        let warnings = |src: &str| assemble_str(src, "mips", &NoFs).unwrap().warnings.len();
+        assert_eq!(warnings("x: jal x\n li $t1, 0x12345678\n b x\n la $a0, x"), 2);
+        assert_eq!(warnings("x: jal x\n li $t1, 5\n nop\n li $t2, 0x12345678"), 0);
     }
 
     #[test]

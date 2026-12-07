@@ -1210,7 +1210,7 @@ fn branch(i: &mut Insn, base: &str, suffix: Option<char>, ops: &[Ea]) -> Option<
         let short = match suffix {
             Some('S') | Some('B') => true,
             Some('W') => false,
-            None => t.known && d != 0 && (-128..=127).contains(&d),
+            None => t.known && (-128..=127).contains(&d) && !i.ctx.keep_long(d == 0),
             Some(c) => return Err(i.ctx.error(i.span, format!("invalid size .{} for {} (the 68000 has .S and .W branches)", c, i.mnemonic))),
         };
         let opc = 0x6000 | cc << 8;
@@ -1271,6 +1271,32 @@ mod tests {
 
     fn hex(src: &str) -> String {
         asm(src).iter().map(|b| format!("{:02x}", b)).collect()
+    }
+
+    #[test]
+    fn branch_to_the_next_instruction_settles_on_the_word_form() {
+        assert_eq!(hex(" nop\n bra next\nnext rts"), "4e71600000024e75");
+        // a short skip over one instruction stays short
+        assert_eq!(hex(" bra skip\n nop\nskip rts"), "60024e714e75");
+    }
+
+    #[test]
+    fn word_data_starts_at_an_even_address_with_its_labels() {
+        let out = crate::assemble_str(" dc.b 1\nwords dc.w $1234\n dc.l words\n dc.b 2\n ds.w 1", "68000", &crate::source::NoFs).unwrap();
+        assert_eq!(out.bytes, [1, 0, 0x12, 0x34, 0, 0, 0, 2, 2, 0, 0, 0]);
+        assert_eq!(out.symbols.iter().find(|(n, _)| n == "words").map(|s| s.1), Some(2));
+    }
+
+    #[test]
+    fn local_labels_named_like_directives() {
+        assert_eq!(hex("start bra.s .end\n nop\n.end rts"), "60024e714e75");
+        assert_eq!(hex("start bra.s .fill\n nop\n.fill rts\n dc.b 1,2"), "60024e714e750102");
+    }
+
+    #[test]
+    fn a_lone_comma_after_the_operands_starts_a_comment() {
+        assert_eq!(hex(" dc.b 1,2\t\t, three"), "0102");
+        assert_eq!(hex(" dc.b 1 ,2"), "0102");
     }
 
     #[test]

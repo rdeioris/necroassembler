@@ -7,9 +7,10 @@ import { parseWav, makeWav, resample } from "../../../web/tools/audio.js";
 test("data tables assemble on every target, in the right byte order", () => {
   for (const t of Object.keys(TARGETS)) {
     const s = syntax(t);
-    const src = [s.comment("a table"), s.bytes("b", [1, 2, 0xFF]), s.words("w", [0x1234]), s.longs("l", [0x12345678], { comment: "trailing" }), s.constant("SIZE", 7)].join("\n") + "\n";
+    const src = [s.comment("a table"), s.bytes("b", [1, 2, 0xFF, 4]), s.words("w", [0x1234]), s.longs("l", [0x12345678], { comment: "trailing" }), s.constant("SIZE", 7)].join("\n") + "\n";
     const r = check(t, src);
-    const want = [1, 2, 0xFF, ...packWords([0x1234], 2, s.bigEndian), ...packWords([0x12345678], 4, s.bigEndian)];
+    // an even number of bytes: the 68000 puts word data at an even address
+    const want = [1, 2, 0xFF, 4, ...packWords([0x1234], 2, s.bigEndian), ...packWords([0x12345678], 4, s.bigEndian)];
     assert(contains(r.bytes, want), `${t}: table bytes not found`);
   }
 });

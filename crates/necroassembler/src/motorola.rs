@@ -74,7 +74,9 @@ fn comment_starts(t: &[Token], k: usize) -> bool {
     }
     match t[k].tok {
         Tok::Ident(_) | Tok::Num(_) | Tok::Str(_) => true,
-        Tok::Punct(p) => p != "," && t.get(k + 1).is_none_or(|n| !n.space_before),
+        // `dc.b 1,2  , more`: a comma after the space is a comment when it stands alone
+        Tok::Punct(",") => t.get(k + 1).is_none_or(|n| n.space_before),
+        Tok::Punct(_) => t.get(k + 1).is_none_or(|n| !n.space_before),
         Tok::Newline => false,
     }
 }
@@ -106,7 +108,10 @@ pub fn normalize(line: &[Token], mnemonics: &HashSet<String>) -> Vec<Token> {
                         is_mnemonic(w, mnemonics) || (is_directive(w) && !plain_name)
                     }),
                 };
-            if !has_colon && !assigns && !is_directive(name) && !instruction {
+            // `.end rts`: a local label named like a directive, as another statement follows
+            let dotted_label = name.starts_with('.')
+                && t.get(1).and_then(|n| n.ident()).is_some_and(|w| is_mnemonic(w, mnemonics) || (is_directive(w) && !w.starts_with('.') && !matches!(w.to_ascii_lowercase().as_str(), "equ" | "set"))) ;
+            if !has_colon && !assigns && (!is_directive(name) || dotted_label) && !instruction {
                 let colon = punct(":", &t[0]);
                 t.insert(1, colon);
             }

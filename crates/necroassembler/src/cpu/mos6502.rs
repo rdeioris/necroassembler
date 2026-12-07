@@ -174,6 +174,10 @@ impl Mos6502 {
         let abs_op = opcode(row, abs);
         let fits_zp = v.known && (0..=0xff).contains(&v.v);
         let use_zp = match (zp_op, abs_op) {
+            // STX abs,Y and STY abs,X don't exist: say so, rather than that the value is too big
+            (Some(_), None) if v.known && !fits_zp => {
+                return Err(ctx.error(op.span, format!("{} has no absolute form for this addressing mode, only zero page: ${:X} is not in $00-$FF", m, v.v)));
+            }
             (Some(_), None) => true,
             (None, Some(_)) => false,
             (Some(_), Some(_)) => match force {
@@ -315,6 +319,24 @@ mod tests {
             Ok(o) => o.bytes,
             Err(f) => panic!("{}", f.render()),
         }
+    }
+
+    #[test]
+    fn missing_absolute_form_is_named() {
+        let e = assemble_str("STY $1234,X", "6502", &NoFs).unwrap_err().render();
+        assert!(e.contains("STY has no absolute form"), "{}", e);
+        assert_eq!(asm("STY $12,X"), [0x94, 0x12]);
+    }
+
+    #[test]
+    fn local_labels_named_like_directives() {
+        assert_eq!(asm("x: JMP .set\n.set: RTS"), [0x4C, 0x03, 0x00, 0x60]);
+        assert_eq!(asm("v .set 3\n.byte v"), [3]);
+    }
+
+    #[test]
+    fn gnu_style_macro_parameters() {
+        assert_eq!(asm(".macro store reg, val\n LDA #\\val\n STA \\reg\n.endm\n store $10, 5"), [0xA9, 5, 0x85, 0x10]);
     }
 
     #[test]
