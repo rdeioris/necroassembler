@@ -4,7 +4,7 @@
 //! each CPU cycle). A write to a full FIFO is lost, and the bus tells the breakpoints. VRAM
 //! (1024x512 16-bit pixels) holds what is uploaded (GP0(A0h)), filled (02h) or copied (80h), and
 //! can be read back (C0h, then GPUREAD). GPUSTAT's ready bits follow the FIFO and the busy time.
-//! Drawing primitives is still to come: they only take their command time for now.
+//! Rectangles, fills and copies draw (rect.rs); polygons and lines only take their command time for now.
 
 use std::collections::VecDeque;
 
@@ -14,9 +14,11 @@ use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 pub mod command;
 pub mod pixel;
+pub mod rect;
 pub mod vram;
 
-use command::{describe, params, rgb15, xy, Xfer};
+use command::{describe, params, xy, Xfer};
+use pixel::{Env, Shade};
 
 /// Words the GP0 FIFO holds.
 pub const FIFO_WORDS: usize = 16;
@@ -219,15 +221,8 @@ impl Gpu {
         let mut cost = timing::GPU_COMMAND;
         match w0 >> 24 {
             0x02 => {
-                let (x0, y0) = (words[1] & 0x3F0, (words[1] >> 16) & 0x1FF);
-                let (w, h) = (((words[2] & 0x3FF) + 0xF) & !0xF, (words[2] >> 16) & 0x1FF);
-                let colour = rgb15(w0);
-                for y in 0..h {
-                    for x in 0..w {
-                        self.vram.write16(vram::at((x0 + x) as i32, (y0 + y) as i32), colour);
-                    }
-                }
-                cost = timing::GPU_FILL_SETUP + h * timing::GPU_PER_LINE + w * h * timing::GPU_PIXEL;
+                let work = rect::fill(&mut self.vram, words);
+                cost = timing::GPU_FILL_SETUP + work.lines * timing::GPU_PER_LINE + work.pixels * timing::GPU_PIXEL;
             }
             0x1F => self.irq = true,
             0x40..=0x5F if w0 & 0x0800_0000 != 0 => {
@@ -235,18 +230,46 @@ impl Gpu {
                 let (colour, last) = if g { (words[2], words[3]) } else { (w0 & 0xFF_FFFF, words[2]) };
                 self.polyline = Some(Polyline { cmd: w0, colour, xy: last });
             }
-            0x80..=0x9F => {
-                let (sx, sy) = (words[1] & 0x3FF, (words[1] >> 16) & 0x1FF);
-                let (dx, dy) = (words[2] & 0x3FF, (words[2] >> 16) & 0x1FF);
-                let w = ((words[3] & 0xFFFF).wrapping_sub(1) & 0x3FF) + 1;
-                let h = ((words[3] >> 16).wrapping_sub(1) & 0x1FF) + 1;
-                for y in 0..h {
-                    for x in 0..w {
-                        let v = self.vram.read16(vram::at((sx + x) as i32, (sy + y) as i32));
-                        self.vram.write16(vram::at((dx + x) as i32, (dy + y) as i32), v);
+            0x60..=0x7F => {
+                let cmd = w0 >> 24;
+                let env = Env::from(&self.e);
+                let t = cmd & 4 != 0;
+                let (x, y) = (sext11(words[1]) + env.offset.0, sext11(words[1] >> 16) + env.offset.1);
+                let (w, h) = match (cmd >> 3) & 3 {
+                    0 => {
+                        let s = words[2 + t as usize];
+                        ((s & 0x3FF) as i32, ((s >> 16) & 0x1FF) as i32)
                     }
-                }
-                cost = timing::GPU_COPY_SETUP + h * timing::GPU_PER_LINE + w * h * timing::GPU_COPY_PIXEL;
+                    1 => (1, 1),
+                    2 => (8, 8),
+                    _ => (16, 16),
+                };
+                let uvw = if t { words[2] } else { 0 };
+                // plot() takes dither, blend, page and depth from the Shade, so the E1h settings are
+                // folded in here; rectangles are never dithered.
+                let s = Shade {
+                    textured: t,
+                    raw: cmd & 1 != 0,
+                    semi: cmd & 2 != 0,
+                    dither: false,
+                    page: env.page,
+                    clut: pixel::clut_attr(uvw >> 16),
+                    depth: env.depth,
+                    blend: env.blend,
+                };
+                let work = rect::rectangle(&mut self.vram, &env, &s, x, y, w, h, rgb8(w0), ((uvw & 0xFF) as u8, ((uvw >> 8) & 0xFF) as u8));
+                cost = timing::GPU_RECT_SETUP + work.lines * timing::GPU_PER_LINE + work.pixels * pixel_cost(&s);
+                let d = Drawing {
+                    text: describe(words),
+                    outline: vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
+                    page: t.then_some(env.page),
+                    clut: t.then_some(s.clut),
+                };
+                return (cost, d);
+            }
+            0x80..=0x9F => {
+                let work = rect::copy(&mut self.vram, &Env::from(&self.e), words);
+                cost = timing::GPU_COPY_SETUP + work.lines * timing::GPU_PER_LINE + work.pixels * timing::GPU_COPY_PIXEL;
             }
             0xA0..=0xBF => self.upload = Some(Xfer::from(words)),
             0xC0..=0xDF => {
@@ -399,6 +422,22 @@ fn polyline_start(cmd: u32) -> usize {
         0x58..=0x5F => 4,
         _ => usize::MAX,
     }
+}
+
+/// An 11-bit signed coordinate from the low bits.
+fn sext11(v: u32) -> i32 {
+    ((v & 0x7FF) as i32) << 21 >> 21
+}
+
+/// A command or colour word's 24-bit colour as 8-bit channels.
+fn rgb8(w: u32) -> [u8; 3] {
+    [w as u8, (w >> 8) as u8, (w >> 16) as u8]
+}
+
+/// GPU cycles one pixel of a primitive costs.
+fn pixel_cost(s: &Shade) -> u32 {
+    let base = if s.textured { timing::GPU_PIXEL_TEXTURED } else { timing::GPU_PIXEL };
+    base + if s.semi { timing::GPU_PIXEL_BLEND } else { 0 }
 }
 
 fn put_xfer(w: &mut Writer, x: &Option<Xfer>) {
