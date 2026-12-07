@@ -122,6 +122,8 @@ def ends_mid_loop(pcs, k, max_block=8):
 def drift(vm, mame):
     """Lines comparing the cycles each took to reach the same instructions."""
     out = []
+    if not vm or not mame:
+        return ["no cycles to compare: " + ("necro-vm's" if not vm else "MAME's") + " trace is empty"]
     v0, m0 = vm[0][0], mame[0][0]
     if m0 is None:
         return ["MAME's trace has no cycle counts"]
@@ -193,15 +195,21 @@ def main():
         mame = parse_mame_trace(open(mame_trace).read().splitlines()) if os.path.exists(mame_trace) else []
         if not mame:
             sys.exit("MAME wrote no trace: check the Lua script's debugger commands with `mame psu -debug`")
-        mame = drop_replaced(mame)
+        kept = drop_replaced(mame)
+        if len(kept) != len(mame):
+            print(f"dropped {len(mame) - len(kept)} MAME entries replaced by an exception or interrupt", file=sys.stderr)
+        mame = kept
         vm = align(vm, mame)
         a, b = collapse([pc for _, pc in vm]), collapse([pc for _, pc in mame])
         ok = True
         k = first_difference(a, b)
         ended = k is not None and next((n for n, x in [("necro-vm", a), ("MAME", b)] if ends_mid_loop(x, k)), None)
         if ended:
+            short, other = (a, b) if ended == "necro-vm" else (b, a)
             print(f"instructions match: {k} after folding loops, then {ended}'s trace ends partway round a loop "
                   f"(necro-vm ran {len(vm)}, MAME {len(mame)})")
+            print(f"  at {k}: {ended}'s trace ended at {short[-1]:08X}, partway round the loop; "
+                  f"the other trace goes on to {other[k]:08X}")
         elif k is None:
             print(f"instructions match: {min(len(a), len(b))} after folding loops "
                   f"(necro-vm ran {len(vm)}, MAME {len(mame)})")

@@ -27,6 +27,11 @@ class Alignment(unittest.TestCase):
         self.assertEqual(compare.align(vm, [(3084, 0x80010000), (3085, 0x80010004)]), vm)
 
 
+    def test_nothing_is_dropped_when_mame_does_not_start_with_the_second(self):
+        vm = [(17, 0x80010000), (25, 0x80010004)]
+        self.assertEqual(compare.align(vm, [(3085, 0x80010008), (3086, 0x8001000C)]), vm)
+
+
 class Exceptions(unittest.TestCase):
     def test_an_instruction_an_exception_replaces_is_dropped(self):
         mame = [(1, 0x8001007C), (2, 0x80010080), (3, 0x8001007C), (4, 0x80000080), (5, 0x80000084)]
@@ -34,6 +39,15 @@ class Exceptions(unittest.TestCase):
 
     def test_the_rom_vector_too(self):
         mame = [(1, 0x8001001C), (2, 0x80010020), (3, 0xBFC00180)]
+        self.assertEqual(compare.drop_replaced(mame), [mame[0], mame[2]])
+
+
+    def test_a_vector_first_is_kept(self):
+        mame = [(1, 0x80000080), (2, 0x80000084)]
+        self.assertEqual(compare.drop_replaced(mame), mame)
+
+    def test_a_vector_last_drops_only_the_one_before(self):
+        mame = [(1, 0x80010000), (2, 0x80010004), (3, 0x80000080)]
         self.assertEqual(compare.drop_replaced(mame), [mame[0], mame[2]])
 
 
@@ -70,6 +84,18 @@ class FirstDifference(unittest.TestCase):
 
     def test_a_different_path_is_not_a_loop(self):
         self.assertFalse(compare.ends_mid_loop([1, 2, 3, 9], 3))
+
+    def test_a_tail_longer_than_a_block_is_not_a_loop(self):
+        pcs = list(range(9)) * 2
+        self.assertFalse(compare.ends_mid_loop(pcs, 9))
+
+    def test_a_tail_that_does_not_start_the_block_is_not_a_loop(self):
+        self.assertFalse(compare.ends_mid_loop([1, 4, 5, 6, 5, 4], 4))
+
+
+class Drift(unittest.TestCase):
+    def test_an_empty_trace(self):
+        self.assertEqual(compare.drift([], [(1, 0x80010004)]), ["no cycles to compare: necro-vm's trace is empty"])
 
 
 if __name__ == "__main__":
