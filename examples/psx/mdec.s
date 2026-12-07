@@ -24,8 +24,6 @@
 # entry 0 (2), each AC level = coefficient * 8 / (table entry * scale 8), rounded, and the
 # zero levels run-length coded.
 
-        .set    noreorder
-
 MDEC0           = 0x1f801820    # (MDEC_CMD) commands and data in; decoded data out
 MDEC1           = 0x1f801824    # (MDEC_CTRL) control; status when read
 TEX_X           = 320           # the decoded picture: 64x64 15-bit texels at x 320

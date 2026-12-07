@@ -7,8 +7,6 @@
 #
 #   necro -t psx -o interrupts.exe examples/psx/interrupts.s
 
-        .set    noreorder
-
 TIMER_HZ        = 100
 T2_RATE         = 33868800 / 8 / TIMER_HZ   # timer 2 counts the CPU clock / 8: 42336
 SAVE            = 0x80100000    # where the handler keeps the registers it uses

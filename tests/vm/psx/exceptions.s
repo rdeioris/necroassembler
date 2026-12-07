@@ -1,7 +1,6 @@
 # necro-vm test: exceptions. A handler at the vector (80000080h) records EPC, Cause and BadVaddr
 # in $s5, $s6 and $s7 and returns after the faulting instruction.
 
-        .set    noreorder
         .include "check.inc"
 
 start:  la      $t0, vector             # the vector: "j handler; nop", written through KSEG1

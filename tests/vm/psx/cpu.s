@@ -1,7 +1,6 @@
 # necro-vm test: the R3000A's instructions. Arithmetic, both delay slots, partial-word loads
 # and stores, multiply and divide, including the divide-by-zero results.
 
-        .set    noreorder
         .include "check.inc"
 
 start:  li      $t0, 5

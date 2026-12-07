@@ -8,8 +8,6 @@
 #
 #   necro -t psx -o dma.exe examples/psx/dma.s
 
-        .set    noreorder
-
 TEX_X           = 320           # the texture: 64x64, 15-bit, at x 320 (texture page 5)
 TPAGE           = 0x100 | (TEX_X / 64)  # texture page attribute: 15-bit texels, page 5
 CARDS           = 16

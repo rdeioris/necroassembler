@@ -11,7 +11,6 @@
 # MIPS code on the PlayStation, loaded by tests/emulator/support/psx_bios.s from a PS-X EXE.
 # Delay slots are filled by hand. Results go to RAM at RESULT.
 
-        .set    noreorder
 RESULT = 0x80100000
 
 start:  la      $s0, RESULT

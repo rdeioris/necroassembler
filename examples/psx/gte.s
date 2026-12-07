@@ -7,8 +7,6 @@
 #
 #   necro -t psx -o gte.exe examples/psx/gte.s
 
-        .set    noreorder
-
 N               = 12            # points along each side
 SPACING         = 36            # between points
 AMPLITUDE       = 36            # height of the waves

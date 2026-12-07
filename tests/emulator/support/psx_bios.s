@@ -4,7 +4,6 @@
 # copies its code to the address in the header, sets the stack and $gp from the header and
 # jumps to the entry point. Kernel calls (A0/B0/C0) are not available.
 
-        .set    noreorder
         .org    0xbfc00000, 0xbfc7ffff  # 512 KiB, where the CPU starts
 
 reset:

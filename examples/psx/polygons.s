@@ -7,8 +7,6 @@
 #
 #   necro -t psx -o polygons.exe examples/psx/polygons.s
 
-        .set    noreorder
-
 FONT_X          = 320           # the font: texture page 5, 4-bit
 CHECKER_X       = 384           # the checkerboard: texture page 6, 4-bit
 CLUT_Y          = 256

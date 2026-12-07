@@ -6,8 +6,6 @@
 #
 #   necro -t psx -o video.exe examples/psx/video.s
 
-        .set    noreorder
-
 # Where things live in VRAM: the screen at 0,0; textures to its right, in texture pages
 # (64 halfwords wide and 256 lines tall, at a multiple of 64 in x and of 256 in y).
 FONT_X          = 320           # the font: texture page 5

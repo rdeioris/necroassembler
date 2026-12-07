@@ -1,7 +1,6 @@
 # necro-vm test: DMA. Channel 6 clears an 8-entry ordering table; channel 2 sends a two-packet
 # linked list to the GPU and raises its DICR flag and the DMA interrupt.
 
-        .set    noreorder
         .include "check.inc"
 
 start:  la      $fp, IO
