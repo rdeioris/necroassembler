@@ -4,11 +4,12 @@
 //!
 //! - Texture window (E2h): u = (u & !(mask_x * 8)) | ((offset_x & mask_x) * 8), the same for v.
 //! - Texel 0000h is transparent: the pixel isn't drawn.
-//! - Modulation: texel (5 bits) * colour (8 bits) >> 4 gives 8 bits; 80h is "as is".
-//! - Semi-transparency, B the pixel in VRAM and F the new one: B/2+F/2, B+F, B-F, B+F/4, each
-//!   saturated; a textured pixel blends only if its texel's bit 15 is set.
-//! - Dither (E1h bit 9, Gouraud or modulated primitives): the 4x4 matrix's value for (x & 3, y & 3)
-//!   is added before the cut to 5 bits.
+//! - Modulation: texel (5 bits) * colour (8 bits) >> 4 gives 8 bits; 80h is "as is". Each channel
+//!   is then clamped to 0..255.
+//! - Dither (E1h bit 9, Gouraud or modulated primitives, not raw textures): the 4x4 matrix's value for
+//!   (x & 3, y & 3) is added, then the channel is clamped again and cut to 5 bits.
+//! - Semi-transparency, in 5-bit space with B the pixel in VRAM and F the new one: (B+F)/2, B+F,
+//!   B-F, B+F/4, each saturated to 0..31; a textured pixel blends only if its texel's bit 15 is set.
 //! - Mask (E6h): with bit 1, a pixel whose VRAM value has bit 15 set isn't drawn; the written bit
 //!   15 is the texel's bit 15 OR bit 0.
 
@@ -51,6 +52,7 @@ pub struct Shade {
 const DITHER: [[i32; 4]; 4] = [[-4, 0, -3, 1], [2, -2, 3, -1], [-3, 1, -4, 0], [3, -1, 2, -2]];
 
 impl Env {
+    /// Decodes E1h..E6h as last written.
     pub fn from(e: &[u32; 6]) -> Env {
         let (e1, e2, e3, e4, e5, e6) = (e[0], e[1], e[2], e[3], e[4], e[5]);
         let (page, depth, blend) = page_attr(e1);
@@ -68,21 +70,25 @@ impl Env {
             check_mask: e6 & 2 != 0,
         }
     }
+    /// Whether (x, y) is inside the drawing area.
     pub fn inside(&self, x: i32, y: i32) -> bool {
         let (x1, y1, x2, y2) = self.area;
         x >= x1 && x <= x2 && y >= y1 && y <= y2
     }
 }
 
+/// A texpage attribute (a polygon's, or E1h's low bits): page, depth, blend.
 pub fn page_attr(attr: u32) -> ((i32, i32), u8, u8) {
     let page = (((attr & 0xF) * 64) as i32, (((attr >> 4) & 1) * 256) as i32);
     (page, ((attr >> 7) & 3).min(2) as u8, ((attr >> 5) & 3) as u8)
 }
 
+/// A CLUT attribute: (x, y) in VRAM.
 pub fn clut_attr(attr: u32) -> (i32, i32) {
     (((attr & 0x3F) * 16) as i32, ((attr >> 6) & 0x1FF) as i32)
 }
 
+/// The texel at (u, v), through the texture window and the CLUT.
 pub fn texel(vram: &PagedMem, env: &Env, s: &Shade, u: u8, v: u8) -> u16 {
     let (mx, my, ox, oy) = env.window;
     let u = ((u & !(mx << 3)) | ((ox & mx) << 3)) as i32;
@@ -102,12 +108,13 @@ pub fn texel(vram: &PagedMem, env: &Env, s: &Shade, u: u8, v: u8) -> u16 {
     }
 }
 
+/// Draws one pixel at (x, y), already inside the drawing area. Returns true if it was written.
 pub fn plot(vram: &mut PagedMem, env: &Env, s: &Shade, x: i32, y: i32, rgb: [u8; 3], uv: (u8, u8)) -> bool {
     let old = vram::get(vram, x, y);
     if env.check_mask && old & 0x8000 != 0 {
         return false;
     }
-    let (mut c, bit15) = if s.textured {
+    let (c, bit15) = if s.textured {
         let t = texel(vram, env, s, uv.0, uv.1);
         if t == 0 {
             return false;
@@ -118,20 +125,22 @@ pub fn plot(vram: &mut PagedMem, env: &Env, s: &Shade, x: i32, y: i32, rgb: [u8;
     } else {
         (rgb.map(|v| v as i32), 0)
     };
-    if s.semi && (!s.textured || bit15 != 0) {
-        let b = [old & 31, (old >> 5) & 31, (old >> 10) & 31].map(|v| (v as i32) << 3);
-        c = [0, 1, 2].map(|k| match s.blend {
-            0 => (b[k] + c[k]) >> 1,
-            1 => b[k] + c[k],
-            2 => b[k] - c[k],
-            _ => b[k] + (c[k] >> 2),
-        });
-    }
+    let mut c = c.map(|v| v.clamp(0, 255));
     if s.dither && !s.raw {
         let d = DITHER[(y & 3) as usize][(x & 3) as usize];
-        c = c.map(|v| v + d);
+        c = c.map(|v| (v + d).clamp(0, 255));
     }
-    let c5 = c.map(|v| (v.clamp(0, 255) >> 3) as u16);
+    let mut c5 = c.map(|v| v >> 3);
+    if s.semi && (!s.textured || bit15 != 0) {
+        let b = [old & 31, (old >> 5) & 31, (old >> 10) & 31].map(|v| v as i32);
+        c5 = [0, 1, 2].map(|k| match s.blend {
+            0 => (b[k] + c5[k]) >> 1,
+            1 => (b[k] + c5[k]).min(31),
+            2 => (b[k] - c5[k]).max(0),
+            _ => (b[k] + (c5[k] >> 2)).min(31),
+        });
+    }
+    let c5 = c5.map(|v| v as u16);
     let mask = bit15 | if env.set_mask { 0x8000 } else { 0 };
     vram::set(vram, x, y, c5[0] | (c5[1] << 5) | (c5[2] << 10) | mask);
     true
@@ -145,7 +154,16 @@ mod tests {
     fn mem() -> PagedMem {
         PagedMem::new(1024 * 512 * 2)
     }
-    const FLAT: Shade = Shade { textured: false, raw: false, semi: false, dither: false, page: (0, 0), clut: (0, 0), depth: 0, blend: 0 };
+    const FLAT: Shade = Shade {
+        textured: false,
+        raw: false,
+        semi: false,
+        dither: false,
+        page: (0, 0),
+        clut: (0, 0),
+        depth: 0,
+        blend: 0,
+    };
 
     #[test]
     fn env_decodes_e1_to_e6() {
@@ -174,7 +192,8 @@ mod tests {
         let mut v = mem();
         let s = Shade { dither: true, ..FLAT };
         // (0,0) adds -4, (1,1) adds -2, (3,0) adds +1, (2,1) adds +3
-        for (x, y, c, want) in [(0, 0, 8u8, 0u16), (1, 1, 9, 0), (3, 0, 7, 1), (2, 1, 5, 1), (0, 0, 0, 0), (2, 1, 255, 31)] {
+        let cases = [(0, 0, 8u8, 0u16), (1, 1, 9, 0), (3, 0, 7, 1), (2, 1, 5, 1), (0, 0, 0, 0), (2, 1, 255, 31)];
+        for (x, y, c, want) in cases {
             plot(&mut v, &Env::default(), &s, x, y, [c, 0, 0], (0, 0));
             assert_eq!(vram::get(&v, x, y) & 0x1F, want, "({x},{y}) {c}");
         }
@@ -260,5 +279,31 @@ mod tests {
         assert_eq!(vram::get(&v, 0, 0), 0x8000);
         assert!(plot(&mut v, &env, &FLAT, 1, 0, [0; 3], (0, 0)));
         assert_eq!(vram::get(&v, 1, 0), 0x8000);
+    }
+
+    #[test]
+    fn subtract_works_on_5_bit_values() {
+        let mut v = mem();
+        vram::set(&mut v, 0, 0, 20);
+        plot(&mut v, &Env::default(), &Shade { semi: true, blend: 2, ..FLAT }, 0, 0, [65, 0, 0], (0, 0));
+        assert_eq!(vram::get(&v, 0, 0), 12);
+    }
+
+    #[test]
+    fn a_bright_modulated_texel_is_clamped_before_blending() {
+        let mut v = mem();
+        vram::set(&mut v, 5, 0, 0x8000 | 31);
+        let s = Shade { textured: true, semi: true, blend: 0, depth: 2, ..FLAT };
+        plot(&mut v, &Env::default(), &s, 0, 1, [0xFF; 3], (5, 0));
+        assert_eq!(vram::get(&v, 0, 1) & 0x1F, 15, "(0 + 31) >> 1");
+    }
+
+    #[test]
+    fn a_raw_texture_is_not_dithered() {
+        let mut v = mem();
+        vram::set(&mut v, 5, 0, 8);
+        let s = Shade { textured: true, raw: true, dither: true, depth: 2, ..FLAT };
+        plot(&mut v, &Env::default(), &s, 0, 0, [0; 3], (5, 0));
+        assert_eq!(vram::get(&v, 0, 0), 8, "the matrix adds -4 at (0,0): dithering would give 7");
     }
 }

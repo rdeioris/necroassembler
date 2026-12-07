@@ -178,12 +178,15 @@ Pixel by pixel, with the mask check and set, in the order that gives the results
    for v.
 2. **Texel fetch**: 4-bit and 8-bit texels through the CLUT, or 15-bit direct, wrapping within
    VRAM. Texel `0000h` is transparent: the pixel isn't drawn.
-3. **Modulation**: each channel becomes `texel * colour >> 7`, saturated, unless the command asks
-   for the raw texture.
-4. **Semi-transparency**, for semi-transparent commands only, and for textured ones only where the
-   texel's bit 15 is set: B/2+F/2, B+F, B−F or B+F/4 by the blend mode, each channel saturated.
-5. **Dither**, when E1h bit 9 is set and the primitive is Gouraud-shaded or texture-modulated: the
-   4×4 matrix's value (−4 to +3) for the pixel's position is added before the cut to 5 bits.
+3. **Modulation**: each channel becomes `texel * colour >> 4` (8 bits; 80h is "as is"), unless the
+   command asks for the raw texture, then clamped to 0..255.
+4. **Dither**, when E1h bit 9 is set and the primitive is Gouraud-shaded or texture-modulated (not
+   a raw texture): the 4×4 matrix's value (−4 to +3) for the pixel's position is added, the channel
+   is clamped again and cut to 5 bits.
+5. **Semi-transparency**, for semi-transparent commands only, and for textured ones only where the
+   texel's bit 15 is set, on the 5-bit values (B in VRAM, F new): (B+F)/2, B+F, B−F or B+F/4 by the
+   blend mode, each channel saturated to 0..31. ps1-tests' transparency reference confirms the
+   order (Task 10).
 6. **Mask**: with E6h bit 1 set, a pixel whose VRAM value has bit 15 set isn't drawn. The written
    bit 15 is the texel's bit 15 (0 for untextured pixels) OR E6h bit 0.
 7. **Write** to VRAM.
