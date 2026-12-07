@@ -12,3 +12,4 @@ pub mod pad;
 pub mod dma;
 pub mod memctrl;
 pub mod bus;
+pub mod cpu;
