@@ -6,6 +6,15 @@
 
 use super::Gte;
 
+/// How NCS/NCCS/NCDS finish after the light matrices: push the light as the colour, multiply it
+/// with RGBC, or also cue it towards the far colour.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Light {
+    Plain,
+    Colour,
+    Depth,
+}
+
 /// A command word as the GTE lane labels it: `RTPT sf=1 lm=0`, `MVMVA rt*v0+tr sf=1 lm=0`.
 pub fn describe(word: u32) -> String {
     let (sf, lm, f) = ((word >> 19) & 1, (word >> 10) & 1, word & 63);
@@ -51,8 +60,19 @@ impl Gte {
             0x01 => self.rtp(0, shift, lm, true),
             0x06 => self.nclip(),
             0x0C => self.outer_product(shift, lm),
+            0x10 => self.dpc(self.rgbc, shift, lm),
+            0x11 => self.intpl(shift, lm),
             0x12 => self.mvmva(word, shift, lm),
+            0x13 => self.nc(0, shift, lm, Light::Depth),
+            0x14 => self.cc(shift, lm, true),
+            0x16 => (0..3).for_each(|n| self.nc(n, shift, lm, Light::Depth)),
+            0x1B => self.nc(0, shift, lm, Light::Colour),
+            0x1C => self.cc(shift, lm, false),
+            0x1E => self.nc(0, shift, lm, Light::Plain),
+            0x20 => (0..3).for_each(|n| self.nc(n, shift, lm, Light::Plain)),
             0x28 => self.sqr(shift, lm),
+            0x29 => self.colour(shift, lm, true),
+            0x2A => (0..3).for_each(|_| self.dpc(self.rgb[0], shift, lm)),
             0x2D => self.set_otz(self.zsf3 as i64 * (self.sz[1] as i64 + self.sz[2] as i64 + self.sz[3] as i64)),
             0x2E => {
                 let sum: i64 = self.sz.iter().map(|&z| z as i64).sum();
@@ -61,6 +81,7 @@ impl Gte {
             0x30 => (0..3).for_each(|n| self.rtp(n, shift, lm, n == 2)),
             0x3D => self.gp(shift, lm, false),
             0x3E => self.gp(shift, lm, true),
+            0x3F => (0..3).for_each(|n| self.nc(n, shift, lm, Light::Colour)),
             _ => {}
         }
     }
@@ -172,6 +193,55 @@ impl Gte {
             let acc = self.mac44(n, base + self.ir[n] as i64 * self.ir[0] as i64);
             self.set_mac_ir(n, acc, shift, lm);
         }
+        self.push_colour();
+    }
+
+    /// NCS on vector `n` (NCT: V0-V2): IR1-3 = LLM * Vn SAR `shift` (the light), then IR1-3 =
+    /// (BK * 1000h + LCM * IR) SAR `shift` (its colour). NCCS also multiplies it with RGBC, NCDS
+    /// also cues that towards the far colour (`colour`). The colour FIFO gets the result.
+    fn nc(&mut self, n: usize, shift: u32, lm: bool, light: Light) {
+        self.mul_mat_vec(self.llm, self.v[n], [0; 3], shift, lm);
+        self.mul_mat_vec(self.lcm, [self.ir[1], self.ir[2], self.ir[3]], self.bk, shift, lm);
+        match light {
+            Light::Plain => self.push_colour(),
+            Light::Colour => self.colour(shift, lm, false),
+            Light::Depth => self.colour(shift, lm, true),
+        }
+    }
+
+    /// CC (`far` false) and CDP (`far`): IR1-3 = (BK * 1000h + LCM * IR) SAR `shift`, then
+    /// `colour`.
+    fn cc(&mut self, shift: u32, lm: bool, far: bool) {
+        self.mul_mat_vec(self.lcm, [self.ir[1], self.ir[2], self.ir[3]], self.bk, shift, lm);
+        self.colour(shift, lm, far);
+    }
+
+    /// MAC1-3 = [R*IR1, G*IR2, B*IR3] SHL 4 (RGBC's colour), cued towards the far colour by IR0
+    /// when `far` (DCPL, CDP, NCDS), SAR `shift`; IR1-3 = MAC1-3; the colour FIFO gets it.
+    fn colour(&mut self, shift: u32, lm: bool, far: bool) {
+        let base: [i64; 3] = std::array::from_fn(|i| (self.rgbc[i] as i64 * self.ir[i + 1] as i64) << 4);
+        if far {
+            self.far_colour(base, shift, lm);
+        } else {
+            for i in 0..3 {
+                self.set_mac_ir(i + 1, base[i], shift, lm);
+            }
+        }
+        self.push_colour();
+    }
+
+    /// DPCS (RGBC's colour) and each of DPCT's three steps (RGB0, the FIFO's oldest): MAC1-3 =
+    /// [R, G, B] SHL 16 cued towards the far colour by IR0; the colour FIFO gets it.
+    fn dpc(&mut self, rgb: [u8; 4], shift: u32, lm: bool) {
+        let base: [i64; 3] = std::array::from_fn(|i| (rgb[i] as i64) << 16);
+        self.far_colour(base, shift, lm);
+        self.push_colour();
+    }
+
+    /// INTPL: MAC1-3 = IR1-3 SHL 12 cued towards the far colour by IR0; the colour FIFO gets it.
+    fn intpl(&mut self, shift: u32, lm: bool) {
+        let base: [i64; 3] = std::array::from_fn(|i| (self.ir[i + 1] as i64) << 12);
+        self.far_colour(base, shift, lm);
         self.push_colour();
     }
 }
@@ -372,5 +442,121 @@ mod tests {
         assert_eq!(describe(LM | 0x12 | 1 << 17 | 3 << 15 | 3 << 13), "MVMVA llm*ir sf=0 lm=1");
         assert_eq!(describe(SF | 0x06), "NCLIP");
         assert_eq!(describe(0x07), "GTE function 07h (not a command)");
+    }
+
+    /// LLM = LCM = identity, BK = (10h, 20h, 30h), RGBC = (80h, 40h, 20h) with CODE 55h.
+    const LIGHTS: [(u32, u32); 10] = [
+        (40, 0x1000),
+        (42, 0x1000),
+        (44, 0x1000),
+        (48, 0x1000),
+        (50, 0x1000),
+        (52, 0x1000),
+        (45, 0x10),
+        (46, 0x20),
+        (47, 0x30),
+        (6, 0x5520_4080),
+    ];
+
+    #[test]
+    fn ncs_lights_a_normal() {
+        let mut g = gte(&[&LIGHTS[..], &[(0, 0x1000), (1, 0)]].concat());
+        assert_eq!(g.command(SF | 0x1E), 14);
+        assert_eq!([g.read(25), g.read(26), g.read(27)], [0x1010, 0x20, 0x30], "BK + LCM * (LLM * V0)");
+        assert_eq!(g.read(22), 0x5503_02FF, "R 101h saturated to FFh");
+        assert_eq!(g.read(63), 1 << 21);
+    }
+
+    #[test]
+    fn nct_lights_v0_to_v2() {
+        let mut g = gte(&[&LIGHTS[..], &[(0, 0x1000), (1, 0), (2, 0x1000 << 16), (3, 0), (4, 0), (5, 0x800)]].concat());
+        assert_eq!(g.command(SF | 0x20), 30);
+        assert_eq!([g.read(20), g.read(21), g.read(22)], [0x5503_02FF, 0x5503_FF01, 0x5583_0201]);
+        assert_eq!(g.read(63), (1 << 21) | (1 << 20));
+    }
+
+    #[test]
+    fn nccs_multiplies_the_light_by_rgbc() {
+        let mut g = gte(&[&LIGHTS[..], &[(0, 0x1000), (1, 0)]].concat());
+        assert_eq!(g.command(SF | 0x1B), 17);
+        // [R * IR1, G * IR2, B * IR3] SHL 4 SAR 12: 80h * 1010h, 40h * 20h, 20h * 30h
+        assert_eq!([g.read(25), g.read(26), g.read(27)], [0x808, 8, 6]);
+        assert_eq!(g.read(22), 0x5500_0080);
+        assert_eq!(g.read(63), 0);
+    }
+
+    #[test]
+    fn ncds_cues_towards_the_far_colour_with_ir_limited_as_if_lm_were_0() {
+        // FC = black, IR0 = half: halfway from (808h, 8, 6); lm=1, but the step towards FC goes
+        // negative without a flag
+        let mut g = gte(&[&LIGHTS[..], &[(0, 0x1000), (1, 0), (8, 0x800)]].concat());
+        assert_eq!(g.command(SF | LM | 0x13), 19);
+        assert_eq!([g.read(25), g.read(26), g.read(27)], [0x404, 4, 3]);
+        assert_eq!(g.read(22), 0x5500_0040);
+        assert_eq!(g.read(63), 0);
+    }
+
+    #[test]
+    fn the_triple_forms_equal_three_single_ones() {
+        let regs = [
+            &LIGHTS[..],
+            &[(0, xy(0x800, -0x400)), (1, 0x300), (2, xy(-0x1000, 0x123)), (3, 0x7FF)],
+            &[(4, xy(5, 0xC00)), (5, -0x900i32 as u32)],
+            &[(8, 0x678), (53, 0x456), (54, 0x89A), (55, 0x123), (41, 0x0123_0456), (49, 0x0FFF_F000)],
+        ]
+        .concat();
+        for (triple, single) in [(0x20, 0x1E), (0x3F, 0x1B), (0x16, 0x13)] {
+            let mut t = gte(&regs);
+            t.command(SF | triple);
+            for n in 0..3u32 {
+                let mut s = gte(&regs);
+                s.write(0, s.read(2 * n));
+                s.write(1, s.read(2 * n + 1));
+                s.command(SF | single);
+                assert_eq!(t.read(20 + n), s.read(22), "{} on V{n}", describe(SF | triple));
+            }
+        }
+    }
+
+    #[test]
+    fn cc_and_cdp_colour_ir_through_the_light_colour_matrix() {
+        let regs = [(48, 0x1000), (50, 0x1000), (52, 0x1000), (6, 0x0180_8080), (9, 0x1000), (10, 0x800), (11, 0)];
+        let mut g = gte(&regs);
+        assert_eq!(g.command(SF | 0x1C), 11);
+        assert_eq!([g.read(25), g.read(26), g.read(27)], [0x800, 0x400, 0]);
+        assert_eq!(g.read(22), 0x0100_4080);
+        // IR0 = 1.0: all the way to the far colour
+        let mut g = gte(&[&regs[..], &[(8, 0x1000), (53, 0x100), (54, 0x200), (55, 0x300)]].concat());
+        assert_eq!(g.command(SF | 0x14), 13);
+        assert_eq!([g.read(25), g.read(26), g.read(27)], [0x100, 0x200, 0x300]);
+        assert_eq!(g.read(22), 0x0130_2010);
+    }
+
+    #[test]
+    fn dcpl_cues_rgbc_times_ir() {
+        let mut g = gte(&[(6, 0x0080_8080), (8, 0x800), (9, 0x1000), (10, 0x1000), (11, 0x1000)]);
+        assert_eq!(g.command(SF | 0x29), 8);
+        assert_eq!([g.read(25), g.read(26), g.read(27)], [0x400, 0x400, 0x400], "halfway from 800h to black");
+        assert_eq!(g.read(22), 0x0040_4040);
+    }
+
+    #[test]
+    fn dpcs_and_dpct_cue_colours_towards_the_far_colour() {
+        let mut g = gte(&[(6, 0x0780_8080), (8, 0x800), (53, 0xFF0), (54, 0), (55, 0x800)]);
+        assert_eq!(g.command(SF | 0x10), 8);
+        assert_eq!([g.read(25), g.read(26), g.read(27)], [0xBF8, 0x400, 0x800], "halfway from 800h to FC");
+        assert_eq!(g.read(22), 0x0780_40BF);
+        // DPCT: each step takes RGB0, the FIFO's oldest, and CODE from RGBC
+        let mut g = gte(&[(6, 0x0900_0000), (8, 0x800), (20, 0x80), (21, 0x8000), (22, 0x80_0000)]);
+        assert_eq!(g.command(SF | 0x2A), 17);
+        assert_eq!([g.read(20), g.read(21), g.read(22)], [0x0900_0040, 0x0900_4000, 0x0940_0000]);
+    }
+
+    #[test]
+    fn intpl_interpolates_ir_and_the_far_colour() {
+        let mut g = gte(&[(8, 0x800), (9, 0x100), (10, 0x200), (11, 0x300), (53, 0x300), (54, 0x200), (55, 0x100)]);
+        assert_eq!(g.command(SF | 0x11), 8);
+        assert_eq!([g.read(25), g.read(26), g.read(27)], [0x200, 0x200, 0x200]);
+        assert_eq!(g.read(22), 0x0020_2020);
     }
 }
