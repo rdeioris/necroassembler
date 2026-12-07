@@ -10,8 +10,11 @@
 //! hardware bug. A command runs in one step (math.rs, commands.rs) and then keeps the GTE busy for
 //! its cycle count (timing.rs); the CPU waits for it like MFLO waits for the multiplier.
 
+mod commands;
 mod math;
 
+pub use self::commands::describe;
+use crate::psx::timing;
 use crate::{Component, Reader, Writer};
 
 /// FLAG's error bits, 30-23 and 18-13: bit 31 is their OR. IR3 (22), the colours (21-19) and IR0
@@ -218,6 +221,17 @@ impl Gte {
             62 => self.zsf4 = lo,
             _ => self.flag = with_error(v & FLAG_BITS),
         }
+    }
+
+    /// Runs a command (the low 25 bits of a `cop2` instruction) at once: FLAG is cleared, then
+    /// set by the arithmetic. The GTE is then busy for the returned number of cycles.
+    pub fn command(&mut self, word: u32) -> u32 {
+        self.flag = 0;
+        self.run(word);
+        self.flag = with_error(self.flag & FLAG_BITS);
+        self.op = word & 0x1FF_FFFF;
+        self.busy = timing::gte_cycles(word & 63);
+        self.busy
     }
 
     /// One cycle passes: true if the GTE was busy during it.
