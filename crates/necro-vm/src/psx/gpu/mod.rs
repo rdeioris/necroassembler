@@ -50,6 +50,25 @@ pub struct Polyline {
     pub xy: u32,
 }
 
+/// The display settings the debugger's view draws from (GP1(03h), 05h, 06h, 07h, 08h).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Display {
+    /// The top-left VRAM pixel shown (GP1(05h)).
+    pub start: (i32, i32),
+    /// The displayed width in pixels: 256, 320, 512, 640 or 368 (GP1(08h)).
+    pub width: i32,
+    /// The displayed height in lines: 240, or 480 when interlaced (GP1(08h)).
+    pub height: i32,
+    /// True for 24-bit colour, false for 15-bit (GP1(08h)).
+    pub depth24: bool,
+    /// False while the display is blanked (GP1(03h)).
+    pub on: bool,
+    /// The horizontal range of the screen in dot clocks, start and end (GP1(06h)).
+    pub hrange: (u32, u32),
+    /// The vertical range of the screen in lines, start and end (GP1(07h)).
+    pub vrange: (u32, u32),
+}
+
 pub struct Gpu {
     pub vram: PagedMem,
     /// GP0 words waiting, oldest first.
@@ -400,8 +419,7 @@ impl Gpu {
             }
             0x08 => {
                 self.display_mode = w & 0xFF;
-                let width = if w & 0x40 != 0 { 368 } else { [256, 320, 512, 640][(w & 3) as usize] };
-                format!("display mode {width}x{}", if w & 4 != 0 { 480 } else { 240 })
+                format!("display mode {}x{}", display_width(w), if w & 4 != 0 { 480 } else { 240 })
             }
             0x10..=0x1F => {
                 self.read_latch = match w & 7 {
@@ -484,12 +502,31 @@ impl Gpu {
         (self.vrange_reg & 0x3FF, (self.vrange_reg >> 10) & 0x3FF)
     }
 
+    /// The display settings as the debugger's view draws them.
+    pub fn display(&self) -> Display {
+        let m = self.display_mode;
+        Display {
+            start: ((self.display_start & 0x3FF) as i32, ((self.display_start >> 10) & 0x1FF) as i32),
+            width: display_width(m),
+            height: if m & 0x24 == 0x24 { 480 } else { 240 },
+            depth24: m & 0x10 != 0,
+            on: self.display_on,
+            hrange: (self.hrange_reg & 0xFFF, (self.hrange_reg >> 12) & 0xFFF),
+            vrange: self.vrange(),
+        }
+    }
+
     /// True once when GP0(1Fh) asks for an interrupt; GPUSTAT bit 24 stays until GP1(02h).
     pub fn take_irq(&mut self) -> bool {
         let new = self.irq && !self.irq_raised;
         self.irq_raised = self.irq;
         new
     }
+}
+
+/// The displayed width for a GP1(08h) mode: bit 6 selects 368, else bits 0-1 pick 256, 320, 512 or 640.
+fn display_width(mode: u32) -> i32 {
+    if mode & 0x40 != 0 { 368 } else { [256, 320, 512, 640][(mode & 3) as usize] }
 }
 
 /// The first words of a polyline (command, first point, second point); usize::MAX otherwise.
@@ -826,5 +863,27 @@ mod tests {
         assert_eq!(runs.len(), 1, "{runs:?}");
         assert!(runs[0].text.starts_with("CPU to VRAM"));
         assert!(g.drawing.is_none(), "cleared when the transfer is done");
+    }
+
+    #[test]
+    fn gp1_10h_reports_the_drawing_settings_and_the_version() {
+        let mut g = Gpu::new();
+        let mut t = Trace::default();
+        feed(&mut g, &[0xE200_1234, 0xE300_5678, 0xE400_9ABC, 0xE500_0DEF]);
+        for (index, want) in [(2, 0x0000_1234), (3, 0x0000_5678), (4, 0x0000_9ABC), (5, 0x0000_0DEF), (7, 2)] {
+            g.gp1(0x1000_0000 | index, 0, &mut t);
+            assert_eq!(g.gpuread(), want, "index {index}");
+        }
+    }
+
+    #[test]
+    fn the_display_follows_gp1() {
+        let mut g = Gpu::new();
+        let mut t = Trace::default();
+        g.gp1(0x0500_0000 | (240 << 10) | 320, 0, &mut t);
+        g.gp1(0x0800_0011, 0, &mut t); // 320 wide, 24-bit
+        g.gp1(0x0300_0000, 0, &mut t);
+        let d = g.display();
+        assert_eq!((d.start, d.width, d.height, d.depth24, d.on), ((320, 240), 320, 240, true, true));
     }
 }
