@@ -3,7 +3,8 @@
 #   docker build -t necro-tools tools/docker
 #
 # Dolphin keeps the emulated memory in /dev/shm: run the emulator tests and recordings with
-# --shm-size=1g. Recording Dolphin needs Xvfb (it only draws into a window) and ffmpeg.
+# --shm-size=1g. Recording Dolphin and DOSBox needs Xvfb (they only draw into a window), ffmpeg and
+# xdotool (DOSBox starts its sound capture and reads its keys from key presses).
 
 FROM debian:trixie-slim AS rgbds
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -22,7 +23,7 @@ FROM debian:trixie-slim
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       cc65 binutils-z80 binutils-m68k-linux-gnu binutils-mips-linux-gnu \
       binutils-powerpc-linux-gnu binutils-arm-none-eabi binutils-sh-elf llvm nasm \
-      mame fs-uae mednafen mgba-sdl dolphin-emu dosbox xvfb xauth ffmpeg python3 ca-certificates libpng16-16t64 \
+      mame fs-uae mednafen mgba-sdl dolphin-emu dosbox xvfb xauth xdotool ffmpeg python3 ca-certificates libpng16-16t64 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=rgbds /opt/rgbds /usr/local
 COPY --from=wladx /opt/wla /usr/local

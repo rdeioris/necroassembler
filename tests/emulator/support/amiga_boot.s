@@ -85,3 +85,8 @@ fail:   move.w  #$0F00,$180(a6)         ; red background
         even
 program:
         .incbin "program.exe"
+
+; The 68000 reads an interrupt's vector number from the top of memory, which on an A500 is
+; the end of the ROM: Kickstart keeps the autovector numbers 24-31 there, for levels 0-7.
+        .goto   $FFFFF0
+        dc.w    $18, $19, $1A, $1B, $1C, $1D, $1E, $1F
