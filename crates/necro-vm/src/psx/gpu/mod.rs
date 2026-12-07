@@ -55,7 +55,7 @@ pub struct Gpu {
     /// The command being drawn, for the lane and the debugger.
     drawing: Option<Drawing>,
     /// A polyline between its command and its terminator.
-    polyline: Option<Polyline>,
+    pub(crate) polyline: Option<Polyline>,
     upload: Option<Xfer>,
     download: Option<Xfer>,
     /// E1h..E6h as last written.
