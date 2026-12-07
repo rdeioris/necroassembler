@@ -20,8 +20,11 @@ pub mod dma;
 pub mod memctrl;
 pub mod bus;
 pub mod cpu;
+pub mod breakpoint;
+mod state;
 
 use self::bus::System;
+use self::breakpoint::Breakpoint;
 use self::cpu::cop0::Exc;
 use self::cpu::icache::ICache;
 use self::cpu::Cpu;
@@ -56,6 +59,8 @@ pub struct Psx {
     loop_lo: u32,
     loop_hi: u32,
     loop_since: u64,
+    /// Settings, not machine state: neither saved nor restored.
+    pub breakpoints: Vec<Breakpoint>,
     halted: Option<String>,
     stop: Option<Stop>,
 }
@@ -85,6 +90,7 @@ impl Psx {
             loop_lo: 0,
             loop_hi: 0,
             loop_since: 0,
+            breakpoints: vec![Breakpoint::Unmapped],
             halted: None,
             stop: None,
         };
@@ -153,7 +159,18 @@ impl Psx {
                 trace.point(Lane::Irq, c, "interrupt", || format!("interrupt taken at {pc:08X}"));
             }
         }
-        let Some(pc) = self.cpu.retired else { return };
+        if let Some(pc) = self.cpu.retired {
+            self.retire_checks(pc, trace);
+        }
+        if self.halted.is_none() {
+            if let Some(why) = self.breakpoints.iter().find_map(|b| b.hit(self)) {
+                self.stop = Some(Stop::Breakpoint(why));
+            }
+        }
+    }
+
+    fn retire_checks(&mut self, pc: u32, trace: &mut Trace) {
+        let c = self.sys.cycle;
         if let Some(call) = self.kernel_call(pc) {
             if !self.bios_mode {
                 return self.halt(format!("BIOS call {call} at {pc:08X}: there is no BIOS; enable \"Boot with OpenBIOS\""));
