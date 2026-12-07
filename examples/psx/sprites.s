@@ -6,8 +6,6 @@
 #
 #   necro -t psx -o sprites.exe examples/psx/sprites.s
 
-        .set    noreorder
-
 TEX_X           = 320           # the frames: texture page 5 (x 320, y 0)
 CLUT_Y          = 256           # the four CLUTs: lines 256-259 at x 320
 CLUT0           = (CLUT_Y << 6) | (TEX_X / 16)      # CLUT attribute: y << 6 | x / 16

@@ -8,8 +8,6 @@
 #
 #   necro -t psx -o scroll.exe examples/psx/scroll.s
 
-        .set    noreorder
-
 TEX_X           = 320           # three 32x32 tiles: sky, grass, brick, side by side
 DRAW_MODE       = 0xe1000600 | 0x100 | (TEX_X / 64)    # GP0(E1h): dither, draw on the
                                 # shown area, 15-bit texels (bits 7-8 = 2), page at x 320

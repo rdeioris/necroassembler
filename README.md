@@ -338,7 +338,6 @@ main:   push    {r4, lr}
 The `mips` and `psx` targets read GNU as syntax for the R3000A:
 
 ```asm
-        .set    noreorder
 start:  la      $a0, GP1                # psx hardware registers are predefined
         lui     $t0, 0x0300             # GP1(03h): display on
         sw      $t0, 0($a0)

@@ -7,8 +7,6 @@
 #
 #   necro -t psx -o audio.exe examples/psx/audio.s
 
-        .set    noreorder
-
 SPU_SAMPLES     = 0x1000        # where the waveforms go in sound RAM (after the capture buffers)
 LEAD            = SPU_SAMPLES / 8           # sound RAM addresses are in 8-byte units
 BASS            = LEAD + 2                  # a block is 16 bytes

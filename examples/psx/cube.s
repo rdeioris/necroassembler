@@ -16,8 +16,6 @@
 #
 # The program uses no BIOS functions: it sets up the GPU and SPU itself and never returns.
 
-        .set    noreorder
-
 S               = 70            # half the side of the cube
 H               = 200           # distance of the projection plane
 DIST            = 440           # distance of the cube

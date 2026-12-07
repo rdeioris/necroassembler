@@ -6,8 +6,6 @@
 #
 #   necro -t psx -o input.exe examples/psx/input.s
 
-        .set    noreorder
-
 # registers kept across the frame
 #   $s0  buffer being drawn: 0 (VRAM lines 0-239) or 1 (lines 240-479)
 #   $s1  the buttons, 1 = pressed (bit 0 Select, 3 Start, 4-7 Up Right Down Left,

@@ -2,7 +2,6 @@
 # polled and acknowledged; vblank is polled; then a vblank interrupt reaches the CPU, whose
 # handler counts it in $s4.
 
-        .set    noreorder
         .include "check.inc"
 
 start:  la      $fp, IO
