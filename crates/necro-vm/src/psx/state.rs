@@ -74,6 +74,7 @@ impl Psx {
             ("timers", timers),
             ("dma", obj(&[("dpcr", hex(sys.dma.dpcr)), ("dicr", hex(sys.dma.dicr)), ("ch", dma)])),
             ("gpustat", hex(sys.gpu.stat(&sys.video))),
+            ("gpu", sys.gpu.state_json()),
             ("bios", self.bios_mode.to_string()),
             ("sideloaded", self.sideloaded.to_string()),
             ("halted", halted),
@@ -101,6 +102,7 @@ mod tests {
         assert!(s.contains("\"t0\":\"00000005\""), "{s}");
         assert!(s.contains("\"stage\":\"IF\""));
         assert!(s.contains("\"gpustat\":"));
+        assert!(s.contains("\"gpu\":{\"env\":"));
         assert!(s.contains("\"timers\":["));
         assert!(s.contains("\"bus\":"));
         let first = p.state_json(&|_| Some(("main.s".to_string(), 3)));

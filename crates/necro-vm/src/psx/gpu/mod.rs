@@ -19,7 +19,8 @@ pub mod raster;
 pub mod rect;
 pub mod vram;
 
-use command::{describe, params, xy, Xfer};
+use command::{describe, name, params, roles, vertex_at, xy, Xfer};
+use crate::json::{arr, hex, obj, str};
 use pixel::{Env, Shade};
 use raster::Vertex;
 
@@ -259,9 +260,13 @@ impl Gpu {
     fn execute(&mut self, words: &[u32]) -> (u32, Drawing) {
         let w0 = words[0];
         let mut cost = timing::GPU_COMMAND;
+        let mut outline = Vec::new();
         match w0 >> 24 {
             0x02 => {
                 let work = rect::fill(&mut self.vram, words);
+                let (x, y) = ((words[1] & 0x3F0) as i32, ((words[1] >> 16) & 0x1FF) as i32);
+                let (w, h) = ((((words[2] & 0x3FF) + 0xF) & !0xF) as i32, ((words[2] >> 16) & 0x1FF) as i32);
+                outline = vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
                 cost = timing::GPU_FILL_SETUP + work.lines * timing::GPU_PER_LINE + work.pixels * timing::GPU_PIXEL;
             }
             0x1F => self.irq = true,
@@ -269,13 +274,11 @@ impl Gpu {
                 let cmd = w0 >> 24;
                 let (g, q, t) = (cmd & 0x10 != 0, cmd & 8 != 0, cmd & 4 != 0);
                 let n = if q { 4 } else { 3 };
-                // flat: cmd, xy0, [uv0], xy1, [uv1], ...  Gouraud: cmd(colour0), xy0, [uv0], colour1, xy1, [uv1], ...
-                let xy_at = |k: usize| if g { k * (2 + t as usize) + 1 } else { 1 + k * (1 + t as usize) };
                 let offset = Env::from(&self.e).offset;
                 let mut vs = [Vertex::default(); 4];
                 let mut clut = (0, 0);
                 for k in 0..n {
-                    let i = xy_at(k);
+                    let i = vertex_at(cmd, k);
                     let colour = if g && k > 0 { words[i - 1] } else { w0 };
                     let uvw = if t { words[i + 1] } else { 0 };
                     vs[k] = Vertex {
@@ -365,6 +368,10 @@ impl Gpu {
             }
             0x80..=0x9F => {
                 let work = rect::copy(&mut self.vram, &Env::from(&self.e), words);
+                let (x, y) = ((words[2] & 0x3FF) as i32, ((words[2] >> 16) & 0x1FF) as i32);
+                let (w, h) = command::size_of(words[3]);
+                let (w, h) = (w as i32, h as i32);
+                outline = vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
                 cost = timing::GPU_COPY_SETUP + work.lines * timing::GPU_PER_LINE + work.pixels * timing::GPU_COPY_PIXEL;
             }
             0xA0..=0xBF => self.upload = Some(Xfer::from(words)),
@@ -375,7 +382,7 @@ impl Gpu {
             c @ 0xE1..=0xE6 => self.e[(c - 0xE1) as usize] = w0 & 0xFF_FFFF,
             _ => {}
         }
-        (cost, Drawing { text: describe(words), ..Default::default() })
+        (cost, Drawing { text: describe(words), outline, ..Default::default() })
     }
 
     pub fn gp1(&mut self, w: u32, c: u64, trace: &mut Trace) {
@@ -524,6 +531,130 @@ impl Gpu {
             hrange: (self.hrange_reg & 0xFFF, (self.hrange_reg >> 12) & 0xFFF),
             vrange: self.vrange(),
         }
+    }
+
+    /// The GPU as the debugger's state JSON: drawing settings, display, the FIFO grouped by command
+    /// with each word's role, the command being drawn and any transfer in progress.
+    pub fn state_json(&self) -> String {
+        let env = Env::from(&self.e);
+        let d = self.display();
+        let pair = |(a, b): (i32, i32)| arr([a.to_string(), b.to_string()]);
+        let quad = |(a, b, c, d): (i32, i32, i32, i32)| arr([a, b, c, d].map(|v| v.to_string()));
+        let flag = |b: bool| b.to_string();
+        let env_json = obj(&[
+            ("page", pair(env.page)),
+            ("depth", str(["4-bit", "8-bit", "15-bit"][env.depth as usize])),
+            ("blend", env.blend.to_string()),
+            ("dither", flag(env.dither)),
+            ("flip", arr([flag(env.flip.0), flag(env.flip.1)])),
+            ("window", arr([env.window.0, env.window.1, env.window.2, env.window.3].map(|v| v.to_string()))),
+            ("area", quad(env.area)),
+            ("offset", pair(env.offset)),
+            ("mask", obj(&[("set", flag(env.set_mask)), ("check", flag(env.check_mask))])),
+        ]);
+        let range = |(a, b): (u32, u32)| arr([a.to_string(), b.to_string()]);
+        let display = obj(&[
+            ("start", pair(d.start)),
+            ("width", d.width.to_string()),
+            ("height", d.height.to_string()),
+            ("depth24", flag(d.depth24)),
+            ("on", flag(d.on)),
+            ("hrange", range(d.hrange)),
+            ("vrange", range(d.vrange)),
+            ("dma", self.dma_dir.to_string()),
+        ]);
+        let drawing = match &self.drawing {
+            None => "null".to_string(),
+            Some(d) => obj(&[
+                ("text", str(&d.text)),
+                ("cycles_left", self.busy_cycles().to_string()),
+                ("outline", arr(d.outline.iter().map(|&p| pair(p)))),
+                ("page", d.page.map_or("null".to_string(), pair)),
+                ("clut", d.clut.map_or("null".to_string(), pair)),
+            ]),
+        };
+        let transfer = |x: &Option<Xfer>, what: &str| match x {
+            None => "null".to_string(),
+            Some(x) => obj(&[
+                ("text", str(&format!("{what} ({},{}) {}x{}", x.x, x.y, x.w, x.h))),
+                ("done", x.i.to_string()),
+                ("total", (x.w * x.h).to_string()),
+            ]),
+        };
+        obj(&[
+            ("env", env_json),
+            ("display", display),
+            ("depth", self.fifo.len().to_string()),
+            ("fifo", self.fifo_json()),
+            ("drawing", drawing),
+            ("upload", transfer(&self.upload, "CPU to VRAM")),
+            ("download", transfer(&self.download, "VRAM to CPU")),
+        ])
+    }
+
+    /// The FIFO from its head, grouped: the rest of an upload's pixels, the rest of a polyline's
+    /// points, then one group per command with the words it still misses.
+    fn fifo_json(&self) -> String {
+        enum Next {
+            Command,
+            Pixels(usize),
+            Points(bool),
+        }
+        let words: Vec<u32> = self.fifo.iter().copied().collect();
+        let mut next = match (&self.upload, &self.polyline) {
+            (Some(x), _) => Next::Pixels(((x.w * x.h - x.i) as usize).div_ceil(2)),
+            (None, Some(p)) => Next::Points(p.cmd & 0x1000_0000 != 0),
+            _ => Next::Command,
+        };
+        let group = |name: &str, missing: usize, chunk: &[u32], roles: Vec<String>| {
+            let ws = chunk.iter().zip(roles).map(|(&w, role)| obj(&[("hex", hex(w)), ("role", str(&role))]));
+            obj(&[("name", str(name)), ("missing", missing.to_string()), ("words", arr(ws))])
+        };
+        let mut groups = Vec::new();
+        let mut pos = 0;
+        while pos < words.len() {
+            let rest = &words[pos..];
+            match next {
+                Next::Pixels(left) => {
+                    let n = left.min(rest.len());
+                    let roles = rest[..n].iter().map(|w| format!("pixels {:04X} {:04X}", w & 0xFFFF, w >> 16)).collect();
+                    groups.push(group("CPU to VRAM data", left - n, &rest[..n], roles));
+                    pos += n;
+                    next = Next::Command;
+                }
+                Next::Points(_) if rest[0] & 0xF000_F000 == 0x5000_5000 => {
+                    groups.push(group("Polyline terminator", 0, &rest[..1], vec!["terminator".into()]));
+                    pos += 1;
+                    next = Next::Command;
+                }
+                Next::Points(g) => {
+                    let need = 1 + g as usize;
+                    let n = need.min(rest.len());
+                    let roles = if g && n == 2 { vec!["colour", "next point"] } else { vec!["next point"] };
+                    let roles = roles.into_iter().take(n).map(String::from).collect();
+                    groups.push(group("Polyline point", need - n, &rest[..n], roles));
+                    pos += n;
+                }
+                Next::Command => {
+                    let cmd = rest[0] >> 24;
+                    let need = params(cmd).min(polyline_start(cmd));
+                    let n = need.min(rest.len());
+                    groups.push(group(&name(cmd), need - n, &rest[..n], roles(&rest[..n])));
+                    pos += n;
+                    if n == need {
+                        next = match cmd {
+                            0xA0..=0xBF => {
+                                let x = Xfer::from(rest);
+                                Next::Pixels(((x.w * x.h) as usize).div_ceil(2))
+                            }
+                            _ if polyline_start(cmd) != usize::MAX => Next::Points(cmd & 0x10 != 0),
+                            _ => Next::Command,
+                        };
+                    }
+                }
+            }
+        }
+        arr(groups)
     }
 
     /// True once when GP0(1Fh) asks for an interrupt; GPUSTAT bit 24 stays until GP1(02h).
@@ -895,5 +1026,56 @@ mod tests {
         g.gp1(0x0300_0000, 0, &mut t);
         let d = g.display();
         assert_eq!((d.start, d.width, d.height, d.depth24, d.on), ((320, 240), 320, 240, true, true));
+    }
+
+    #[test]
+    fn the_state_groups_the_fifo_by_command() {
+        let mut g = Gpu::new();
+        let mut t = Trace::default();
+        for w in [0xE100_0000, 0x2800_00FF, 0x0000_0000, 0x0000_0010] {
+            g.gp0(w, 0, &mut t);
+        }
+        let s = g.state_json();
+        assert!(s.contains("\"depth\":4"), "{s}");
+        assert!(s.contains("{\"name\":\"Draw mode\",\"missing\":0"), "{s}");
+        assert!(s.contains("{\"name\":\"Flat quad\",\"missing\":2"), "{s}");
+        assert!(s.contains("\"role\":\"vertex 1 (16,0)\""), "{s}");
+        assert!(s.contains("\"drawing\":null"), "{s}");
+    }
+
+    #[test]
+    fn the_state_shows_the_command_being_drawn() {
+        let mut g = Gpu::new();
+        let mut t = Trace::default();
+        for w in [0x0200_0000, 0, 0x0010_0010] {
+            g.gp0(w, 0, &mut t);
+        }
+        g.tick(0, &mut t);
+        let s = g.state_json();
+        assert!(s.contains("\"drawing\":{\"text\":\"Fill (0,0) 16x16 with colour 000000\""), "{s}");
+        assert!(s.contains("\"outline\":[[0,0],[16,0],[16,16],[0,16]]"), "{s}");
+    }
+
+    #[test]
+    fn the_state_names_upload_pixels_and_polyline_points() {
+        let mut g = Gpu::new();
+        let mut t = Trace::default();
+        for w in [0xA000_0000, 0, 0x0002_0004, 0x2222_1111] {
+            g.gp0(w, 0, &mut t);
+        }
+        let s = g.state_json();
+        assert!(s.contains("{\"name\":\"CPU to VRAM data\",\"missing\":3"), "{s}");
+        assert!(s.contains("\"role\":\"pixels 1111 2222\""), "{s}");
+        g.tick(0, &mut t);
+        let s = g.state_json();
+        assert!(s.contains("\"upload\":{\"text\":\"CPU to VRAM (0,0) 4x2\",\"done\":0,\"total\":8}"), "{s}");
+        let mut g = Gpu::new();
+        for w in [0x4800_FFFF, 0, 0x0010_0010, 0x0020_0000, 0x5555_5555] {
+            g.gp0(w, 0, &mut t);
+        }
+        let s = g.state_json();
+        assert!(s.contains("\"name\":\"Flat polyline\",\"missing\":0"), "{s}");
+        assert!(s.contains("\"role\":\"next point\""), "{s}");
+        assert!(s.contains("\"role\":\"terminator\""), "{s}");
     }
 }
