@@ -15,6 +15,7 @@ doctest = false
 
 [dependencies]
 necroassembler = { path = "../necroassembler" }
+necro-vm = { path = "../necro-vm" }
 # keep in step with the wasm-bindgen CLI used to generate the JS glue
 wasm-bindgen = "=0.2.127"
 js-sys = "0.3"

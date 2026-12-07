@@ -161,6 +161,7 @@ name = "necro-wasm"
 version = "0.9.2"
 dependencies = [
  "js-sys",
+ "necro-vm",
  "necroassembler",
  "wasm-bindgen",
 ]

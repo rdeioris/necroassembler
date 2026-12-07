@@ -14,6 +14,12 @@
 //! const read = (path, from) => ({ name: resolved, data: bytes });   // or null if it is missing
 //! assemble(text, "nes", read, { name: "/home/me/game.s", defines: { DEBUG: 1 } });
 //! ```
+//!
+//! `Debugger` runs an assembled PlayStation program cycle by cycle, with stepping both ways,
+//! breakpoints, state, memory and event queries (see `debugger.rs`).
+
+mod debugger;
+pub use debugger::Debugger;
 
 use necroassembler::source::{FileProvider, MemoryFs};
 use necroassembler::{assembler_for, Diagnostic, Severity};
