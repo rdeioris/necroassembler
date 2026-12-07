@@ -22,7 +22,15 @@ const reported = new Map();
 
 const isNecro = (document) => document && document.languageId.startsWith("necro-");
 const norm = (p) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
-const config = (uri) => vscode.workspace.getConfiguration("necro", uri);
+/** The defaults of the settings, from the manifest: a window opened before an update still knows
+ *  only the settings of the version it started with, and gives undefined for the new ones. */
+const DEFAULTS = Object.fromEntries(
+  Object.entries(require("./package.json").contributes.configuration.properties).map(([k, v]) => [k.replace(/^necro\./, ""), v.default]),
+);
+const config = (uri) => {
+  const cfg = vscode.workspace.getConfiguration("necro", uri);
+  return { get: (key) => cfg.get(key) ?? DEFAULTS[key], update: (...args) => cfg.update(...args) };
+};
 
 // ------------------------------------------------------------------------------ assembling
 
