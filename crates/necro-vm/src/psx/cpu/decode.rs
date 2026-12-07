@@ -49,9 +49,20 @@ impl Instr {
     pub fn is_muldiv_read(self) -> bool {
         self.op() == 0 && matches!(self.funct(), 0x10 | 0x12)
     }
-    /// GTE (COP2) instructions and LWC2/SWC2: not emulated yet.
-    pub fn is_gte(self) -> bool {
-        matches!(self.op(), 18 | 0x32 | 0x3A)
+    /// A GTE command (`cop2 imm25`).
+    pub fn is_gte_command(self) -> bool {
+        self.op() == 18 && self.0 & (1 << 25) != 0
+    }
+    /// GTE commands, MFC2, CFC2 and SWC2: they wait for a busy GTE before their ALU stage. MTC2,
+    /// CTC2 and LWC2 too if timing::GTE_TRANSFERS_WAIT says so.
+    pub fn waits_for_gte(self) -> bool {
+        let transfer = crate::psx::timing::GTE_TRANSFERS_WAIT;
+        match self.op() {
+            18 => self.is_gte_command() || matches!(self.rs(), 0 | 2) || (transfer && matches!(self.rs(), 4 | 6)),
+            0x3A => true,
+            0x32 => transfer,
+            _ => false,
+        }
     }
 }
 
@@ -178,8 +189,15 @@ mod tests {
         assert!(Instr(0x1000_FFFF).is_branch());
         assert!(!Instr(0x2508_0004).is_branch());
         assert!(Instr(0x0000_5012).is_muldiv_read()); // mflo $t2
-        assert!(Instr(18 << 26).is_gte());
-        assert!(Instr(0x32 << 26).is_gte()); // lwc2
-        assert!(!Instr(16 << 26).is_gte());
+        assert!(Instr(0x4A08_0001).is_gte_command()); // rtps
+        assert!(!Instr(0x4808_7000).is_gte_command()); // mfc2 $t0, $14
+        assert!(Instr(0x4A08_0001).waits_for_gte());
+        assert!(Instr(0x4808_7000).waits_for_gte()); // mfc2
+        assert!(Instr(0x4848_F800).waits_for_gte()); // cfc2 $t0, $31
+        assert!(Instr(0xE888_0000).waits_for_gte()); // swc2 $8, 0($a0)
+        assert!(!Instr(0x4888_0000).waits_for_gte()); // mtc2 $t0, $0
+        assert!(!Instr(0x48C8_0000).waits_for_gte()); // ctc2 $t0, $0
+        assert!(!Instr(0xC888_0000).waits_for_gte()); // lwc2 $8, 0($a0)
+        assert!(!Instr(16 << 26).waits_for_gte()); // mfc0
     }
 }

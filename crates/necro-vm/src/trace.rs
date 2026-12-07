@@ -12,6 +12,7 @@ pub enum Lane {
     Alu,
     Mem,
     Wb,
+    Gte,
     Stall,
     Bus,
     Dma(u8),
@@ -33,6 +34,7 @@ impl Lane {
             Lane::Alu => "ALU".into(),
             Lane::Mem => "MEM".into(),
             Lane::Wb => "WB".into(),
+            Lane::Gte => "GTE".into(),
             Lane::Stall => "stall".into(),
             Lane::Bus => "bus".into(),
             Lane::Dma(n) => format!("DMA{n}"),
@@ -51,7 +53,7 @@ impl Lane {
     }
     /// Every lane, in display order.
     pub fn all() -> Vec<Lane> {
-        let mut v = vec![Lane::If, Lane::Rd, Lane::Alu, Lane::Mem, Lane::Wb, Lane::Stall, Lane::Bus];
+        let mut v = vec![Lane::If, Lane::Rd, Lane::Alu, Lane::Mem, Lane::Wb, Lane::Gte, Lane::Stall, Lane::Bus];
         v.extend((0..7).map(Lane::Dma));
         v.push(Lane::Irq);
         v.extend((0..3).map(Lane::Timer));
@@ -220,6 +222,7 @@ mod tests {
             assert_eq!(Lane::parse(&l.name()), Some(l));
         }
         assert_eq!(Lane::Dma(2).name(), "DMA2");
+        assert_eq!(Lane::all()[5], Lane::Gte, "after the pipeline");
     }
 
     #[test]

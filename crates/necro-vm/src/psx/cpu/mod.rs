@@ -2,9 +2,12 @@
 //! WB) with full result bypassing, a branch delay slot and a load delay slot. The whole pipeline
 //! moves one step a cycle, or waits; every waiting cycle records why: an instruction cache miss
 //! (filling a line), a load waiting for memory or for the write buffer to empty, a store finding
-//! the write buffer full, MFHI/MFLO waiting for the multiplier, or DMA owning the bus. Results are
-//! exact; times come from timing.rs. See the plan's Task 12 for the order of a cycle's work.
-//! The 1 KB scratchpad (1F800000h, KUSEG and KSEG0) lives here: one cycle, no bus.
+//! the write buffer full, MFHI/MFLO waiting for the multiplier, a GTE command, MFC2, CFC2 or SWC2
+//! waiting for the GTE, or DMA owning the bus. Results are exact; times come from timing.rs. See
+//! the plan's Task 12 for the order of a cycle's work. The 1 KB scratchpad (1F800000h, KUSEG and
+//! KSEG0) and the GTE (COP2) live here. MFC2/CFC2 load a register with a load delay, like LW;
+//! MTC2/CTC2 and LWC2 write the GTE at write-back; a GTE command runs in the ALU stage, also when
+//! an interrupt is taken there (EPC then points at it, and the handler skips it).
 
 pub mod cop0;
 pub mod decode;
@@ -15,6 +18,7 @@ pub mod wbuf;
 
 use self::cop0::{Cop0, Exc};
 use self::decode::{disasm, Instr};
+use self::gte::{describe, Gte};
 use self::icache::ICache;
 use self::wbuf::WriteBuffer;
 use super::bus::System;
@@ -37,10 +41,18 @@ pub enum Stall {
     WriteBufferFull,
     MulDiv,
     Dma,
+    Gte,
 }
 
-const STALLS: [Stall; 6] =
-    [Stall::ICacheMiss, Stall::Load, Stall::WaitWriteBuffer, Stall::WriteBufferFull, Stall::MulDiv, Stall::Dma];
+const STALLS: [Stall; 7] = [
+    Stall::ICacheMiss,
+    Stall::Load,
+    Stall::WaitWriteBuffer,
+    Stall::WriteBufferFull,
+    Stall::MulDiv,
+    Stall::Dma,
+    Stall::Gte,
+];
 
 impl Stall {
     pub fn text(self) -> &'static str {
@@ -51,6 +63,7 @@ impl Stall {
             Stall::WriteBufferFull => "store: the write buffer is full",
             Stall::MulDiv => "MFHI/MFLO: the multiply or divide is still running",
             Stall::Dma => "the bus is owned by DMA",
+            Stall::Gte => "GTE busy: the last command is still running",
         }
     }
     fn short(self) -> &'static str {
@@ -76,9 +89,17 @@ pub enum MemKind {
     Swl,
     Swr,
     Mfc0,
+    /// MFC2 and CFC2: `addr` is the GTE register (0-63), `reg` the CPU's.
+    Mfc2,
+    /// MTC2 and CTC2: `reg` is the GTE register (0-63), written at write-back.
+    Mtc2,
+    /// `reg` is the GTE register, written at write-back with the word read.
+    Lwc2,
+    /// `value` is the GTE register, read in the ALU stage.
+    Swc2,
 }
 
-const KINDS: [MemKind; 13] = [
+const KINDS: [MemKind; 17] = [
     MemKind::Lb,
     MemKind::Lbu,
     MemKind::Lh,
@@ -92,15 +113,24 @@ const KINDS: [MemKind; 13] = [
     MemKind::Swl,
     MemKind::Swr,
     MemKind::Mfc0,
+    MemKind::Mfc2,
+    MemKind::Mtc2,
+    MemKind::Lwc2,
+    MemKind::Swc2,
 ];
 
 impl MemKind {
     pub fn is_store(self) -> bool {
-        matches!(self, MemKind::Sb | MemKind::Sh | MemKind::Sw | MemKind::Swl | MemKind::Swr)
+        matches!(self, MemKind::Sb | MemKind::Sh | MemKind::Sw | MemKind::Swl | MemKind::Swr | MemKind::Swc2)
+    }
+    /// Goes to memory (not a coprocessor register move).
+    pub fn is_memory(self) -> bool {
+        !matches!(self, MemKind::Mfc0 | MemKind::Mfc2 | MemKind::Mtc2)
     }
 }
 
-/// A memory access decided in ALU and done in MEM (for MFC0, `addr` is the COP0 register).
+/// A memory access decided in ALU and done in MEM (for MFC0, `addr` is the COP0 register; see
+/// MemKind for the GTE's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemOp {
     pub kind: MemKind,
@@ -147,7 +177,7 @@ pub struct Cpu {
     pub stall_now: Option<Stall>,
     pub mem_access: Option<(bool, u32)>,
     pub exception: Option<(Exc, u32)>,
-    pub gte: Option<u32>,
+    pub gte: Gte,
 }
 
 impl Cpu {
@@ -173,7 +203,7 @@ impl Cpu {
             stall_now: None,
             mem_access: None,
             exception: None,
-            gte: None,
+            gte: Gte::default(),
         }
     }
 
@@ -200,8 +230,10 @@ impl Cpu {
         self.stall_now = None;
         self.mem_access = None;
         self.exception = None;
-        if self.gte.is_some() {
-            return;
+        let gte_busy = self.gte.tick();
+        if gte_busy {
+            let op = self.gte.op();
+            trace.span(Lane::Gte, c, "gte", op as u64, || describe(op));
         }
         self.wbuf.tick(sys, trace);
         let irq = self.cop0.irq(sys.irq.line());
@@ -215,16 +247,15 @@ impl Cpu {
             return self.stalled(cause, sys, trace);
         }
         if let Some(s) = &self.stages[RD] {
-            if Instr(s.word).is_gte() && !s.fetch_error {
-                self.gte = Some(s.pc);
-                return;
+            if gte_busy && !s.fetch_error && Instr(s.word).waits_for_gte() {
+                return self.stalled(Stall::Gte, sys, trace);
             }
             if Instr(s.word).is_muldiv_read() && c < self.muldiv_until {
                 return self.stalled(Stall::MulDiv, sys, trace);
             }
         }
         if let Some(op) = self.stages[ALU].and_then(|s| s.mem) {
-            if op.kind != MemKind::Mfc0 && !is_scratch(op.addr) && !self.cop0.isolated() {
+            if op.kind.is_memory() && !is_scratch(op.addr) && !self.cop0.isolated() {
                 if op.kind.is_store() {
                     if self.wbuf.full() {
                         return self.stalled(Stall::WriteBufferFull, sys, trace);
@@ -243,6 +274,9 @@ impl Cpu {
         // 1. MEM -> WB: the instruction retires
         let wb = self.stages[MEM].take();
         self.retired = wb.map(|s| s.pc);
+        if let Some(m) = wb.and_then(|s| s.mem).filter(|m| matches!(m.kind, MemKind::Mtc2 | MemKind::Lwc2)) {
+            self.gte.write(m.reg as u32, m.value);
+        }
         // 2. ALU -> MEM: the memory access
         let mut mem = self.stages[ALU].take();
         let mem_cycles = match mem.as_mut() {
@@ -253,7 +287,15 @@ impl Cpu {
         let mut alu = self.stages[RD].take();
         let mut flushed = false;
         if let Some(s) = alu.as_mut() {
-            let result = if irq { Err((Exc::Int, 0)) } else { self.execute(s, c) };
+            let result = if irq {
+                // psx-spx, "Interrupts vs GTE Commands": the command runs, EPC still points at it
+                if !s.fetch_error && Instr(s.word).is_gte_command() && self.cop0.sr & (1 << 30) != 0 {
+                    self.gte.command(s.word);
+                }
+                Err((Exc::Int, 0))
+            } else {
+                self.execute(s, c)
+            };
             if let Err((e, info)) = result {
                 self.take_exception(e, s, info, c, trace);
                 alu = None;
@@ -406,7 +448,7 @@ impl Component for Cpu {
         w.opt_u32(self.pending.map(|(r, _)| r as u32));
         w.u32(self.pending.map_or(0, |(_, v)| v));
         w.opt_u32(self.retired);
-        w.opt_u32(self.gte);
+        self.gte.save(w);
         // what the last cycle stalled on, for the state shown at a snapshot's cycle
         w.opt_u32(self.stall_now.map(|s| STALLS.iter().position(|x| *x == s).unwrap() as u32));
     }
@@ -432,7 +474,7 @@ impl Component for Cpu {
         let v = r.u32();
         self.pending = reg.map(|reg| (reg as u8, v));
         self.retired = r.opt_u32();
-        self.gte = r.opt_u32();
+        self.gte.restore(r);
         self.stall_now = r.opt_u32().map(|k| STALLS[k as usize]);
         self.mem_access = None;
         self.exception = None;
@@ -654,11 +696,135 @@ mod tests {
         assert_eq!(cpu.regs[T0 as usize], 0x55);
     }
 
+    // GTE encoders: a command (sf=1), MFC2/MTC2/CTC2 (rt, rd), LWC2/SWC2 (rt, offset(rs))
+    const SF: u32 = 1 << 19;
+    fn cop2(f: u32) -> u32 {
+        0x4A00_0000 | SF | f
+    }
+    fn c2(sub: u32, rt: u32, rd: u32) -> u32 {
+        (18 << 26) | (sub << 21) | (rt << 16) | (rd << 11)
+    }
+    const RTPS: u32 = 0x01;
+    const SQR: u32 = 0x28;
+    const RTPT: u32 = 0x30;
+
+    /// `machine` with COP2 usable, RT = identity, H = 1000 and V0 = (100, -50, 1000).
+    fn gte_machine(code: &[u32]) -> (Cpu, System) {
+        let (mut cpu, sys) = machine(code, &[(0x80, &[HANG, NOP])]);
+        cpu.cop0.sr = 1 << 30;
+        for (reg, v) in [(32, 0x1000), (34, 0x1000), (36, 0x1000), (58, 1000), (0, 0xFFCE_0064), (1, 1000)] {
+            cpu.gte.write(reg, v);
+        }
+        (cpu, sys)
+    }
+
     #[test]
-    fn a_gte_instruction_halts_the_cpu() {
-        let (mut cpu, mut sys) = machine(&[NOP, 18 << 26 | 1 << 25 | 1, HANG, NOP], &[]);
+    fn mfc2_right_after_rtpt_waits_for_the_gte() {
+        // the NOPs put MFC2's line fill before RTPT, not under it
+        let (mut cpu, mut sys) = gte_machine(&[NOP, NOP, NOP, cop2(RTPT), c2(0, T0, 12), HANG, NOP]);
+        let mut t = Trace::on();
+        let mut stalls = vec![];
+        for _ in 0..300 {
+            sys.tick(&mut t);
+            cpu.tick(&mut sys, &mut t);
+            sys.end_tick(&mut t);
+            sys.cycle += 1;
+            stalls.extend(cpu.stall_now);
+        }
+        assert_eq!(stalls.iter().filter(|s| **s == Stall::Gte).count(), 23, "RTPT's 23 cycles");
+        assert_eq!(cpu.regs[T0 as usize], 0xFFCE_0064, "SXY0: V0 projected, (100, -50)");
+        let runs: Vec<_> = t.runs.iter().filter(|r| r.lane == Lane::Gte).collect();
+        assert_eq!(runs.len(), 1);
+        let run = (runs[0].kind, runs[0].text.as_str(), runs[0].to - runs[0].from + 1);
+        assert_eq!(run, ("gte", "RTPT sf=1 lm=0", 23));
+    }
+
+    #[test]
+    fn transfers_into_the_gte_do_not_wait_for_it() {
+        let (mut cpu, mut sys) = gte_machine(&[
+            i(9, 0, T1, 0x1234),
+            NOP,
+            NOP,
+            cop2(RTPT),
+            c2(4, T1, 9),        // mtc2 $t1, IR1
+            c2(6, T1, 59),       // ctc2 $t1, DQA
+            i(0x32, 0, 9, 0x100), // lwc2 $9, 100h($zero)
+            HANG,
+            NOP,
+        ]);
+        let stalls = run(&mut cpu, &mut sys, 300);
+        assert!(!stalls.contains(&Stall::Gte), "{stalls:?}");
+        assert_eq!(cpu.gte.read(9), 0, "IR1: LWC2 of the 0 at 100h came last");
+        assert_eq!(cpu.gte.read(59), 0x1234, "DQA, from CTC2");
+    }
+
+    #[test]
+    fn mtc2_reaches_the_gte_at_write_back() {
+        // SQR right after MTC2 still squares the old IR1 (0); one instruction later it sees 3
+        let sqr = 0x4A00_0000 | SQR; // sf=0
+        let (mut cpu, mut sys) = gte_machine(&[i(9, 0, T1, 3), c2(4, T1, 9), sqr, NOP, c2(0, T2, 25), NOP, HANG, NOP]);
+        run(&mut cpu, &mut sys, 300);
+        assert_eq!(cpu.regs[T2 as usize], 0);
+        let (mut cpu, mut sys) = gte_machine(&[i(9, 0, T1, 3), c2(4, T1, 9), NOP, sqr, c2(0, T2, 25), NOP, HANG, NOP]);
+        run(&mut cpu, &mut sys, 300);
+        assert_eq!(cpu.regs[T2 as usize], 9);
+    }
+
+    #[test]
+    fn mfc2_and_cfc2_have_a_load_delay() {
+        let (mut cpu, mut sys) = gte_machine(&[
+            i(9, 0, T0, 1),
+            c2(0, T0, 1),     // mfc2 $t0, VZ0
+            r(33, T0, 0, T1), // the old $t0
+            r(33, T0, 0, T2), // VZ0
+            c2(2, T3, 26),    // cfc2 $t3, H
+            NOP,
+            HANG,
+            NOP,
+        ]);
+        run(&mut cpu, &mut sys, 300);
+        assert_eq!((cpu.regs[T1 as usize], cpu.regs[T2 as usize], cpu.regs[T3 as usize]), (1, 1000, 1000));
+    }
+
+    #[test]
+    fn lwc2_and_swc2_go_through_memory() {
+        let (mut cpu, mut sys) = gte_machine(&[
+            i(15, 0, S0, 0x8000),  // lui $s0, 8000h
+            i(13, S0, S0, 0x2000), // ori $s0, $s0, 2000h
+            i(0x32, S0, 9, 0),     // lwc2 $9, 0($s0): IR1
+            NOP,
+            i(0x3A, S0, 9, 4),     // swc2 $9, 4($s0)
+            i(0x3A, S0, 1, 8),     // swc2 $1, 8($s0): VZ0
+            HANG,
+            NOP,
+        ]);
+        sys.ram.write32(0x2000, 0x0000_8001);
+        run(&mut cpu, &mut sys, 300);
+        assert_eq!(cpu.gte.read(9), 0xFFFF_8001, "IR1, sign-extended");
+        assert_eq!((sys.ram.read32(0x2004), sys.ram.read32(0x2008)), (0xFFFF_8001, 1000));
+    }
+
+    #[test]
+    fn cop2_without_cu2_is_coprocessor_unusable() {
+        let (mut cpu, mut sys) = machine(&[NOP, cop2(RTPS), HANG, NOP], &[(0x80, &[HANG, NOP])]);
         run(&mut cpu, &mut sys, 100);
-        assert_eq!(cpu.gte, Some(0x8001_0004));
+        assert_eq!((cpu.cop0.cause >> 2) & 0x1F, 11);
+        assert_eq!((cpu.cop0.cause >> 28) & 3, 2, "CE: coprocessor 2");
+        assert_eq!(cpu.cop0.epc, 0x8001_0004);
+        assert_eq!(cpu.gte.op(), 0, "no command ran");
+    }
+
+    #[test]
+    fn a_command_hit_by_an_interrupt_still_runs() {
+        let (mut cpu, mut sys) = gte_machine(&[cop2(RTPS), NOP, HANG, NOP]);
+        cpu.cop0.sr |= 0x401; // IEc, IM2
+        sys.irq.mask = 1;
+        sys.irq.stat = 1;
+        run(&mut cpu, &mut sys, 100);
+        assert_eq!((cpu.cop0.cause >> 2) & 0x1F, 0, "interrupt");
+        assert_eq!(cpu.cop0.epc, 0x8001_0000, "EPC at the command");
+        assert_eq!(cpu.gte.op(), SF | RTPS, "which ran anyway");
+        assert_eq!(cpu.gte.read(14), 0xFFCE_0064);
     }
 
     #[test]
