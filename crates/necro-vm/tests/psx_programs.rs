@@ -40,3 +40,8 @@ fn irq_timers() {
 fn dma() {
     check("dma");
 }
+
+#[test]
+fn gte() {
+    check("gte");
+}
