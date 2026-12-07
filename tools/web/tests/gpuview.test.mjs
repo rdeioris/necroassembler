@@ -1,6 +1,6 @@
 // web/gpu-view.js: VRAM and display decoding, and the FIFO list.
 import { test, assertEqual } from "../harness.mjs";
-import { vramImage, displayImage, fifoRows } from "../../../web/gpu-view.js";
+import { vramImage, displayImage, fifoRows, textureBoxes } from "../../../web/gpu-view.js";
 
 test("gpu view: VRAM pixels become RGBA", () => {
   const bytes = new Uint8Array(1024 * 512 * 2);
@@ -54,4 +54,17 @@ test("gpu view: the display wraps at the VRAM edges", () => {
   bytes.set([7, 8, 9], 2046 - 0);
   d = displayImage(bytes, { start: [1023, 0], width: 1, height: 1, depth24: true });
   assertEqual([...d.data.slice(0, 4)].join(","), "0,0,0,255".replace("0,0,0", [bytes[2046], bytes[2047], bytes[0]].join(",")), "24-bit wraps at 2048 bytes");
+});
+
+test("gpu view: the texture page and CLUT outlines follow the depth", () => {
+  const b4 = textureBoxes([640, 0], [640, 480], "4-bit");
+  assertEqual(b4.page.join(","), "640,0,704,256", "4-bit page is 64 wide");
+  assertEqual(b4.clut.join(","), "640,480,656,481", "16 CLUT entries");
+  const b8 = textureBoxes([704, 0], [640, 481], "8-bit");
+  assertEqual(b8.page.join(","), "704,0,832,256", "8-bit page is 128 wide");
+  assertEqual(b8.clut.join(","), "640,481,896,482", "256 CLUT entries");
+  const b15 = textureBoxes([768, 0], [0, 0], "15-bit");
+  assertEqual(b15.page.join(","), "768,0,1024,256", "15-bit page is 256 wide");
+  assertEqual(String(b15.clut), "null", "no CLUT");
+  assertEqual(String(textureBoxes([0, 0], null, "4-bit").clut), "null", "no CLUT without a textured drawing");
 });

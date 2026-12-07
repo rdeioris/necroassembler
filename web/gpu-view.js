@@ -50,6 +50,17 @@ export function fifoRows(gpu) {
   return rows;
 }
 
+/** The VRAM boxes of the texture page and the CLUT, [x1, y1, x2, y2]: the page is 64, 128 or 256 halfwords wide
+ *  for 4-, 8- and 15-bit textures, the CLUT 16 or 256 entries (none for 15-bit). */
+export function textureBoxes([px, py], clut, depth) {
+  const width = { "4-bit": 64, "8-bit": 128 }[depth] ?? 256;
+  const entries = { "4-bit": 16, "8-bit": 256 }[depth];
+  return {
+    page: [px, py, px + width, py + 256],
+    clut: clut && entries ? [clut[0], clut[1], clut[0] + entries, clut[1] + 1] : null,
+  };
+}
+
 export function mountGpuView($, signal) {
   const canvas = $("dbggpucanvas"), mode = $("dbggpumode"), info = $("dbggpuinfo"), list = $("dbgfifo");
   const ctx = canvas.getContext("2d");
@@ -80,12 +91,9 @@ export function mountGpuView($, signal) {
       const [dx, dy] = gpu.display.start;
       outline(ctx, rect([dx, dy, dx + (gpu.display.depth24 ? (gpu.display.width * 3) >> 1 : gpu.display.width), dy + gpu.display.height]), "#7dff4f");
       outline(ctx, rect(gpu.env.area.map((v, k) => v + (k > 1 ? 1 : 0))), "#ffd24f");
-      const [px, py] = gpu.drawing?.page ?? gpu.env.page;
-      outline(ctx, rect([px, py, px + 64, py + 256]), "#4fc3ff");
-      if (gpu.drawing?.clut) {
-        const [cx, cy] = gpu.drawing.clut;
-        outline(ctx, rect([cx, cy, cx + 256, cy + 1]), "#ff4fd8");
-      }
+      const t = textureBoxes(gpu.drawing?.page ?? gpu.env.page, gpu.drawing?.clut, gpu.env.depth);
+      outline(ctx, rect(t.page), "#4fc3ff");
+      if (t.clut) outline(ctx, rect(t.clut), "#ff4fd8");
       if (gpu.drawing) outline(ctx, gpu.drawing.outline, "#ffffff");
     }
     list.innerHTML = fifoRows(gpu).map((r) => `<li class="${r.cls}">${esc(r.text)}</li>`).join("");
