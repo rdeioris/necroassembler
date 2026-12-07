@@ -99,7 +99,25 @@ test("debugger: only the PlayStation, and bad breakpoints are refused", () => {
   d.free();
 });
 
-import { lineAddresses, zoom, dumpLines, colourOf, searchStart, stoppedText, EVENTS_MAX } from "../../../web/debugger.js";
+test("debugger: the GTE runs, shows its registers and its commands are found", () => {
+  const r = check("psx", readFileSync(join(root, "examples/psx/cube.s"), "utf8"));
+  const d = necro.Debugger.load("psx", r.bytes, r.listing, {});
+  const res = JSON.parse(d.run(2 * 571_212));
+  assertEqual(res.stop, null, "two frames without a stop");
+  const s = JSON.parse(d.state());
+  assertEqual(Object.keys(s.gte.regs).length, 64, "64 registers");
+  assertEqual(Object.keys(s.gte.regs)[63], "flag", "FLAG last");
+  assert(Array.isArray(s.gte.flag) && typeof s.gte.busy === "number", "FLAG's bits and the countdown");
+  const c = d.find("gte", "RTPT", 0, true);
+  assert(c > 0, `an RTPT found at ${c}`);
+  d.seek(c);
+  const at = JSON.parse(d.state());
+  assert(at.gte.busy > 0 && at.gte.op.startsWith("RTPT"), `busy with ${at.gte.op}`);
+  assertEqual(necro.Debugger.lanes().indexOf("GTE"), 5, "the GTE lane after the pipeline");
+  d.free();
+});
+
+import { lineAddresses, zoom, dumpLines, colourOf, searchStart, stoppedText, gteLines, EVENTS_MAX } from "../../../web/debugger.js";
 const lanes = () => necro.Debugger.lanes();
 
 test("debugger view: helpers", () => {
@@ -123,4 +141,11 @@ test("debugger view: helpers", () => {
   assertEqual(searchStart({ ...s, resume: 2_000_100 }, { ...s, forward: false }), 100, "the other way: start again");
   assertEqual(stoppedText(true, 2_000_100), "not found up to cycle 2000100 — search again to continue", "forwards");
   assertEqual(stoppedText(false, 1_000_002), "not found back to cycle 1000001 — search again to continue", "backwards");
+  const regs = Object.fromEntries(Array.from({ length: 64 }, (_, k) => [k === 63 ? "flag" : `r${k}`, "00000000"]));
+  regs.flag = "80020000";
+  const g = gteLines({ regs, flag: ["error", "divide"], busy: 12, op: "RTPT sf=1 lm=0" });
+  assertEqual(g[0], "GTE busy 12: RTPT sf=1 lm=0  FLAG 80020000 (error divide)", "the GTE's first line");
+  assertEqual(g.length, 17, "16 lines of 4 registers");
+  assertEqual(g[1], "r0       00000000  r1       00000000  r2       00000000  r3       00000000", "a line of registers");
+  assertEqual(gteLines({ regs, flag: [], busy: 0, op: null })[0], "GTE idle  FLAG 80020000", "idle");
 });

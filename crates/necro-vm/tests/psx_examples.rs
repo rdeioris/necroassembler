@@ -1,11 +1,10 @@
-//! Every examples/psx program runs for 2 frames without stopping, except on the GTE, which is not
-//! emulated yet.
+//! Every examples/psx program runs for 2 frames without stopping.
 
 mod common;
 
 use common::{assemble, repo};
 use necro_vm::psx::Psx;
-use necro_vm::{Stop, Timeline};
+use necro_vm::Timeline;
 
 /// Two NTSC frames.
 const CYCLES: u64 = 2 * 571_212;
@@ -25,7 +24,6 @@ fn every_example_runs_two_frames() {
         let mut t = Timeline::new(Psx::new(&exe, None).unwrap());
         match t.run(CYCLES) {
             None => {}
-            Some(Stop::Error(e)) if e.contains("GTE") => {}
             Some(s) => failures.push(format!("{name}: cycle {}: {s:?}", t.cycle())),
         }
     }

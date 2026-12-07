@@ -151,8 +151,9 @@ pipeline stages, the right column shows the stages with the cause of any stall, 
 the system's state and memory (RAM, scratchpad, VRAM, sound RAM), and the bottom strip is a
 timeline of the pipeline, the bus, DMA, interrupts, timers, the GPU, SPU, MDEC, CD-ROM and
 controller ports. ←/→ step by instruction and Shift+←/→ by cycle, both ways (the machine keeps
-snapshots and replays from them); F5 runs to a breakpoint, set with F9 on a line. The GTE isn't
-emulated yet: a GTE instruction stops the run.
+snapshots and replays from them); F5 runs to a breakpoint, set with F9 on a line. The GTE is
+emulated bit for bit, checked against ps1-tests' 1,150 hardware cases and MAME: a GTE lane shows
+each command for as long as it keeps the GTE busy, and the system panel shows its registers.
 
 Programs start directly, without a BIOS, or through OpenBIOS, PCSX-Redux's free BIOS (MIT
 licence), which `tools/bios/build-openbios.sh` builds from source in the tools image into

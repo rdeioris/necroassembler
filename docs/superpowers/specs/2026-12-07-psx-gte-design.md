@@ -133,3 +133,13 @@ last two products, with the first product still setting the flags.
 4. **Timing.** Unit tests: each command keeps the GTE busy for its table count; `mfc2` right after
    RTPT stalls for the remaining cycles with `Stall::Gte`; `mtc2` during a command doesn't stall.
    The examples test now requires every PlayStation example to run its 2 frames with no stop at all.
+
+## Decided while planning
+
+- A GTE command in the ALU stage when an interrupt is taken still runs, and EPC points at it
+  (psx-spx, "Interrupts vs GTE Commands"; DuckStation does the same).
+- A command executes in its ALU cycle and keeps the GTE busy for the next N cycles (ESTIMATE).
+- MTC2, CTC2 and LWC2 write the GTE at write-back; MFC2 and CFC2 read it at MEM with a load delay;
+  SWC2 reads it at ALU. IRGB's extra delay is not modelled.
+- SZ3 is the unshifted z SAR 12 for both sf values; the hardware cases agree.
+- The MVMVA label carries sf and lm like the others: `MVMVA rt*v0+tr sf=1 lm=0`.

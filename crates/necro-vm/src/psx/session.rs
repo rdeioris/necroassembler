@@ -234,4 +234,18 @@ mod tests {
         assert_eq!(s.find("instr", "no such text", 40_000, true), Found::NotFound);
         assert_eq!(s.t.cycle(), 2000);
     }
+
+    #[test]
+    fn gte_commands_are_runs_on_the_gte_lane_and_found_by_kind() {
+        // lui $t0, 4000h; mtc0 $t0, $12 (COP2 usable); nop; loop: rtpt; b loop; nop
+        let code = [0x3C08_4000, 0x4088_6000, 0, 0x4A08_0030, 0x1000_FFFE, 0];
+        let mut s = Session::new(&exe_bytes(0x8001_0000, 0x8001_0000, &words(&code)), None, &[]).unwrap();
+        s.t.every = 1000;
+        assert_eq!(s.run(2000), "{\"cycle\":2000,\"stop\":null}");
+        let e = s.events(0, 2000, &["GTE".into()], 2000);
+        assert!(e.contains("\"lane\":\"GTE\"") && e.contains("\"kind\":\"gte\",\"text\":\"RTPT sf=1 lm=0\""), "{e}");
+        let Found::At(first) = s.find("gte", "rtpt", 0, true) else { panic!("not found") };
+        assert!(matches!(s.find("gte", "", first, true), Found::At(c) if c > first + 23), "the next command's run");
+        assert!(matches!(s.find("gte", "mvmva", 0, true), Found::Stopped(_) | Found::NotFound));
+    }
 }

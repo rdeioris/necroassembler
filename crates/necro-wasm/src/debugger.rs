@@ -8,7 +8,7 @@
 //! d.set_breakpoints(["unmapped", "pc:80010010"]);
 //! JSON.parse(d.run(1_000_000));   // { cycle, stop: null | { kind, text } }
 //! d.step_instr(-1);               // one instruction back
-//! JSON.parse(d.state());          // registers, the 5 stages, bus, timers, DMA...
+//! JSON.parse(d.state());          // registers, the GTE, the 5 stages, bus, timers, DMA...
 //! ```
 
 use js_sys::{Array, Reflect, Uint8Array};

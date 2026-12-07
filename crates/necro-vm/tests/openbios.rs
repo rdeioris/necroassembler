@@ -60,7 +60,6 @@ fn every_example_runs_two_frames_through_openbios() {
         let Some(mut t) = booted(&format!("examples/psx/{name}")) else { return };
         match t.run(2 * 571_212) {
             None => {}
-            Some(Stop::Error(e)) if e.contains("GTE") => {}
             Some(s) => failures.push(format!("{name}: cycle {}: {s:?}", t.cycle())),
         }
     }

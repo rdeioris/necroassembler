@@ -1,9 +1,11 @@
 //! The machine's state at the cursor as JSON, for the debugger's right column: registers, COP0,
-//! the 5 pipeline stages (instruction, source line or BIOS symbol, stall cause), the bus owner,
-//! the write buffer, interrupts, timers, DMA and GPUSTAT.
+//! the GTE (its 64 registers by name, FLAG's set bits by name, the cycles it stays busy and the
+//! command keeping it busy), the 5 pipeline stages (instruction, source line or BIOS symbol, stall
+//! cause), the bus owner, the write buffer, interrupts, timers, DMA and GPUSTAT.
 
 use super::bus::Owner;
 use super::cpu::decode::{disasm, REG};
+use super::cpu::gte::{describe, NAMES as GTE_NAMES};
 use super::cpu::STAGES;
 use super::dma::NAMES as DMA_NAMES;
 use super::Psx;
@@ -48,6 +50,13 @@ impl Psx {
         let dma = arr(sys.dma.ch.iter().map(|c| obj(&[("madr", hex(c.madr)), ("bcr", hex(c.bcr)), ("chcr", hex(c.chcr))])));
         let stall = cpu.stall_now.map(|s| str(s.text())).unwrap_or("null".into());
         let halted = self.halted.as_deref().map(str).unwrap_or("null".into());
+        let g = &cpu.gte;
+        let gte = obj(&[
+            ("regs", obj(&GTE_NAMES.iter().enumerate().map(|(k, n)| (*n, hex(g.read(k as u32)))).collect::<Vec<_>>())),
+            ("flag", arr(g.flags().into_iter().map(str))),
+            ("busy", g.busy().to_string()),
+            ("op", if g.busy() > 0 { str(&describe(g.op())) } else { "null".into() }),
+        ]);
         obj(&[
             ("cycle", sys.cycle.to_string()),
             ("frame", sys.video.frame.to_string()),
@@ -66,6 +75,7 @@ impl Psx {
                     ("badvaddr", hex(cpu.cop0.badvaddr)),
                 ]),
             ),
+            ("gte", gte),
             ("stages", stages),
             ("stall", stall),
             ("bus", str(&bus)),
@@ -106,5 +116,19 @@ mod tests {
         let first = p.state_json(&|_| Some(("main.s".to_string(), 3)));
         assert!(first.contains("\"file\":\"main.s\",\"line\":3"), "{first}");
         assert_eq!(s.matches('{').count(), s.matches('}').count());
+    }
+
+    #[test]
+    fn the_state_shows_the_gte() {
+        let code: Vec<u8> = [0x1000_FFFFu32, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut p = Psx::new(&exe_bytes(0x8001_0000, 0x8001_0000, &code), None).unwrap();
+        let idle = p.state_json(&|_| None);
+        assert!(idle.contains("\"gte\":{\"regs\":{\"vxy0\":\"00000000\""), "{idle}");
+        assert!(idle.contains("\"lzcr\":\"00000020\"") && idle.contains("\"flag\":\"00000000\""), "{idle}");
+        assert!(idle.contains("\"flag\":[],\"busy\":0,\"op\":null"), "{idle}");
+        p.cpu.gte.command(0x0008_0030); // RTPT with every register 0: H >= 2 * SZ3
+        let busy = p.state_json(&|_| None);
+        assert!(busy.contains("\"flag\":[\"error\",\"divide\"],\"busy\":23,\"op\":\"RTPT sf=1 lm=0\""), "{busy}");
+        assert_eq!(busy.matches('{').count(), busy.matches('}').count());
     }
 }
