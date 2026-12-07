@@ -5,3 +5,7 @@ pub mod irq;
 pub mod timers;
 pub mod video;
 pub mod gpu;
+pub mod spu;
+pub mod mdec;
+pub mod cdrom;
+pub mod pad;
