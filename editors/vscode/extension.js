@@ -233,9 +233,14 @@ function decorate(editor) {
   const entry = lineInfos.get(norm(editor.document.fileName));
   if (mode === "off" || !entry) { editor.setDecorations(lineDecoration, []); return; }
   const width = Math.max(4, ...[...entry.info.values()].map((i) => hex(i.address, 1).length));
+  // all in one column, right of the longest line that has information (or of the setting's column)
+  const tab = Number(editor.options.tabSize) || 4;
+  const widthOf = (text) => [...text].reduce((w, c) => (c === "\t" ? w + tab - (w % tab) : w + 1), 0);
+  const lines = [...entry.info.keys()].filter((line) => line - 1 < editor.document.lineCount);
+  const column = Math.max(config(editor.document.uri).get("lineInfoColumn"), ...lines.map((line) => widthOf(editor.document.lineAt(line - 1).text) + 4));
   const decorations = [];
-  for (const [line, i] of entry.info) {
-    if (line - 1 >= editor.document.lineCount) continue;
+  for (const line of lines) {
+    const i = entry.info.get(line);
     let text;
     if (mode === "cycles") {
       if (!i.cycles) continue;
@@ -244,8 +249,9 @@ function decorate(editor) {
       const bytes = Array.from(i.bytes.subarray(0, 6), (b) => hex(b, 2)).join(" ") + (i.bytes.length > 6 ? " …" : "");
       text = `${hex(i.address, width)}  ${bytes}${i.cycles ? `  ⏱ ${i.cycles}` : ""}`;
     }
-    const end = editor.document.lineAt(line - 1).range.end;
-    decorations.push({ range: new vscode.Range(end, end), renderOptions: { after: { contentText: text } } });
+    const { range, text: source } = editor.document.lineAt(line - 1);
+    const margin = `0 0 0 ${column - widthOf(source)}ch`;
+    decorations.push({ range: new vscode.Range(range.end, range.end), renderOptions: { after: { contentText: text, margin } } });
   }
   editor.setDecorations(lineDecoration, decorations);
 }
@@ -325,7 +331,7 @@ async function activate(context) {
   output = vscode.window.createOutputChannel("necroassembler");
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   lineDecoration = vscode.window.createTextEditorDecorationType({
-    after: { color: new vscode.ThemeColor("editorCodeLens.foreground"), margin: "0 0 0 3em", fontStyle: "normal" },
+    after: { color: new vscode.ThemeColor("editorCodeLens.foreground"), fontStyle: "normal" },
     rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
   });
   output.appendLine(`necroassembler ${core.version} (WebAssembly)`);

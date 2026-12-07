@@ -58,6 +58,7 @@ in your settings, and set the target:
 | `necro.symbolsFile` | Also write the symbols, for an emulator's debugger: `${workspaceFolder}/build/game.sym`. |
 | `necro.run` | The emulator for each target (`*` for any), with `${output}` for the built file. |
 | `necro.lineInfo` | `full` (address, bytes and cycles), `cycles`, or `off`. **necroassembler: Toggle Line Addresses, Bytes and Cycles** cycles through them. |
+| `necro.lineInfoColumn` | The column that information is lined up at (60), or further right if a line is longer. |
 | `necro.liveCheck`, `necro.liveCheckDelay` | Assemble while typing, and how long after the last key. |
 
 For example, in `.vscode/settings.json`:

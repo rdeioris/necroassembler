@@ -145,6 +145,13 @@
           "default": "full",
           "markdownDescription": "What to show after each line of source that assembles to something.",
           "scope": "resource"
+        },
+        "necro.lineInfoColumn": {
+          "type": "number",
+          "default": 60,
+          "minimum": 0,
+          "markdownDescription": "The column the line information starts at. It moves further right when a line is longer, so that all of it stays in one column.",
+          "scope": "resource"
         }
       }
     },
