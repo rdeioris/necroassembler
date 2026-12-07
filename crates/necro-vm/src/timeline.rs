@@ -94,6 +94,10 @@ impl<M: Machine> Timeline<M> {
     pub fn snapshots(&self) -> usize {
         self.snaps.len()
     }
+    /// The cycles of the snapshots kept, oldest first (thinning removes some).
+    pub fn snapshot_cycles(&self) -> Vec<u64> {
+        self.snaps.iter().map(|s| s.cycle).collect()
+    }
 
     fn snapshot(&mut self) {
         let full = self.next_full || self.since_full + 1 >= KEYFRAME_EVERY;

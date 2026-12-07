@@ -124,30 +124,33 @@ fn the_stall_at_a_snapshot_is_the_one_seen_running() {
 }
 
 
+
 #[test]
 fn seeking_into_gpu_work_matches_running() {
     let exe = assemble("examples/psx/polygons.s");
     let mut t = Timeline::new(Psx::new(&exe, None).unwrap());
-    // a snapshot every 97 cycles, so the snapshot at each pick is at that exact cycle
-    t.every = 97;
+    // a snapshot every 1,000 cycles, and a budget big enough to keep them all: a keyframe is a
+    // few MB, so the default budget would thin out most of them. Only seek(c) restores a
+    // snapshot; seek(c + 1) and seek(c + 3000) replay forward from it.
+    t.every = 1_000;
+    t.budget = 1 << 30;
     t.run(1_200_000);
-    // snapshot cycles where the GPU is drawing, has words in its FIFO, or has an upload or a
-    // download in progress, found by running; state_json is slow, so it is only asked at snapshot
-    // cycles, and picks are kept more than 50,000 cycles apart
+    // snapshot cycles where the GPU is drawing, has words in its FIFO, or has an upload in
+    // progress, found by running; state_json is slow, so it is only asked at snapshot cycles, and
+    // picks are kept more than 50,000 cycles apart. polygons.s never has a download in progress,
+    // so downloads are covered by the gpu/mod.rs unit tests.
     let mut p = Psx::new(&exe, None).unwrap();
     let mut tr = Trace::default();
     let mut picks: Vec<(u64, &str)> = vec![];
     while p.cycle() < 1_190_000 && picks.len() < 8 {
         p.tick(&mut tr);
         let c = p.cycle();
-        if c % 97 != 0 || picks.last().is_some_and(|&(last, _)| c <= last + 50_000) {
+        if c % 1_000 != 0 || picks.last().is_some_and(|&(last, _)| c <= last + 50_000) {
             continue;
         }
         let s = p.state_json(&|_| None);
         let kind = if !s.contains("\"upload\":null") {
             "upload"
-        } else if !s.contains("\"download\":null") {
-            "download"
         } else if !s.contains("\"drawing\":null") {
             "drawing"
         } else if !s.contains("\"depth\":0,\"fifo\"") {
@@ -158,9 +161,10 @@ fn seeking_into_gpu_work_matches_running() {
         picks.push((c, kind));
     }
     assert!(picks.len() >= 3, "the example keeps the GPU busy: {picks:?}");
-    assert!(picks.iter().all(|&(c, _)| c >= 97), "{picks:?}");
+    let kept = t.snapshot_cycles();
+    assert_eq!(kept.len(), 1_201, "every snapshot is kept: {} taken", t.snapshots());
     for (c, kind) in picks {
-        // the snapshot itself, and a cycle or two after it, and one well into the work
+        assert!(kept.contains(&c), "no snapshot at {c} ({kind})");
         for target in [c, c + 1, c + 3000] {
             t.seek(target);
             assert_eq!(t.m.state_hash(), hash_by_running(&exe, target), "cycle {target} (from {kind} at {c})");
