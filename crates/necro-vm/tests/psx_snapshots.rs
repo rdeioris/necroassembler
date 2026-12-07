@@ -123,31 +123,47 @@ fn the_stall_at_a_snapshot_is_the_one_seen_running() {
     }
 }
 
+
 #[test]
 fn seeking_into_gpu_work_matches_running() {
     let exe = assemble("examples/psx/polygons.s");
     let mut t = Timeline::new(Psx::new(&exe, None).unwrap());
+    // a snapshot every 97 cycles, so the snapshot at each pick is at that exact cycle
+    t.every = 97;
     t.run(1_200_000);
-    // cycles where the GPU is drawing, found by running; state_json is slow, so it is only asked
-    // at every 97th cycle, and picks are kept more than 100,000 cycles apart so they fall in
-    // different snapshot ranges
+    // snapshot cycles where the GPU is drawing, has words in its FIFO, or has an upload or a
+    // download in progress, found by running; state_json is slow, so it is only asked at snapshot
+    // cycles, and picks are kept more than 50,000 cycles apart
     let mut p = Psx::new(&exe, None).unwrap();
     let mut tr = Trace::default();
-    let mut picks: Vec<u64> = vec![];
-    while p.cycle() < 1_200_000 && picks.len() < 6 {
+    let mut picks: Vec<(u64, &str)> = vec![];
+    while p.cycle() < 1_190_000 && picks.len() < 8 {
         p.tick(&mut tr);
         let c = p.cycle();
-        if c % 97 != 0 || picks.last().is_some_and(|&last| c <= last + 100_000) {
+        if c % 97 != 0 || picks.last().is_some_and(|&(last, _)| c <= last + 50_000) {
             continue;
         }
         let s = p.state_json(&|_| None);
-        if !s.contains("\"drawing\":null") {
-            picks.push(c);
-        }
+        let kind = if !s.contains("\"upload\":null") {
+            "upload"
+        } else if !s.contains("\"download\":null") {
+            "download"
+        } else if !s.contains("\"drawing\":null") {
+            "drawing"
+        } else if !s.contains("\"depth\":0,\"fifo\"") {
+            "fifo"
+        } else {
+            continue;
+        };
+        picks.push((c, kind));
     }
-    assert!(!picks.is_empty(), "the example keeps the GPU busy");
-    for c in picks {
-        t.seek(c);
-        assert_eq!(t.m.state_hash(), hash_by_running(&exe, c), "cycle {c}");
+    assert!(picks.len() >= 3, "the example keeps the GPU busy: {picks:?}");
+    assert!(picks.iter().all(|&(c, _)| c >= 97), "{picks:?}");
+    for (c, kind) in picks {
+        // the snapshot itself, and a cycle or two after it, and one well into the work
+        for target in [c, c + 1, c + 3000] {
+            t.seek(target);
+            assert_eq!(t.m.state_hash(), hash_by_running(&exe, target), "cycle {target} (from {kind} at {c})");
+        }
     }
 }

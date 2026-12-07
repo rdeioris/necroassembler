@@ -1078,4 +1078,98 @@ mod tests {
         assert!(s.contains("\"role\":\"next point\""), "{s}");
         assert!(s.contains("\"role\":\"terminator\""), "{s}");
     }
+
+    /// The GPU as a timeline snapshot holds it: its own state through save and restore, and a copy
+    /// of VRAM, which the machine saves apart from the GPU.
+    fn restored(g: &Gpu) -> Gpu {
+        let mut w = Writer::new();
+        g.save(&mut w);
+        let mut r = Gpu::new();
+        r.vram.write_slice(0, g.vram.bytes());
+        r.restore(&mut Reader::new(&w.buf));
+        r
+    }
+
+    /// Sends the same words to both, runs them to idle, then compares VRAM, the state, GPUSTAT and
+    /// what the CPU reads back.
+    fn same_after(mut a: Gpu, mut b: Gpu, words: &[u32]) {
+        let mut t = Trace::default();
+        assert_eq!(a.state_json(), b.state_json(), "the state at the snapshot");
+        // in step for a while, so the timing matches as well as the end state
+        for c in 0..300 {
+            a.tick(c, &mut t);
+            b.tick(c, &mut t);
+            assert_eq!(a.state_json(), b.state_json(), "cycle {c} after the snapshot");
+        }
+        feed(&mut a, words);
+        feed(&mut b, words);
+        assert!(a.vram.bytes() == b.vram.bytes(), "VRAM differs");
+        assert_eq!(a.state_json(), b.state_json());
+        let v = Video::default();
+        assert_eq!(a.stat(&v), b.stat(&v));
+        let (ra, rb): (Vec<u32>, Vec<u32>) = ((0..64).map(|_| a.gpuread()).collect(), (0..64).map(|_| b.gpuread()).collect());
+        assert_eq!(ra, rb, "GPUREAD");
+    }
+
+    #[test]
+    fn a_snapshot_mid_polyline_draws_the_same() {
+        let mut g = Gpu::new();
+        let mut t = Trace::default();
+        // a Gouraud polyline: its command and first two points, then two more points queued behind
+        for w in [0x5800_0000, 0x0000_0000, 0x0000_FF00, 0x0010_0000, 0x00FF_0000, 0x0010_0010, 0x0000_00FF, 0x0020_0020] {
+            g.gp0(w, 0, &mut t);
+        }
+        g.tick(0, &mut t);
+        assert!(g.polyline.is_some(), "the polyline is open");
+        assert!(g.busy > 0, "mid-segment");
+        assert_eq!(g.fifo.len(), 4);
+        let r = restored(&g);
+        same_after(g, r, &[0x5555_5555]);
+    }
+
+    #[test]
+    fn a_snapshot_mid_download_reads_the_same() {
+        let mut g = Gpu::new();
+        let mut t = Trace::default();
+        let pixels: Vec<u32> = (0..128u32).map(|i| i.wrapping_mul(0x9E37_79B9) ^ 0x1234_5678).collect();
+        feed(&mut g, &[&[0xA000_0000, 0, 0x0010_0010][..], &pixels[..]].concat());
+        // a download, with a command queued behind it that waits while the setup runs
+        for w in [0xC000_0000, 0, 0x0010_0010, 0xE100_0000] {
+            g.gp0(w, 0, &mut t);
+        }
+        g.tick(0, &mut t);
+        assert!(g.download.is_some(), "the download is set up");
+        assert!(g.busy > 0, "still in its setup");
+        assert_eq!(g.fifo.len(), 1);
+        for _ in 0..10 {
+            g.gpuread();
+        }
+        assert!(g.download.is_some(), "mid-download");
+        let r = restored(&g);
+        same_after(g, r, &[]);
+    }
+
+    #[test]
+    fn a_snapshot_mid_upload_takes_the_same_words() {
+        let mut g = Gpu::new();
+        let mut t = Trace::default();
+        let pixels: Vec<u32> = (0..128u32).map(|i| i.wrapping_mul(0x9E37_79B9) ^ 0x1234_5678).collect();
+        for w in [0xA000_0000, 0, 0x0010_0010] {
+            g.gp0(w, 0, &mut t);
+        }
+        for &w in &pixels[..3] {
+            g.gp0(w, 0, &mut t);
+        }
+        g.tick(0, &mut t); // the upload starts
+        let mut c = 1;
+        while g.fifo.len() == 3 {
+            g.tick(c, &mut t); // until its first word is written
+            c += 1;
+        }
+        assert!(g.upload.is_some(), "mid-upload");
+        assert!(g.busy > 0, "mid-word");
+        assert_eq!(g.fifo.len(), 2, "words still in the FIFO");
+        let r = restored(&g);
+        same_after(g, r, &pixels[3..]);
+    }
 }
