@@ -7,7 +7,10 @@
 //! Colour and texture coordinates come from gradients worked out once per triangle, relative to
 //! vertex 0: a = a0 + dadx * (x - x0) + dady * (y - y0), in fixed point with FRAC fractional bits,
 //! rounded to nearest. The precision is the hardware's as far as the ps1-tests references
-//! (triangle, quad, uv-interpolation) pin it down; tests/gpu_hardware.rs names them.
+//! (triangle, quad, uv-interpolation) pin it down; tests/gpu_hardware.rs names them. The
+//! `triangle` reference (flat-edged Gouraud triangles, one dithered) matches bit for bit with
+//! this first candidate (FRAC = 12, rounding to nearest, gradients from vertex 0, exact edge
+//! coverage), so none of the other variants were needed.
 
 use super::pixel::{plot, Env, Shade};
 use super::Work;

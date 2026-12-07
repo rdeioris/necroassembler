@@ -480,6 +480,16 @@ impl Gpu {
         }
     }
 
+    /// True when nothing is queued and nothing is being worked on.
+    pub fn idle(&self) -> bool {
+        self.fifo.is_empty() && self.busy == 0
+    }
+
+    /// True when a GP0 write would be lost: the FIFO holds `FIFO_WORDS` words.
+    pub fn stat_fifo_full(&self) -> bool {
+        self.fifo.len() == FIFO_WORDS
+    }
+
     /// CPU cycles until the current command is done.
     pub fn busy_cycles(&self) -> u32 {
         self.busy.div_ceil(video::UNITS_PER_CPU_CYCLE)
