@@ -4,6 +4,7 @@
 // are in place before the program runs.
 
 const THREAD = 1;
+const COMMANDS = new Set(["initialize", "launch", "configurationDone", "setBreakpoints", "setExceptionBreakpoints", "threads", "stackTrace", "scopes", "variables", "continue", "pause", "next", "stepIn", "stepOut", "stepBack", "reverseContinue", "readMemory", "evaluate", "disconnect", "terminate"]);
 
 export class Adapter {
   constructor({ client, send, description = null }) {
@@ -29,6 +30,15 @@ export class Adapter {
     else if (event === "terminated") this._event("terminated", {});
   }
 
+  // runs an engine call that may stop the program; a failure is reported as an exception stop
+  _go(method) {
+    Promise.resolve().then(() => this.client.call(method)).catch((e) => {
+      const text = String(e && e.message ? e.message : e);
+      this._event("output", { category: "stderr", output: text + "\n" });
+      this._event("stopped", { reason: "exception", description: text, text, threadId: THREAD, allThreadsStopped: true });
+    });
+  }
+
   _filters(d) {
     return d.breakpoints.map((b) => ({ filter: b.id, label: b.label, default: !!b.default, ...(b.condition ? { supportsCondition: true, conditionDescription: b.condition } : {}) }));
   }
@@ -36,9 +46,10 @@ export class Adapter {
   async handle(req) {
     const respond = (body, error) => this._send({ type: "response", request_seq: req.seq, command: req.command, success: !error, ...(error ? { message: error } : {}), body });
     try {
-      const fn = this["_" + req.command];
-      if (!fn) return respond(undefined, `unsupported request ${req.command}`);
-      respond(await fn.call(this, req.arguments || {}));
+      if (!COMMANDS.has(req.command)) return respond(undefined, `unsupported request ${req.command}`);
+      const ctx = {}; // ctx.after runs once the response is out: clients expect it before any stop
+      respond(await this["_" + req.command](req.arguments || {}, ctx));
+      if (ctx.after) ctx.after();
     } catch (e) {
       respond(undefined, String(e && e.message ? e.message : e));
     }
@@ -56,7 +67,7 @@ export class Adapter {
     };
   }
 
-  async _launch(args) {
+  async _launch(args, ctx) {
     this.stopOnEntry = args.stopOnEntry !== false;
     // load stopped at the entry; the run starts after configurationDone
     let description;
@@ -70,8 +81,11 @@ export class Adapter {
       this._event("capabilities", { capabilities: { exceptionBreakpointFilters: this._filters(description) } });
     }
     await this.configured;
-    if (this.stopOnEntry) this._event("stopped", { reason: "entry", threadId: THREAD, allThreadsStopped: true });
-    else this.client.call("continue");
+    await new Promise((r) => setImmediate(r)); // let the configurationDone response go first
+    ctx.after = () => {
+      if (this.stopOnEntry) this._event("stopped", { reason: "entry", threadId: THREAD, allThreadsStopped: true });
+      else this._go("continue");
+    };
   }
 
   async _configurationDone() {
@@ -119,13 +133,13 @@ export class Adapter {
     return { variables: vars.map((v) => ({ name: v.name, value: v.value, variablesReference: v.ref, ...(v.memoryReference ? { memoryReference: v.memoryReference } : {}) })) };
   }
 
-  async _continue() { this.client.call("continue"); return { allThreadsContinued: true }; }
+  async _continue(_a, ctx) { ctx.after = () => this._go("continue"); return { allThreadsContinued: true }; }
   async _pause() { await this.client.call("pause"); }
-  async _next() { this.client.call("next"); }
-  async _stepIn() { this.client.call("stepIn"); }
-  async _stepOut() { this.client.call("stepOut"); }
-  async _stepBack() { this.client.call("stepBack"); }
-  async _reverseContinue() { this.client.call("reverseContinue"); }
+  async _next(_a, ctx) { ctx.after = () => this._go("next"); }
+  async _stepIn(_a, ctx) { ctx.after = () => this._go("stepIn"); }
+  async _stepOut(_a, ctx) { ctx.after = () => this._go("stepOut"); }
+  async _stepBack(_a, ctx) { ctx.after = () => this._go("stepBack"); }
+  async _reverseContinue(_a, ctx) { ctx.after = () => this._go("reverseContinue"); }
 
   async _readMemory({ memoryReference, offset = 0, count }) {
     const address = (parseInt(memoryReference, 16) + offset) >>> 0;

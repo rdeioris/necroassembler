@@ -382,5 +382,39 @@ test("necro-dap: the same adapter over stdio", async () => {
   }
 });
 
+test("adapter: a failing engine call is reported, and internal methods are not commands", async () => {
+  const { Adapter } = await import(dap("adapter.mjs"));
+  const out = [];
+  const client = { onEvent() {}, close() {}, call: async (m) => { if (m === "stepIn") throw new Error("boom"); } };
+  const a = new Adapter({ client, send: (m) => out.push(m) });
+  await a.handle({ seq: 1, type: "request", command: "stepIn", arguments: {} });
+  await a.handle({ seq: 2, type: "request", command: "send", arguments: {} });
+  await a.handle({ seq: 3, type: "request", command: "event", arguments: {} });
+  await sleep(20);
+  const names = out.map((m) => (m.type === "response" ? `response:${m.command}` : m.event));
+  assertEqual(names[0], "response:stepIn");
+  assert(out.some((m) => m.event === "output" && m.body.category === "stderr" && /boom/.test(m.body.output)), JSON.stringify(out));
+  assertEqual(out.find((m) => m.event === "stopped").body.reason, "exception");
+  assert(out.filter((m) => m.type === "response" && !m.success && /unsupported/.test(m.message)).length === 2, JSON.stringify(out));
+});
+
+test("adapter: responses precede the stops they cause", async () => {
+  const { req, out } = await adapter();
+  await req("initialize", { adapterID: "necro", linesStartAt1: true });
+  const launching = req("launch", { program: FIXTURE, stopOnEntry: true });
+  await req("configurationDone");
+  await launching;
+  await sleep(50);
+  const idx = (pred) => out.findIndex(pred);
+  const stop = idx((m) => m.event === "stopped");
+  assert(stop > idx((m) => m.command === "configurationDone"), "configurationDone before the entry stop");
+  assert(stop > idx((m) => m.command === "launch"), "launch before the entry stop");
+  const n = out.length;
+  await req("stepIn", { threadId: 1 });
+  await sleep(50);
+  const rest = out.slice(n);
+  assert(rest.findIndex((m) => m.command === "stepIn") < rest.findIndex((m) => m.event === "stopped"), JSON.stringify(rest.map((m) => m.command || m.event)));
+});
+
 const failed = await runTests();
 process.exit(failed ? 1 : 0);
