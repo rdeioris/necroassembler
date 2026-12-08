@@ -14,6 +14,8 @@ const KEYFRAME_EVERY: u32 = 16;
 const FIND_AHEAD: u64 = 50;
 /// The most snapshot intervals one `find` replays before it stops and says where it got to.
 pub const FIND_BUDGET: u64 = 20;
+/// The most audio the log keeps, in i16 values (interleaved L,R): 10 minutes at 44.1 kHz, 106 MB.
+pub const AUDIO_MAX: usize = 44_100 * 600 * 2;
 
 /// What `find` found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +62,10 @@ pub struct Timeline<M: Machine> {
     cache: Option<(u64, u64, Trace)>,
     /// Where the next thinning removal happens; persists so removals sweep the whole range.
     thin_at: usize,
+    /// The samples the machine made up to the frontier, interleaved left and right.
+    pub audio: Vec<i16>,
+    /// The log reached `AUDIO_MAX` and later samples were dropped.
+    pub audio_full: bool,
 }
 
 impl<M: Machine> Timeline<M> {
@@ -77,6 +83,8 @@ impl<M: Machine> Timeline<M> {
             inputs: vec![],
             cache: None,
             thin_at: 1,
+            audio: vec![],
+            audio_full: false,
         };
         t.frontier = t.m.cycle();
         t.reached = t.frontier;
@@ -186,8 +194,16 @@ impl<M: Machine> Timeline<M> {
         }
         self.m.tick(trace);
         let stop = self.m.take_stop();
+        let sample = self.m.take_sample();
         let c = self.m.cycle();
         if c > self.frontier {
+            if let Some((l, r)) = sample {
+                if self.audio.len() < AUDIO_MAX {
+                    self.audio.extend([l, r]);
+                } else {
+                    self.audio_full = true;
+                }
+            }
             self.frontier = c;
             if c % self.every == 0 {
                 self.snapshot();
@@ -385,6 +401,9 @@ impl<M: Machine> Timeline<M> {
             self.used -= s.size();
         }
         self.frontier = c;
+        let keep = 2 * self.m.samples_before(c);
+        self.audio.truncate(keep);
+        self.audio_full = false;
         self.reached = c;
         self.next_full = true;
         self.cache = None;
@@ -404,11 +423,12 @@ mod tests {
         retired: Option<u32>,
         halt_at: u64,
         stop: Option<Stop>,
+        sample: Option<(i16, i16)>,
     }
 
     impl Toy {
         fn new() -> Toy {
-            Toy { cycle: 0, x: 0x1234_5678, mem: PagedMem::new(64 * 1024), retired: None, halt_at: u64::MAX, stop: None }
+            Toy { cycle: 0, x: 0x1234_5678, mem: PagedMem::new(64 * 1024), retired: None, halt_at: u64::MAX, stop: None, sample: None }
         }
     }
 
@@ -430,6 +450,7 @@ mod tests {
             t.point(Lane::Bios, c, "write", || format!("{a:x}"));
             t.span(Lane::Stall, c, "busy", c / 1500, || format!("busy {}", c / 1500));
             self.cycle += 1;
+            self.sample = (self.cycle % 4 == 0).then(|| (self.cycle as i16, (self.cycle as i16).wrapping_neg()));
             if self.cycle == self.halt_at {
                 self.stop = Some(Stop::Error("halt".into()));
             }
@@ -439,6 +460,12 @@ mod tests {
         }
         fn take_stop(&mut self) -> Option<Stop> {
             self.stop.take()
+        }
+        fn take_sample(&mut self) -> Option<(i16, i16)> {
+            self.sample.take()
+        }
+        fn samples_before(&self, cycle: u64) -> usize {
+            (cycle / 4) as usize
         }
         fn halted(&self) -> Option<String> {
             (self.cycle >= self.halt_at).then(|| "halt".to_string())
@@ -474,6 +501,22 @@ mod tests {
         let mut t = Timeline::new(Toy::new());
         t.every = 1000;
         t
+    }
+
+    #[test]
+    fn the_audio_log_keeps_samples_up_to_the_frontier_once() {
+        let mut t = Timeline::new(Toy::new());
+        t.run(100);
+        assert_eq!(t.audio.len(), 2 * 25);
+        t.seek(10);
+        t.run(50); // a replay: nothing new
+        assert_eq!(t.audio.len(), 2 * 25);
+        t.run(40); // to 100 again: still nothing new
+        t.run(8);
+        assert_eq!(t.audio.len(), 2 * 27);
+        t.seek(40);
+        t.set_input(0, 1);
+        assert_eq!(t.audio.len(), 2 * 10, "the future after an input change is gone");
     }
 
     #[test]

@@ -17,6 +17,11 @@ before comparing (a block of up to 8 instructions repeated is kept once), since 
 for hardware runs a different number of times when timing differs. Exits 1 if the instructions
 differ, or the RAM does for a tests/vm program, except in the KNOWN_MAME_DIFFERENCES: RAM where
 MAME is known to be wrong, which is reported but doesn't fail.
+
+With --wav both sides record their audio: necro-vm's SPU samples (`necro-vm trace --wav`) and
+MAME's mixer (`-wavwrite`, with `-samplerate 44100`; it writes the WAV with `-sound none` too, no
+output device needed). The normalised cross-correlation of the two left channels at the best lag
+within +-4096 samples (at most half the recording) is printed, for information only.
 """
 
 import argparse
@@ -48,7 +53,40 @@ def cells(ks, rows=range(32), cols=range(32)):
             for a in [0x80100000 + ((k // 16 * 32 + r) * 512 + k % 16 * 32) * 2]]
 
 
-# RAM where MAME is known to be wrong, by program: (source file name, RAM ranges (end excluded),
+# tests/vm/psx/spu.s's read-back at 80100000h (see the layout at the top of the file): voice n's
+# ENVX and LSAX word, and its current volume L and R word.
+SPU_OUT = 0x80100000
+
+
+def spu_voice_words(voices, vol):
+    return [(a, a + 4) for n in voices for a in [SPU_OUT + 4 + 8 * n + (4 if vol else 0)]]
+
+
+SPU_MAME_DIFFERENCES = [
+    ("spu.s", [(SPU_OUT, SPU_OUT + 4)], 1, "ENDX: MAME doesn't set voice 3's bit at block C's loop end without "
+     "repeat; psx-spx (\"SPU Voice Flags\": loop end sets ENDX, without repeat it also releases at level 0)"),
+    ("spu.s", spu_voice_words([1, 2, 4, 5], False), 4, "ENVX and LSAX: MAME reads back the LSAX written (208h) for "
+     "voices 1 and 2, whose block A has loop start: psx-spx says that copies the block's address (200h) into LSAX. "
+     "ENVX of voices 1, 2, 4, 5 differs by one or two samples of attack or release: undetermined, the key on and off "
+     "land a sample or two apart relative to timer 2 (MAME's CPU timing), which psx-spx doesn't settle"),
+    ("spu.s", spu_voice_words([1, 2, 3, 4, 5], True), 4, "current voice volumes (1E00h + 4n) of voices 1-4 read 0 "
+     "under MAME; psx-spx (\"Voice Volume\": VOLXL, the current volume, 1F801E00h). Voice 5's exponential "
+     "sweep has reached 0 on both"),
+    ("spu.s", [(SPU_OUT + 0x34, SPU_OUT + 0x38)], 1, "SPUSTAT reads 0 under MAME: here bit 6, the IRQ flag, which "
+     "psx-spx's STATX has set after the SPU IRQ (bits 0-5, SPUCNT's, are 0 in this program)"),
+    ("spu.s", [(SPU_OUT + 0x38, SPU_OUT + 0x3C)], 1, "I_STAT bit 9: MAME raises no SPU IRQ when voice 3 fetches the "
+     "IRQ address; psx-spx (\"SPU Interrupt\": a voice reading ADPCM data from the IRQ address)"),
+    ("spu.s", [(SPU_OUT + 0x900, SPU_OUT + 0xD00)], 256, "voice 1's capture buffer: MAME leaves it 0; psx-spx "
+     "(\"Capture Buffers\": voice capture always active). The CD buffers and voice 3's, silent on both by the "
+     "read-back, are compared"),
+    ("spu.s", [(SPU_OUT + 0x1100, SPU_OUT + 0x1900)], 512, "reverb work area: MAME leaves it 0; psx-spx's reverb "
+     "writes it while SPUCNT bit 7 is set (here without the 39-tap FIR, a known gap)"),
+    ("spu.s", [(0x801F0000, 0x801F0004)], 1, "RESULT: checks 1 and 2 (ENDX bit 3, the SPU IRQ) give 1 under MAME; "
+     "they are made without a branch so the instructions still match"),
+]
+
+# RAM where MAME is known to be wrong, or where the two CPUs' timings make it legitimately differ,
+# by program: (source file name, RAM ranges (end excluded),
 # the number of words that differ there, why and the reference that decides it). Those words are
 # listed but don't fail; a different number of them does, so a change inside an excused area is
 # seen. The ps1-tests references (tests/gpu_hardware.rs) are captures of real hardware.
@@ -73,6 +111,7 @@ KNOWN_MAME_DIFFERENCES = [
      "gpu/lines); the offset rectangle is compared strictly"),
     ("gpu.s", cells([22]), 31, "MAME draws a triangle 600 tall and a line 1200 wide; the hardware leaves out "
      "primitives wider than 1023 or taller than 511 (psx-spx; no ps1-tests reference)"),
+    *SPU_MAME_DIFFERENCES,
     ("gpu.s", [(0x801F0000, 0x801F0004)], 1, "RESULT: check 5 (cell 22's too-big primitives left out) gives 5 "
      "under MAME, which draws them; it is made without a branch so the instructions still match"),
 ]
@@ -216,6 +255,44 @@ def drift(vm, mame):
     return out
 
 
+def correlation(a, b, max_lag=4096, window=1 << 15):
+    """The normalised cross-correlation of sample lists a and b at the lag (-max_lag..max_lag) where
+    its magnitude is greatest, as (correlation, lag): at lag L, a[i] is compared with b[i + L], so a
+    positive lag means b is late. Each lag is normalised over the samples the two overlap in, and only
+    lags that keep at least half of the shorter list are tried; the smallest lag wins a tie. Only the
+    first `window` samples are used, so a long run (--bios) stays a matter of seconds."""
+    a, b = a[:window], b[:window]
+    n = min(len(a), len(b))
+    max_lag = min(max_lag, n // 2)
+    sa, sb = [0], [0]           # running sums of squares, so each lag's energies are a subtraction
+    for p in a:
+        sa.append(sa[-1] + p * p)
+    for q in b:
+        sb.append(sb[-1] + q * q)
+    best = (0.0, 0)
+    for lag in sorted(range(-max_lag, max_lag + 1), key=abs):
+        i, j = max(0, -lag), max(0, lag)    # a[i:], b[j:] overlap
+        m = min(len(a) - i, len(b) - j)
+        sxy = sum(p * q for p, q in zip(a[i:i + m], b[j:j + m]))
+        sxx, syy = sa[i + m] - sa[i], sb[j + m] - sb[j]
+        c = sxy / (sxx * syy) ** 0.5 if sxx and syy else 0.0
+        if abs(c) > abs(best[0]) + 1e-12:
+            best = (c, lag)
+    return best
+
+
+def wav_left(path):
+    """The left channel of a 16-bit WAV file, resampled to 44 100 Hz by nearest sample if needed."""
+    import wave
+    with wave.open(path, "rb") as w:
+        ch, rate, frames = w.getnchannels(), w.getframerate(), w.readframes(w.getnframes())
+    pcm = memoryview(frames).cast("h")
+    left = list(pcm[::ch])
+    if rate != 44100 and left:
+        left = [left[min(len(left) - 1, k * rate // 44100)] for k in range(len(left) * 44100 // rate)]
+    return left
+
+
 def run(cmd, **kw):
     r = subprocess.run(cmd, capture_output=True, text=True, **kw)
     if r.returncode != 0:
@@ -229,6 +306,7 @@ def main():
     ap.add_argument("--vm", required=True)
     ap.add_argument("--frames", type=int, default=2)
     ap.add_argument("--bios", help="OpenBIOS's openbios.bin (with openbios.sym next to it)")
+    ap.add_argument("--wav", action="store_true", help="also record both sides' audio and report their correlation")
     ap.add_argument("program")
     args = ap.parse_args()
     strict_ram = "tests/vm/" in os.path.abspath(args.program).replace("\\", "/")
@@ -242,6 +320,9 @@ def main():
         cmd = [os.path.abspath(args.vm), "trace", exe, "--cycles", str(frames * FRAME), "--out", vm_trace, "--ram", vm_ram]
         if args.bios:
             cmd += ["--bios", args.bios, "--symbols", os.path.splitext(args.bios)[0] + ".sym"]
+        vm_wav, mame_wav = os.path.join(tmp, "vm.wav"), os.path.join(tmp, "mame.wav")
+        if args.wav:
+            cmd += ["--wav", vm_wav]
         r = run(cmd)
         if r.stderr:
             print(r.stderr.strip())
@@ -268,8 +349,9 @@ def main():
                     .replace("{ENTRY}", f"{entry:X}").replace("{TRACE}", mame_trace)
                     .replace("{CLOCK}", str(CLOCK))
                     .replace("{CYCLES}", str(frames * FRAME)).replace("{RAM}", mame_ram))
+        sound = ["-wavwrite", mame_wav, "-samplerate", "44100"] if args.wav else []
         subprocess.run(["mame", "psu", "-rompath", roms, *media, "-debug", "-debugger", "none",
-                        "-video", "none", "-sound", "none", "-nothrottle", "-skip_gameinfo",
+                        "-video", "none", "-sound", "none", *sound, "-nothrottle", "-skip_gameinfo",
                         "-seconds_to_run", str(frames // 60 + 30), "-autoboot_script", lua],
                        capture_output=True, text=True, timeout=600)
 
@@ -334,7 +416,19 @@ def main():
             ok = ok and not strict_ram
         else:
             print("RAM matches")
+        if args.wav:
+            report_audio(vm_wav, mame_wav)
     sys.exit(0 if ok else 1)
+
+
+def report_audio(vm_wav, mame_wav):
+    """Prints how well the two left channels correlate; never a failure."""
+    if not os.path.exists(mame_wav) or os.path.getsize(mame_wav) <= 44:
+        print("audio correlation: MAME wrote no audio (report only)")
+        return
+    a, b = wav_left(vm_wav), wav_left(mame_wav)
+    c, lag = correlation(a, b)
+    print(f"audio correlation: {c:.2f} at lag {lag} (report only; necro-vm {len(a)} samples, MAME {len(b)})")
 
 
 if __name__ == "__main__":

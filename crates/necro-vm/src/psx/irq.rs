@@ -10,6 +10,7 @@ pub const CDROM: usize = 2;
 pub const DMA: usize = 3;
 pub const TIMER0: usize = 4;
 pub const PAD: usize = 7;
+pub const SPU: usize = 9;
 pub const NAMES: [&str; 11] =
     ["vblank", "GPU", "CD-ROM", "DMA", "timer 0", "timer 1", "timer 2", "pad and memory card", "SIO", "SPU", "lightpen"];
 

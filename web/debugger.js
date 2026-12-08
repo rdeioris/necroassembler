@@ -9,6 +9,7 @@
 // reaches the machine, so going back and running again replays it.
 
 import { mountGpuView } from "./gpu-view.js";
+import { mountSpuView, drawPeaks, playSamples } from "./spu-view.js";
 import { padHtml, drawPad, padInput, heldNames, bit } from "./pad.js";
 
 export const STAGES = ["IF", "RD", "ALU", "MEM", "WB"];
@@ -17,6 +18,7 @@ export const RUN_CHUNK = 500_000;
 /** The widest view the timeline draws (necro_vm::psx::session::EVENTS_MAX). */
 export const EVENTS_MAX = 500_000;
 const LANE_H = 12, LABEL_W = 64, RULER_H = 18;
+const laneH = (l) => (l === "Audio" ? 2 * LANE_H : LANE_H);
 const PALETTE = ["#6fc3ff", "#f2c14e", "#b9a3ff", "#ffb86c", "#c3e88d", "#ff9fd8"];
 
 export const hex8 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(8, "0");
@@ -113,6 +115,20 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   const on = (el, ev, fn, opts = {}) => el.addEventListener(ev, fn, { ...opts, signal: ac.signal });
   const gpuView = mountGpuView($, ac.signal);
   on($("dbggpumode"), "change", () => refresh({ light: true }));
+  let playing = null;
+  const spuView = mountSpuView($, ac.signal, {
+    onBreakpoints: applyBreakpoints,
+    onPlay: play,
+    onMemory: (a) => { $("dbgspace").value = "spu"; $("dbgaddr").value = a.toString(16).toUpperCase().padStart(8, "0"); drawMemory(); },
+  });
+  const tab = (name) => {
+    $("dbgtabgte").classList.toggle("on", name === "gte");
+    $("dbgtabspu").classList.toggle("on", name === "spu");
+    $("dbggte").hidden = name !== "gte";
+    $("dbgspu").hidden = name !== "spu";
+  };
+  on($("dbgtabgte"), "click", () => tab("gte"));
+  on($("dbgtabspu"), "click", () => { tab("spu"); refresh({ light: true }); });
   const lineAddr = lineAddresses(listing);
   const breakpoints = new Map(); // line -> address
   const lanes = Debugger.lanes();
@@ -142,6 +158,8 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   function showStop(stop) {
     if (!stop) return message("");
     message((stop.kind === "error" ? "Stopped: " : "Breakpoint: ") + stop.text, stop.kind === "error" ? "error" : "");
+    if (/^(SPU IRQ|key on|voice \d+ reached)/.test(stop.text)) tab("spu");
+    else if (/^GTE/.test(stop.text)) tab("gte");
   }
 
   function start() {
@@ -162,7 +180,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
 
   function applyBreakpoints() {
     if (!dbg) return;
-    const list = ["unmapped", "gpufull", ...[...breakpoints.values()].map((a) => "pc:" + hex8(a))];
+    const list = ["unmapped", "gpufull", ...spuView.breakpoints(), ...[...breakpoints.values()].map((a) => "pc:" + hex8(a))];
     if (tempLine !== null && lineAddr.has(tempLine)) list.push("pc:" + hex8(lineAddr.get(tempLine)));
     dbg.set_breakpoints(list);
   }
@@ -175,6 +193,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     drawRegs(s);
     drawSystem(s);
     if (s.gpu) gpuView.draw(s, dbg);
+    if (s.spu && !$("dbgspu").hidden) spuView.draw(s, dbg); // the strip copies all of sound RAM
     drawPad($("dbgpad"), padAt?.cycle === s.cycle ? padAt.held : s.pad);
     drawMemory();
     drawLines(s, !running);
@@ -188,6 +207,13 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
       drawTimeline(s);
     }
     prev = s;
+  }
+
+  function play(which) {
+    playing?.stop();
+    if (!dbg || !prev) return;
+    const [a, b] = which === "view" ? view : [prev.cycle, prev.frontier];
+    playing = playSamples(dbg.audio(a, Math.min(b, prev.frontier)));
   }
 
   function drawPipeline(s) {
@@ -276,14 +302,21 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
       g.fillText(c.toLocaleString(), Math.min(x(c), W - 80), RULER_H / 2);
     }
     const row = new Map();
+    let ly = RULER_H;
     lanes.forEach((l, i) => {
-      const y = RULER_H + i * LANE_H;
+      const y = ly, lh = laneH(l);
+      ly += lh;
       row.set(l, y);
       g.fillStyle = i % 2 ? "#181d16" : "#141913";
-      g.fillRect(0, y, W, LANE_H);
+      g.fillRect(0, y, W, lh);
       g.fillStyle = "#8a8f86";
       g.fillText(l, 4, y + LANE_H / 2);
     });
+    const ay = row.get("Audio");
+    if (ay !== undefined) {
+      const w = Math.max(1, Math.round(W - LABEL_W));
+      drawPeaks(g, dbg.audio_peaks(a, b, w), LABEL_W, ay, w, 2 * LANE_H);
+    }
     hits = [];
     const ev = JSON.parse(dbg.events(a, Math.min(b, s.frontier), lanes, Math.max(1, Math.round(W - LABEL_W))));
     if (ev.too_wide) {
@@ -454,6 +487,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     tempLine = null;
     ac.abort();
     gpuView.clear();
+    playing?.stop();
     dbg?.free();
     dbg = null;
     document.body.classList.remove("debugging");

@@ -64,6 +64,8 @@ pub struct Psx {
     pub breakpoints: Vec<Breakpoint>,
     halted: Option<String>,
     stop: Option<Stop>,
+    /// The sample the last tick made; taken in the same cycle, so not saved.
+    sample: Option<(i16, i16)>,
 }
 
 fn phys(a: u32) -> u32 {
@@ -94,6 +96,7 @@ impl Psx {
             breakpoints: vec![Breakpoint::Unmapped],
             halted: None,
             stop: None,
+            sample: None,
         };
         if !bios_mode {
             // what the BIOS would leave: cache on, interrupts off, vectors in RAM
@@ -206,6 +209,8 @@ impl Machine for Psx {
             return;
         }
         self.sys.tick(trace);
+        let s = &mut self.sys;
+        self.sample = s.spu.tick(s.cycle, &mut s.irq, trace);
         if self.bios_mode && !self.sideloaded && self.cpu.pc == SHELL {
             self.sideload(trace);
         }
@@ -213,6 +218,14 @@ impl Machine for Psx {
         self.sys.end_tick(trace);
         self.checks(trace);
         self.sys.cycle += 1;
+    }
+
+    fn take_sample(&mut self) -> Option<(i16, i16)> {
+        self.sample.take()
+    }
+
+    fn samples_before(&self, cycle: u64) -> usize {
+        (cycle / spu::SAMPLE_CYCLES) as usize
     }
 
     fn retired(&self) -> Option<u32> {
@@ -249,6 +262,7 @@ impl Machine for Psx {
         let why = String::from_utf8_lossy(r.bytes()).into_owned();
         self.halted = halted.then_some(why);
         self.stop = None;
+        self.sample = None;
     }
 
     /// RAM, scratchpad, VRAM, sound RAM.

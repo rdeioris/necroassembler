@@ -1,7 +1,8 @@
 //! The machine's state at the cursor as JSON, for the debugger's right column: registers, COP0,
 //! the GTE (its 64 registers by name, FLAG's set bits by name, the cycles it stays busy and the
 //! command keeping it busy), the 5 pipeline stages (instruction, source line or BIOS symbol, stall
-//! cause), the bus owner, the write buffer, interrupts, timers, DMA and GPUSTAT.
+//! cause), the bus owner, the write buffer, interrupts, timers, DMA, GPUSTAT and the SPU
+//! (control, volumes, transfer, the 24 voices).
 
 use super::bus::Owner;
 use super::cpu::decode::{disasm, REG};
@@ -85,6 +86,7 @@ impl Psx {
             ("dma", obj(&[("dpcr", hex(sys.dma.dpcr)), ("dicr", hex(sys.dma.dicr)), ("ch", dma)])),
             ("gpustat", hex(sys.gpu.stat(&sys.video))),
             ("gpu", sys.gpu.state_json()),
+            ("spu", sys.spu.state_json()),
             ("pad", sys.pad.buttons.to_string()),
             ("bios", self.bios_mode.to_string()),
             ("sideloaded", self.sideloaded.to_string()),
@@ -118,6 +120,19 @@ mod tests {
         assert!(s.contains("\"bus\":"));
         let first = p.state_json(&|_| Some(("main.s".to_string(), 3)));
         assert!(first.contains("\"file\":\"main.s\",\"line\":3"), "{first}");
+        assert_eq!(s.matches('{').count(), s.matches('}').count());
+    }
+
+    #[test]
+    fn the_state_shows_the_spu() {
+        let code: Vec<u8> = [0x1000_FFFFu32, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut p = Psx::new(&exe_bytes(0x8001_0000, 0x8001_0000, &code), None).unwrap();
+        let mut t = Trace::default();
+        p.sys.spu.write(0x1AA, 0xC000, 0, &mut t);
+        let s = p.state_json(&|_| None);
+        assert!(s.contains("\"spu\":{\"cnt\":\"0000C000\""), "{s}");
+        assert!(s.contains("\"cntbits\":[\"enable\",\"unmute\"]"), "{s}");
+        assert_eq!(s.matches("\"phase\":\"off\"").count(), 24);
         assert_eq!(s.matches('{').count(), s.matches('}').count());
     }
 

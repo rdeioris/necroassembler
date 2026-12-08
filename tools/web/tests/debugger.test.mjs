@@ -171,3 +171,16 @@ test("debugger: the polygons example draws into VRAM and shows the GPU's state",
   assert(lit > 1000, `the shown frame has drawing in it (${lit} pixels)`);
   d.free();
 });
+
+test("debugger: the audio log has a stereo sample every 768 cycles", () => {
+  const r = check("psx", readFileSync(join(root, "examples/psx/audio.s"), "utf8"));
+  const d = necro.Debugger.load("psx", r.bytes, r.listing, {});
+  d.run(768 * 1000);
+  const a = d.audio(0, 768 * 1000);
+  assertEqual(a.length, 2000, "samples");
+  assertEqual(d.audio_peaks(0, 768 * 1000, 10).length, 40, "peaks");
+  assert(necro.Debugger.lanes().includes("Audio"), "Audio lane");
+  const s = JSON.parse(d.state());
+  assertEqual(s.spu.voices.length, 24, "voices");
+  d.free();
+});

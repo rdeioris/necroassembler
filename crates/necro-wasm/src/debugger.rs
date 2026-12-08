@@ -8,6 +8,8 @@
 //! d.set_breakpoints(["unmapped", "pc:80010010"]);
 //! JSON.parse(d.run(1_000_000));   // { cycle, stop: null | { kind, text } }
 //! d.step_instr(-1);               // one instruction back
+//! d.audio(0, 768 * 100);            // an Int16Array: 44.1 kHz stereo, interleaved L,R
+//! d.audio_peaks(0, 768 * 100, 400); // per pixel: minL, maxL, minR, maxR
 //! JSON.parse(d.state());          // registers, the GTE, the 5 stages, bus, timers, DMA...
 //! ```
 
@@ -103,6 +105,16 @@ impl Debugger {
     /// `len` bytes at `addr`; `space` is "cpu" (the default), "vram" or "spu".
     pub fn memory(&self, addr: u32, len: u32, space: Option<String>) -> Vec<u8> {
         self.s.memory(addr, len, space.as_deref().unwrap_or("cpu"))
+    }
+
+    /// The audio made in cycles `from..to`: 44.1 kHz stereo, interleaved (an Int16Array).
+    pub fn audio(&self, from: f64, to: f64) -> Vec<i16> {
+        self.s.audio(from as u64, to as u64)
+    }
+
+    /// For the Audio lane: per pixel, the lowest and highest left and right sample.
+    pub fn audio_peaks(&self, from: f64, to: f64, width: u32) -> Vec<i16> {
+        self.s.audio_peaks(from as u64, to as u64, width)
     }
 
     /// JSON `{ runs: [{lane, from, to, kind, text}], points: [{lane, cycle, kind, text}], too_wide }`.

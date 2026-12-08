@@ -1,6 +1,6 @@
 //! Breakpoints, checked after every cycle. An instruction address breaks when that instruction
 //! retires (WB); a memory range when the CPU's MEM stage reads or writes in it; the others on
-//! what the system reports for the cycle (bus::Happened). Unmapped accesses break by default,
+//! what the system reports for the cycle (bus::Happened, and for the SPU spu::SpuHappened). Unmapped accesses break by default,
 //! so a stray pointer shows up where it happens.
 
 use super::bus::physical;
@@ -19,6 +19,18 @@ pub enum Breakpoint {
     GpuFull,
     Unmapped,
     SideLoad,
+    SpuIrq,
+    /// Any voice, or one voice (0-23).
+    KeyOn(Option<u8>),
+    VoiceEnd(Option<u8>),
+}
+
+/// The first voice in `mask` (or voice `only`, if given and in it).
+fn voice_hit(mask: u32, only: Option<u8>) -> Option<u32> {
+    match only {
+        Some(n) => (mask & (1 << n) != 0).then_some(n as u32),
+        None => (mask != 0).then(|| mask.trailing_zeros()),
+    }
 }
 
 fn hex(s: &str) -> Result<u32, String> {
@@ -49,6 +61,11 @@ impl Breakpoint {
             "gpufull" => Breakpoint::GpuFull,
             "unmapped" => Breakpoint::Unmapped,
             "sideload" => Breakpoint::SideLoad,
+            "spuirq" => Breakpoint::SpuIrq,
+            "keyon" if arg.is_empty() => Breakpoint::KeyOn(None),
+            "keyon" => Breakpoint::KeyOn(Some(small(23)?)),
+            "voiceend" if arg.is_empty() => Breakpoint::VoiceEnd(None),
+            "voiceend" => Breakpoint::VoiceEnd(Some(small(23)?)),
             _ => return Err(format!("unknown breakpoint '{s}'")),
         })
     }
@@ -81,6 +98,11 @@ impl Breakpoint {
             Breakpoint::GpuFull => h.gpufull.then(|| "GP0 write lost: the GPU's FIFO is full".to_string()),
             Breakpoint::Unmapped => h.unmapped.map(|a| format!("access to unmapped address {a:08X}")),
             Breakpoint::SideLoad => h.sideload.then(|| "EXE side-loaded".to_string()),
+            Breakpoint::SpuIrq => p.sys.spu.happened.irq.then(|| "SPU IRQ".to_string()),
+            Breakpoint::KeyOn(v) => voice_hit(p.sys.spu.happened.keyon, v).map(|n| format!("key on: voice {n}")),
+            Breakpoint::VoiceEnd(v) => {
+                voice_hit(p.sys.spu.happened.endx, v).map(|n| format!("voice {n} reached its loop end"))
+            }
         }
     }
 }
@@ -103,12 +125,31 @@ mod tests {
         assert_eq!(Breakpoint::parse("gpufull"), Ok(Breakpoint::GpuFull));
         assert_eq!(Breakpoint::parse("unmapped"), Ok(Breakpoint::Unmapped));
         assert_eq!(Breakpoint::parse("sideload"), Ok(Breakpoint::SideLoad));
+        assert_eq!(Breakpoint::parse("spuirq"), Ok(Breakpoint::SpuIrq));
+        assert_eq!(Breakpoint::parse("keyon"), Ok(Breakpoint::KeyOn(None)));
+        assert_eq!(Breakpoint::parse("keyon:5"), Ok(Breakpoint::KeyOn(Some(5))));
+        assert_eq!(Breakpoint::parse("voiceend:23"), Ok(Breakpoint::VoiceEnd(Some(23))));
+        assert!(Breakpoint::parse("keyon:24").is_err());
         assert!(Breakpoint::parse("irq:11").is_err());
         assert!(Breakpoint::parse("pc:zz").is_err());
     }
 
     fn words(w: &[u32]) -> Vec<u8> {
         w.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn spu_breakpoints_hit_on_what_the_spu_did() {
+        let code = [0xFF, 0xFF, 0x00, 0x10, 0, 0, 0, 0];
+        let mut p = Psx::new(&exe_bytes(0x8001_0000, 0x8001_0000, &code), None).unwrap();
+        p.sys.spu.happened.keyon = 1 << 4;
+        assert_eq!(Breakpoint::KeyOn(None).hit(&p), Some("key on: voice 4".into()));
+        assert_eq!(Breakpoint::KeyOn(Some(4)).hit(&p), Some("key on: voice 4".into()));
+        assert_eq!(Breakpoint::KeyOn(Some(3)).hit(&p), None);
+        p.sys.spu.happened.endx = 1 << 2;
+        assert_eq!(Breakpoint::VoiceEnd(None).hit(&p), Some("voice 2 reached its loop end".into()));
+        p.sys.spu.happened.irq = true;
+        assert_eq!(Breakpoint::SpuIrq.hit(&p), Some("SPU IRQ".into()));
     }
 
     #[test]
