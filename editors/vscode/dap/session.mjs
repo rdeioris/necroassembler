@@ -55,8 +55,10 @@ export class Session {
       this.lastStop = this.status().cycle;
       this.emit("status", this.status());
     };
-    if (p.bios && args.stopOnEntry !== false) {
-      this.temp = ["sideload"];
+    if (p.bios && args.stopOnEntry !== false && !this.desc.entry) {
+      entry(); // no breakpoint marks the entry: the load itself is the entry
+    } else if (p.bios && args.stopOnEntry !== false) {
+      this.temp = [this.desc.entry];
       this.isolate = true;
       this._apply();
       let stop;
@@ -268,9 +270,10 @@ export class Session {
   }
 
   evaluate({ expression }) {
-    if (!(expression in this.symbols)) return null;
+    if (!Object.hasOwn(this.symbols, expression)) return null;
     const addr = this.symbols[expression] >>> 0;
-    const b = this.readMemory({ address: addr, count: 4 });
+    let b;
+    try { b = this.readMemory({ address: addr, count: 4 }); } catch { return null; }
     const word = (b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0;
     return { result: `${expression} = ${hex8(addr)}: ${hex8(word)}`, memoryReference: hex8(addr) };
   }
