@@ -2,14 +2,14 @@
 //! two ticks). The beam counts horizontal positions $00-$E2 (227 CCKs a line) and lines 0-312; a
 //! long frame has 313 lines. With interlace (BPLCON0's LACE) the frames alternate long and short
 //! (312 lines), and LOF (VPOSR bit 15) says which one is running; without it every frame is long.
-//! VERTB is requested at the start of line 0.
+//! VERTB is requested at the start of line 0, where the copper restarts at COP1LC.
 //!
 //! Each CCK is one chip-memory slot, with one owner, decided in the HRM's priority order:
 //!
 //! 1. the fixed slots: memory refresh, disk and audio (Figure 6-9, "DMA time slot allocation");
 //! 2. bitplanes, in their fetch window (an early DDFSTRT steals sprite slots: the bitplane wins);
 //! 3. sprites, at their fixed slots;
-//! 4. the copper, on even CCKs;
+//! 4. the copper, on even CCKs (`copper.rs`);
 //! 5. the blitter, on any CCK left;
 //! 6. the 68000, on even CCKs left: a free even CCK is the 68000's if it uses it, and the bus
 //!    records it as `Cpu` when it does (`grant_cpu`).
@@ -26,6 +26,7 @@
 //! with `t % 4 == 2`.
 
 pub mod bitplanes;
+pub mod copper;
 
 use super::paula::int;
 use super::timing::{
@@ -33,6 +34,7 @@ use super::timing::{
 };
 use crate::{Component, PagedMem, Reader, Writer};
 use bitplanes::Bitplanes;
+use copper::{CopState, Copper};
 
 /// DMACON's bits.
 pub mod dmacon {
@@ -141,6 +143,10 @@ pub struct Events {
     pub new_frame: bool,
     /// A bitplane word fetched in this CCK, for Denise.
     pub bpl: Option<Fetched>,
+    /// The copper read the first word of an instruction at this address.
+    pub copper_fetch: Option<u32>,
+    /// The copper's MOVE: the custom register and the value, for the bus to write.
+    pub copper_move: Option<(u16, u16)>,
 }
 
 pub struct Agnus {
@@ -160,6 +166,7 @@ pub struct Agnus {
     pub slots: PagedMem,
     /// The bitplane registers and pointers.
     pub bpl: Bitplanes,
+    pub copper: Copper,
 }
 
 impl Default for Agnus {
@@ -180,6 +187,7 @@ impl Agnus {
             owner: Owner::Free,
             slots: PagedMem::new(SLOT_MAP),
             bpl: Bitplanes::default(),
+            copper: Copper::new(),
         }
     }
 
@@ -187,11 +195,21 @@ impl Agnus {
     /// `cpu_wants` (the 68000 is waiting for the chip bus) is for the blitter's BLTPRI rule.
     pub fn cck(&mut self, cpu_wants: bool, chip: &mut PagedMem, events: &mut Events) {
         self.advance(events);
+        self.copper.step(self.v, self.h, self.blitter_busy());
         self.owner = self.decide(cpu_wants);
         self.record();
-        if let Owner::Bitplane(plane) = self.owner {
-            let word = self.bpl.fetch(chip, plane, self.h);
-            events.bpl = Some(Fetched { plane, word });
+        match self.owner {
+            Owner::Bitplane(plane) => {
+                let word = self.bpl.fetch(chip, plane, self.h);
+                events.bpl = Some(Fetched { plane, word });
+            }
+            Owner::Copper => {
+                if self.copper.state == CopState::Fetch1 {
+                    events.copper_fetch = Some(self.copper.pc);
+                }
+                events.copper_move = self.copper.cycle(chip, self.v, self.h, self.blitter_busy());
+            }
+            _ => {}
         }
     }
 
@@ -228,6 +246,7 @@ impl Agnus {
             self.lof = !self.lace || !self.lof;
             events.new_frame = true;
             events.request |= int::VERTB;
+            self.copper.jump(1);
         }
     }
 
@@ -253,7 +272,7 @@ impl Agnus {
             return Owner::Sprite(n);
         }
         let even = h & 1 == 0;
-        if even && self.copper_wants() {
+        if even && self.dma(dmacon::COPEN) && self.copper.wants(h) {
             return Owner::Copper;
         }
         if self.blitter_wants() {
@@ -285,13 +304,13 @@ impl Agnus {
         self.bpl.fetch_at(self.v, self.h)
     }
 
-    /// The copper wants this slot (Task 8).
-    fn copper_wants(&self) -> bool {
+    /// The blitter wants this slot (Task 9).
+    fn blitter_wants(&self) -> bool {
         false
     }
 
-    /// The blitter wants this slot (Task 9).
-    fn blitter_wants(&self) -> bool {
+    /// A blit is running, for the copper's WAIT with BFD clear (Task 9).
+    fn blitter_busy(&self) -> bool {
         false
     }
 
@@ -355,6 +374,7 @@ impl Component for Agnus {
         w.u16(self.dmacon);
         w.u8(self.owner.code());
         self.bpl.save(w);
+        self.copper.save(w);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -365,6 +385,7 @@ impl Component for Agnus {
         self.dmacon = r.u16();
         self.owner = Owner::from_code(r.u8());
         self.bpl.restore(r);
+        self.copper.restore(r);
     }
 }
 
@@ -556,6 +577,8 @@ mod tests {
         a.write_dmacon(0x8301);
         a.bpl.pt[2] = 0x1234;
         a.bpl.bpu = 3;
+        a.copper.lc1 = 0x4000;
+        a.write_dmacon(0x8000 | dmacon::COPEN);
         run(&mut a, 227 * 313 + 1234);
         let mut w = Writer::new();
         a.save(&mut w);
@@ -565,5 +588,6 @@ mod tests {
         assert!(r.done());
         assert_eq!((b.v, b.h, b.lof, b.lace, b.dmacon, b.owner), (a.v, a.h, a.lof, a.lace, a.dmacon, a.owner));
         assert_eq!(b.bpl, a.bpl);
+        assert_eq!(b.copper, a.copper);
     }
 }

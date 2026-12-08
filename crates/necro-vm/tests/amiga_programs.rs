@@ -115,3 +115,35 @@ fn bitplanes_5_and_6_slow_the_68000_and_1_to_4_do_not() {
     println!("64 chip reads, in colour clocks, with 0, 4, 5 and 6 low-res planes: {ccks:?}");
     assert_eq!(word(0), 0x600D, "check {} failed; colour clocks {ccks:?}", word(0));
 }
+
+#[test]
+fn the_copper_writes_colour_0_at_its_waits_and_interrupts_once_a_frame() {
+    use necro_vm::amiga::timing::TICKS_PER_FRAME;
+    use necro_vm::amiga::Breakpoint;
+    use necro_vm::{Stop, Timeline};
+    let path = "tests/vm/amiga/copper.s";
+    let mut tl = Timeline::new(Amiga::new(&boot_rom(&assemble_amiga(path))).unwrap());
+    tl.m.breakpoints = vec![Breakpoint::Custom(0x180)];
+    // the list's four COLOR00 writes, each after its WAIT (h $06, $50 and $D0, + the wake-up)
+    let mut writes = vec![];
+    for _ in 0..4 {
+        let Some(Stop::Breakpoint(why)) = tl.run(TICKS_PER_FRAME * 8) else { panic!("no COLOR00 write") };
+        assert!(why.contains("COLOR00"), "{why}");
+        writes.push((tl.m.sys.custom[0x180 / 2], tl.m.sys.agnus.v, tl.m.sys.agnus.h));
+    }
+    println!("COLOR00 writes (value, line, h): {writes:X?}");
+    let values: Vec<u16> = writes.iter().map(|w| w.0).collect();
+    assert_eq!(values, [0x0F00, 0x00F0, 0x000F, 0x0FFF]);
+    assert!(writes[0].1 <= 1, "the first as the copper starts, just after the vertical blank");
+    for (w, (v, h)) in writes[1..].iter().zip([(0x40, 0x06), (0x60, 0x50), (0xA0, 0xD0)]) {
+        assert_eq!(w.1, v);
+        assert!(w.2 >= h + 2 && w.2 < h + 8, "{w:X?}");
+    }
+    tl.m.breakpoints.clear();
+    assert_eq!(tl.run(TICKS_PER_FRAME * 4), None);
+    let word = |at: usize| necro_vm::amiga::be16(&tl.m.sys.chip, 0x10000 + at);
+    let vhpos: Vec<u16> = (0..3).map(|i| word(14 + 2 * i)).collect();
+    println!("VHPOSR as the COPER handler starts, three frames: {vhpos:04X?}");
+    let counts: Vec<u16> = (0..7).map(|i| word(2 + 2 * i)).collect();
+    assert_eq!(word(0), 0x600D, "check {} failed; frames, COPERs, at each VBL: {counts:?}", word(0));
+}

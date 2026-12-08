@@ -57,6 +57,8 @@ pub struct Happened {
     pub int_cleared: u16,
     /// The beam started a line.
     pub new_line: bool,
+    /// The copper read an instruction's first word here.
+    pub copper_fetch: Option<u32>,
 }
 
 /// Everything outside the 68000.
@@ -143,6 +145,10 @@ impl System {
                 self.cia_b.tod_tick();
             }
             self.happened.new_line = ev.new_line;
+            self.happened.copper_fetch = ev.copper_fetch;
+            if let Some((reg, value)) = ev.copper_move {
+                self.write_custom(reg, value, true);
+            }
         }
         let (c, a) = (self.cycle, &self.agnus);
         trace.span(Lane::Line, c, Agnus::line_kind(a.v), a.v as u64, || format!("line {}", a.v));
@@ -325,21 +331,22 @@ impl System {
                     }
                 }
             }
-            0xDF_F000..=0xDF_F1FF => {
-                let offset = (addr & 0x1FE) as u16;
-                match custom::reg(offset) {
-                    Some(r) if r.dir == Dir::R => self.flag(format!("write to read-only {} at {addr:06X}", r.name)),
-                    Some(_) => self.custom_write(offset, w),
-                    None => self.flag(format!("write to no register at {addr:06X}")),
-                }
-            }
+            0xDF_F000..=0xDF_F1FF => self.write_custom((addr & 0x1FE) as u16, w, false),
             0xF8_0000..=0xFF_FFFF => self.flag(format!("write to the ROM at {addr:06X}")),
             _ => self.flag(format!("nothing at {addr:06X}")),
         }
     }
 
-    /// A write to a custom register (`offset` even, $000-$1FE), from the 68000 or the copper.
-    pub fn custom_write(&mut self, offset: u16, v: u16) {
+    /// A write to a custom register (`offset` even, $000-$1FE), from the 68000 or, `by_copper`,
+    /// a copper MOVE: the one path both take. A register that is read-only or missing is flagged.
+    pub fn write_custom(&mut self, offset: u16, v: u16, by_copper: bool) {
+        let by = if by_copper { " by the copper" } else { "" };
+        let addr = 0xDF_F000 | offset as u32;
+        match custom::reg(offset) {
+            Some(r) if r.dir == Dir::R => return self.flag(format!("write{by} to read-only {} at {addr:06X}", r.name)),
+            Some(_) => {}
+            None => return self.flag(format!("write{by} to no register at {addr:06X}")),
+        }
         self.custom[(offset / 2) as usize] = v;
         self.happened.custom_write = Some(offset);
         let before = self.paula.intreq;
@@ -348,6 +355,10 @@ impl System {
             0x09C => self.paula.write_intreq(v),
             0x096 => self.agnus.write_dmacon(v),
             0x02A => self.agnus.write_vposw(v),
+            0x02E => self.agnus.copper.danger = v & 2 != 0, // COPCON: CDANG
+            0x080..=0x087 => self.agnus.copper.write_lc((offset - 0x080) as u8 / 4 + 1, offset & 2 != 0, v),
+            0x088 => self.agnus.copper.jump(1),
+            0x08A => self.agnus.copper.jump(2),
             0x02C => self.agnus.write_vhposw(v),
             0x08E => self.agnus.bpl.diwstrt = v,
             0x090 => self.agnus.bpl.diwstop = v,
@@ -686,12 +697,12 @@ mod tests {
     /// A system with 6 low-res planes on the standard window, the beam about to start (v, h).
     fn six_planes(v: u16, h: u16) -> System {
         let mut sys = chip_system(0);
-        sys.custom_write(0x096, 0x8300); // DMACON: DMAEN, BPLEN
-        sys.custom_write(0x08E, 0x2C81);
-        sys.custom_write(0x090, 0x2CC1);
-        sys.custom_write(0x092, 0x0038);
-        sys.custom_write(0x094, 0x00D0);
-        sys.custom_write(0x100, 0x6200);
+        sys.write_custom(0x096, 0x8300, false); // DMACON: DMAEN, BPLEN
+        sys.write_custom(0x08E, 0x2C81, false);
+        sys.write_custom(0x090, 0x2CC1, false);
+        sys.write_custom(0x092, 0x0038, false);
+        sys.write_custom(0x094, 0x00D0, false);
+        sys.write_custom(0x100, 0x6200, false);
         (sys.agnus.v, sys.agnus.h) = (v, h - 1);
         sys.cycle = 99; // the next tick, 100, starts a CCK
         sys
@@ -747,17 +758,52 @@ mod tests {
     fn the_bitplane_registers_reach_agnus() {
         let mut sys = System::new(&rom());
         for (reg, v) in [(0xE0, 0x0007), (0xE2, 0x1234), (0xF6, 0x5678), (0x108, 0xFFD8), (0x10A, 40)] {
-            sys.custom_write(reg, v);
+            sys.write_custom(reg, v, false);
         }
         for (reg, v) in [(0x8E, 0x2C81), (0x90, 0x2CC1), (0x92, 0x3C), (0x94, 0xD4), (0x100, 0xC204)] {
-            sys.custom_write(reg, v);
+            sys.write_custom(reg, v, false);
         }
         let b = &sys.agnus.bpl;
         assert_eq!((b.pt[0], b.pt[5], b.mod1, b.mod2), (0x7_1234, 0x5678, -40, 40));
         assert_eq!((b.diwstrt, b.diwstop, b.ddfstrt, b.ddfstop), (0x2C81, 0x2CC1, 0x3C, 0xD4));
         assert_eq!((b.bpu, b.hires, sys.agnus.lace), (4, true, true));
-        sys.custom_write(0x02C, 0x2C40); // VHPOSW
+        sys.write_custom(0x02C, 0x2C40, false); // VHPOSW
         assert_eq!((sys.agnus.v, sys.agnus.h), (0x2C, 0x40));
+    }
+
+    #[test]
+    fn the_copper_registers_reach_it_and_its_moves_take_the_68000s_path() {
+        let mut sys = chip_system(0);
+        // a list at $3000: MOVE INTREQ,$8010 (COPER); MOVE BLTCON0,$09F0; WAIT forever
+        for (i, w) in [0x009C, 0x8010, 0x0040, 0x09F0, 0xFFFF, 0xFFFE].into_iter().enumerate() {
+            set_be16(&mut sys.chip, 0x3000 + 2 * i, w);
+        }
+        access(&mut sys, Kind::Write, 0x00DF_F080, false, 0x0000); // COP1LCH
+        access(&mut sys, Kind::Write, 0x00DF_F082, false, 0x3000); // COP1LCL
+        access(&mut sys, Kind::Write, 0x00DF_F084, false, 0x0001); // COP2LCH
+        access(&mut sys, Kind::Write, 0x00DF_F086, false, 0x2346); // COP2LCL
+        assert_eq!((sys.agnus.copper.lc1, sys.agnus.copper.lc2), (0x3000, 0x1_2346));
+        access(&mut sys, Kind::Write, 0x00DF_F02E, false, 0x0002); // COPCON: CDANG
+        assert!(sys.agnus.copper.danger);
+        access(&mut sys, Kind::Write, 0x00DF_F08A, false, 0); // COPJMP2
+        assert_eq!(sys.agnus.copper.pc, 0x1_2346);
+        access(&mut sys, Kind::Write, 0x00DF_F088, false, 0); // COPJMP1
+        assert_eq!(sys.agnus.copper.pc, 0x3000);
+        access(&mut sys, Kind::Write, 0x00DF_F096, false, 0x8280); // DMACON: DMAEN, COPEN
+        let (mut set, mut written) = (0, vec![]);
+        for _ in 0..40 {
+            sys.cycle += 1;
+            sys.happened = Happened::default();
+            sys.chipset(&mut Trace::default());
+            set |= sys.happened.int_set;
+            written.extend(sys.happened.custom_write);
+        }
+        assert_eq!(set, int::COPER, "COPER requested by a MOVE to INTREQ");
+        assert_eq!(written, vec![0x09C, 0x040], "custom writes, as for the 68000");
+        assert_eq!(sys.custom[0x40 / 2], 0x09F0, "BLTCON0 with the danger bit");
+        let mut sys = chip_system(0);
+        sys.write_custom(0x006, 0, true);
+        assert!(sys.happened.unmapped.as_deref().unwrap().contains("by the copper to read-only VHPOSR"));
     }
 
     #[test]

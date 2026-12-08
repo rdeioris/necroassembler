@@ -19,7 +19,7 @@ pub enum Breakpoint {
     Int(u16),
     /// A custom register (its offset) is written, by the 68000 or the copper.
     Custom(u16),
-    /// The copper fetches an instruction here.
+    /// The copper fetches the first word of an instruction here (chip RAM, 19 bits).
     Copper(u32),
     /// A blit starts.
     Blit,
@@ -113,8 +113,11 @@ impl Breakpoint {
                 })
             }
             Breakpoint::Line(n) => (h.new_line && m.sys.agnus.v == n).then(|| format!("line {n}")),
-            // matched by the tasks that produce their events
-            Breakpoint::Copper(_) | Breakpoint::Blit => None,
+            Breakpoint::Copper(a) => {
+                (h.copper_fetch == Some(a & 0x7_FFFF)).then(|| format!("copper instruction at {:06X}", a & 0x7_FFFF))
+            }
+            // matched by the task that produces its events
+            Breakpoint::Blit => None,
         }
     }
 }
@@ -193,6 +196,27 @@ mod tests {
         assert_eq!((t.m.sys.agnus.v, t.m.sys.agnus.h), (44, 0));
         let Some(Stop::Breakpoint(_)) = t.run(200_000) else { panic!("no line 44 in the next frame") };
         assert_eq!((t.m.sys.agnus.v, t.m.sys.agnus.h), (44, 0));
+    }
+
+    #[test]
+    fn a_copper_breakpoint_stops_where_the_copper_fetches_an_instruction() {
+        // clear OVL, then bra.s *; a list at $1000: MOVE COLOR00,$0F00; WAIT forever
+        let code = [
+            0x13, 0xFC, 0x00, 0x03, 0x00, 0xBF, 0xE2, 0x01, // move.b #3,$BFE201
+            0x13, 0xFC, 0x00, 0x02, 0x00, 0xBF, 0xE0, 0x01, // move.b #2,$BFE001
+            0x60, 0xFE,
+        ];
+        let mut t = Timeline::new(machine(&code));
+        for (i, w) in [0x0180, 0x0F00, 0xFFFF, 0xFFFE].into_iter().enumerate() {
+            crate::amiga::set_be16(&mut t.m.sys.chip, 0x1000 + 2 * i, w);
+        }
+        t.m.sys.agnus.copper.lc1 = 0x1000;
+        t.m.sys.agnus.write_dmacon(0x8280);
+        t.m.breakpoints = vec![Breakpoint::Copper(0x1004)];
+        let Some(Stop::Breakpoint(why)) = t.run(200_000) else { panic!("no copper fetch at $1004") };
+        assert_eq!(why, "copper instruction at 001004");
+        assert_eq!(t.m.sys.custom[0x180 / 2], 0x0F00, "the MOVE before it ran");
+        assert_eq!(t.m.sys.agnus.v, 0, "the copper started at the frame's start");
     }
 
     #[test]

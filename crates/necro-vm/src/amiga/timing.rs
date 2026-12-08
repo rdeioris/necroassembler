@@ -21,6 +21,8 @@ pub const E_SYNC: u64 = 9;
 pub const E_MIN_WAIT: u64 = 4;
 /// Ticks between Paula's level changing and the 68000 seeing it on IPL. ESTIMATE: vAmiga.
 pub const IPL_DELAY: u8 = 2;
+/// CCKs between a WAIT matching and the copper's next fetch. ESTIMATE: vAmiga.
+pub const COPPER_WAKE: u8 = 2;
 /// Chip RAM.
 pub const CHIP_RAM: usize = 512 * 1024;
 /// The slot map: one byte per CCK of a long frame.
