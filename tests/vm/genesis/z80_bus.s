@@ -65,7 +65,7 @@ start:          move.w  #$2700,sr
                 tst.b   YM
                 bne.w   fail
 
-                moveq   #5,d7                   ; check 5: bank 1F8000h, lowest bit first
+                moveq   #5,d7                   ; check 5: bank 1F8h = FC0000h, lowest bit first
                 moveq   #9-1,d1
                 move.w  #$1F8,d0
 .bank:          move.b  d0,BANK
