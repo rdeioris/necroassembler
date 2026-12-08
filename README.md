@@ -147,13 +147,14 @@ the editor. Project files are kept in the browser and passed to the assembler fo
 
 For the PlayStation, the playground's **Debug** button runs the program on a cycle-level machine
 (`crates/necro-vm`): the editor tints the line of the instruction in each of the R3000A's five
-pipeline stages, the right column shows the stages with the cause of any stall, the registers,
-the system's state and memory (RAM, scratchpad, VRAM, sound RAM), and the bottom strip is a
+pipeline stages, a column shows the stages with the cause of any stall, the registers, the
+system's state and memory (RAM, scratchpad, VRAM, sound RAM), the column beside it always shows
+the GPU's VRAM or display and the GTE's registers, and the bottom strip is a
 timeline of the pipeline, the bus, DMA, interrupts, timers, the GPU, SPU, MDEC, CD-ROM and
 controller ports. ←/→ step by instruction and Shift+←/→ by cycle, both ways (the machine keeps
 snapshots and replays from them); F5 runs to a breakpoint, set with F9 on a line. The GTE is
 emulated bit for bit, checked against ps1-tests' 1,150 hardware cases and MAME: a GTE lane shows
-each command for as long as it keeps the GTE busy, and the system panel shows its registers.
+each command for as long as it keeps the GTE busy, and the GTE panel shows its registers.
 
 The GPU draws into VRAM: triangles, quads, lines, rectangles, fills and copies, with Gouraud
 shading, textures, transparency and dithering. Its drawing is checked bit for bit against the

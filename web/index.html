@@ -117,7 +117,18 @@
   #dbgpos { color:var(--dim); font-size:12px; margin-left:auto; }
   #dbgstop { padding:4px 12px; color:var(--warn); white-space:pre-wrap; border-bottom:1px solid var(--line); }
   #dbgstop:empty { display:none; } #dbgstop.error { color:var(--err); }
-  #dbgpanels { flex:1; overflow:auto; padding:0 12px 12px; font-size:12px; }
+  /* two columns under the toolbar: the CPU's panels, which scroll, and the coprocessors', always in view */
+  body.debugging main { grid-template-columns:minmax(280px, 1fr) minmax(0, 2fr); }
+  #dbgpanels { flex:1; display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1.15fr); min-height:0; font-size:12px; }
+  #dbgcpu { overflow:auto; padding:0 12px 12px; min-height:0; }
+  #dbgcop { display:flex; flex-direction:column; min-height:0; padding:0 12px 12px; border-left:1px solid var(--line); }
+  #dbgcop > h3, #dbggpu { flex:none; }
+  #dbggte { flex:1; min-height:3em; overflow:auto; margin:0; white-space:pre; font-size:11px; }
+  @media (max-width: 1200px) {
+    #dbgpanels { display:block; overflow:auto; }
+    #dbgcpu, #dbggte { overflow:visible; }
+    #dbgcop { display:block; border-left:0; }
+  }
   #dbgpanels h3 { font-size:12px; color:var(--glow); margin:10px 0 4px; font-weight:600; }
   #dbgpipe { border-collapse:collapse; } #dbgpipe td { padding:0 10px 0 0; white-space:pre; } #dbgpipe .stage { color:var(--dim); }
   #dbgregs { display:grid; grid-template-columns:repeat(4, max-content); gap:0 16px; white-space:pre; }
@@ -125,7 +136,7 @@
   #dbgsys, #dbgmem { margin:0; white-space:pre; }
   #dbggpu canvas { width:100%; image-rendering:pixelated; background:#000; display:block; }
   #dbggpu.big { position:fixed; inset:40px; z-index:20; background:var(--bg); border:1px solid var(--line); padding:8px; overflow:auto; }
-  #dbgfifo { margin:4px 0 0; padding:0; list-style:none; white-space:pre; }
+  #dbgfifo { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:6.5em; overflow:auto; }
   #dbgfifo .head { color:var(--dim); } #dbgfifo .full { color:var(--err); } #dbgfifo .cmd { color:var(--glow); }
   #dbgfifo .now { color:var(--warn); } #dbgfifo .word { padding-left:12px; }
   #dbgevents, #dbgbps { margin:0; padding:0; list-style:none; }
@@ -135,7 +146,7 @@
   .dbg-s0 { background:#7dff4f12; } .dbg-s1 { background:#7dff4f1c; } .dbg-s2 { background:#7dff4f2a; }
   .dbg-s3 { background:#7dff4f3a; } .dbg-s4 { background:#7dff4f60; }
   .dbg-bp { background:#ff6b5b30; box-shadow:inset 3px 0 var(--err); }
-  #dbgtl { position:relative; height:240px; border-top:1px solid var(--line); flex:none; }
+  #dbgtl { position:relative; height:140px; border-top:1px solid var(--line); flex:none; }
   #dbgresize { position:absolute; top:-3px; left:0; right:0; height:6px; cursor:ns-resize; z-index:1; }
   #dbgcanvas { width:100%; height:100%; display:block; }
   @media (max-width: 800px) { main { grid-template-columns:1fr; grid-template-rows:1fr 1fr; } #right { border-left:0; border-top:1px solid var(--line); } }
@@ -190,17 +201,22 @@
     </div>
     <div id="dbgstop"></div>
     <div id="dbgpanels">
+     <div id="dbgcpu">
       <h3>Pipeline</h3><table id="dbgpipe"></table>
       <h3>Registers</h3><div id="dbgregs"></div>
       <h3>System</h3><pre id="dbgsys"></pre>
-      <h3>GPU <select id="dbggpumode"><option value="vram">VRAM</option><option value="display">display</option></select>
-        <button id="dbggpubig" title="Enlarge">⤢</button></h3>
-      <div id="dbggpu"><canvas id="dbggpucanvas" width="1024" height="512"></canvas><div id="dbggpuinfo" class="t-dim"></div><ul id="dbgfifo"></ul></div>
       <h3>Memory <select id="dbgspace"><option value="cpu">CPU (RAM, scratchpad, BIOS)</option><option value="vram">VRAM</option><option value="spu">sound RAM</option></select>
         <input id="dbgaddr" type="text" value="80010000" size="9" aria-label="Address"></h3>
       <pre id="dbgmem"></pre>
       <h3>This cycle</h3><ul id="dbgevents"></ul>
       <h3>Breakpoints</h3><ul id="dbgbps"></ul>
+     </div>
+     <div id="dbgcop">
+      <h3>GPU <select id="dbggpumode"><option value="vram">VRAM</option><option value="display">display</option></select>
+        <button id="dbggpubig" title="Enlarge">⤢</button></h3>
+      <div id="dbggpu"><canvas id="dbggpucanvas" width="1024" height="512"></canvas><div id="dbggpuinfo" class="t-dim"></div><ul id="dbgfifo"></ul></div>
+      <h3>GTE</h3><pre id="dbggte"></pre>
+     </div>
     </div>
   </section>
 </main>

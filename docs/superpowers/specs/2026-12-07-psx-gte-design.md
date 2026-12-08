@@ -109,7 +109,7 @@ last two products, with the first product still setting the flags.
   are not on it; they are CPU instructions.
 - **Stall cause** "GTE busy" in the pipeline panel and the stall lane.
 - **State JSON** gets a `gte` object: the 64 registers by name, FLAG decoded into its named bits,
-  and the busy countdown. The playground's system panel shows it as a GTE section.
+  and the busy countdown. The playground shows it in a GTE panel, beside the GPU's.
 - **Search** finds GTE commands by kind ("gte") and text, like other runs.
 - The playground and README stop saying the GTE isn't emulated.
 

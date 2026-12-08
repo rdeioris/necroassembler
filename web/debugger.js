@@ -13,7 +13,7 @@ export const STAGES = ["IF", "RD", "ALU", "MEM", "WB"];
 export const RUN_CHUNK = 500_000;
 /** The widest view the timeline draws (necro_vm::psx::session::EVENTS_MAX). */
 export const EVENTS_MAX = 500_000;
-const LANE_H = 16, LABEL_W = 64, RULER_H = 18;
+const LANE_H = 12, LABEL_W = 64, RULER_H = 18;
 const PALETTE = ["#6fc3ff", "#f2c14e", "#b9a3ff", "#ffb86c", "#c3e88d", "#ff9fd8"];
 
 export const hex8 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(8, "0");
@@ -56,7 +56,7 @@ export function colourOf(kind) {
   return PALETTE[h % PALETTE.length];
 }
 
-/** The system panel's GTE section, from the state's `gte` object: whether it is busy and with
+/** The GTE panel, from the state's `gte` object: whether it is busy and with
  * what, FLAG with its set bits by name, then the 64 registers by name, four to a line. */
 export function gteLines(g) {
   const names = Object.keys(g.regs);
@@ -214,9 +214,8 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
       s.timers.map((t, n) => `T${n} ${t.value.slice(4)}/${t.target.slice(4)} mode ${t.mode.slice(4)}`).join("  "),
       `DPCR ${s.dma.dpcr}  DICR ${s.dma.dicr}` + (busy.length ? "  " + busy.join(", ") : ""),
       s.bios ? (s.sideloaded ? "OpenBIOS: program side-loaded" : "OpenBIOS: booting") : "no BIOS",
-      "",
-      ...gteLines(s.gte),
     ].join("\n");
+    $("dbggte").textContent = gteLines(s.gte).join("\n");
   }
 
   function drawMemory() {
