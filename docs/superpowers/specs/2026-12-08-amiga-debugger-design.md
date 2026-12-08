@@ -111,7 +111,7 @@ crates/necro-vm/src/amiga/
   paula.rs        interrupts and the four audio channels
   cia.rs          the 8520 (used twice)
   input.rs        joystick and mouse
-  boot.rs         assembling the ROM from the executable (test helper; necro-wasm has its own)
+  hunks.rs        the hunks' load addresses, as the ROM computes them, for the source lines
   breakpoint.rs   breakpoint strings
   state.rs        the state JSON
   debuggable.rs   impl Debuggable for Amiga (after the merge, see "Order of work")
