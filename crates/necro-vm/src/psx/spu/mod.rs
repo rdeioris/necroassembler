@@ -3,17 +3,44 @@
 //! 1DA6h in 8-byte units, data FIFO 1DA8h) and by DMA 4. It makes no sound. SPUSTAT's low 6 bits
 //! follow SPUCNT at once. Voice n's registers are at n*16: pitch at +4, start address / 8 at +6.
 
+use super::irq::Irq;
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
+
+/// CPU cycles per sample: 33 868 800 Hz / 44 100 Hz.
+pub const SAMPLE_CYCLES: u64 = 768;
+
+/// What the SPU did this cycle, for breakpoints (cleared at the top of each `tick`).
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
+pub struct SpuHappened {
+    pub irq: bool,
+    /// Voices keyed on (bit n = voice n).
+    pub keyon: u32,
+    /// Voices that set their ENDX bit.
+    pub endx: u32,
+}
 
 pub struct Spu {
     pub regs: Vec<u16>,
     pub ram: PagedMem,
     addr: u32,
+    /// What happened this cycle.
+    pub happened: SpuHappened,
 }
 
 impl Spu {
     pub fn new() -> Spu {
-        Spu { regs: vec![0; 512], ram: PagedMem::new(512 * 1024), addr: 0 }
+        Spu { regs: vec![0; 512], ram: PagedMem::new(512 * 1024), addr: 0, happened: SpuHappened::default() }
+    }
+
+    /// Called every cycle; makes a stereo sample on the last cycle of each 768.
+    pub fn tick(&mut self, c: u64, irq: &mut Irq, trace: &mut Trace) -> Option<(i16, i16)> {
+        self.happened = SpuHappened::default();
+        let _ = (irq, trace);
+        (c % SAMPLE_CYCLES == SAMPLE_CYCLES - 1).then(|| self.sample(c))
+    }
+
+    fn sample(&mut self, _c: u64) -> (i16, i16) {
+        (0, 0)
     }
 
     pub fn read(&self, off: u32) -> u16 {
@@ -102,5 +129,13 @@ mod tests {
         assert_eq!(s.ram.read16(0x1000), 0xBEEF);
         s.write(0x1AA, 0x0020, 3, &mut t);
         assert_eq!(s.read(0x1AE) & 0x3F, 0x20, "SPUSTAT follows SPUCNT");
+    }
+
+    #[test]
+    fn a_sample_comes_every_768_cycles() {
+        let mut s = Spu::new();
+        let (mut irq, mut t) = (Irq::default(), Trace::default());
+        let made: Vec<u64> = (0..2000).filter(|&c| s.tick(c, &mut irq, &mut t).is_some()).collect();
+        assert_eq!(made, vec![767, 1535]);
     }
 }

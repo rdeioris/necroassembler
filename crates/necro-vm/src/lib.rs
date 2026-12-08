@@ -43,6 +43,10 @@ pub trait Machine {
     fn memories_mut(&mut self) -> Vec<&mut PagedMem>;
     /// An input change (a controller's buttons); nothing by default.
     fn input(&mut self, _port: u32, _value: u32) {}
+    /// The audio sample the last cycle made, if it made one (taking it clears it).
+    fn take_sample(&mut self) -> Option<(i16, i16)> {
+        None
+    }
     fn state_hash(&self) -> u64 {
         let mut w = Writer::new();
         self.save(&mut w);
