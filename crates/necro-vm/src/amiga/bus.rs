@@ -19,8 +19,8 @@
 //! a time. The 68000 gets the even CCKs no DMA channel took (HRM: odd cycles go to refresh, disk,
 //! audio, sprites and bitplanes 1-4; even ones to the copper, the blitter, bitplanes 5-6 and the
 //! 68000). Its access is answered `Ready` only on the first tick of such a CCK, which Agnus then
-//! records as the 68000's; on any other tick it waits, with the owner as the cause, or `"even
-//! cycle"` if no DMA channel holds the bus. How the 68000's cycle lines up with the CCKs is an
+//! records as the 68000's; on any other tick it waits, with the cause `"even cycle"`, or the
+//! owner's name when a DMA channel holds an even CCK the 68000 wanted. How the 68000's cycle lines up with the CCKs is an
 //! ESTIMATE (vAmiga, Task 24). The ROM and addresses nothing answers never wait.
 
 use super::agnus::{Agnus, Events, Owner};
@@ -172,6 +172,11 @@ impl System {
         let first_tick = self.cycle % TICKS_PER_CCK == 0;
         if first_tick && self.agnus.h & 1 == 0 && matches!(owner, Owner::Free | Owner::Cpu) {
             return None;
+        }
+        // on an odd CCK the 68000 waits for its phase, whoever has the slot: the owner is named
+        // only when it holds an even CCK the 68000 wanted
+        if self.agnus.h & 1 != 0 {
+            return Some("even cycle");
         }
         Some(match owner {
             Owner::Bitplane(_) => "bitplane DMA",
@@ -665,13 +670,13 @@ mod tests {
         // the first CCK (ticks 0-1) is h = 1: even CCKs start on ticks 2, 6, 10...
         let mut sys = chip_system(0);
         sys.cycle = u64::MAX; // the next tick is 0
-        assert_eq!(timed(&mut sys, Kind::Read, 0x1000), (2, vec!["refresh", "refresh"]), "h = 1 is refresh's");
+        assert_eq!(timed(&mut sys, Kind::Read, 0x1000), (2, vec!["even cycle", "even cycle"]), "h = 1 is odd");
         assert!(!sys.cpu_wants);
         assert_eq!(sys.wait_cause, None);
         assert_eq!(sys.agnus.owner, Owner::Cpu);
         assert_eq!(sys.agnus.slots.read8(2), Owner::Cpu.code(), "the free CCK the 68000 took");
         let late = timed(&mut sys, Kind::Write, 0x1000);
-        assert_eq!(late, (6, vec!["even cycle", "refresh", "refresh"]), "the second tick of an even CCK is too late");
+        assert_eq!(late, (6, vec!["even cycle"; 3]), "the second tick of an even CCK is too late");
         assert_eq!(be16(&sys.chip, 0x1000), 0x5555);
         let mut sys = chip_system(6);
         sys.cycle = 5;
@@ -697,7 +702,11 @@ mod tests {
         let mut sys = six_planes(0x40, 0x3E); // plane 5's slot: $38 + 6
         let (done, causes) = timed(&mut sys, Kind::Read, 0x1000);
         assert_eq!(done, 104, "$3F is plane 1's, $40 is the next unit's first, free");
-        assert_eq!(causes, vec!["bitplane DMA", "bitplane DMA", "bitplane DMA", "bitplane DMA"]);
+        assert_eq!(
+            causes,
+            vec!["bitplane DMA", "bitplane DMA", "even cycle", "even cycle"],
+            "plane 1's odd CCK is not named"
+        );
         assert_eq!(sys.agnus.h, 0x40);
         let mut sys = six_planes(0x40, 0x3C); // offset 4: no plane
         assert_eq!(timed(&mut sys, Kind::Read, 0x1000), (100, vec![]));

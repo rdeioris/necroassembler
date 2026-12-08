@@ -12,9 +12,12 @@
 //!
 //! Each fetch reads the word at the plane's pointer and moves it on by 2; after the line's last
 //! fetch the odd planes' pointers add BPL1MOD and the even planes' BPL2MOD (signed).
+//!
+//! Not modelled yet (Task 24 checks them against vAmiga): the hardware's clamping of DDFSTRT and
+//! DDFSTOP to $18 and $D8, BPU or DDF changes in the middle of a line, and a fetch window that
+//! runs past the end of the line ($E2).
 
 use super::super::be16;
-use super::super::timing::CHIP_RAM;
 use crate::{Component, PagedMem, Reader, Writer};
 
 /// Low-res fetch unit: the plane at each of its 8 CCKs (0 = none). HRM, "Bitplane DMA".
@@ -77,24 +80,17 @@ impl Bitplanes {
         (plane != 0 && plane <= self.planes()).then_some(plane)
     }
 
-    /// The CCK of the line's last fetch (the last unit's last plane).
+    /// The CCK of the line's last fetch: the window's last CCK, because plane 1 closes every fetch
+    /// unit in both resolutions and any fetching mode has plane 1.
     fn last_fetch(&self) -> u16 {
-        let (_, end) = self.window();
-        (end - 8..end).rev().find(|&h| self.fetch_at_unit(h)).unwrap_or(end - 1)
-    }
-
-    /// Some plane is fetched at `h` within a unit (ignoring the window).
-    fn fetch_at_unit(&self, h: u16) -> bool {
-        let at = (h - (self.ddfstrt & DDF_MASK)) as usize;
-        let plane = if self.hires { HIRES_ORDER[at % 4] } else { LORES_ORDER[at % 8] };
-        plane != 0 && plane <= self.planes()
+        self.window().1 - 1
     }
 
     /// Plane `n`'s fetch at CCK `h`: the word at its pointer, which moves on by 2; after the
     /// line's last fetch every fetched plane's pointer adds its modulo.
     pub fn fetch(&mut self, chip: &PagedMem, n: u8, h: u16) -> u16 {
         let i = (n - 1) as usize;
-        let word = be16(chip, self.pt[i] as usize % CHIP_RAM);
+        let word = be16(chip, self.pt[i] as usize);
         self.pt[i] = self.pt[i].wrapping_add(2) & PT_MASK;
         if h == self.last_fetch() {
             for p in 0..self.planes() as usize {
@@ -151,6 +147,7 @@ impl Component for Bitplanes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::amiga::timing::CHIP_RAM;
 
     /// The standard PAL low-res screen: 320 x 256 from $2C81 to $2CC1, `planes` planes.
     fn lores(planes: u8) -> Bitplanes {
