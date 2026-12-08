@@ -50,3 +50,8 @@ fn gpu() {
 fn gpu_dma() {
     check("gpu_dma");
 }
+
+#[test]
+fn gte() {
+    check("gte");
+}

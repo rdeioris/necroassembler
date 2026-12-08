@@ -1,11 +1,10 @@
-//! Every examples/psx program runs for 2 frames without stopping, except on the GTE, which is not
-//! emulated yet.
+//! Every examples/psx program runs for 2 frames without stopping.
 
 mod common;
 
 use common::{assemble, repo};
 use necro_vm::psx::Psx;
-use necro_vm::{Stop, Timeline};
+use necro_vm::Timeline;
 
 /// Two NTSC frames.
 const CYCLES: u64 = 2 * 571_212;
@@ -25,7 +24,6 @@ fn every_example_runs_two_frames() {
         let mut t = Timeline::new(Psx::new(&exe, None).unwrap());
         match t.run(CYCLES) {
             None => {}
-            Some(Stop::Error(e)) if e.contains("GTE") => {}
             Some(s) => failures.push(format!("{name}: cycle {}: {s:?}", t.cycle())),
         }
     }
@@ -36,8 +34,7 @@ fn every_example_runs_two_frames() {
 const LOSS_CYCLES: u64 = 3 * 571_212;
 
 /// No example loses a GP0 word: their senders wait for room in the GPU's FIFO (GPUSTAT bit 28).
-/// An example that stops on the GTE (not emulated yet) is checked up to where it stops. Slow
-/// with the trace on (about 2.5 minutes in debug), so it runs in release only.
+/// Slow with the trace on (about 2.5 minutes in debug), so it runs in release only.
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn no_example_loses_a_gp0_word() {
@@ -52,14 +49,11 @@ fn no_example_loses_a_gp0_word() {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let exe = assemble(&format!("examples/psx/{name}"));
         let mut t = Timeline::new(Psx::new(&exe, None).unwrap());
-        let end = match t.run(LOSS_CYCLES) {
-            None => LOSS_CYCLES,
-            Some(Stop::Error(e)) if e.contains("GTE") => t.cycle(),
-            Some(s) => {
-                failures.push(format!("{name}: cycle {}: {s:?}", t.cycle()));
-                continue;
-            }
-        };
+        if let Some(s) = t.run(LOSS_CYCLES) {
+            failures.push(format!("{name}: cycle {}: {s:?}", t.cycle()));
+            continue;
+        }
+        let end = LOSS_CYCLES;
         let lost = t.events(0, end).points.iter().filter(|p| p.kind == "lost").count();
         println!("{name}: {lost} words lost in {end} cycles");
         if lost > 0 {

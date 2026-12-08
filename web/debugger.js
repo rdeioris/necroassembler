@@ -56,6 +56,18 @@ export function colourOf(kind) {
   return PALETTE[h % PALETTE.length];
 }
 
+/** The system panel's GTE section, from the state's `gte` object: whether it is busy and with
+ * what, FLAG with its set bits by name, then the 64 registers by name, four to a line. */
+export function gteLines(g) {
+  const names = Object.keys(g.regs);
+  const flag = g.flag.length ? ` (${g.flag.join(" ")})` : "";
+  const lines = [`GTE ${g.busy ? `busy ${g.busy}: ${g.op}` : "idle"}  FLAG ${g.regs.flag}${flag}`];
+  for (let i = 0; i < names.length; i += 4) {
+    lines.push(names.slice(i, i + 4).map((n) => `${n.padEnd(9)}${g.regs[n]}`).join("  "));
+  }
+  return lines;
+}
+
 /** Where a search starts: where the last one stopped short, when it is the same search from
  * the same cursor (the user asked again to go on), otherwise at the cursor. */
 export function searchStart(last, search) {
@@ -202,6 +214,8 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
       s.timers.map((t, n) => `T${n} ${t.value.slice(4)}/${t.target.slice(4)} mode ${t.mode.slice(4)}`).join("  "),
       `DPCR ${s.dma.dpcr}  DICR ${s.dma.dicr}` + (busy.length ? "  " + busy.join(", ") : ""),
       s.bios ? (s.sideloaded ? "OpenBIOS: program side-loaded" : "OpenBIOS: booting") : "no BIOS",
+      "",
+      ...gteLines(s.gte),
     ].join("\n");
   }
 

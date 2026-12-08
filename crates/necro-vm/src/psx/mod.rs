@@ -145,9 +145,6 @@ impl Psx {
 
     fn checks(&mut self, trace: &mut Trace) {
         let c = self.sys.cycle;
-        if let Some(pc) = self.cpu.gte {
-            return self.halt(format!("GTE instruction at {pc:08X}: the GTE (COP2) is not emulated yet"));
-        }
         if let Some((e, pc)) = self.cpu.exception {
             let bev = self.cpu.cop0.sr & (1 << 22) != 0;
             if !self.bios_mode && (bev || self.sys.ram.read32(0x80) == 0) {
@@ -321,11 +318,31 @@ mod tests {
     }
 
     #[test]
-    fn a_gte_instruction_halts() {
-        let exe = exe_bytes(0x8001_0000, 0x8001_0000, &words(&[0, 18 << 26 | 1 << 25 | 1, HANG, 0]));
+    fn gte_instructions_run() {
+        let code = [
+            i(15, 0, T0, 0x4000),            // lui $t0, 4000h: SR's CU2
+            16 << 26 | 4 << 21 | T0 << 16 | 12 << 11, // mtc0 $t0, $12
+            i(9, 0, T1, 7),                  // $t1 = 7
+            18 << 26 | 4 << 21 | T1 << 16 | 9 << 11, // mtc2 $t1, $9: IR1
+            0,
+            0x4A00_0028,                     // sqr, sf=0
+            18 << 26 | T2 << 16 | 25 << 11, // mfc2 $t2, $25: MAC1
+            0,
+            HANG,
+            0,
+        ];
+        let mut p = Psx::new(&exe_bytes(0x8001_0000, 0x8001_0000, &words(&code)), None).unwrap();
+        assert_eq!(run(&mut p, 300, &mut Trace::default()), None);
+        assert_eq!(p.cpu.regs[T2 as usize], 49, "7 squared");
+        assert_eq!(p.cpu.gte.read(9), 49);
+    }
+
+    #[test]
+    fn gte_instructions_without_cu2_stop_a_run_without_a_bios() {
+        let exe = exe_bytes(0x8001_0000, 0x8001_0000, &words(&[0, 0x4A08_0001, HANG, 0]));
         let mut p = Psx::new(&exe, None).unwrap();
         let Some(Stop::Error(e)) = run(&mut p, 200, &mut Trace::default()) else { panic!("no stop") };
-        assert!(e.contains("GTE") && e.contains("80010004"), "{e}");
+        assert!(e.contains("coprocessor unusable") && e.contains("80010004"), "{e}");
     }
 
     /// A 512 KB "BIOS" made of `code` at BFC00000h.

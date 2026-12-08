@@ -68,6 +68,54 @@ pub const GPU_UPLOAD_WORD: u32 = 2; // ESTIMATE
 /// From GP0(C0h) to GPUSTAT bit 27 (ready to send).
 pub const GPU_DOWNLOAD_SETUP: u32 = 16; // ESTIMATE
 
+/// GTE commands' times by function number (bits 0-5 of the command word), from psx-spx; 0 marks a function that is
+/// not a command. 00h and 1Ah are aliases of RTPS and DCPL. A command keeps the GTE busy for this many cycles after
+/// the one in which it leaves the ALU stage. ESTIMATE: whether psx-spx's counts include the issue cycle is unresolved.
+/// A dependent instruction reaches ALU N+1 cycles after the command, and the comparison with MAME cannot settle
+/// this: necro-vm's overall cycle gap to MAME comes from load timing.
+pub const GTE_CYCLES: [u32; 64] = {
+    let mut t = [0; 64];
+    t[0x00] = 15; // RTPS's alias. ESTIMATE: psx-spx gives no count, DuckStation's table reportedly says 16
+    t[0x1A] = 8; // DCPL's alias. ESTIMATE: as above, DuckStation's table reportedly says 0
+    t[0x01] = 15; // RTPS
+    t[0x06] = 8; // NCLIP
+    t[0x0C] = 6; // OP
+    t[0x10] = 8; // DPCS
+    t[0x11] = 8; // INTPL
+    t[0x12] = 8; // MVMVA
+    t[0x13] = 19; // NCDS
+    t[0x14] = 13; // CDP
+    t[0x16] = 44; // NCDT
+    t[0x1B] = 17; // NCCS
+    t[0x1C] = 11; // CC
+    t[0x1E] = 14; // NCS
+    t[0x20] = 30; // NCT
+    t[0x28] = 5; // SQR
+    t[0x29] = 8; // DCPL
+    t[0x2A] = 17; // DPCT
+    t[0x2D] = 5; // AVSZ3
+    t[0x2E] = 6; // AVSZ4
+    t[0x30] = 23; // RTPT
+    t[0x3D] = 5; // GPF
+    t[0x3E] = 5; // GPL
+    t[0x3F] = 39; // NCCT
+    t
+};
+/// A function number that is no command (not 00h or 1Ah, which run RTPS and DCPL): it only clears
+/// FLAG. ESTIMATE (programs don't use them).
+pub const GTE_UNKNOWN: u32 = 1; // ESTIMATE
+/// Whether mtc2, ctc2 and lwc2 wait for a busy GTE, as commands, mfc2, cfc2 and swc2 do. psx-spx
+/// doesn't say. ESTIMATE.
+pub const GTE_TRANSFERS_WAIT: bool = false; // ESTIMATE
+
+/// How long GTE function `function` keeps the GTE busy.
+pub fn gte_cycles(function: u32) -> u32 {
+    match GTE_CYCLES[(function & 63) as usize] {
+        0 => GTE_UNKNOWN,
+        n => n,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,5 +133,16 @@ mod tests {
         // the BIOS ROM as the BIOS sets it (13243Fh): 8-bit bus, access delay 3
         assert_eq!(device_access(0x0013_243F, 4), 4 * 5);
         assert_eq!(device_access(0x0013_243F | (1 << 12), 4), 2 * 5);
+    }
+
+    #[test]
+    fn gte_commands_take_psx_spx_cycles() {
+        assert_eq!(gte_cycles(0x01), 15, "RTPS");
+        assert_eq!(gte_cycles(0x30), 23, "RTPT");
+        assert_eq!(gte_cycles(0x16), 44, "NCDT");
+        assert_eq!(gte_cycles(0x00), 15, "RTPS's alias");
+        assert_eq!(gte_cycles(0x1A), 8, "DCPL's alias");
+        assert_eq!(gte_cycles(0x02), GTE_UNKNOWN, "not a command");
+        assert_eq!(GTE_CYCLES.iter().filter(|&&n| n > 0).count(), 24);
     }
 }

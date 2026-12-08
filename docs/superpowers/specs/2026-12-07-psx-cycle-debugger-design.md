@@ -32,9 +32,9 @@ In:
 - Snapshots, replay and stepping backwards.
 - WASM bindings and the Debug view in the playground.
 
-Out, for later milestones: GTE instructions (reported as "not emulated yet" and stopping the run), GPU
-rendering (done: `2026-12-07-psx-gpu-design.md`), SPU audio, MDEC decoding, CD and controller emulation, PAL timing, and the other
-platforms.
+Out, for later milestones: SPU audio, MDEC decoding, CD and controller emulation, PAL timing, and the
+other platforms. GPU rendering and the GTE were added later; see `2026-12-07-psx-gpu-design.md` and
+`2026-12-07-psx-gte-design.md`.
 
 ## Legal ground rules
 
@@ -95,7 +95,7 @@ line, address and length of each statement), and that is the debug information.
   busy, a stall and its cause, a DMA burst, a bus owner) and `Point { lane, cycle, kind, text }` for
   single events (an interrupt raised, a GP0 command, a register write). When tracing is off, it
   costs one branch per event.
-- Lanes: IF, RD, ALU, MEM, WB, stall, bus, one per DMA channel, IRQ, one per timer, GPU, SPU, MDEC,
+- Lanes: IF, RD, ALU, MEM, WB, GTE, stall, bus, one per DMA channel, IRQ, one per timer, GPU, SPU, MDEC,
   CD, pad, BIOS (kernel calls and the side-load).
 
 ## CPU
@@ -118,7 +118,7 @@ line, address and length of each statement), and that is the debug information.
   instructions, with EPC, BadVaddr, Cause and Status set as the hardware does, and the branch-delay
   bit. `rfe` pops the mode stack. Cache isolation (Status bit 16) redirects stores to the cache, as
   BIOS-style cache flushes do.
-- **GTE.** COP2 instructions and `lwc2`/`swc2` stop the run with "GTE not emulated yet".
+- **GTE.** Emulated: see 2026-12-07-psx-gte-design.md.
 - **Accuracy.** Results (registers, memory, exceptions) must be exact. Timing follows psx-spx. Where
   psx-spx and MAME disagree, or the value isn't documented, the code marks it as an estimate, and the
   stall text in the debugger says so.
@@ -275,7 +275,7 @@ target already outputs a PS-X EXE) and opens the debugger with layout B:
   - Under OpenBIOS, MAME's quickload does not load the EXE, so a Lua script side-loads it once the
     kernel reaches the shell (80030000h), and the comparison then checks only the program's own
     memory.
-- **Examples:** every PSX example runs for 2 frames with no error, apart from "GTE not emulated yet",
+- **Examples:** every PSX example runs for 2 frames with no error,
   both without a BIOS and through OpenBIOS (when `build/bios/openbios.bin` exists; skipped with a
   message otherwise).
 - **OpenBIOS boot:** OpenBIOS reaches the shell entry in the machine within 100 million cycles,

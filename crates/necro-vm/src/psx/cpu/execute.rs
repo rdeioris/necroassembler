@@ -112,6 +112,31 @@ impl Cpu {
                 16..=31 if i.funct() == 16 => self.cop0.rfe(),
                 _ => return Err((Exc::Ri, 0)),
             },
+            18 | 0x32 | 0x3A if self.cop0.sr & (1 << 30) == 0 => return Err((Exc::CpU, 2)),
+            18 if i.is_gte_command() => {
+                self.gte.command(s.word);
+            }
+            18 => {
+                let (kind, gte, reg) = match i.rs() {
+                    0 => (MemKind::Mfc2, i.rd() as u32, i.rt() as u8),
+                    2 => (MemKind::Mfc2, i.rd() as u32 + 32, i.rt() as u8),
+                    4 => (MemKind::Mtc2, 0, i.rd() as u8),
+                    6 => (MemKind::Mtc2, 0, i.rd() as u8 + 32),
+                    _ => return Err((Exc::Ri, 0)),
+                };
+                s.mem = Some(MemOp { kind, addr: gte, reg, value: rt });
+            }
+            op @ (0x32 | 0x3A) => {
+                let addr = rs.wrapping_add(i.simm());
+                if addr & 3 != 0 {
+                    return Err((if op == 0x3A { Exc::AdES } else { Exc::AdEL }, addr));
+                }
+                let (kind, value) = match op {
+                    0x32 => (MemKind::Lwc2, 0),
+                    _ => (MemKind::Swc2, self.gte.read(i.rt() as u32)),
+                };
+                s.mem = Some(MemOp { kind, addr, reg: i.rt() as u8, value });
+            }
             op @ (17 | 19 | 0x30 | 0x31 | 0x33 | 0x38 | 0x39 | 0x3B) => return Err((Exc::CpU, op & 3)),
             op @ (0x20..=0x26 | 0x28..=0x2B | 0x2E) => {
                 let addr = rs.wrapping_add(i.simm());
@@ -150,13 +175,22 @@ impl Cpu {
         Ok(())
     }
 
-    /// MEM: loads read (the value is pending until after the next instruction's ALU stage) and
-    /// stores go to the write buffer. Returns the cycles the access took.
+    /// MEM: loads read (the value is pending until after the next instruction's ALU stage; LWC2
+    /// keeps it in its slot for write-back) and stores go to the write buffer. Returns the cycles
+    /// the access took.
     pub(super) fn memory(&mut self, s: &mut Slot, sys: &mut System, trace: &mut Trace) -> u32 {
         let Some(op) = s.mem else { return 1 };
-        if op.kind == MemKind::Mfc0 {
-            self.pending = Some((op.reg, self.cop0.read(op.addr as usize)));
-            return 1;
+        match op.kind {
+            MemKind::Mfc0 => {
+                self.pending = Some((op.reg, self.cop0.read(op.addr as usize)));
+                return 1;
+            }
+            MemKind::Mfc2 => {
+                self.pending = Some((op.reg, self.gte.read(op.addr)));
+                return 1;
+            }
+            MemKind::Mtc2 => return 1,
+            _ => {}
         }
         self.mem_access = Some((op.kind.is_store(), op.addr));
         let shift = op.addr & 3;
@@ -165,7 +199,7 @@ impl Cpu {
             let (addr, size, value, mask) = match op.kind {
                 MemKind::Sb => (op.addr, 1, v & 0xFF, 0xFF),
                 MemKind::Sh => (op.addr, 2, v & 0xFFFF, 0xFFFF),
-                MemKind::Sw => (op.addr, 4, v, 0xFFFF_FFFF),
+                MemKind::Sw | MemKind::Swc2 => (op.addr, 4, v, 0xFFFF_FFFF),
                 MemKind::Swl => (op.addr & !3, 4, v >> (24 - 8 * shift), 0xFFFF_FFFF >> (24 - 8 * shift)),
                 _ => (op.addr & !3, 4, v << (8 * shift), 0xFFFF_FFFF << (8 * shift)),
             };
@@ -216,7 +250,11 @@ impl Cpu {
             MemKind::Lwr => (cur & (0xFFFF_FF00u32.checked_shl(8 * (3 - shift)).unwrap_or(0))) | (raw >> (8 * shift)),
             _ => raw,
         };
-        self.pending = Some((op.reg, v));
+        if op.kind == MemKind::Lwc2 {
+            s.mem = Some(MemOp { value: v, ..op });
+        } else {
+            self.pending = Some((op.reg, v));
+        }
         cycles
     }
 }
