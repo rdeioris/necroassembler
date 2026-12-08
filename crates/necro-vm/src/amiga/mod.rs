@@ -118,6 +118,9 @@ impl Amiga {
 
     fn check_breakpoints(&mut self) {
         let started = self.instr_started();
+        if self.breakpoints.is_empty() {
+            return;
+        }
         if let Some(why) = self.breakpoints.iter().find_map(|b| b.hit(self, started)) {
             self.stop = Some(Stop::Breakpoint(why));
         }

@@ -84,6 +84,8 @@ impl Breakpoint {
 
     /// Why it stops at this tick, if it does. `started` is true on the tick an instruction's
     /// program starts.
+    // kept out of line: it is only called while breakpoints are set, and inlined it slows the tick
+    #[inline(never)]
     pub fn hit(&self, m: &Amiga, started: bool) -> Option<String> {
         let h = &m.sys.happened;
         let inside = |a: u32, lo: u32, hi: u32| ((lo & 0xFF_FFFF)..=(hi & 0xFF_FFFF)).contains(&a);
