@@ -11,11 +11,19 @@
 //! - $F80000-$FFFFFF the ROM, 512 KB, or 256 KB seen twice.
 //! - Anything else: nothing answers, and a read gives the last word that was on the bus.
 //!
-//! A CIA access, and the interrupt acknowledge (the Amiga autovectors every level through VPA), is synchronised to the E clock (one tick in ten): it waits until the tick on which
-//! `cycle % E_DIV == E_SYNC`, and at least `E_MIN_WAIT` ticks after it began. Everything else is
-//! answered at once for now: the 68000's contention for chip-bus slots comes with Task 7.
+//! A CIA access, and the interrupt acknowledge (the Amiga autovectors every level through VPA),
+//! is synchronised to the E clock (one tick in ten): it waits until the tick on which
+//! `cycle % E_DIV == E_SYNC`, and at least `E_MIN_WAIT` ticks after it began.
+//!
+//! Chip RAM and the custom registers are on the chip bus, which Agnus shares out a colour clock at
+//! a time. The 68000 gets the even CCKs no DMA channel took (HRM: odd cycles go to refresh, disk,
+//! audio, sprites and bitplanes 1-4; even ones to the copper, the blitter, bitplanes 5-6 and the
+//! 68000). Its access is answered `Ready` only on the first tick of such a CCK, which Agnus then
+//! records as the 68000's; on any other tick it waits, with the owner as the cause, or `"even
+//! cycle"` if no DMA channel holds the bus. How the 68000's cycle lines up with the CCKs is an
+//! ESTIMATE (vAmiga, Task 24). The ROM and addresses nothing answers never wait.
 
-use super::agnus::{Agnus, Events};
+use super::agnus::{Agnus, Events, Owner};
 use super::cia::Cia;
 use super::custom::{self, Dir};
 use super::paula::Paula;
@@ -70,6 +78,8 @@ pub struct System {
     pub wait_cause: Option<&'static str>,
     /// The tick a CIA access first asked on, while it waits for the E clock.
     pub cia_since: Option<u64>,
+    /// The 68000 is waiting for the chip bus (for the blitter's BLTPRI rule).
+    pub cpu_wants: bool,
     pub happened: Happened,
 }
 
@@ -101,6 +111,7 @@ impl System {
             open_bus: 0,
             wait_cause: None,
             cia_since: None,
+            cpu_wants: false,
             happened: Happened::default(),
         }
     }
@@ -113,7 +124,8 @@ impl System {
     /// Agnus, Denise, Paula and the CIAs, once a tick before the 68000's clock: the CIAs' E clock;
     /// Agnus on the first tick of each colour clock, whose beam gives the CIAs' TOD pulses (CIA-A's
     /// at each new frame, CIA-B's at each new line) and requests VERTB; and Paula, which takes the
-    /// CIAs' /IRQ lines. The slot's owner and the line are traced on every tick.
+    /// CIAs' /IRQ lines. The line is traced on every tick; the slot's owner is traced by
+    /// `trace_slot`, after the 68000's clock, which may take a free CCK.
     pub fn chipset(&mut self, trace: &mut Trace) {
         let before = self.paula.intreq;
         if self.cycle % E_DIV == 0 {
@@ -122,8 +134,7 @@ impl System {
         }
         if self.cycle % TICKS_PER_CCK == 0 {
             let mut ev = Events::default();
-            // Task 7 tells Agnus when the 68000 waits for the chip bus (the blitter's BLTPRI rule)
-            self.agnus.cck(false, &mut self.chip, &mut ev);
+            self.agnus.cck(self.cpu_wants, &mut self.chip, &mut ev);
             self.paula.request(ev.request);
             if ev.new_frame {
                 self.cia_a.tod_tick();
@@ -134,10 +145,44 @@ impl System {
             self.happened.new_line = ev.new_line;
         }
         let (c, a) = (self.cycle, &self.agnus);
-        trace.span(Lane::Slots, c, "slot", a.owner.code() as u64, || a.owner.name());
         trace.span(Lane::Line, c, Agnus::line_kind(a.v), a.v as u64, || format!("line {}", a.v));
         self.paula.tick(self.cia_a.irq(), self.cia_b.irq());
         self.int_changed(before);
+    }
+
+    /// The CCK's owner on the slots lane, once the 68000 has had its clock: one run a CCK.
+    pub fn trace_slot(&self, trace: &mut Trace) {
+        let o = self.agnus.owner;
+        trace.span(Lane::Slots, self.cycle, "slot", o.code() as u64, || o.name());
+    }
+
+    /// The access goes over the chip bus: chip RAM (not the ROM the overlay shows there to reads)
+    /// and the custom registers.
+    fn on_chip_bus(&self, addr: u32, kind: Kind) -> bool {
+        match addr {
+            0..=0x1F_FFFF => kind == Kind::Write || !self.overlay(),
+            0xDF_F000..=0xDF_F1FF => true,
+            _ => false,
+        }
+    }
+
+    /// Why the 68000 can't have the chip bus on this tick, or None if it can.
+    fn chip_bus_busy(&self) -> Option<&'static str> {
+        let owner = self.agnus.owner;
+        let first_tick = self.cycle % TICKS_PER_CCK == 0;
+        if first_tick && self.agnus.h & 1 == 0 && matches!(owner, Owner::Free | Owner::Cpu) {
+            return None;
+        }
+        Some(match owner {
+            Owner::Bitplane(_) => "bitplane DMA",
+            Owner::Copper => "copper",
+            Owner::Blitter => "blitter",
+            Owner::Sprite(_) => "sprite DMA",
+            Owner::Audio(_) => "audio DMA",
+            Owner::Refresh => "refresh",
+            Owner::Disk => "disk DMA",
+            Owner::Free | Owner::Cpu => "even cycle",
+        })
     }
 
     /// Notes what changed in INTREQ since `before`, for the trace and the breakpoints.
@@ -298,6 +343,18 @@ impl System {
             0x09C => self.paula.write_intreq(v),
             0x096 => self.agnus.write_dmacon(v),
             0x02A => self.agnus.write_vposw(v),
+            0x02C => self.agnus.write_vhposw(v),
+            0x08E => self.agnus.bpl.diwstrt = v,
+            0x090 => self.agnus.bpl.diwstop = v,
+            0x092 => self.agnus.bpl.ddfstrt = v,
+            0x094 => self.agnus.bpl.ddfstop = v,
+            0x0E0..=0x0F7 => self.agnus.bpl.write_pt((offset - 0x0E0) as u8 / 4 + 1, offset & 2 != 0, v),
+            0x100 => {
+                self.agnus.bpl.write_bplcon0(v);
+                self.agnus.lace = v & 4 != 0;
+            }
+            0x108 => self.agnus.bpl.mod1 = v as i16,
+            0x10A => self.agnus.bpl.mod2 = v as i16,
             _ => {}
         }
         self.int_changed(before);
@@ -317,6 +374,17 @@ impl CpuBus for System {
             }
             self.cia_since = None;
             self.wait_cause = None;
+        } else if self.on_chip_bus(addr, a.kind) {
+            if let Some(cause) = self.chip_bus_busy() {
+                self.cpu_wants = true;
+                self.wait_cause = Some(cause);
+                return Reply::Wait(HELD);
+            }
+            self.cpu_wants = false;
+            self.wait_cause = None;
+            if self.agnus.owner == Owner::Free {
+                self.agnus.grant_cpu();
+            }
         }
         match a.kind {
             // the autovector, without touching the data bus or reading anything
@@ -364,6 +432,7 @@ impl Component for System {
         w.u8(cause.map_or(0xFF, |i| i as u8));
         w.bool(self.cia_since.is_some());
         w.u64(self.cia_since.unwrap_or(0));
+        w.bool(self.cpu_wants);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -380,6 +449,7 @@ impl Component for System {
         let some = r.bool();
         let since = r.u64();
         self.cia_since = some.then_some(since);
+        self.cpu_wants = r.bool();
         self.happened = Happened::default();
     }
 }
@@ -387,6 +457,7 @@ impl Component for System {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::amiga::agnus::Owner;
     use crate::amiga::paula::int;
     use crate::amiga::timing::TICKS_PER_FRAME;
     use crate::genesis::m68k::bus::{Access, Kind};
@@ -535,6 +606,7 @@ mod tests {
         for c in 0..1000 {
             sys.cycle = c;
             sys.chipset(&mut t);
+            sys.trace_slot(&mut t);
         }
         let mut w = Writer::new();
         sys.save(&mut w);
@@ -555,6 +627,128 @@ mod tests {
         );
         let refresh = t.runs.iter().find(|r| r.lane == Lane::Slots && r.text == "refresh").unwrap();
         assert_eq!((refresh.from, refresh.to), (0, 1), "a CCK is two ticks");
+    }
+
+    /// A system with the overlay off and the chipset run up to (not including) tick `at`.
+    fn chip_system(at: u64) -> System {
+        let mut sys = System::new(&rom());
+        (sys.cia_a.ddra, sys.cia_a.pra) = (1, 0);
+        for c in 0..at {
+            sys.cycle = c;
+            sys.chipset(&mut Trace::default());
+        }
+        sys
+    }
+
+    /// Starts `kind` at `addr` on tick `sys.cycle + 1`, running the chipset each tick as `Amiga`
+    /// does; returns the tick it completed on and the wait causes seen on the way.
+    fn timed(sys: &mut System, kind: Kind, addr: u32) -> (u64, Vec<&'static str>) {
+        let a = Access { kind, addr, byte: false, fc: 5, value: 0x5555, rmw: false };
+        let mut causes = vec![];
+        for _ in 0..64 {
+            sys.cycle = sys.cycle.wrapping_add(1);
+            sys.chipset(&mut Trace::default());
+            match sys.access(&a, &mut Trace::default(), sys.cycle) {
+                Reply::Ready(_) => return (sys.cycle, causes),
+                Reply::Wait(h) => {
+                    assert_eq!(h, HELD);
+                    assert!(sys.cpu_wants || kind == Kind::Iack);
+                    causes.push(sys.wait_cause.unwrap());
+                }
+            }
+        }
+        panic!("no answer at {addr:06X}");
+    }
+
+    #[test]
+    fn a_chip_read_waits_for_the_first_tick_of_an_even_cck() {
+        // the first CCK (ticks 0-1) is h = 1: even CCKs start on ticks 2, 6, 10...
+        let mut sys = chip_system(0);
+        sys.cycle = u64::MAX; // the next tick is 0
+        assert_eq!(timed(&mut sys, Kind::Read, 0x1000), (2, vec!["refresh", "refresh"]), "h = 1 is refresh's");
+        assert!(!sys.cpu_wants);
+        assert_eq!(sys.wait_cause, None);
+        assert_eq!(sys.agnus.owner, Owner::Cpu);
+        assert_eq!(sys.agnus.slots.read8(2), Owner::Cpu.code(), "the free CCK the 68000 took");
+        let late = timed(&mut sys, Kind::Write, 0x1000);
+        assert_eq!(late, (6, vec!["even cycle", "refresh", "refresh"]), "the second tick of an even CCK is too late");
+        assert_eq!(be16(&sys.chip, 0x1000), 0x5555);
+        let mut sys = chip_system(6);
+        sys.cycle = 5;
+        assert_eq!(timed(&mut sys, Kind::Read, 0xDFF006).0, 6, "custom registers too, at once on an even CCK");
+    }
+
+    /// A system with 6 low-res planes on the standard window, the beam about to start (v, h).
+    fn six_planes(v: u16, h: u16) -> System {
+        let mut sys = chip_system(0);
+        sys.custom_write(0x096, 0x8300); // DMACON: DMAEN, BPLEN
+        sys.custom_write(0x08E, 0x2C81);
+        sys.custom_write(0x090, 0x2CC1);
+        sys.custom_write(0x092, 0x0038);
+        sys.custom_write(0x094, 0x00D0);
+        sys.custom_write(0x100, 0x6200);
+        (sys.agnus.v, sys.agnus.h) = (v, h - 1);
+        sys.cycle = 99; // the next tick, 100, starts a CCK
+        sys
+    }
+
+    #[test]
+    fn with_six_planes_a_read_on_a_plane_5_slot_waits_for_the_next_even_cck() {
+        let mut sys = six_planes(0x40, 0x3E); // plane 5's slot: $38 + 6
+        let (done, causes) = timed(&mut sys, Kind::Read, 0x1000);
+        assert_eq!(done, 104, "$3F is plane 1's, $40 is the next unit's first, free");
+        assert_eq!(causes, vec!["bitplane DMA", "bitplane DMA", "bitplane DMA", "bitplane DMA"]);
+        assert_eq!(sys.agnus.h, 0x40);
+        let mut sys = six_planes(0x40, 0x3C); // offset 4: no plane
+        assert_eq!(timed(&mut sys, Kind::Read, 0x1000), (100, vec![]));
+        let mut sys = six_planes(0x20, 0x3E); // above the window: no fetches
+        assert_eq!(timed(&mut sys, Kind::Read, 0x1000), (100, vec![]));
+    }
+
+    #[test]
+    fn rom_and_open_bus_reads_never_wait() {
+        let mut sys = six_planes(0x40, 0x3F);
+        assert_eq!(timed(&mut sys, Kind::Read, 0xFC0000), (100, vec![]));
+        assert_eq!(timed(&mut sys, Kind::Fetch, 0xF80002), (101, vec![]));
+        assert_eq!(timed(&mut sys, Kind::Read, 0x400000), (102, vec![]));
+        let mut sys = System::new(&rom());
+        sys.cycle = 0;
+        assert_eq!(timed(&mut sys, Kind::Read, 0x000004), (1, vec![]), "the ROM under the overlay");
+    }
+
+    #[test]
+    fn a_chip_wait_is_saved_and_restored() {
+        let mut sys = six_planes(0x40, 0x3E);
+        sys.cycle += 1;
+        sys.chipset(&mut Trace::default());
+        let a = Access { kind: Kind::Read, addr: 0x1000, byte: false, fc: 5, value: 0, rmw: false };
+        assert!(matches!(sys.access(&a, &mut Trace::default(), sys.cycle), Reply::Wait(HELD)));
+        let mut w = Writer::new();
+        sys.save(&mut w);
+        let mut t = System::new(&rom());
+        let mut r = Reader::new(&w.buf);
+        t.restore(&mut r);
+        assert!(r.done());
+        assert!(t.cpu_wants);
+        assert_eq!(t.wait_cause, Some("bitplane DMA"));
+        assert_eq!(t.agnus.bpl, sys.agnus.bpl);
+    }
+
+    #[test]
+    fn the_bitplane_registers_reach_agnus() {
+        let mut sys = System::new(&rom());
+        for (reg, v) in [(0xE0, 0x0007), (0xE2, 0x1234), (0xF6, 0x5678), (0x108, 0xFFD8), (0x10A, 40)] {
+            sys.custom_write(reg, v);
+        }
+        for (reg, v) in [(0x8E, 0x2C81), (0x90, 0x2CC1), (0x92, 0x3C), (0x94, 0xD4), (0x100, 0xC204)] {
+            sys.custom_write(reg, v);
+        }
+        let b = &sys.agnus.bpl;
+        assert_eq!((b.pt[0], b.pt[5], b.mod1, b.mod2), (0x7_1234, 0x5678, -40, 40));
+        assert_eq!((b.diwstrt, b.diwstop, b.ddfstrt, b.ddfstop), (0x2C81, 0x2CC1, 0x3C, 0xD4));
+        assert_eq!((b.bpu, b.hires, sys.agnus.lace), (4, true, true));
+        sys.custom_write(0x02C, 0x2C40); // VHPOSW
+        assert_eq!((sys.agnus.v, sys.agnus.h), (0x2C, 0x40));
     }
 
     #[test]

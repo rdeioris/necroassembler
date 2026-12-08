@@ -7,23 +7,32 @@
 //! Each CCK is one chip-memory slot, with one owner, decided in the HRM's priority order:
 //!
 //! 1. the fixed slots: memory refresh, disk and audio (Figure 6-9, "DMA time slot allocation");
-//! 2. sprites, at their fixed slots;
-//! 3. bitplanes, in their fetch window;
+//! 2. bitplanes, in their fetch window (an early DDFSTRT steals sprite slots: the bitplane wins);
+//! 3. sprites, at their fixed slots;
 //! 4. the copper, on even CCKs;
 //! 5. the blitter, on any CCK left;
-//! 6. the 68000, on even CCKs left.
+//! 6. the 68000, on even CCKs left: a free even CCK is the 68000's if it uses it, and the bus
+//!    records it as `Cpu` when it does (`grant_cpu`).
 //!
 //! DMACON enables the channels: DMAEN is the master switch, then one bit per channel. It is
 //! written the set/clear way (bit 15 set sets the bits given, clear clears them).
 //!
 //! The `slots` memory records each CCK's owner (`Owner::code`) at `v * 227 + h`: one frame,
 //! overwritten frame after frame, for the debugger's DMA map.
+//!
+//! The beam's phase at power-on is an ESTIMATE (vAmiga, checked in Task 24): it starts at line 0,
+//! h = 0, and the first CCK (ticks 0-1) is h = 1, so at tick t (even) h = (t / 2 + 1) mod 227.
+//! On line 0, and every other line after it (a line is an odd 227 CCKs), even h falls on ticks
+//! with `t % 4 == 2`.
+
+pub mod bitplanes;
 
 use super::paula::int;
 use super::timing::{
     AUDIO_SLOTS, CCKS_PER_LINE, DISK_SLOTS, LINES_LONG, LINES_SHORT, REFRESH_SLOTS, SLOT_MAP, VBLANK_LINES,
 };
 use crate::{Component, PagedMem, Reader, Writer};
+use bitplanes::Bitplanes;
 
 /// DMACON's bits.
 pub mod dmacon {
@@ -113,6 +122,14 @@ impl Owner {
     }
 }
 
+/// A bitplane word fetched for Denise's BPLxDAT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fetched {
+    /// The plane, 1-6.
+    pub plane: u8,
+    pub word: u16,
+}
+
 /// What a CCK raised, for Paula and the bus (VERTB, COPER, BLIT; a new line; a new frame).
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Events {
@@ -122,6 +139,8 @@ pub struct Events {
     pub new_line: bool,
     /// The beam started a frame (CIA-A's TOD).
     pub new_frame: bool,
+    /// A bitplane word fetched in this CCK, for Denise.
+    pub bpl: Option<Fetched>,
 }
 
 pub struct Agnus {
@@ -139,6 +158,8 @@ pub struct Agnus {
     pub owner: Owner,
     /// 227 * 313 bytes: one frame of owners.
     pub slots: PagedMem,
+    /// The bitplane registers and pointers.
+    pub bpl: Bitplanes,
 }
 
 impl Default for Agnus {
@@ -150,16 +171,44 @@ impl Default for Agnus {
 impl Agnus {
     /// At power-on: line 0, position 0, a long frame, no DMA.
     pub fn new() -> Agnus {
-        Agnus { v: 0, h: 0, lof: true, lace: false, dmacon: 0, owner: Owner::Free, slots: PagedMem::new(SLOT_MAP) }
+        Agnus {
+            v: 0,
+            h: 0,
+            lof: true,
+            lace: false,
+            dmacon: 0,
+            owner: Owner::Free,
+            slots: PagedMem::new(SLOT_MAP),
+            bpl: Bitplanes::default(),
+        }
     }
 
     /// Called on the first tick of each CCK: advances the beam, decides the owner, runs the DMA.
-    pub fn cck(&mut self, cpu_wants: bool, _chip: &mut PagedMem, events: &mut Events) {
+    /// `cpu_wants` (the 68000 is waiting for the chip bus) is for the blitter's BLTPRI rule.
+    pub fn cck(&mut self, cpu_wants: bool, chip: &mut PagedMem, events: &mut Events) {
         self.advance(events);
         self.owner = self.decide(cpu_wants);
+        self.record();
+        if let Owner::Bitplane(plane) = self.owner {
+            let word = self.bpl.fetch(chip, plane, self.h);
+            events.bpl = Some(Fetched { plane, word });
+        }
+    }
+
+    /// The 68000 uses this CCK, which no DMA channel took.
+    pub fn grant_cpu(&mut self) {
+        self.owner = Owner::Cpu;
+        self.record();
+    }
+
+    /// Writes this CCK's owner to the slot map, if it changed (a write marks the page dirty).
+    fn record(&mut self) {
+        // VPOSW and VHPOSW can put the beam past the last line or position until it wraps
+        if self.h >= CCKS_PER_LINE {
+            return;
+        }
         let at = self.v as usize * CCKS_PER_LINE as usize + self.h as usize;
-        // a VPOSW can put the beam past the last line until the line ends
-        if at < SLOT_MAP {
+        if at < SLOT_MAP && self.slots.read8(at) != self.owner.code() {
             self.slots.write8(at, self.owner.code());
         }
     }
@@ -182,9 +231,9 @@ impl Agnus {
         }
     }
 
-    /// The owner of the CCK at the beam, in priority order. Each DMA channel's check is false
-    /// until the task that builds the channel.
-    fn decide(&self, cpu_wants: bool) -> Owner {
+    /// The owner of the CCK at the beam, in priority order, `Free` if no DMA channel takes it.
+    /// Each DMA channel's check is false until the task that builds the channel.
+    fn decide(&self, _cpu_wants: bool) -> Owner {
         let h = self.h;
         if REFRESH_SLOTS.contains(&h) {
             return Owner::Refresh;
@@ -197,11 +246,11 @@ impl Agnus {
                 return Owner::Audio(n as u8);
             }
         }
-        if let Some(n) = self.sprite_fetch() {
-            return Owner::Sprite(n);
-        }
         if let Some(n) = self.bitplane_fetch() {
             return Owner::Bitplane(n);
+        }
+        if let Some(n) = self.sprite_fetch() {
+            return Owner::Sprite(n);
         }
         let even = h & 1 == 0;
         if even && self.copper_wants() {
@@ -209,9 +258,6 @@ impl Agnus {
         }
         if self.blitter_wants() {
             return Owner::Blitter;
-        }
-        if even && cpu_wants {
-            return Owner::Cpu;
         }
         Owner::Free
     }
@@ -231,9 +277,12 @@ impl Agnus {
         None
     }
 
-    /// The plane fetching in this slot (Task 7).
+    /// The plane fetching in this slot.
     fn bitplane_fetch(&self) -> Option<u8> {
-        None
+        if !self.dma(dmacon::BPLEN) {
+            return None;
+        }
+        self.bpl.fetch_at(self.v, self.h)
     }
 
     /// The copper wants this slot (Task 8).
@@ -281,6 +330,12 @@ impl Agnus {
         self.v = self.v & 0xFF | (v & 1) << 8;
     }
 
+    /// A VHPOSW write: V7-0 in bits 15-8, H8-1 (the CCK) in bits 7-0.
+    pub fn write_vhposw(&mut self, v: u16) {
+        self.v = self.v & 0x100 | v >> 8;
+        self.h = v & 0xFF;
+    }
+
     /// The kind of the line lane's run for line `v`.
     pub fn line_kind(v: u16) -> &'static str {
         if v < VBLANK_LINES {
@@ -299,6 +354,7 @@ impl Component for Agnus {
         w.bool(self.lace);
         w.u16(self.dmacon);
         w.u8(self.owner.code());
+        self.bpl.save(w);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -308,6 +364,7 @@ impl Component for Agnus {
         self.lace = r.bool();
         self.dmacon = r.u16();
         self.owner = Owner::from_code(r.u8());
+        self.bpl.restore(r);
     }
 }
 
@@ -410,9 +467,50 @@ mod tests {
         let mut chip = PagedMem::new(CHIP_RAM);
         before(&mut a, 44, 0x40);
         a.cck(true, &mut chip, &mut Events::default());
-        assert_eq!(a.slots.read8(44 * 227 + 0x40), Owner::Cpu.code(), "an even CCK the 68000 wants");
-        a.cck(true, &mut chip, &mut Events::default());
-        assert_eq!(a.slots.read8(44 * 227 + 0x41), Owner::Free.code(), "odd CCKs are not the 68000's");
+        assert_eq!(a.slots.read8(44 * 227 + 0x40), Owner::Free.code(), "free until the 68000 takes it");
+    }
+
+    #[test]
+    fn a_bitplane_slot_fetches_the_planes_word_for_denise() {
+        let mut a = Agnus::new();
+        let mut chip = PagedMem::new(CHIP_RAM);
+        crate::amiga::set_be16(&mut chip, 0x3000, 0x1234);
+        a.write_dmacon(0x8000 | dmacon::DMAEN | dmacon::BPLEN);
+        (a.bpl.ddfstrt, a.bpl.ddfstop, a.bpl.diwstrt, a.bpl.diwstop) = (0x38, 0xD0, 0x2C81, 0x2CC1);
+        a.bpl.bpu = 4;
+        a.bpl.pt[0] = 0x3000;
+        before(&mut a, 0x2C, 0x3F);
+        let mut e = Events::default();
+        a.cck(false, &mut chip, &mut e);
+        assert_eq!(a.owner, Owner::Bitplane(1));
+        assert_eq!(e.bpl, Some(Fetched { plane: 1, word: 0x1234 }));
+        assert_eq!(a.bpl.pt[0], 0x3002);
+        assert_eq!(a.slots.read8(0x2C * 227 + 0x3F), Owner::Bitplane(1).code());
+        let mut e = Events::default();
+        a.cck(false, &mut chip, &mut e);
+        assert_eq!((a.owner, e.bpl), (Owner::Free, None), "plane 6's slot, with 4 planes");
+        a.write_dmacon(dmacon::BPLEN);
+        assert_eq!(owner_at(&mut a, 0x2C, 0x3F), Owner::Free, "bitplane DMA off");
+    }
+
+    #[test]
+    fn the_68000_takes_a_free_even_cck_and_the_slot_map_records_it() {
+        let mut a = Agnus::new();
+        let mut chip = PagedMem::new(CHIP_RAM);
+        before(&mut a, 44, 0x40);
+        a.cck(false, &mut chip, &mut Events::default());
+        assert_eq!(a.owner, Owner::Free);
+        a.grant_cpu();
+        assert_eq!(a.owner, Owner::Cpu);
+        assert_eq!(a.slots.read8(44 * 227 + 0x40), Owner::Cpu.code());
+    }
+
+    #[test]
+    fn vhposw_moves_the_beam() {
+        let mut a = Agnus::new();
+        a.v = 0x105;
+        a.write_vhposw(0x2C40);
+        assert_eq!((a.v, a.h), (0x12C, 0x40), "V8 stays");
     }
 
     #[test]
@@ -456,6 +554,8 @@ mod tests {
         let mut a = Agnus::new();
         a.lace = true;
         a.write_dmacon(0x8301);
+        a.bpl.pt[2] = 0x1234;
+        a.bpl.bpu = 3;
         run(&mut a, 227 * 313 + 1234);
         let mut w = Writer::new();
         a.save(&mut w);
@@ -464,5 +564,6 @@ mod tests {
         b.restore(&mut r);
         assert!(r.done());
         assert_eq!((b.v, b.h, b.lof, b.lace, b.dmacon, b.owner), (a.v, a.h, a.lof, a.lace, a.dmacon, a.owner));
+        assert_eq!(b.bpl, a.bpl);
     }
 }

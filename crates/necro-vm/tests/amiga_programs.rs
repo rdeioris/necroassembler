@@ -106,3 +106,12 @@ fn listing_addresses_map_to_the_loaded_hunks() {
     }
     assert!(checked > 20, "{checked} statements");
 }
+
+#[test]
+fn bitplanes_5_and_6_slow_the_68000_and_1_to_4_do_not() {
+    let m = run_frames("tests/vm/amiga/cpu_contention.s", 10);
+    let word = |at: usize| necro_vm::amiga::be16(&m.sys.chip, 0x10000 + at);
+    let ccks: Vec<u16> = (1..5).map(|i| word(2 * i)).collect();
+    println!("64 chip reads, in colour clocks, with 0, 4, 5 and 6 low-res planes: {ccks:?}");
+    assert_eq!(word(0), 0x600D, "check {} failed; colour clocks {ccks:?}", word(0));
+}

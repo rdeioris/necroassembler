@@ -95,6 +95,7 @@ impl Machine for Amiga {
         // Agnus, Denise, Paula, the CIAs: grows task by task
         self.sys.chipset(trace);
         self.cpu.tick(&mut self.sys, trace, c);
+        self.sys.trace_slot(trace);
         self.int_points(trace, c);
         self.check_breakpoints();
         self.cycle += 1;
@@ -140,6 +141,8 @@ impl Machine for Amiga {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::amiga::agnus::Owner;
+    use crate::amiga::timing::SLOT_MAP;
     use crate::{Machine, Trace};
 
     #[test]
@@ -201,6 +204,31 @@ mod tests {
             n.tick(&mut t);
         }
         assert_eq!(n.state_hash(), after);
+    }
+
+    #[test]
+    fn each_cck_is_one_run_on_the_slots_lane_with_the_68000s_free_cycles_as_cpu() {
+        // SSP 80000h, PC FC0010h: clear OVL, then read chip RAM forever
+        let mut rom = vec![0u8; 256 * 1024];
+        rom[0..8].copy_from_slice(&[0, 8, 0, 0, 0, 0xFC, 0, 0x10]);
+        #[rustfmt::skip]
+        let code = [
+            0x13, 0xFC, 0x00, 0x03, 0x00, 0xBF, 0xE2, 0x01, // move.b #3,$BFE201
+            0x13, 0xFC, 0x00, 0x02, 0x00, 0xBF, 0xE0, 0x01, // move.b #2,$BFE001
+            0x30, 0x38, 0x01, 0x00,                         // move.w $100.w,d0
+            0x60, 0xFA,                                     // bra.s the move
+        ];
+        rom[0x10..0x10 + code.len()].copy_from_slice(&code);
+        let mut m = Amiga::new(&rom).unwrap();
+        let mut t = Trace::on();
+        for _ in 0..2000 {
+            m.tick(&mut t);
+        }
+        let slots: Vec<_> = t.runs.iter().filter(|r| r.lane == Lane::Slots).collect();
+        assert!(slots.iter().all(|r| r.from % 2 == 0), "a run starts with its CCK");
+        assert!(slots.iter().any(|r| r.text == "CPU"));
+        let cpu = (0..SLOT_MAP).filter(|&i| m.sys.agnus.slots.read8(i) == Owner::Cpu.code()).count();
+        assert!(cpu > 50, "{cpu} CCKs of the 68000's in the slot map");
     }
 
     /// Assembles `src` (necroassembler's 68000 syntax, `.org $FC0000, $FFFFFF`) into a 256 KB ROM.
