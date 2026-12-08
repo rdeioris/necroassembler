@@ -92,6 +92,7 @@ fn snapshot_runs_on(m: &mut Amiga, rom: &[u8], ticks: u64, what: &str) {
     let mut w = Writer::new();
     m.save(&mut w);
     let mems: Vec<_> = m.memories().into_iter().cloned().collect();
+    let saved = m.state_hash();
     let run = |m: &mut Amiga| {
         let mut t = Trace::default();
         let mut samples = vec![];
@@ -109,6 +110,7 @@ fn snapshot_runs_on(m: &mut Amiga, rom: &[u8], ticks: u64, what: &str) {
     for (dst, src) in n.memories_mut().into_iter().zip(mems) {
         *dst = src;
     }
+    assert_eq!(n.state_hash(), saved, "{what}: the restored machine is not the one saved");
     let second = run(&mut n);
     assert_eq!(second.0, first.0, "{what}: the restored machine went another way");
     assert_eq!(second.1, first.1, "{what}: the restored machine made other samples");
