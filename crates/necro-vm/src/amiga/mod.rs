@@ -99,6 +99,9 @@ impl Amiga {
     /// A point on the IRQ lane for each Paula source requested or cleared on this tick.
     fn int_points(&self, trace: &mut Trace, cycle: u64) {
         let h = &self.sys.happened;
+        if !trace.enabled || h.int_set | h.int_cleared == 0 {
+            return;
+        }
         for (bits, what) in [(h.int_set, "requested"), (h.int_cleared, "cleared")] {
             for name in NAMES.iter().enumerate().filter(|(i, _)| bits >> i & 1 != 0).map(|(_, n)| n) {
                 trace.point(Lane::Irq, cycle, "int", || format!("{name} {what}"));
