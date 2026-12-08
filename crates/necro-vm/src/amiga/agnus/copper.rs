@@ -9,7 +9,10 @@
 //! - WAIT (first word bit 0 = 1, second word bit 0 = 0): waits until the beam's position, masked
 //!   by the second word, reaches the first word's (vertical first, then horizontal). The vertical
 //!   comparison has 8 bits: line 256 compares as 0. With the blitter-finished-disable bit (BFD,
-//!   second word bit 15) clear, the blitter must also be finished.
+//!   second word bit 15) clear, the blitter must also be finished. "Finished" is `Blitter::busy`,
+//!   which is set by the BLTSIZE write itself, while DMACONR's BBUSY reads set only `BBUSY_DELAY`
+//!   CCKs later: the copper sees the blit start that much before the 68000 does. ESTIMATE: vAmiga
+//!   (Task 24): which moment the copper's test follows.
 //! - SKIP (both bit 0s set): the same comparison; if it holds, the next instruction is skipped.
 //!
 //! After a WAIT matches the copper's next fetch comes `COPPER_WAKE` CCKs later. COPJMP1 and
