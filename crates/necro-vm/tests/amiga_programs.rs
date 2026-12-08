@@ -182,6 +182,61 @@ fn the_blitter_draws_a_star_in_every_octant_as_the_68000_does() {
     assert_eq!(word(0), 0x600D, "check {} failed; checksums {:08X} {:08X}", word(0), long(2), long(6));
 }
 
+/// Every program in tests/vm/amiga, together: each runs until it reports $600D without halting or
+/// touching anything unmapped, and the timing it measures is printed in one table (the tests above
+/// pin each figure; this is the list to compare with a reference, and the guard that no program in
+/// the directory is left without a run).
+#[test]
+fn every_test_program_finishes_cleanly_and_their_timings_together() {
+    use necro_vm::amiga::timing::TICKS_PER_FRAME;
+    let dir = repo("tests/vm/amiga");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".s"))
+        .collect();
+    names.sort();
+    let mut table = vec![];
+    for name in &names {
+        let path = format!("tests/vm/amiga/{name}");
+        let mut m = Amiga::new(&boot_rom(&assemble_amiga(&path))).unwrap();
+        let mut t = Trace::default();
+        let word = |m: &Amiga, at: usize| necro_vm::amiga::be16(&m.sys.chip, 0x10000 + at);
+        let mut ticks = 0;
+        while word(&m, 0) != 0x600D {
+            assert!(ticks < 60 * TICKS_PER_FRAME, "{name} did not finish: status {:04X}", word(&m, 0));
+            m.tick(&mut t);
+            ticks += 1;
+            assert_eq!(m.halted(), None, "{name}");
+            if let Some(what) = &m.sys.happened.unmapped {
+                panic!("{name} at cycle {}, PC {:06X}: {what}", m.cycle(), m.instr_pc());
+            }
+        }
+        let w = |at: usize| word(&m, at);
+        let beam = |vpos: u16, vhpos: u16| ((vpos as u32 & 1) << 8 | (vhpos >> 8) as u32) * 227 + (vhpos & 0xFF) as u32;
+        let measured = match name.as_str() {
+            "audio.s" => format!("AUD0 blocks {} in {} frames", w(2), w(4)),
+            "blitter.s" => {
+                format!("DMACONR polls until BBUSY clears: {}, with BLTPRI {}, copy with BLTPRI {}", w(2), w(4), w(6))
+            }
+            "blitter_line.s" => format!("16-line star: {} CCKs", beam(w(14), w(16)) - beam(w(10), w(12))),
+            "copper.s" => format!("VHPOSR as the COPER handler starts: {:04X?}", [w(14), w(16), w(18)]),
+            "cpu_contention.s" => format!("64 chip reads, CCKs with 0/4/5/6 planes: {:?}", [w(2), w(4), w(6), w(8)]),
+            "sprites.s" => format!("CLXDAT: {:04X?}", [w(2), w(4), w(6)]),
+            _ => "-".to_string(),
+        };
+        table.push(format!("{name:18} {:>6.2} frames  {measured}", ticks as f64 / TICKS_PER_FRAME as f64));
+    }
+    println!(
+        "{}",
+        table.join(
+            "
+"
+        )
+    );
+    assert!(names.len() >= 9, "{names:?}");
+}
+
 /// FNV-1a, 64 bits: a stable hash of the frame buffer's bytes.
 fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xCBF2_9CE4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x0100_0000_01B3))
