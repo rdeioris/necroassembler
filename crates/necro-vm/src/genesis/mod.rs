@@ -11,8 +11,8 @@
 //! little-endian, so 68000 words go through `be16` and `set_be16`.
 
 pub mod breakpoint;
-mod debuggable;
 pub mod bus;
+mod debuggable;
 pub mod io;
 pub mod lanes;
 pub mod m68k;
@@ -363,10 +363,9 @@ mod tests {
         assert_eq!(g.cycle(), c, "a halted machine stays put");
     }
 
-    #[test]
-    fn a_snapshot_while_the_68000_waits_on_the_vdp_fifo_continues_identically() {
-        // vectors SSP FFFE00h, PC 200h; at 200h: unlock TMSS, display on, H40, a VRAM write
-        // command, then write the data port forever
+    /// Vectors SSP FFFE00h, PC 200h; at 200h: unlock TMSS, display on, H40, a VRAM write command,
+    /// then write the data port forever.
+    fn fifo_rom() -> Vec<u8> {
         let mut rom = vec![0u8; 0x400];
         rom[0..8].copy_from_slice(&[0x00, 0xFF, 0xFE, 0x00, 0x00, 0x00, 0x02, 0x00]);
         let code = [
@@ -381,6 +380,12 @@ mod tests {
             0x60, 0xFA, // bra.s back to the addq
         ];
         rom[0x200..0x200 + code.len()].copy_from_slice(&code);
+        rom
+    }
+
+    #[test]
+    fn a_snapshot_while_the_68000_waits_on_the_vdp_fifo_continues_identically() {
+        let rom = fifo_rom();
         let mut a = Genesis::new(&rom).unwrap();
         let mut t = Trace::default();
         let mut waits = 0;
@@ -412,6 +417,47 @@ mod tests {
         assert!(log(&ta).iter().any(|(_, _, s)| s == "VDP FIFO full"), "{:?}", log(&ta));
         assert_eq!(log(&ta), log(&tb));
         assert_eq!(a.sys.vdp.vram.bytes()[..0x100], b.sys.vdp.vram.bytes()[..0x100]);
+    }
+
+    #[test]
+    fn the_state_shows_a_write_waiting_on_a_full_fifo_and_the_fifos_entries() {
+        let mut g = Genesis::new(&fifo_rom()).unwrap();
+        let mut t = Trace::default();
+        let mut waits = 0;
+        while waits < 3 {
+            g.tick(&mut t);
+            assert!(g.cycle() < timing::CPU_PER_FRAME, "no FIFO wait");
+            waits = if g.cpu.waiting == Some(m68k::VDP_FIFO_FULL) { waits + 1 } else { 0 };
+        }
+        let s = g.state_json(&|_| None);
+        assert!(s.contains("\"wait\":\"VDP FIFO full\""), "{s}");
+        // the write to the data port, held past its third clock
+        assert!(s.contains("\"bus\":\"write.w C00000 (clock "), "{s}");
+        assert!(s.contains(", waiting)\""), "{s}");
+        // four entries, each a VRAM write (code 01h) with its address and value
+        let fifo = &s[s.find("\"fifo\":[").expect("fifo")..];
+        let fifo = &fifo[..fifo.find(']').unwrap()];
+        assert_eq!(fifo.matches("{\"code\":\"01\",\"addr\":\"").count(), 4, "{fifo}");
+        assert!(s.contains("\"dma\":null"), "{s}");
+        assert!(s.contains("\"busowner\":\"68000\""), "{s}");
+    }
+
+    #[test]
+    fn the_state_shows_a_dma_holding_the_68000s_bus() {
+        let mut g = Genesis::new(&dma_rom()).unwrap();
+        let mut t = Trace::default();
+        while g.cpu.waiting != Some(m68k::BUS_GRANTED) {
+            g.tick(&mut t);
+            assert!(g.cycle() < timing::CPU_PER_FRAME, "no DMA");
+        }
+        let s = g.state_json(&|_| None);
+        assert!(s.contains("\"wait\":\"bus granted to DMA\""), "{s}");
+        assert!(s.contains("\"busowner\":\"VDP DMA\""), "{s}");
+        let d = g.sys.vdp.dma.as_ref().expect("a DMA");
+        let want =
+            format!("\"dma\":{{\"kind\":\"{}\",\"source\":\"{:06X}\",\"left\":{}}}", d.kind_text(), d.source, d.left);
+        assert!(s.contains(&want), "{want} in {s}");
+        assert!(d.kind_text().contains("VRAM"), "{}", d.kind_text());
     }
 
     /// Vectors SSP FFFE00h, PC 200h; at 200h: unlock TMSS, display and DMA on, H40, then a DMA of

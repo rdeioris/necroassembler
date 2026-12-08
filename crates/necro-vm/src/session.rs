@@ -197,8 +197,79 @@ mod tests {
     use super::*;
     use crate::psx::exe::tests::exe_bytes;
     use crate::psx::Psx;
-    use crate::timeline::Found;
-    use crate::Lane;
+    use crate::{Machine, PagedMem, Reader, Trace, Writer};
+
+    /// A machine that only counts cycles, with its own snapshot interval and search budget.
+    struct Counter {
+        cycle: u64,
+        mem: PagedMem,
+    }
+
+    impl Machine for Counter {
+        fn cycle(&self) -> u64 {
+            self.cycle
+        }
+        fn tick(&mut self, _t: &mut Trace) {
+            self.cycle += 1;
+        }
+        fn retired(&self) -> Option<u32> {
+            None
+        }
+        fn take_stop(&mut self) -> Option<Stop> {
+            None
+        }
+        fn halted(&self) -> Option<String> {
+            None
+        }
+        fn save(&self, w: &mut Writer) {
+            w.u64(self.cycle);
+        }
+        fn restore(&mut self, r: &mut Reader) {
+            self.cycle = r.u64();
+        }
+        fn memories(&self) -> Vec<&PagedMem> {
+            vec![&self.mem]
+        }
+        fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
+            vec![&mut self.mem]
+        }
+    }
+
+    impl Debuggable for Counter {
+        const TARGET: &'static str = "counter";
+        const CODE_STEP: u32 = 1;
+        const SNAPSHOT_EVERY: u64 = 100;
+        const FIND_BUDGET: u64 = 3;
+        const SAMPLE_CYCLES: u64 = 1;
+        const MEMORY_MAX: u32 = 16;
+        fn lanes() -> Vec<Lane> {
+            vec![]
+        }
+        fn line_key(addr: u32) -> u32 {
+            addr
+        }
+        fn spaces() -> &'static [&'static str] {
+            &["cpu"]
+        }
+        fn peek(&self, _space: &str, _addr: u32) -> u8 {
+            0
+        }
+        fn state_json(&self, _line_of: &dyn Fn(u32) -> Option<(String, u32)>) -> String {
+            "{}".to_string()
+        }
+        fn set_breakpoints(&mut self, _list: &[String]) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_machines_snapshot_interval_and_search_budget_reach_its_timeline() {
+        let mut s = Session::new(Counter { cycle: 0, mem: PagedMem::new(16) }, &[]);
+        assert_eq!((s.t.every, s.t.find_budget), (100, 3));
+        assert_ne!(Counter::FIND_BUDGET, crate::timeline::FIND_BUDGET);
+        // nothing ever matches: one search replays 3 intervals of 100 cycles, and says where it got to
+        assert_eq!(s.find("nothing", "", 1, true), Found::Stopped(301));
+    }
 
     fn words(w: &[u32]) -> Vec<u8> {
         w.iter().flat_map(|v| v.to_le_bytes()).collect()

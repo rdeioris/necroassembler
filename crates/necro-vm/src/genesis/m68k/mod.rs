@@ -972,6 +972,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn internal_clocks_go_on_while_another_master_has_the_bus() {
+        // divu d1,d0: its idle clocks come before its one bus cycle, the closing prefetch
+        let start = |cpu: &mut M68k| {
+            cpu.d[0] = 100_000;
+            cpu.d[1] = 7;
+            cpu.begin_at(0x1000, 0x80C1, 0x4E71);
+        };
+        let (mut bus, mut cpu) = (TestBus::default(), M68k::new());
+        start(&mut cpu);
+        let alone = clocks_to_retire(&mut cpu, &mut bus);
+        // the bus granted away for most of the division
+        let held = alone - 8;
+        let (mut bus, mut cpu) = (TestBus { br: true, ..Default::default() }, M68k::new());
+        start(&mut cpu);
+        run(&mut cpu, &mut bus, held);
+        assert!(bus.log.is_empty());
+        assert_eq!(cpu.waiting, None, "still dividing, not waiting for the bus");
+        assert!(cpu.bus_granted());
+        bus.br = false;
+        assert_eq!(held + clocks_to_retire(&mut cpu, &mut bus), alone, "the division's clocks ran meanwhile");
+        assert_eq!(cpu.d[0], 100_000 % 7 << 16 | 100_000 / 7);
+    }
+
+    #[test]
     fn save_and_restore_mid_instruction() {
         let mut bus = TestBus::default();
         let mut cpu = M68k::new();
