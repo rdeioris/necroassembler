@@ -17,6 +17,8 @@ export class Adapter {
     this.loaded = new Promise((r) => (this.markLoaded = r));
     this.configured = new Promise((r) => (this.configure = r)); // configurationDone
     this.stopOnEntry = true;
+    /** After disconnect, terminate or the engine's own end: nothing more is sent. */
+    this.closed = false;
     client.onEvent((event, body) => this._engineEvent(event, body));
   }
 
@@ -24,15 +26,17 @@ export class Adapter {
   _event(event, body) { this._send({ type: "event", event, body }); }
 
   _engineEvent(event, body) {
+    if (this.closed) return;
     if (event === "stopped") this._event("stopped", { reason: body.reason, description: body.text, text: body.text, threadId: THREAD, allThreadsStopped: true });
     else if (event === "status") this._event("necro/status", body);
     else if (event === "output") this._event("output", { category: "console", output: body.text });
-    else if (event === "terminated") this._event("terminated", {});
+    else if (event === "terminated") { this._event("terminated", {}); this.closed = true; }
   }
 
   // runs an engine call that may stop the program; a failure is reported as an exception stop
   _go(method) {
     Promise.resolve().then(() => this.client.call(method)).catch((e) => {
+      if (this.closed) return;
       const text = String(e && e.message ? e.message : e);
       this._event("output", { category: "stderr", output: text + "\n" });
       this._event("stopped", { reason: "exception", description: text, text, threadId: THREAD, allThreadsStopped: true });
@@ -100,7 +104,7 @@ export class Adapter {
 
   async _setExceptionBreakpoints({ filters = [], filterOptions = [] }) {
     await this.loaded;
-    const ids = [...filters, ...filterOptions.map((o) => o.filterId)];
+    const ids = [...new Set([...filters, ...filterOptions.map((o) => o.filterId)])];
     const conditions = Object.fromEntries(filterOptions.filter((o) => o.condition).map((o) => [o.filterId, o.condition]));
     const r = await this.client.call("setFilters", { filters: ids, conditions });
     return { breakpoints: r };
@@ -153,6 +157,6 @@ export class Adapter {
     return { result: r.result, variablesReference: 0, memoryReference: r.memoryReference };
   }
 
-  async _disconnect() { this.client.close(); }
-  async _terminate() { this.client.close(); this._event("terminated", {}); }
+  async _disconnect() { this.closed = true; this.client.close(); }
+  async _terminate() { this.client.close(); this._event("terminated", {}); this.closed = true; }
 }
