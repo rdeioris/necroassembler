@@ -187,5 +187,94 @@ test("worker: the same engine in a worker thread, through the client", async () 
   }
 });
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test("worker: closing the client is quiet, and calls after close reject at once", async () => {
+  const { Worker } = await import("node:worker_threads");
+  const { connectWorker } = await import(dap("client.mjs"));
+  const c = connectWorker(new Worker(new URL(dap("worker.mjs"))));
+  const events = [];
+  c.onEvent((event, body) => events.push({ event, body }));
+  await c.call("launch", { program: FIXTURE, stopOnEntry: true });
+  const mark = events.length;
+  c.close();
+  await sleep(200);
+  assert(!events.slice(mark).some((e) => e.event === "output" || e.event === "terminated"), JSON.stringify(events.slice(mark)));
+  let err = "";
+  try { await c.call("frames"); } catch (e) { err = e.message; }
+  assert(err !== "", "a call after close rejects");
+});
+
+test("worker: a worker that dies rejects its pending call and is reported once", async () => {
+  const { Worker } = await import("node:worker_threads");
+  const { connectWorker } = await import(dap("client.mjs"));
+  const worker = new Worker(new URL(dap("worker.mjs")));
+  const c = connectWorker(worker);
+  const terminated = [];
+  c.onEvent((event) => event === "terminated" && terminated.push(event));
+  await c.call("launch", { program: FIXTURE, stopOnEntry: false });
+  let err = "";
+  const running = c.call("continue").catch((e) => { err = e.message; });
+  await sleep(100);
+  worker.terminate();
+  await running;
+  await sleep(200);
+  assert(err.includes("exited"), err);
+  assertEqual(terminated.length, 1);
+  let after = "";
+  try { await c.call("frames"); } catch (e) { after = e.message; }
+  assert(after !== "", "a call after death rejects");
+});
+
+test("worker: a fake worker that errors and then exits is reported once", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { connectWorker } = await import(dap("client.mjs"));
+  const fake = new EventEmitter();
+  fake.postMessage = () => {};
+  fake.terminate = () => {};
+  const c = connectWorker(fake);
+  const events = [];
+  c.onEvent((event, body) => events.push(event));
+  const running = c.call("frames").catch((e) => e.message);
+  fake.emit("error", new Error("boom"));
+  fake.emit("exit", 1);
+  assertEqual(await running, "boom");
+  assertEqual(events.filter((e) => e === "terminated").length, 1);
+  assertEqual(events.filter((e) => e === "output").length, 1);
+});
+
+test("worker: an exit with code 0 that was not a deliberate close fails pending calls", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { connectWorker } = await import(dap("client.mjs"));
+  const fake = new EventEmitter();
+  fake.postMessage = () => {};
+  fake.terminate = () => {};
+  const c = connectWorker(fake);
+  const events = [];
+  c.onEvent((event) => events.push(event));
+  const running = c.call("frames").catch((e) => e.message);
+  fake.emit("exit", 0);
+  assert((await running) !== "frames", "the pending call rejects");
+  assert(events.includes("terminated"), JSON.stringify(events));
+});
+
+test("worker: pause reaches a worker while its continue is running", async () => {
+  const { Worker } = await import("node:worker_threads");
+  const { connectWorker } = await import(dap("client.mjs"));
+  const c = connectWorker(new Worker(new URL(dap("worker.mjs"))));
+  const stops = [];
+  c.onEvent((event, body) => event === "stopped" && stops.push(body));
+  try {
+    await c.call("launch", { program: FIXTURE, stopOnEntry: true });
+    const running = c.call("continue");
+    await sleep(100);
+    await c.call("pause");
+    await running;
+    assertEqual(stops.at(-1).reason, "pause");
+  } finally {
+    c.close();
+  }
+});
+
 const failed = await runTests();
 process.exit(failed ? 1 : 0);

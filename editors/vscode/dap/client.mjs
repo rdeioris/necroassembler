@@ -34,16 +34,24 @@ export function connectWorker(worker) {
     if ("error" in m) p.reject(new Error(m.error));
     else p.resolve(m.result);
   });
+  // closed: this client asked for the worker to stop, so its exit is not a failure.
+  // dead: the worker failed; "error" and "exit" can both arrive for one crash, so report it once.
+  let closed = false;
+  let dead = false;
+  const gone = () => new Error(closed ? "the debugger is closed" : "the debugger has stopped");
   const fail = (e) => {
+    if (closed || dead) return;
+    dead = true;
     for (const p of pending.values()) p.reject(e);
     pending.clear();
     listeners.forEach((f) => f("output", { text: `necro-vm stopped: ${e.message}\n` }));
     listeners.forEach((f) => f("terminated", {}));
   };
   worker.on("error", fail);
-  worker.on("exit", (code) => code && fail(new Error(`the worker exited with code ${code}`)));
+  worker.on("exit", (code) => fail(new Error(code ? `the worker exited with code ${code}` : "the worker exited")));
   return {
     call(method, params) {
+      if (closed || dead) return Promise.reject(gone());
       const id = next++;
       return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject });
@@ -51,6 +59,12 @@ export function connectWorker(worker) {
       });
     },
     onEvent(fn) { listeners.push(fn); },
-    close() { worker.terminate(); },
+    close() {
+      if (closed) return;
+      closed = true;
+      for (const p of pending.values()) p.reject(gone());
+      pending.clear();
+      worker.terminate();
+    },
   };
 }
