@@ -131,7 +131,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   on($("dbgtabspu"), "click", () => { tab("spu"); refresh({ light: true }); });
   const lineAddr = lineAddresses(listing);
   const breakpoints = new Map(); // line -> address
-  const lanes = Debugger.lanes();
+  const lanes = Debugger.lanes("psx");
   let dbg = null, running = false, prev = null, tempLine = null, hits = [], drag = null;
   let view = [0, 20_000];
   let lastSearch = null; // a search that stopped short, to go on with

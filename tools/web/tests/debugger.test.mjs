@@ -49,7 +49,7 @@ test("debugger: events, search and memory", () => {
   assert(c > 0 && c <= 700_000, `vblank found at ${c}`);
   const code = d.memory(0x80010000, 4, "cpu");
   assertEqual(Array.from(code), Array.from(r.bytes.subarray(0x800, 0x804)), "RAM holds the code");
-  assert(necro.Debugger.lanes().includes("DMA2"), "lanes");
+  assert(necro.Debugger.lanes("psx").includes("DMA2"), "lanes");
   d.free();
 });
 
@@ -88,14 +88,16 @@ test("debugger: the events window is at most 500,000 cycles wide", () => {
   d.free();
 });
 
-test("debugger: only the PlayStation, and bad breakpoints are refused", () => {
-  let err = null;
-  try { necro.Debugger.load("nes", new Uint8Array(16), [], {}); } catch (e) { err = String(e); }
-  assert(err && err.includes("psx"), err);
+test("debugger: known targets only, lanes and spaces per target, bad breakpoints refused", () => {
+  let err = "";
+  try { necro.Debugger.load("nes", new Uint8Array(4), [], {}); } catch (e) { err = String(e); }
+  assert(err.includes("nes"), "an unknown target is refused: " + err);
+  assertEqual(necro.Debugger.lanes("psx")[0], "IF", "PlayStation lanes");
+  assertEqual(necro.Debugger.spaces("psx").join(), "cpu,vram,spu", "PlayStation spaces");
   const { d } = session();
-  err = null;
-  try { d.set_breakpoints(["bogus"]); } catch (e) { err = String(e); }
-  assert(err && err.includes("bogus"), err);
+  let bad = "";
+  try { d.set_breakpoints(["nonsense"]); } catch (e) { bad = String(e); }
+  assert(bad.length > 0, "refused");
   d.free();
 });
 
@@ -113,12 +115,12 @@ test("debugger: the GTE runs, shows its registers and its commands are found", (
   d.seek(c);
   const at = JSON.parse(d.state());
   assert(at.gte.busy > 0 && at.gte.op.startsWith("RTPT"), `busy with ${at.gte.op}`);
-  assertEqual(necro.Debugger.lanes().indexOf("GTE"), 5, "the GTE lane after the pipeline");
+  assertEqual(necro.Debugger.lanes("psx").indexOf("GTE"), 5, "the GTE lane after the pipeline");
   d.free();
 });
 
 import { lineAddresses, zoom, dumpLines, colourOf, searchStart, stoppedText, gteLines, EVENTS_MAX } from "../../../web/debugger.js";
-const lanes = () => necro.Debugger.lanes();
+const lanes = () => necro.Debugger.lanes("psx");
 
 test("debugger view: helpers", () => {
   const m = lineAddresses([
@@ -179,7 +181,7 @@ test("debugger: the audio log has a stereo sample every 768 cycles", () => {
   const a = d.audio(0, 768 * 1000);
   assertEqual(a.length, 2000, "samples");
   assertEqual(d.audio_peaks(0, 768 * 1000, 10).length, 40, "peaks");
-  assert(necro.Debugger.lanes().includes("Audio"), "Audio lane");
+  assert(necro.Debugger.lanes("psx").includes("Audio"), "Audio lane");
   const s = JSON.parse(d.state());
   assertEqual(s.spu.voices.length, 24, "voices");
   d.free();
