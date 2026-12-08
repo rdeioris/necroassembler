@@ -4,9 +4,12 @@
 // debugger.rs) for everything it shows and keeps no copy of the machine.
 //
 // Keys while it is open: ←/→ step by instruction, Shift+←/→ by cycle, F5 runs or stops, F9
-// sets or clears a breakpoint on the caret's line.
+// sets or clears a breakpoint on the caret's line. While it runs, the pad's keys (web/pad.js)
+// press port 1's pad instead, and so does a gamepad; each change is recorded at the cycle it
+// reaches the machine, so going back and running again replays it.
 
 import { mountGpuView } from "./gpu-view.js";
+import { padHtml, drawPad, padInput, heldNames, bit } from "./pad.js";
 
 export const STAGES = ["IF", "RD", "ALU", "MEM", "WB"];
 /** Cycles per animation frame while running (about 15 ms of PlayStation time). */
@@ -172,6 +175,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     drawRegs(s);
     drawSystem(s);
     if (s.gpu) gpuView.draw(s, dbg);
+    drawPad($("dbgpad"), padAt?.cycle === s.cycle ? padAt.held : s.pad);
     drawMemory();
     drawLines(s, !running);
     if (!light) {
@@ -341,11 +345,13 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   }
 
   function runLoop() {
+    lastHeld = pad.held(gamepads());
     running = true;
     $("dbgrun").textContent = "Stop";
     message("");
     const tick = () => {
       if (!running) return;
+      sendPad();
       const r = JSON.parse(dbg.run(RUN_CHUNK));
       if (r.stop) {
         stop();
@@ -359,7 +365,32 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     requestAnimationFrame(tick);
   }
 
+  // While running, port 1's buttons follow the keys, the on-screen pad and any gamepad: a change
+  // in what they hold is sent, so a run from an earlier cycle replays what was recorded until
+  // something is pressed or let go. Paused, a click on the on-screen pad toggles that button
+  // from the cursor on, and what was recorded after the cursor is gone.
+  const pad = padInput();
+  const gamepads = () => (navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : []);
+  let lastHeld = 0;
+  function sendPad() {
+    const held = pad.held(gamepads());
+    if (held === lastHeld) return;
+    lastHeld = held;
+    dbg.set_buttons(held);
+  }
+  // The buttons set at the cursor: the machine only takes them on its next cycle.
+  let padAt = null;
+  function togglePad(name) {
+    const c = dbg.cycle();
+    const held = (padAt?.cycle === c ? padAt.held : JSON.parse(dbg.state()).pad) ^ bit(name);
+    dbg.set_buttons(held);
+    padAt = { cycle: c, held };
+    message(`Pad 1 from cycle ${c.toLocaleString()} on: ${heldNames(held)} held. What was recorded after it is gone.`);
+    refresh();
+  }
+
   function stop() {
+    pad.release();
     running = false;
     $("dbgrun").textContent = "Run";
     if (tempLine !== null) {
@@ -472,9 +503,30 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   });
   on(ta, "scroll", () => prev && drawLines(prev, false));
   on(window, "resize", redrawTimeline);
+  $("dbgpad").innerHTML = padHtml();
+  on($("dbgpad"), "pointerdown", (e) => {
+    const b = e.target.closest("button[data-button]");
+    if (!b || !dbg) return;
+    e.preventDefault();
+    if (!running) return togglePad(b.dataset.button);
+    b.setPointerCapture(e.pointerId);
+    pad.mouse(b.dataset.button, true);
+  });
+  const padUp = (e) => {
+    const b = e.target.closest?.("button[data-button]");
+    if (b) pad.mouse(b.dataset.button, false);
+  };
+  on($("dbgpad"), "pointerup", padUp);
+  on($("dbgpad"), "pointercancel", padUp);
+  on(document, "keyup", (e) => { if (running) pad.key(e.code, false); });
+  on(window, "blur", () => pad.release());
   on(document, "keydown", (e) => {
     if (e.ctrlKey || e.altKey || e.metaKey) return; // the browser's own shortcuts
     if (e.target !== ta && e.target.closest?.("input, select, textarea, [contenteditable]")) return;
+    if (running && e.key !== "F5" && pad.key(e.code, true)) {
+      e.preventDefault();
+      return;
+    }
     if (e.key === "F5") {
       e.preventDefault();
       running ? (stop(), refresh()) : runLoop();

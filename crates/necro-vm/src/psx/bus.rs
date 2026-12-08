@@ -288,7 +288,7 @@ impl System {
         }
         self.timers.tick(&self.video, &mut self.irq, c, trace);
         self.cd.tick(&mut self.irq, c, trace);
-        self.pad.tick(c);
+        self.pad.tick(&mut self.irq, c, trace);
         self.owner = Owner::Idle;
         let ready = 0x7F & !(((!self.gpu.dma_request()) as u8) << 2);
         if self.dma_wait > 0 {

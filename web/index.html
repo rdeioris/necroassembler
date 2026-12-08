@@ -138,6 +138,10 @@
   #dbggpu.big { position:fixed; inset:40px; z-index:20; background:var(--bg); border:1px solid var(--line); padding:8px; overflow:auto; }
   #dbggpulegend { display:flex; flex-wrap:wrap; gap:2px 12px; margin:4px 0 2px; color:var(--dim); }
   #dbggpulegend[hidden] { display:none; }
+  #dbgpad { flex:none; display:flex; flex-wrap:wrap; gap:3px; }
+  #dbgpad button { min-width:2.2em; padding:2px 5px; font-size:11px; border:1px solid var(--line); border-radius:4px; background:var(--panel); color:var(--dim); cursor:pointer; touch-action:none; }
+  #dbgpad button.held { background:var(--glow); border-color:var(--glow); color:var(--bg); }
+  #dbgpadhint { font-size:11px; font-weight:normal; }
   #dbggpulegend i { display:inline-block; width:10px; height:8px; border:2px solid; margin-right:5px; vertical-align:-1px; }
   #dbgfifo { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:6.5em; overflow:auto; }
   #dbgfifo .head { color:var(--dim); } #dbgfifo .full { color:var(--err); } #dbgfifo .cmd { color:var(--glow); }
@@ -218,6 +222,8 @@
       <h3>GPU <select id="dbggpumode"><option value="vram">VRAM</option><option value="display">display</option></select>
         <button id="dbggpubig" title="Enlarge">⤢</button></h3>
       <div id="dbggpu"><canvas id="dbggpucanvas" width="1024" height="512"></canvas><div id="dbggpulegend"></div><div id="dbggpuinfo" class="t-dim"></div><ul id="dbgfifo"></ul></div>
+      <h3>Pad 1 <span class="t-dim" id="dbgpadhint">keys and gamepads while running · paused, a click holds or lets go from the cursor on</span></h3>
+      <div id="dbgpad"></div>
       <h3>GTE</h3><pre id="dbggte"></pre>
      </div>
     </div>

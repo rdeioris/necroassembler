@@ -20,6 +20,9 @@ pub const DIVIDE: u32 = 36;
 /// The CD-ROM controller's first response to a command, and the second after it.
 pub const CD_FIRST: u64 = 25_000; // ESTIMATE
 pub const CD_SECOND: u64 = 50_000; // ESTIMATE
+/// A pad pulls /ACK this long after a byte it answered has arrived, and holds it low this long.
+pub const PAD_ACK_DELAY: u64 = 170; // ESTIMATE
+pub const PAD_ACK_LEN: u64 = 100; // ESTIMATE
 
 /// MULT and MULTU: 6, 9 or 13 cycles by the size of rs (psx-spx). ESTIMATE: which operand
 /// counts is checked against MAME by compare.py.

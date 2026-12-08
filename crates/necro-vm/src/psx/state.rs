@@ -85,6 +85,7 @@ impl Psx {
             ("dma", obj(&[("dpcr", hex(sys.dma.dpcr)), ("dicr", hex(sys.dma.dicr)), ("ch", dma)])),
             ("gpustat", hex(sys.gpu.stat(&sys.video))),
             ("gpu", sys.gpu.state_json()),
+            ("pad", sys.pad.buttons.to_string()),
             ("bios", self.bios_mode.to_string()),
             ("sideloaded", self.sideloaded.to_string()),
             ("halted", halted),

@@ -157,6 +157,15 @@ scrubs through time; F5 runs to a breakpoint, set with F9 on a line. The GTE is
 emulated bit for bit, checked against ps1-tests' 1,150 hardware cases and MAME: a GTE lane shows
 each command for as long as it keeps the GTE busy, and the GTE panel shows its registers.
 
+A digital pad is plugged into port 1. While the program runs, the arrow keys, Z X A S (Cross,
+Circle, Square, Triangle), Q W E R (L1, R1, L2, R2), Enter (Start) and Backspace (Select) press
+it, and so does a gamepad; the on-screen pad under the GPU view lights the buttons held at the
+cursor. Every change is recorded at the cycle it happens and shows on the pad lane, so going
+back and running again replays the same presses, until a key is pressed or let go: that
+records a new future from there. Paused, a click on the on-screen pad holds or lets go of a
+button from the cursor on. `examples/psx/input.s` shows the buttons and `steer.s` steers the
+bouncing ball with them.
+
 The GPU draws into VRAM: triangles, quads, lines, rectangles, fills and copies, with Gouraud
 shading, textures, transparency and dithering. Its drawing is checked bit for bit against the
 VRAM images of ps1-tests' hardware runs (`crates/necro-vm/tests/gpu_hardware.rs`) and against

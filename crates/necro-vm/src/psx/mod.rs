@@ -256,6 +256,13 @@ impl Machine for Psx {
         vec![&self.sys.ram, &self.cpu.scratch, &self.sys.gpu.vram, &self.sys.spu.ram]
     }
 
+    /// Input 0: port 1's pad, its buttons 1 = pressed (pad::BUTTONS).
+    fn input(&mut self, port: u32, value: u32) {
+        if port == 0 {
+            self.sys.pad.set_buttons(value as u16);
+        }
+    }
+
     fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
         vec![&mut self.sys.ram, &mut self.cpu.scratch, &mut self.sys.gpu.vram, &mut self.sys.spu.ram]
     }

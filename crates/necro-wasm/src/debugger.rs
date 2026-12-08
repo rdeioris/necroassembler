@@ -81,6 +81,12 @@ impl Debugger {
         self.s.step_instr(n as i64) as f64
     }
 
+    /// Port 1's pad from the cursor on: its buttons, 1 = pressed (bit 0 Select ... 15 Square).
+    /// The press is recorded, so replays see it; whatever was recorded after the cursor is gone.
+    pub fn set_buttons(&mut self, buttons: u32) {
+        self.s.t.set_input(0, buttons & 0xFFFF)
+    }
+
     pub fn seek(&mut self, cycle: f64) {
         self.s.seek(cycle as u64)
     }
