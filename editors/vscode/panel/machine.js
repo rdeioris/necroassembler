@@ -47,6 +47,8 @@ function init(msg) {
   ended = false;
   note = "";
   padAt = null;
+  scrubTo = scrubSent = null;
+  clearTimeout(scrubTimer);
   document.body.classList.remove("ended");
   // a tab for each view with a section of the same id in the page; a view without one gets none
   const tabs = (description.views || []).filter((v) => !ALWAYS_SHOWN.includes(v) && $(v));
@@ -78,7 +80,7 @@ function select(v) {
 
 function showTab() {
   for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.tab === tab);
-  for (const v of ["gpu", "spu"]) $(v).hidden = v !== tab;
+  for (const b of $("tabs").children) $(b.dataset.tab).hidden = b.dataset.tab !== tab;
 }
 
 function status() {
@@ -98,15 +100,30 @@ function onSnapshot(msg) {
   running = !!msg.running;
   if (running && !was) lastHeld = pad.held(gamepads());
   if (!running && was) pad.release();
-  // paused, the view follows the cursor only when it moved (a step, a seek) or a run just stopped:
-  // the reply to a pan or a zoom keeps the view it asked for
-  if (!running && (was || snap.state.cycle !== before)) {
-    const v = followCursor(view, snap.state.cycle);
-    if (v !== view) {
-      view = v;
-      want();
+  let v = view;
+  if (running) {
+    // running, the view keeps its width and moves so the cursor stays inside (at most once a
+    // snapshot), unless the user is dragging it
+    const [a, b] = view, c = snap.state.cycle, w = b - a;
+    if (!drag?.moved && (c < a || c > b)) {
+      const na = Math.max(0, Math.round(c > b ? c - w * 0.9 : c));
+      v = [na, na + w];
     }
+  } else if (was || snap.state.cycle !== before) {
+    // paused, the view follows the cursor only when it moved (a step, a seek) or a run just stopped:
+    // the reply to a pan or a zoom keeps the view it asked for
+    v = followCursor(view, snap.state.cycle);
   }
+  if (v !== view) {
+    view = v;
+    want();
+  }
+  // the snapshot after a seek: the next of a scrub may go
+  if (scrubSent !== null && snap.state.cycle !== scrubSent.from) {
+    scrubSent = null;
+    clearTimeout(scrubTimer);
+  }
+  pumpScrub();
   draw();
 }
 
@@ -176,7 +193,14 @@ vscode.postMessage({ type: "ready" });
 // change in what they hold is sent. Paused, a click on the on-screen pad toggles that button from
 // the cursor on, and what was recorded after the cursor is gone.
 const pad = padInput();
-const gamepads = () => (navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : []);
+// the webview's permissions policy may deny the Gamepad API
+const gamepads = () => {
+  try {
+    return navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+};
 let lastHeld = 0;
 function sendPad() {
   if (!running || ended) return;
@@ -248,15 +272,31 @@ canvas.addEventListener("wheel", (e) => {
   viewMoved();
 }, { passive: false });
 
-let scrubTo = null;
+// Each seek is a stop VS Code answers with a stack, scopes and variables requests, so a scrub sends
+// the next one only after the snapshot that followed the previous (or a second, should none come);
+// the latest position is always sent, also once the drag has ended.
+let scrubTo = null, scrubSent = null, scrubTimer = null;
+function pumpScrub() {
+  if (scrubTo === null || scrubSent !== null || !snap || ended) return;
+  const cycle = scrubTo;
+  scrubTo = null;
+  if (cycle === snap.state.cycle) return;
+  scrubSent = { from: snap.state.cycle };
+  scrubTimer = setTimeout(() => {
+    scrubSent = null;
+    pumpScrub();
+  }, 1000);
+  post({ type: "seek", cycle });
+}
+let scrubFrame = false;
 function scrub(clientX) {
   const c = Math.round(at(clientX));
-  const first = scrubTo === null;
   scrubTo = Math.max(0, Math.max(view[0], Math.min(c, view[1], snap.state.frontier)));
-  if (first) requestAnimationFrame(() => {
-    if (scrubTo === null || !snap || ended) return;
-    if (scrubTo !== snap.state.cycle) post({ type: "seek", cycle: scrubTo });
-    scrubTo = null;
+  if (scrubFrame) return;
+  scrubFrame = true;
+  requestAnimationFrame(() => {
+    scrubFrame = false;
+    pumpScrub();
   });
 }
 

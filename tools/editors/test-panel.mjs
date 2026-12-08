@@ -298,5 +298,69 @@ test("relay: launched without stopping on entry, it is running", async () => {
   assertEqual(r.running, true);
 });
 
+test("relay: on a real adapter, the panel follows a launch, a breakpoint's stop and a seek", async () => {
+  const dap = (f) => url("editors", "vscode", "dap", f);
+  const { Adapter } = await import(dap("adapter.mjs"));
+  const { newLocalSession } = await import(dap("client.mjs"));
+  const { necro } = await import(dap("node-host.mjs"));
+  const fixture = join(root, "tools", "editors", "fixtures", "calls.psx.s");
+  const afterLine = readFileSync(fixture, "utf8").split(/\r?\n/).findIndex((l) => l.endsWith("@after") || l.includes("@after ")) + 1;
+  assert(afterLine > 0, "the fixture's @after marker");
+
+  const client = await newLocalSession();
+  const toCode = [], posted = []; // what VS Code is sent; what the panel is
+  let a = null;
+  // debug.js's wiring: the relay sees every request first and every message sent after VS Code
+  const relay = new MachineRelay({ client, description: () => a.description, onError: (e) => assert(false, "relay error: " + e.message) });
+  a = new Adapter({ client, send: (m) => { toCode.push(m); relay.sent(m); }, description: JSON.parse(necro.Debugger.describe("psx")) });
+  let seq = 1;
+  const req = async (command, args = {}) => {
+    const m = { seq: seq++, type: "request", command, arguments: args };
+    relay.request(m);
+    await a.handle(m);
+    return toCode.find((x) => x.type === "response" && x.request_seq === m.seq);
+  };
+  const until = async (what, ok) => {
+    for (let i = 0; i < 400 && !ok(); i++) await sleep(25);
+    assert(ok(), "timed out waiting for " + what);
+  };
+  const stops = () => toCode.filter((m) => m.type === "event" && m.event === "stopped");
+  const snaps = () => posted.filter((m) => m.type === "snapshot");
+
+  relay.attach((m) => posted.push(m));
+  relay.message({ type: "ready" });
+  await req("initialize", { adapterID: "necro", linesStartAt1: true });
+  const launching = req("launch", { program: fixture, stopOnEntry: true });
+  await req("setBreakpoints", { source: { path: fixture }, breakpoints: [{ line: afterLine }] });
+  await req("configurationDone");
+  await launching;
+  await until("init", () => posted.some((m) => m.type === "init"));
+  assertEqual(posted[0].type, "init", "init follows ready and the launch");
+  assertEqual(posted[0].description.machine, "psx");
+  assert(posted[0].lanes.length > 0, "lanes");
+
+  relay.message({ type: "want", views: [], timeline: { from: 0, to: 20000, width: 100, lanes: posted[0].lanes } });
+  await until("the first snapshot", () => snaps().length >= 1);
+  assertEqual(snaps()[0].running, false, "stopped on entry");
+
+  const n = snaps().length, stopped = stops().length;
+  await req("continue", { threadId: 1 });
+  await until("the breakpoint's stop", () => stops().length > stopped);
+  assertEqual(stops().at(-1).body.reason, "breakpoint");
+  await until("a snapshot after the stop", () => snaps().length > n && snaps().at(-1).running === false);
+  const atStop = snaps().at(-1).snapshot.state.cycle;
+
+  const m = snaps().length, goto = stops().length;
+  relay.message({ type: "seek", cycle: 5 });
+  await until("the goto stop", () => stops().length > goto);
+  assertEqual(stops().at(-1).body.reason, "goto", "VS Code is told of the seek");
+  await until("a fresh snapshot", () => snaps().length > m && snaps().at(-1).running === false);
+  const at5 = snaps().at(-1).snapshot.state.cycle;
+  assert(at5 <= 5 + 8 && at5 < atStop, `the panel's snapshot is at the seek: cycle ${at5}, was ${atStop}`);
+
+  await req("disconnect");
+  assertEqual(posted.at(-1).type, "ended");
+});
+
 const failed = await runTests();
 process.exit(failed ? 1 : 0);

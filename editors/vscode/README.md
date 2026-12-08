@@ -75,8 +75,11 @@ second while the program runs:
 * **SPU**: the voices, sound RAM and a playback of the timeline's visible range or from the cursor on.
 * **The timeline**: the mouse wheel zooms (so the lanes scroll with the scrollbar), dragging pans,
   and a click goes to that cycle, which the Call Stack, Variables and the highlighted line follow.
+  While paused, dragging the ruler scrubs through time; the view follows the cursor while running.
 * **Pad 1**: the keyboard and gamepads while running; paused, a click on a button holds or lets
-  go of it from the cursor on. What the pad does is recorded on the timeline.
+  go of it from the cursor on. What the pad does is recorded on the timeline. The keys are the
+  playground's: the arrows, Z X A S (Cross, Circle, Square, Triangle), Q W E R (L1, R1, L2, R2),
+  Enter (Start) and Backspace (Select).
 
 Closing the panel doesn't end the session; when the session ends the panel dims, and the
 next session (a restart too) takes it over. Turn

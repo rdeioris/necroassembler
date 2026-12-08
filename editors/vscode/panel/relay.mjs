@@ -149,8 +149,11 @@ export class MachineRelay {
       return;
     }
     this.inFlight = true;
+    // whether it ran when asked: a snapshot taken mid-run that lands after a stop isn't paused's;
+    // the stop's own refresh follows it
+    const running = this.running;
     this._call("snapshot", this.want)
-      .then((snapshot) => this._post({ type: "snapshot", snapshot, running: this.running }), () => {})
+      .then((snapshot) => this._post({ type: "snapshot", snapshot, running }), () => {})
       .finally(() => {
         this.inFlight = false;
         if (this.again) {
