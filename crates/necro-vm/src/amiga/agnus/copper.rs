@@ -15,12 +15,9 @@
 //! After a WAIT matches the copper's next fetch comes `COPPER_WAKE` CCKs later. COPJMP1 and
 //! COPJMP2 restart it at COP1LC or COP2LC, and so does the start of every frame, at COP1LC.
 
-use super::super::be16;
-use super::super::timing::COPPER_WAKE;
+use super::super::timing::{CHIP_MASK, COPPER_WAKE};
+use super::super::{be16, set_half};
 use crate::{Component, PagedMem, Reader, Writer};
-
-/// A copper location: 512 KB of chip RAM, word-aligned.
-const LC_MASK: u32 = 0x7_FFFE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopState {
@@ -110,8 +107,8 @@ impl Copper {
     /// Runs the copper's half of a CCK it owns, with the beam at (v, h): a fetch, and a MOVE's
     /// write as `Some((reg, value))`.
     pub fn cycle(&mut self, chip: &PagedMem, v: u16, h: u16, blitter_busy: bool) -> Option<(u16, u16)> {
-        let word = be16(chip, (self.pc & LC_MASK) as usize);
-        self.pc = self.pc.wrapping_add(2) & LC_MASK;
+        let word = be16(chip, (self.pc & CHIP_MASK) as usize);
+        self.pc = self.pc.wrapping_add(2) & CHIP_MASK;
         match self.state {
             CopState::Fetch1 => {
                 self.ir1 = word;
@@ -163,7 +160,7 @@ impl Copper {
     /// A write to COPxLCH (`low` false) or COPxLCL for location `which` (1 or 2).
     pub fn write_lc(&mut self, which: u8, low: bool, v: u16) {
         let lc = if which == 2 { &mut self.lc2 } else { &mut self.lc1 };
-        *lc = if low { *lc & 0xFFFF_0000 | v as u32 } else { *lc & 0xFFFF | (v as u32) << 16 } & LC_MASK;
+        *lc = set_half(*lc, low, v);
     }
 }
 

@@ -4,6 +4,7 @@
 //! break when asked: Amiga programs read open bus on purpose often enough.
 
 use super::paula::int::NAMES;
+use super::timing::CHIP_MASK;
 use super::Amiga;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +117,7 @@ impl Breakpoint {
             }
             Breakpoint::Line(n) => (h.new_line && m.sys.agnus.v == n).then(|| format!("line {n}")),
             Breakpoint::Copper(a) => {
-                (h.copper_fetch == Some(a & 0x7_FFFE)).then(|| format!("copper instruction at {:06X}", a & 0x7_FFFE))
+                (h.copper_fetch == Some(a & CHIP_MASK)).then(|| format!("copper instruction at {:06X}", a & CHIP_MASK))
             }
             Breakpoint::Blit => h.blit.map(|size| {
                 let (w, rows) = (size & 63, size >> 6);

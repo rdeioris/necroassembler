@@ -30,6 +30,9 @@ pub const BBUSY_DELAY: u8 = 1;
 pub const SAMPLE_TICKS: u64 = 161;
 /// Chip RAM.
 pub const CHIP_RAM: usize = 512 * 1024;
+/// A chip-RAM pointer (the copper's, the blitter's, bitplanes', sprites', audio's): 512 KB,
+/// word-aligned.
+pub const CHIP_MASK: u32 = 0x7_FFFE;
 /// The slot map: one byte per CCK of a long frame.
 pub const SLOT_MAP: usize = CCKS_PER_LINE as usize * LINES_LONG as usize;
 /// Lines 0-25 are the vertical blank (the line lane's "vblank" runs).

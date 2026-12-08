@@ -17,7 +17,8 @@
 //! DDFSTOP to $18 and $D8, BPU or DDF changes in the middle of a line, and a fetch window that
 //! runs past the end of the line ($E2).
 
-use super::super::be16;
+use super::super::timing::CHIP_MASK;
+use super::super::{be16, set_half};
 use crate::{Component, PagedMem, Reader, Writer};
 
 /// Low-res fetch unit: the plane at each of its 8 CCKs (0 = none). HRM, "Bitplane DMA".
@@ -26,8 +27,6 @@ pub const LORES_ORDER: [u8; 8] = [0, 4, 6, 2, 0, 3, 5, 1];
 pub const HIRES_ORDER: [u8; 4] = [4, 2, 3, 1];
 /// DDFSTRT and DDFSTOP hold H8-H3 in bits 7-2 (the OCS Agnus ignores the rest).
 const DDF_MASK: u16 = 0x00FC;
-/// A bitplane pointer: 512 KB of chip RAM, word-aligned.
-const PT_MASK: u32 = 0x7_FFFE;
 
 /// The bitplane registers as Agnus sees them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -93,11 +92,11 @@ impl Bitplanes {
     pub fn fetch(&mut self, chip: &PagedMem, n: u8, h: u16) -> u16 {
         let i = (n - 1) as usize;
         let word = be16(chip, self.pt[i] as usize);
-        self.pt[i] = self.pt[i].wrapping_add(2) & PT_MASK;
+        self.pt[i] = self.pt[i].wrapping_add(2) & CHIP_MASK;
         if h == self.last_fetch() {
             for p in 0..self.planes() as usize {
                 let m = if p % 2 == 0 { self.mod1 } else { self.mod2 };
-                self.pt[p] = self.pt[p].wrapping_add(m as i32 as u32) & PT_MASK;
+                self.pt[p] = self.pt[p].wrapping_add(m as i32 as u32) & CHIP_MASK;
             }
         }
         word
@@ -106,7 +105,7 @@ impl Bitplanes {
     /// A write to BPLxPTH (`low` false) or BPLxPTL for plane `n` (1-6).
     pub fn write_pt(&mut self, n: u8, low: bool, v: u16) {
         let p = &mut self.pt[(n - 1) as usize];
-        *p = if low { *p & 0xFFFF_0000 | v as u32 } else { *p & 0xFFFF | (v as u32) << 16 } & PT_MASK;
+        *p = set_half(*p, low, v);
     }
 
     /// BPLCON0 as Agnus sees it: HIRES (bit 15) and BPU (bits 14-12).

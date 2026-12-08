@@ -35,6 +35,13 @@ pub fn set_be16(m: &mut PagedMem, a: usize, v: u16) {
     m.write8(a + 1, v as u8);
 }
 
+/// A chip pointer with its high word (`low` false) or its low word set to `v` (a write to a
+/// register pair such as BPL1PTH and BPL1PTL), masked to chip RAM.
+pub fn set_half(pt: u32, low: bool, v: u16) -> u32 {
+    let pt = if low { pt & 0xFFFF_0000 | v as u32 } else { pt & 0xFFFF | (v as u32) << 16 };
+    pt & timing::CHIP_MASK
+}
+
 /// The input changes kept for the pad lane between two ticks.
 const PAD_NOTES: usize = 16;
 

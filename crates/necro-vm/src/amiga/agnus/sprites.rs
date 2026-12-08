@@ -28,12 +28,9 @@
 //! Agnus also sees the 68000's and the copper's writes to SPRxPOS and SPRxCTL, for VSTART and
 //! VSTOP.
 
-use super::super::be16;
-use super::super::timing::{SPRITE_FIRST_LINE, SPRITE_SLOT};
+use super::super::timing::{CHIP_MASK, SPRITE_FIRST_LINE, SPRITE_SLOT};
+use super::super::{be16, set_half};
 use crate::{Component, PagedMem, Reader, Writer};
-
-/// A sprite pointer: 512 KB of chip RAM, word-aligned.
-const PT_MASK: u32 = 0x7_FFFE;
 
 /// What a sprite's DMA does on the line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -122,7 +119,7 @@ impl SpriteDma {
     pub fn fetch(&mut self, chip: &PagedMem, n: u8, second: bool) -> (u16, u16) {
         let i = n as usize;
         let word = be16(chip, self.pt[i] as usize);
-        self.pt[i] = self.pt[i].wrapping_add(2) & PT_MASK;
+        self.pt[i] = self.pt[i].wrapping_add(2) & CHIP_MASK;
         let control = self.state[i] == SprState::Control;
         match (control, second) {
             (true, false) => {
@@ -142,7 +139,7 @@ impl SpriteDma {
     /// A write to SPRxPTH (`low` false) or SPRxPTL for sprite `n` (0-7).
     pub fn write_pt(&mut self, n: u8, low: bool, v: u16) {
         let p = &mut self.pt[n as usize];
-        *p = if low { *p & 0xFFFF_0000 | v as u32 } else { *p & 0xFFFF | (v as u32) << 16 } & PT_MASK;
+        *p = set_half(*p, low, v);
     }
 
     /// SPRxPOS as Agnus sees it: VSTART's bits 7-0.

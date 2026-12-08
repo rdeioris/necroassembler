@@ -63,8 +63,8 @@
 //! DMA even with BLTPRI set. It finishes by requesting the BLIT interrupt. BBUSY (DMACONR bit 14)
 //! reads set from `BBUSY_DELAY` CCKs after BLTSIZE is written; the blit starts with it.
 
-use super::super::timing::BBUSY_DELAY;
-use super::super::{be16, set_be16};
+use super::super::timing::{BBUSY_DELAY, CHIP_MASK};
+use super::super::{be16, set_be16, set_half};
 use crate::{Component, PagedMem, Reader, Writer};
 
 /// Each channel combination's cycles per word (BLTCON0 bits 11-8 = USEA..USED), as the HRM's
@@ -97,9 +97,6 @@ pub const SIGN: u16 = 1 << 6;
 /// A line pixel's cycles: C reads the pixel's word, D writes it back. ESTIMATE: the order; the
 /// HRM gives only the total, eight ticks a pixel (vAmiga, Task 24).
 pub const LINE_PATTERN: &str = "C-D-";
-
-/// A blitter pointer: 512 KB of chip RAM, word-aligned.
-const PT_MASK: u32 = 0x7_FFFE;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blitter {
@@ -271,18 +268,18 @@ impl Blitter {
     /// Moves pointer `i` by `by` bytes (backwards when descending).
     fn advance(&mut self, i: usize, by: i32) {
         let by = if self.descending() { -by } else { by };
-        self.pt[i] = (self.pt[i] as i32).wrapping_add(by) as u32 & PT_MASK;
+        self.pt[i] = (self.pt[i] as i32).wrapping_add(by) as u32 & CHIP_MASK;
     }
 
     /// Channel `i` (A, B or C) reads its next word into BLTxDAT.
     fn read(&mut self, chip: &PagedMem, i: usize) {
-        self.dat[i] = be16(chip, (self.pt[i] & PT_MASK) as usize);
+        self.dat[i] = be16(chip, (self.pt[i] & CHIP_MASK) as usize);
         self.advance(i, 2);
     }
 
     /// D writes the pending word: its address and value into `wrote`.
     fn write_d(&mut self, chip: &mut PagedMem, wrote: &mut Option<(u32, u16)>) {
-        let at = self.pt[3] & PT_MASK;
+        let at = self.pt[3] & CHIP_MASK;
         set_be16(chip, at as usize, self.d_hold);
         *wrote = Some((at, self.d_hold));
         self.advance(3, 2);
@@ -337,12 +334,12 @@ impl Blitter {
         match self.step {
             0 => {
                 if self.uses(USEC) {
-                    self.dat[2] = be16(chip, (self.pt[2] & PT_MASK) as usize);
+                    self.dat[2] = be16(chip, (self.pt[2] & CHIP_MASK) as usize);
                 }
                 self.pixel();
             }
             2 if self.d_pending => {
-                let at = self.pt[3] & PT_MASK;
+                let at = self.pt[3] & CHIP_MASK;
                 set_be16(chip, at as usize, self.d_hold);
                 *wrote = Some((at, self.d_hold));
                 self.d_pending = false;
@@ -379,7 +376,7 @@ impl Blitter {
     fn line_step(&mut self) {
         let minor = self.con1 & SIGN == 0;
         let term = (self.pt[0] as i16).wrapping_add(self.modulo[if minor { 0 } else { 1 }] & !1);
-        self.pt[0] = (self.pt[0] & !0xFFFF | term as u16 as u32) & PT_MASK;
+        self.pt[0] = (self.pt[0] & !0xFFFF | term as u16 as u32) & CHIP_MASK;
         self.con1 = if term < 0 { self.con1 | SIGN } else { self.con1 & !SIGN };
         let (sud, sul, aul) = (self.con1 & SUD != 0, self.con1 & SUL != 0, self.con1 & AUL != 0);
         // x-major (SUD): always left or right, sometimes up or down; y-major the other way round
@@ -410,13 +407,13 @@ impl Blitter {
             (false, _) => (ash + 1, 0),
         };
         self.con0 = self.con0 & 0x0FFF | ash << 12;
-        self.pt[2] = (self.pt[2] as i32).wrapping_add(by) as u32 & PT_MASK;
+        self.pt[2] = (self.pt[2] as i32).wrapping_add(by) as u32 & CHIP_MASK;
     }
 
     /// One pixel up or down: the C pointer by BLTCMOD.
     fn line_y(&mut self, up: bool) {
         let m = self.modulo[2] as i32 & !1;
-        self.pt[2] = (self.pt[2] as i32).wrapping_add(if up { -m } else { m }) as u32 & PT_MASK;
+        self.pt[2] = (self.pt[2] as i32).wrapping_add(if up { -m } else { m }) as u32 & CHIP_MASK;
     }
 
     fn finish(&mut self) -> bool {
@@ -504,7 +501,7 @@ impl Blitter {
     /// A write to BLTxPTH (`low` false) or BLTxPTL for channel `i` (A 0, B 1, C 2, D 3).
     pub fn write_pt(&mut self, i: usize, low: bool, v: u16) {
         let pt = &mut self.pt[i];
-        *pt = if low { *pt & 0xFFFF_0000 | v as u32 } else { *pt & 0xFFFF | (v as u32) << 16 } & PT_MASK;
+        *pt = set_half(*pt, low, v);
     }
 }
 

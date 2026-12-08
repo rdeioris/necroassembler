@@ -73,7 +73,8 @@
 //! box filter; every `SAMPLE_TICKS` ticks (44,061 Hz) the averages (rounded towards zero) are a
 //! sample.
 
-use super::timing::{IPL_DELAY, SAMPLE_TICKS};
+use super::set_half;
+use super::timing::{CHIP_MASK, IPL_DELAY, SAMPLE_TICKS};
 use crate::{Component, Reader, Writer};
 
 /// The INTREQ/INTENA bits.
@@ -109,9 +110,6 @@ const SOURCES: u16 = 0x3FFF;
 
 /// DMACON's master switch, AUDxEN being bits 0-3.
 const DMAEN: u16 = 1 << 9;
-
-/// An audio pointer or location: 512 KB of chip RAM, word-aligned.
-const PT_MASK: u32 = 0x7_FFFE;
 
 /// The HRM's states.
 pub mod state {
@@ -303,8 +301,8 @@ impl Paula {
     pub fn write_audio(&mut self, n: usize, reg: u16, v: u16) {
         let c = &mut self.ch[n];
         match reg {
-            0 => c.lc = (c.lc & 0xFFFF | (v as u32) << 16) & PT_MASK,
-            1 => c.lc = (c.lc & 0xFFFF_0000 | v as u32) & PT_MASK,
+            0 => c.lc = set_half(c.lc, false, v),
+            1 => c.lc = set_half(c.lc, true, v),
             2 => c.len = v,
             3 => c.per = v,
             4 => c.vol = Channel::volume(v),
@@ -332,7 +330,7 @@ impl Paula {
             }
         } else {
             c.left = c.left.wrapping_sub(1);
-            c.pt = c.pt.wrapping_add(2) & PT_MASK;
+            c.pt = c.pt.wrapping_add(2) & CHIP_MASK;
         }
     }
 
