@@ -13,6 +13,7 @@ pub mod denise;
 pub mod hunks;
 pub mod input;
 pub mod paula;
+pub mod state;
 pub mod timing;
 
 pub use self::breakpoint::Breakpoint;
@@ -46,6 +47,9 @@ pub struct Amiga {
     stop: Option<Stop>,
     /// An instruction's program was running at the end of the last tick (to see one start).
     was_instr: bool,
+    /// The address of the instruction whose program is running (IRD's when it started): the core
+    /// keeps its own private, and IRD moves on to the next instruction mid-way.
+    instr_pc: u32,
     /// The audio sample the last tick made, if it made one: not saved (`take_sample` takes it
     /// on the tick that made it).
     sample: Option<(i16, i16)>,
@@ -69,6 +73,7 @@ impl Amiga {
             cycle: 0,
             stop: None,
             was_instr: false,
+            instr_pc: 0,
             sample: None,
             pad_notes: vec![],
         })
@@ -80,7 +85,15 @@ impl Amiga {
         let running = self.cpu.opcode().is_some();
         let started = running && (!self.was_instr || self.cpu.retired.is_some());
         self.was_instr = running;
+        if started {
+            self.instr_pc = self.cpu.ird_pc & 0xFF_FFFF;
+        }
         started
+    }
+
+    /// The address of the instruction running (the last one started), 24 bits.
+    pub fn instr_pc(&self) -> u32 {
+        self.instr_pc
     }
 
     /// A point on the IRQ lane for each Paula source requested or cleared on this tick.
@@ -162,6 +175,7 @@ impl Machine for Amiga {
         self.cpu.save(w);
         self.sys.save(w);
         w.bool(self.was_instr);
+        w.u32(self.instr_pc);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -170,6 +184,7 @@ impl Machine for Amiga {
         self.cpu.restore(r);
         self.sys.restore(r);
         self.was_instr = r.bool();
+        self.instr_pc = r.u32();
         self.stop = None;
         self.sample = None;
     }

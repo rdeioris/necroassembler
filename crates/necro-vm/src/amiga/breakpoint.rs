@@ -16,7 +16,7 @@ pub enum Breakpoint {
     Write(u32, u32),
     /// The 68000 takes an interrupt of this level (1-7).
     Irq(u8),
-    /// Paula's source is requested: its INTREQ bit, as a mask.
+    /// Paula's source is requested, already pending or not: its INTREQ bit, as a mask.
     Int(u16),
     /// A custom register (its offset) is written, by the 68000 or the copper.
     Custom(u16),
@@ -108,7 +108,7 @@ impl Breakpoint {
                 _ => None,
             },
             Breakpoint::Int(bits) => {
-                let hit = h.int_set & bits;
+                let hit = h.int_requested & bits;
                 (hit != 0).then(|| {
                     let name = NAMES[hit.trailing_zeros() as usize];
                     format!("{name} requested")

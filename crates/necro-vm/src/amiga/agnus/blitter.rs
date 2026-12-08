@@ -236,6 +236,18 @@ impl Blitter {
         self.bbusy() && !self.wants()
     }
 
+    /// The cycle it runs next, for the debugger: 'A', 'B', 'C', 'D' or '-' (idle); None when no
+    /// blit is running.
+    pub fn channel(&self) -> Option<char> {
+        if !self.bbusy() {
+            None
+        } else if self.flush {
+            Some('D')
+        } else {
+            Some(self.pattern()[self.step as usize] as char)
+        }
+    }
+
     fn pattern(&self) -> &'static [u8] {
         if self.line() {
             LINE_PATTERN.as_bytes()

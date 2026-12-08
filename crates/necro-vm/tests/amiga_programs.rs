@@ -425,3 +425,96 @@ fn the_controllers_reach_the_68000_through_the_counters_cia_a_and_potgor() {
     let pad: Vec<&str> = t.points.iter().filter(|p| p.lane == Lane::Pad).map(|p| p.text.as_str()).collect();
     assert_eq!(pad, ["joystick up left fire", "mouse +5,-2 right", "joystick centred", "mouse +3,+0 left"]);
 }
+
+/// Braces and brackets balance outside the strings, and no string is left open.
+fn balanced(json: &str) -> bool {
+    let (mut depth, mut in_str, mut escaped) = (vec![], false, false);
+    for c in json.chars() {
+        if in_str {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '{' | '[' => depth.push(c),
+            '}' if depth.pop() != Some('{') => return false,
+            ']' if depth.pop() != Some('[') => return false,
+            _ => {}
+        }
+    }
+    depth.is_empty() && !in_str
+}
+
+#[test]
+fn the_state_json_describes_the_whole_machine() {
+    use necro_vm::amiga::state::state_json;
+    let m = run_frames("examples/amiga/copperlist.s", 2);
+    let s = state_json(&m, &|_| Some(7));
+    assert!(balanced(&s), "{s}");
+    #[rustfmt::skip]
+    let keys = [
+        "machine", "cpu", "d", "a", "usp", "ssp", "sr", "flags", "pc", "ird", "irc", "instr", "line", "bus", "wait",
+        "beam", "v", "h", "lof", "dmacon", "owner", "copper", "state", "waiting_for", "blitter", "busy", "zero", "x",
+        "y", "channel", "denise", "bplcon0", "bplcon1", "bplcon2", "diw", "ddf", "colors", "sprites", "paula",
+        "intena", "intreq", "channels", "cia_a", "cia_b", "tod", "icr", "mask", "overlay", "input",
+    ];
+    for k in keys {
+        assert!(s.contains(&format!("\"{k}\":")), "no {k} in {s}");
+    }
+    assert!(s.starts_with(r#"{"machine":"amiga","#), "{s}");
+    assert!(s.contains(r#""overlay":false"#), "{s}");
+    let dmacon = &s[s.find(r#""dmacon":"#).unwrap()..];
+    let dmacon = &dmacon[..dmacon.find('}').unwrap()];
+    assert!(dmacon.contains(r#""COPEN""#), "{dmacon}");
+    assert!(dmacon.contains(r#""BPLEN""#) && dmacon.contains(r#""DMAEN""#), "{dmacon}");
+    assert!(s.contains(r#""line":7"#), "the source line of the instruction: {s}");
+    // the program loops on `forever bra.s forever`
+    assert!(s.contains(r#""instr":{"pc":"#) && s.contains(r#""text":"bra.s $"#), "{s}");
+    assert!(s.contains(r#""bits":["VERTB"]"#), "VERTB pending, never cleared: {s}");
+}
+
+#[test]
+fn breakpoints_stop_on_paula_sources_copper_fetches_blits_and_lines() {
+    use necro_vm::amiga::timing::TICKS_PER_FRAME;
+    use necro_vm::amiga::Breakpoint;
+    use necro_vm::{Stop, Timeline};
+    let mut tl = Timeline::new(run_frames("examples/amiga/copperlist.s", 2));
+    // VERTB at the start of every frame, though nothing has cleared it since the last one
+    assert_ne!(tl.m.sys.paula.intreq & 0x20, 0, "VERTB pending");
+    tl.m.breakpoints = vec![Breakpoint::parse("int:VERTB").unwrap()];
+    let Some(Stop::Breakpoint(why)) = tl.run(TICKS_PER_FRAME) else { panic!("no VERTB in a frame") };
+    assert_eq!(why, "VERTB requested");
+    assert_eq!(tl.m.sys.agnus.v, 0);
+    // the copper restarts from COP1LC at every frame: its first fetch is there
+    let lc1 = tl.m.sys.agnus.copper.lc1;
+    assert_ne!(lc1, 0);
+    tl.m.breakpoints = vec![Breakpoint::parse(&format!("copper:{lc1:06X}")).unwrap()];
+    let Some(Stop::Breakpoint(why)) = tl.run(TICKS_PER_FRAME) else { panic!("no copper fetch at COP1LC") };
+    assert_eq!(why, format!("copper instruction at {lc1:06X}"));
+    assert_eq!(tl.m.sys.agnus.copper.pc, lc1 + 2, "it has read the first word");
+    assert_eq!(tl.m.sys.agnus.v, 0);
+    // a line
+    tl.m.breakpoints = vec![Breakpoint::parse("line:100").unwrap()];
+    let Some(Stop::Breakpoint(why)) = tl.run(TICKS_PER_FRAME) else { panic!("no line 100") };
+    assert_eq!(why, "line 100");
+    assert_eq!((tl.m.sys.agnus.v, tl.m.sys.agnus.h), (100, 0));
+    // the first blit of blitter.s clears the screen: D only, 768 rows of 20 words
+    let rom = boot_rom(&assemble_amiga("examples/amiga/blitter.s"));
+    let mut tl = Timeline::new(Amiga::new(&rom).unwrap());
+    tl.m.breakpoints = vec![Breakpoint::parse("blit").unwrap()];
+    let Some(Stop::Breakpoint(why)) = tl.run(TICKS_PER_FRAME * 4) else { panic!("no blit") };
+    assert_eq!(why, "blit started: BLTSIZE C014 (20 x 768 words)");
+    assert_eq!(tl.m.sys.agnus.blitter.con0, 0x0100);
+    assert!(tl.m.sys.agnus.blitter.busy);
+    // once BBUSY reads set, the state shows the channel it runs next: D's cycle or the idle one
+    tl.m.breakpoints.clear();
+    tl.run(4);
+    let s = necro_vm::amiga::state::state_json(&tl.m, &|_| None);
+    assert!(s.contains(r#""busy":true"#) && s.contains(r#""use":"D""#), "{s}");
+    assert!(s.contains(r#""channel":"D""#) || s.contains(r#""channel":"-""#), "{s}");
+}

@@ -61,6 +61,10 @@ pub struct Happened {
     pub int_set: u16,
     /// Paula's sources cleared.
     pub int_cleared: u16,
+    /// Paula's sources requested on this tick, already pending or not (for `int:` breakpoints):
+    /// Agnus's and the audio channels' requests and INTREQ writes with SET; the CIAs' lines, which
+    /// are levels, only when they set a clear bit.
+    pub int_requested: u16,
     /// The beam started a line.
     pub new_line: bool,
     /// The copper read an instruction's first word here.
@@ -159,6 +163,7 @@ impl System {
             let mut ev = Events::default();
             self.agnus.cck(cpu_wants, self.paula.audio_wants(), &mut self.chip, &mut ev);
             self.paula.request(ev.request);
+            self.happened.int_requested |= ev.request;
             // an audio slot's word goes straight to Paula's latch, not through `custom[]`
             if let Owner::Audio(n) = self.agnus.owner {
                 let word = be16(&self.chip, self.paula.ch[n as usize].pt as usize);
@@ -202,6 +207,7 @@ impl System {
         let mut req = 0;
         self.paula.audio_cck(self.agnus.dmacon, &mut req);
         self.paula.request(req);
+        self.happened.int_requested |= req;
         let blocks = std::mem::take(&mut self.paula.blocks);
         for n in (0..4).filter(|n| blocks >> n & 1 != 0) {
             let c = &self.paula.ch[n];
@@ -256,6 +262,7 @@ impl System {
     fn int_changed(&mut self, before: u16) {
         let now = self.paula.intreq;
         self.happened.int_set |= now & !before;
+        self.happened.int_requested |= now & !before;
         self.happened.int_cleared |= before & !now;
     }
 
@@ -415,7 +422,12 @@ impl System {
         let before = self.paula.intreq;
         match offset {
             0x09A => self.paula.write_intena(v),
-            0x09C => self.paula.write_intreq(v),
+            0x09C => {
+                self.paula.write_intreq(v);
+                if v & 0x8000 != 0 {
+                    self.happened.int_requested |= v & 0x3FFF;
+                }
+            }
             0x096 => self.agnus.write_dmacon(v),
             0x02A => self.agnus.write_vposw(v),
             0x02E => self.agnus.copper.danger = v & 2 != 0, // COPCON: CDANG
