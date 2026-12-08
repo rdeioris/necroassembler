@@ -19,6 +19,8 @@ pub const E_DIV: u64 = 10;
 pub const E_SYNC: u64 = 9;
 /// Fewest ticks a CIA access waits past DTACK's sample. ESTIMATE: vAmiga.
 pub const E_MIN_WAIT: u64 = 4;
+/// Ticks between Paula's level changing and the 68000 seeing it on IPL. ESTIMATE: vAmiga.
+pub const IPL_DELAY: u8 = 2;
 /// Chip RAM.
 pub const CHIP_RAM: usize = 512 * 1024;
 

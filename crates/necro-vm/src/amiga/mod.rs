@@ -7,15 +7,17 @@
 pub mod breakpoint;
 pub mod bus;
 pub mod cia;
-pub mod hunks;
 pub mod custom;
+pub mod hunks;
+pub mod paula;
 pub mod timing;
 
 pub use self::breakpoint::Breakpoint;
 pub use self::bus::{Happened, System};
 
+use self::paula::int::NAMES;
 use crate::genesis::m68k::M68k;
-use crate::{Component, Machine, PagedMem, Reader, Stop, Trace, Writer};
+use crate::{Component, Lane, Machine, PagedMem, Reader, Stop, Trace, Writer};
 
 /// The big-endian word at `a` (even): the 68000's view of memory.
 pub fn be16(m: &PagedMem, a: usize) -> u16 {
@@ -59,6 +61,16 @@ impl Amiga {
         started
     }
 
+    /// A point on the IRQ lane for each Paula source requested or cleared on this tick.
+    fn int_points(&self, trace: &mut Trace, cycle: u64) {
+        let h = &self.sys.happened;
+        for (bits, what) in [(h.int_set, "requested"), (h.int_cleared, "cleared")] {
+            for name in NAMES.iter().enumerate().filter(|(i, _)| bits >> i & 1 != 0).map(|(_, n)| n) {
+                trace.point(Lane::Irq, cycle, "int", || format!("{name} {what}"));
+            }
+        }
+    }
+
     fn check_breakpoints(&mut self) {
         let started = self.instr_started();
         if let Some(why) = self.breakpoints.iter().find_map(|b| b.hit(self, started)) {
@@ -82,6 +94,7 @@ impl Machine for Amiga {
         // Agnus, Denise, Paula, the CIAs: grows task by task
         self.sys.chipset(trace);
         self.cpu.tick(&mut self.sys, trace, c);
+        self.int_points(trace, c);
         self.check_breakpoints();
         self.cycle += 1;
     }
@@ -185,5 +198,61 @@ mod tests {
             n.tick(&mut t);
         }
         assert_eq!(n.state_hash(), after);
+    }
+
+    /// Assembles `src` (necroassembler's 68000 syntax, `.org $FC0000, $FFFFFF`) into a 256 KB ROM.
+    fn assemble_rom(src: &str) -> Vec<u8> {
+        let out = necroassembler::assemble_str(src, "68000", &necroassembler::source::NoFs).map_err(|e| e.render());
+        let bytes = out.unwrap().bytes;
+        assert_eq!(bytes.len(), 256 * 1024);
+        bytes
+    }
+
+    const TIMER_IRQ_ROM: &str = "
+        .org    $FC0000, $FFFFFF
+        dc.l    $80000, reset
+reset:  move.w  #$2700,sr
+        move.b  #3,$BFE201              ; OVL and LED are outputs
+        move.b  #2,$BFE001              ; OVL = 0
+        lea     handler(pc),a0
+        move.l  a0,$68.w                ; level 2 autovector
+        move.b  #20,$BFE401             ; CIA-A timer A: 20 E clocks
+        move.b  #0,$BFE501
+        move.b  #$81,$BFED01            ; ICR: enable timer A
+        move.b  #$19,$BFEE01            ; CRA: load, one-shot, start
+        move.w  #$C008,$DFF09A          ; INTENA: INTEN and PORTS
+        move.w  #$2000,sr               ; mask 0
+.loop:  bra.s   .loop
+handler:
+        moveq   #1,d1
+        move.b  $BFED01,d0              ; reading the ICR releases /IRQ
+        move.w  #$0008,$DFF09C          ; clear PORTS
+        rte
+";
+
+    #[test]
+    fn a_cia_timer_interrupts_the_68000_at_level_2() {
+        // the Irq breakpoint stops on the tick the interrupt is taken
+        let mut tl = crate::Timeline::new(Amiga::new(&assemble_rom(TIMER_IRQ_ROM)).unwrap());
+        tl.m.breakpoints = vec![Breakpoint::Irq(2)];
+        let Some(Stop::Breakpoint(why)) = tl.run(2000) else { panic!("no level 2 interrupt") };
+        assert!(why.contains("level 2"), "{why}");
+        assert_eq!(tl.m.cpu.last_exception.map(|e| e.0), Some(26));
+        // the whole run, traced
+        let mut m = Amiga::new(&assemble_rom(TIMER_IRQ_ROM)).unwrap();
+        let mut t = Trace::on();
+        for _ in 0..2000 {
+            m.tick(&mut t);
+        }
+        assert_eq!(m.cpu.d[1], 1, "the handler ran");
+        assert_eq!(m.cpu.sr >> 8 & 7, 0, "and returned to mask 0");
+        let text = |lane| t.points.iter().filter(|p| p.lane == lane).map(|p| p.text.clone()).collect::<Vec<_>>();
+        assert!(
+            text(Lane::Exception).iter().any(|s| s.to_lowercase().contains("level 2")),
+            "{:?}",
+            text(Lane::Exception)
+        );
+        assert!(text(Lane::Irq).iter().any(|s| s == "PORTS requested"));
+        assert!(text(Lane::Irq).iter().any(|s| s == "PORTS cleared"));
     }
 }

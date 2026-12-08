@@ -11,12 +11,13 @@
 //! - $F80000-$FFFFFF the ROM, 512 KB, or 256 KB seen twice.
 //! - Anything else: nothing answers, and a read gives the last word that was on the bus.
 //!
-//! A CIA access is synchronised to the E clock (one tick in ten): it waits until the tick on which
+//! A CIA access, and the interrupt acknowledge (the Amiga autovectors every level through VPA), is synchronised to the E clock (one tick in ten): it waits until the tick on which
 //! `cycle % E_DIV == E_SYNC`, and at least `E_MIN_WAIT` ticks after it began. Everything else is
 //! answered at once for now: the 68000's chip-bus slots come with Agnus.
 
 use super::cia::Cia;
 use super::custom::{self, Dir};
+use super::paula::Paula;
 use super::timing::{CHIP_RAM, E_DIV, E_MIN_WAIT, E_SYNC, TICKS_PER_FRAME, TICKS_PER_LINE};
 use super::{be16, set_be16};
 use crate::genesis::m68k::bus::{Access, CpuBus, Kind, Reply};
@@ -41,6 +42,10 @@ pub struct Happened {
     pub unmapped: Option<String>,
     /// A custom register written: its offset.
     pub custom_write: Option<u16>,
+    /// Paula's sources requested (INTREQ bits that went from clear to set).
+    pub int_set: u16,
+    /// Paula's sources cleared.
+    pub int_cleared: u16,
 }
 
 /// Everything outside the 68000.
@@ -51,6 +56,7 @@ pub struct System {
     pub chip: PagedMem,
     pub cia_a: Cia,
     pub cia_b: Cia,
+    pub paula: Paula,
     /// The last value written to each custom register ($DFF000 + 2*i).
     pub custom: [u16; 256],
     pub cycle: u64,
@@ -84,6 +90,7 @@ impl System {
             chip: PagedMem::new(CHIP_RAM),
             cia_a: Cia::new(),
             cia_b: Cia::new(),
+            paula: Paula::new(),
             custom: [0; 256],
             cycle: 0,
             open_bus: 0,
@@ -98,9 +105,9 @@ impl System {
         !(self.cia_a.ddra & 1 != 0 && self.cia_a.pra & 1 == 0)
     }
 
-    /// Agnus, Denise, Paula and the CIAs, once a tick before the 68000's clock. For now only the
-    /// CIAs: the E clock, and the TOD pulses computed from the tick (CIA-A's once a frame, CIA-B's
-    /// once a line); Agnus's beam replaces those.
+    /// Agnus, Denise, Paula and the CIAs, once a tick before the 68000's clock. For now the CIAs:
+    /// the E clock, and the TOD pulses computed from the tick (CIA-A's once a frame, CIA-B's once
+    /// a line; Agnus's beam replaces those); and Paula, which takes the CIAs' /IRQ lines.
     pub fn chipset(&mut self, _trace: &mut Trace) {
         if self.cycle % E_DIV == 0 {
             self.cia_a.e_tick();
@@ -112,6 +119,16 @@ impl System {
         if self.cycle % TICKS_PER_LINE == 0 {
             self.cia_b.tod_tick();
         }
+        let before = self.paula.intreq;
+        self.paula.tick(self.cia_a.irq(), self.cia_b.irq());
+        self.int_changed(before);
+    }
+
+    /// Notes what changed in INTREQ since `before`, for the trace and the breakpoints.
+    fn int_changed(&mut self, before: u16) {
+        let now = self.paula.intreq;
+        self.happened.int_set |= now & !before;
+        self.happened.int_cleared |= before & !now;
     }
 
     fn rom_word(&self, addr: u32) -> u16 {
@@ -125,6 +142,8 @@ impl System {
         match custom::reg(offset) {
             // the original Denise has no ID register: nothing drives the bus
             Some(r) if r.dir == Dir::R && r.name == "DENISEID" => self.open_bus,
+            Some(r) if r.dir == Dir::R && r.name == "INTENAR" => self.paula.intena,
+            Some(r) if r.dir == Dir::R && r.name == "INTREQR" => self.paula.intreq,
             // the chips that drive the read registers come in later tasks
             Some(r) if r.dir == Dir::R => 0,
             _ => self.open_bus,
@@ -254,14 +273,22 @@ impl System {
     pub fn custom_write(&mut self, offset: u16, v: u16) {
         self.custom[(offset / 2) as usize] = v;
         self.happened.custom_write = Some(offset);
+        let before = self.paula.intreq;
+        match offset {
+            0x09A => self.paula.write_intena(v),
+            0x09C => self.paula.write_intreq(v),
+            _ => {}
+        }
+        self.int_changed(before);
     }
 }
 
 impl CpuBus for System {
     fn access(&mut self, a: &Access, _trace: &mut Trace, _cycle: u64) -> Reply {
         let addr = a.addr & 0xFF_FFFF;
-        if matches!(addr, 0xA0_0000..=0xBF_FFFF) && a.kind != Kind::Iack {
-            // the 68000's bus cycle is asynchronous: the CIA answers on the E clock
+        if a.kind == Kind::Iack || matches!(addr, 0xA0_0000..=0xBF_FFFF) {
+            // the 68000's bus cycle is asynchronous: the CIA answers on the E clock, and so does
+            // the interrupt acknowledge, which the Amiga autovectors through VPA
             let since = *self.cia_since.get_or_insert(self.cycle);
             if self.cycle % E_DIV != E_SYNC || self.cycle - since < E_MIN_WAIT {
                 self.wait_cause = Some("E clock");
@@ -271,6 +298,8 @@ impl CpuBus for System {
             self.wait_cause = None;
         }
         match a.kind {
+            // the autovector, without touching the data bus or reading anything
+            Kind::Iack => Reply::Ready(0xFFFF),
             Kind::Write => {
                 self.write(addr, a.byte, a.value);
                 self.happened.write = Some((addr, a.value as u32));
@@ -286,9 +315,8 @@ impl CpuBus for System {
         }
     }
 
-    /// Paula's interrupts come in Task 5.
     fn ipl(&self) -> u8 {
-        0
+        self.paula.ipl()
     }
 
     fn bus_requested(&self) -> bool {
@@ -304,6 +332,7 @@ impl Component for System {
     fn save(&self, w: &mut Writer) {
         self.cia_a.save(w);
         self.cia_b.save(w);
+        self.paula.save(w);
         for v in self.custom {
             w.u16(v);
         }
@@ -318,6 +347,7 @@ impl Component for System {
     fn restore(&mut self, r: &mut Reader) {
         self.cia_a.restore(r);
         self.cia_b.restore(r);
+        self.paula.restore(r);
         for v in self.custom.iter_mut() {
             *v = r.u16();
         }
@@ -334,6 +364,7 @@ impl Component for System {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::amiga::paula::int;
     use crate::genesis::m68k::bus::{Access, Kind};
     use crate::{Reader, Trace, Writer};
 
@@ -480,5 +511,79 @@ mod tests {
         let mut sys = System::new(&rom());
         access(&mut sys, Kind::Write, 0x00DF_F006, false, 0); // VHPOSR
         assert!(sys.happened.unmapped.as_deref().unwrap().contains("read-only VHPOSR"));
+    }
+
+    #[test]
+    fn an_interrupt_acknowledge_waits_for_the_e_clock_and_answers_the_autovector() {
+        let mut sys = System::new(&rom());
+        sys.cycle = 1000;
+        sys.open_bus = 0x1234;
+        let a = Access { kind: Kind::Iack, addr: 0x00FF_FFF5, byte: true, fc: 7, value: 0, rmw: false };
+        let mut first = None;
+        let done = loop {
+            match sys.access(&a, &mut Trace::default(), sys.cycle) {
+                Reply::Ready(v) => break v,
+                Reply::Wait(h) => {
+                    assert_eq!(h, HELD);
+                    assert_eq!(sys.wait_cause, Some("E clock"));
+                    first.get_or_insert(sys.cycle);
+                    sys.cycle += 1;
+                }
+            }
+        };
+        assert_eq!(done, 0xFFFF);
+        assert_eq!(sys.cycle % E_DIV, E_SYNC);
+        assert!(sys.cycle - 1000 >= E_MIN_WAIT);
+        assert_eq!(sys.wait_cause, None);
+        assert_eq!(sys.cia_since, None);
+        assert_eq!(sys.open_bus, 0x1234, "an IACK leaves the data bus alone");
+        assert_eq!(sys.happened, Happened::default());
+    }
+
+    #[test]
+    fn intena_and_intreq_are_written_and_read_back_through_the_custom_registers() {
+        let mut sys = System::new(&rom());
+        access(&mut sys, Kind::Write, 0x00DF_F09A, false, 0xC028); // INTENA: INTEN, PORTS, VERTB
+        access(&mut sys, Kind::Write, 0x00DF_F09C, false, 0x8008); // INTREQ: PORTS
+        assert_eq!(access(&mut sys, Kind::Read, 0x00DF_F01C, false, 0), 0x4028, "INTENAR has INTEN in bit 14");
+        assert_eq!(access(&mut sys, Kind::Read, 0x00DF_F01E, false, 0), 0x0008);
+        assert_eq!(sys.happened.int_set, int::PORTS);
+        access(&mut sys, Kind::Write, 0x00DF_F09C, false, 0x0008);
+        assert_eq!(access(&mut sys, Kind::Read, 0x00DF_F01E, false, 0), 0);
+        assert_eq!(sys.happened.int_cleared, int::PORTS);
+    }
+
+    #[test]
+    fn the_ipl_follows_paula_and_a_cia_irq_sets_ports_and_exter() {
+        let mut sys = System::new(&rom());
+        sys.paula.write_intena(0xC000 | 0x3FFF);
+        sys.cia_a.icr = 1;
+        sys.cia_a.mask = 1;
+        for c in 0..4 {
+            sys.cycle = c;
+            sys.chipset(&mut Trace::default());
+        }
+        assert_eq!(sys.paula.intreq & int::PORTS, int::PORTS);
+        assert_eq!(sys.ipl(), 2);
+        sys.cia_b.icr = 1;
+        sys.cia_b.mask = 1;
+        for c in 4..8 {
+            sys.cycle = c;
+            sys.chipset(&mut Trace::default());
+        }
+        assert_eq!(sys.ipl(), 6);
+    }
+
+    #[test]
+    fn paula_is_saved_and_restored() {
+        let mut sys = System::new(&rom());
+        sys.paula.write_intena(0xC020);
+        sys.paula.write_intreq(0x8020);
+        sys.paula.tick(false, false);
+        let mut w = Writer::new();
+        sys.save(&mut w);
+        let mut t = System::new(&rom());
+        t.restore(&mut Reader::new(&w.buf));
+        assert_eq!(t.paula, sys.paula);
     }
 }

@@ -3,6 +3,7 @@
 //! the others on what the system reports for the tick (`bus::Happened`). Unmapped accesses only
 //! break when asked: Amiga programs read open bus on purpose often enough.
 
+use super::paula::int::NAMES;
 use super::Amiga;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,12 +28,6 @@ pub enum Breakpoint {
     /// An access hits nothing, or a custom register is used the wrong way.
     Unmapped,
 }
-
-/// Paula's interrupt sources, by INTREQ bit.
-pub const INT_NAMES: [&str; 14] = [
-    "TBE", "DSKBLK", "SOFT", "PORTS", "COPER", "VERTB", "BLIT", "AUD0", "AUD1", "AUD2", "AUD3", "RBF", "DSKSYN",
-    "EXTER",
-];
 
 fn hex(s: &str) -> Result<u32, String> {
     let digits = s.trim_start_matches("0x").trim_start_matches('$');
@@ -60,11 +55,11 @@ impl Breakpoint {
                     .ok_or_else(|| format!("'{s}': expected a level 1-7"))?,
             ),
             "int" => Breakpoint::Int(
-                INT_NAMES
+                NAMES
                     .iter()
                     .position(|n| n.eq_ignore_ascii_case(arg))
                     .map(|i| 1 << i)
-                    .ok_or_else(|| format!("'{s}': expected one of {}", INT_NAMES.join(", ")))?,
+                    .ok_or_else(|| format!("'{s}': expected one of {}", NAMES.join(", ")))?,
             ),
             "custom" => {
                 let off = hex(arg)?;
@@ -106,12 +101,19 @@ impl Breakpoint {
                 format!("{name} ({off:03X}) written")
             }),
             Breakpoint::Unmapped => h.unmapped.clone(),
+            Breakpoint::Irq(n) => match m.cpu.last_exception {
+                Some((v, at)) if v == 24 + n => Some(format!("level {n} interrupt taken at {at:06X}")),
+                _ => None,
+            },
+            Breakpoint::Int(bits) => {
+                let hit = h.int_set & bits;
+                (hit != 0).then(|| {
+                    let name = NAMES[hit.trailing_zeros() as usize];
+                    format!("{name} requested")
+                })
+            }
             // matched by the tasks that produce their events
-            Breakpoint::Irq(_)
-            | Breakpoint::Int(_)
-            | Breakpoint::Copper(_)
-            | Breakpoint::Blit
-            | Breakpoint::Line(_) => None,
+            Breakpoint::Copper(_) | Breakpoint::Blit | Breakpoint::Line(_) => None,
         }
     }
 }
