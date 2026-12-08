@@ -505,7 +505,7 @@
               "type": "necro",
               "request": "launch",
               "name": "Debug with necro-vm",
-              "program": "^\"${file}\"",
+              "program": "^\"\\${file}\"",
               "stopOnEntry": true
             }
           },
@@ -515,10 +515,23 @@
               "type": "necro",
               "request": "launch",
               "name": "Debug with necro-vm (OpenBIOS)",
-              "program": "^\"${file}\"",
+              "program": "^\"\\${file}\"",
               "bios": "openbios"
             }
           }
+        ],
+        "languages": [
+          "necro-6502",
+          "necro-8086",
+          "necro-65816",
+          "necro-68000",
+          "necro-spc700",
+          "necro-z80",
+          "necro-lr35902",
+          "necro-arm",
+          "necro-mips",
+          "necro-ppc",
+          "necro-sh2"
         ]
       }
     ],

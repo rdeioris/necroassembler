@@ -163,6 +163,8 @@ manifest.contributes.grammars = grammars;
 manifest.activationEvents = [...languages.map((l) => `onLanguage:${l.id}`), "onDebugResolve:necro", "onDebugDynamicConfigurations:necro"];
 // gutter breakpoints in every necro language (launching says which targets the debugger knows)
 manifest.contributes.breakpoints = languages.map((l) => ({ language: l.id }));
+// the debugger is chosen for F5 in those same languages
+manifest.contributes.debuggers[0].languages = languages.map((l) => l.id);
 write("package.json", json(manifest));
 
 if (check) {
