@@ -5,7 +5,7 @@
 <!-- The Machine panel: the playground's GPU, SPU, pad and timeline views in a VS Code webview.
      A template: debug.js fills in the placeholders cspSource, nonce, baseHref (the webview URI of
      the extension's lib/views/, where the build copies the scripts) and machineJs. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cspSource} data:; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; media-src ${cspSource} blob:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cspSource} data:; style-src ${cspSource} 'unsafe-inline'; script-src ${cspSource} 'nonce-${nonce}'; media-src ${cspSource}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <base href="${baseHref}">
 <title>Machine</title>
@@ -50,8 +50,8 @@
   #dbgpad button { min-width:2.2em; padding:2px 5px; font-size:11px; border:1px solid var(--line); border-radius:4px; background:transparent; color:var(--dim); cursor:pointer; touch-action:none; }
   #dbgpad button.held { background:var(--glow); border-color:var(--glow); color:var(--bg); }
   #dbgpadhint { font-size:11px; font-weight:normal; }
-  #timelinebox { position:fixed; left:0; right:0; bottom:0; height:var(--tl); border-top:1px solid var(--line); background:#10140f; }
-  #timeline { width:100%; height:100%; display:block; }
+  #timelinebox { position:fixed; left:0; right:0; bottom:0; height:var(--tl); overflow-y:auto; border-top:1px solid var(--line); background:#10140f; }
+  #timeline { width:100%; display:block; }
   #tip { position:fixed; z-index:30; pointer-events:none; max-width:60vw; padding:2px 6px; white-space:pre-wrap;
     background:var(--vscode-editorHoverWidget-background, #181d16); color:var(--vscode-editorHoverWidget-foreground, var(--bone));
     border:1px solid var(--vscode-editorHoverWidget-border, var(--line)); border-radius:3px; }

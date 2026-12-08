@@ -64,6 +64,7 @@ test("panel: memoryProxy reads the snapshot's memories by address space", () => 
   assertEqual(JSON.stringify([...m.memory(0, 2, "spu")]), "[1,2]");
   const missing = m.memory(0, 4, "cpu");
   assert(missing instanceof Uint8Array && missing.length === 4 && missing.every((b) => b === 0), "an absent memory reads as zeros");
+  assertEqual(JSON.stringify([...m.memory(4, 4, "vram")]), "[14,15,0,0]", "a read past the end is padded with zeros");
   const none = memoryProxy({ state: {}, memories: {} }, DESCRIPTION).memory(0, 3, "vram");
   assertEqual(none.length, 3);
 });

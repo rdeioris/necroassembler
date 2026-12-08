@@ -186,7 +186,10 @@ if (check) {
   // (machine.html stays in panel/: debug.js fills it in, with lib/views/ as its <base href>)
   mkdirSync(join(lib, "views"), { recursive: true });
   for (const f of ["gpu-view.js", "spu-view.js", "pad.js", "timeline-view.js"]) copyFileSync(join(root, "web", f), join(lib, "views", f));
-  for (const f of ["machine.js", "protocol.mjs"]) copyFileSync(join(ext, "panel", f), join(lib, "views", f));
+  // protocol.mjs (.mjs for the Node tests) is served as protocol.js: a webview's loader may not
+  // give .mjs a JavaScript MIME type, which module scripts require
+  copyFileSync(join(ext, "panel", "machine.js"), join(lib, "views", "machine.js"));
+  copyFileSync(join(ext, "panel", "protocol.mjs"), join(lib, "views", "protocol.js"));
   for (const f of readdirSync(join(root, "docs", "reference")).filter((f) => f.endsWith(".md"))) copyFileSync(join(root, "docs", "reference", f), join(lib, "reference", f));
   writeFileSync(join(lib, "languages.json"), json(Object.fromEntries(Object.keys(CPUS).map((cpu) => [`necro-${cpu}`, { targets: CPUS[cpu].targets, comment: CPUS[cpu].comment }]))));
   for (const f of ["index.json", "cycles.json"]) {

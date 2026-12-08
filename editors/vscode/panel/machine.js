@@ -3,14 +3,14 @@
 // own: it says what it wants on every refresh ("want"), and asks the extension to seek, press the
 // pad's buttons and play the audio. See protocol.mjs for the messages.
 //
-// The build copies this file, protocol.mjs and the views from web/ into the extension's
-// lib/views/, the page's <base href>.
+// The build copies this file, protocol.mjs (as protocol.js) and the views from web/ into the
+// extension's lib/views/, the page's <base href>.
 
 import { mountGpuView } from "./gpu-view.js";
 import { mountSpuView, playSamples } from "./spu-view.js";
 import { padHtml, drawPad, padInput, heldNames, bit } from "./pad.js";
-import { LANE_H, LABEL_W, RULER_H, drawTimeline, cycleAt } from "./timeline-view.js";
-import { wantFor, zoomView, followCursor, memoryProxy, ALWAYS_SHOWN } from "./protocol.mjs";
+import { LANE_H, LABEL_W, RULER_H, laneH, drawTimeline, cycleAt } from "./timeline-view.js";
+import { wantFor, zoomView, followCursor, memoryProxy, ALWAYS_SHOWN } from "./protocol.js";
 
 const vscode = acquireVsCodeApi();
 const $ = (id) => document.getElementById(id);
@@ -48,6 +48,7 @@ function init(msg) {
   note = "";
   padAt = null;
   document.body.classList.remove("ended");
+  // a tab for each view with a section of the same id in the page; a view without one gets none
   const tabs = (description.views || []).filter((v) => !ALWAYS_SHOWN.includes(v) && $(v));
   $("tabs").replaceChildren(...tabs.map((v) => {
     const b = document.createElement("button");
@@ -92,12 +93,14 @@ function status() {
 }
 
 function onSnapshot(msg) {
-  const was = running;
+  const was = running, before = snap?.state.cycle;
   snap = msg.snapshot;
   running = !!msg.running;
   if (running && !was) lastHeld = pad.held(gamepads());
   if (!running && was) pad.release();
-  if (!running) {
+  // paused, the view follows the cursor only when it moved (a step, a seek) or a run just stopped:
+  // the reply to a pan or a zoom keeps the view it asked for
+  if (!running && (was || snap.state.cycle !== before)) {
     const v = followCursor(view, snap.state.cycle);
     if (v !== view) {
       view = v;
@@ -109,10 +112,12 @@ function onSnapshot(msg) {
 
 function draw() {
   if (!snap) return;
-  const s = snap.state, dbg = memoryProxy(snap, description), mem = snap.memories || {};
+  const s = snap.state, dbg = memoryProxy(snap, description);
+  // a view draws once the snapshot carries the memory the description gives it
+  const fetched = (v) => !!(description.memories?.[v] && snap.memories?.[v]);
   status();
-  if (tab === "gpu" && gpuView && s.gpu && mem.gpu) gpuView.draw(s, dbg);
-  if (tab === "spu" && spuView && s.spu && mem.spu) spuView.draw(s, dbg);
+  if (tab === "gpu" && gpuView && s.gpu && fetched("gpu")) gpuView.draw(s, dbg);
+  if (tab === "spu" && spuView && s.spu && fetched("spu")) spuView.draw(s, dbg);
   if (has("pad")) drawPad($("dbgpad"), padAt?.cycle === s.cycle ? padAt.held : Number(s.pad));
   drawTl();
 }
@@ -123,7 +128,9 @@ function draw() {
 function drawTl() {
   if (!snap?.timeline || !has("timeline")) return;
   const dpr = window.devicePixelRatio || 1;
-  const W = canvas.clientWidth, H = canvas.clientHeight;
+  // every lane, however tall: the strip (160 px) scrolls through them
+  const W = canvas.clientWidth, H = RULER_H + lanes.reduce((h, l) => h + laneH(l), 0);
+  canvas.style.height = H + "px";
   canvas.width = W * dpr;
   canvas.height = H * dpr;
   const g = canvas.getContext("2d");
