@@ -545,6 +545,22 @@ test("engine: seek while running pauses first", async () => {
   await running;
   assertEqual(stops().at(-1).reason, "goto");
   assertEqual(s.status().cycle, 5);
+  assert(!stops().some((x) => x.reason === "pause"), "no pause stop");
+});
+
+test("engine: a seek during Step Over ends it, and is the only stop", async () => {
+  const { s, stops } = engine();
+  await s.launch({ program: FIXTURE, stopOnEntry: true });
+  s.setBreakpoints({ file: FIXTURE, lines: [at("call")] });
+  await s.continue(); // at the call: Step Over runs to its return address
+  const before = stops().length;
+  const over = s.next();
+  await s.seek({ cycle: 7 });
+  await over;
+  const later = stops().slice(before);
+  assertEqual(later.at(-1).reason, "goto");
+  assertEqual(s.status().cycle, 7);
+  assert(!later.some((x) => x.reason === "pause"), "no pause stop");
 });
 
 const failed = await runTests();

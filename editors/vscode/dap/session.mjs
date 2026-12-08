@@ -128,7 +128,10 @@ export class Session {
     this.paused = true;
   }
 
-  /** Goes to a cycle (from a timeline click): a stop the debugger's views follow. */
+  /** Goes to a cycle (from a timeline click): a stop the debugger's views follow. A run or Step Over
+   *  in flight is paused first and ends silently (`seeking`); the seek's "goto" is then the only stop.
+   *  That relies on the run's own continuation (continue's, _runTo's) on the `running` promise
+   *  running before this one's, as it registered first: it sees `seeking` still set. */
   async seek({ cycle }) {
     if (this.running) {
       this.seeking = true;
@@ -220,6 +223,7 @@ export class Session {
     this._apply();
     try {
       const stop = await this._run();
+      if (this.seeking) return true; // a seek ended this step: it reports the one stop
       if (stop && stop.kind === "breakpoint" && this.frames()[0]?.pc === (addr >>> 0) && !this._userBreakAt(addr)) return false;
       if (stop) this._reportStop(stop);
       return !!stop;
@@ -255,6 +259,7 @@ export class Session {
   }
 
   _reportStop(stop) {
+    // a pause that a seek asked for is not a stop: the seek reports its own (see seek)
     if (stop.kind === "pause") { if (!this.seeking) this._stopped("pause"); }
     else if (stop.kind === "error") this._stopped("exception", stop.text);
     else this._stopped("breakpoint", stop.text);
