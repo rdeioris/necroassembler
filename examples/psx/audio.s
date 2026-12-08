@@ -4,6 +4,7 @@
 # copies them into sound RAM through the SPU's transfer FIFO and starts notes with KEY_ON:
 # each voice has a pitch, a volume and an ADSR envelope. The third voice plays the SPU's
 # noise generator as a hi-hat. Each bar is the voice's current envelope level (ENVX).
+# In the playground's debugger, the SPU tab shows the voices and ▶ plays what the program played.
 #
 #   necro -t psx -o audio.exe examples/psx/audio.s
 

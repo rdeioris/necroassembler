@@ -193,7 +193,7 @@ All SPU registers are 16 bits wide: access them with LH/LHU/SH. Volumes are sign
 | `SPU_KEY_ON` | `$1F801D88` | Key on: a 1 in bit n (0-23, over two halfwords) starts voice n from its start address with the attack phase. Write-only |
 | `SPU_KEY_OFF` | `$1F801D8C` | Key off: a 1 in bit n starts voice n's release phase. Write-only |
 | `SPU_CNT` | `$1F801DAA` | SPU control: bit 15 SPU enable, 14 unmute, 8-13 noise frequency, 7 reverb master enable, 6 IRQ enable, 4-5 transfer mode (0 stop, 1 manual write, 2 DMA write, 3 DMA read), 3 external audio reverb, 2 CD audio reverb, 1 external audio enable, 0 CD audio enable |
-| `SPU_STAT` | `$1F801DAE` | SPU status (read): bits 0-5 the current mode (SPU_CNT bits 0-5, applied after a short delay), 6 IRQ flag, 7 DMA request, 8 DMA write request, 9 DMA read request, 10 transfer busy, 11 writing the second half of the capture buffers |
+| `SPU_STAT` | `$1F801DAE` | SPU status (read): bits 0-5 the current mode (SPU_CNT bits 0-5, applied after a short delay), 6 IRQ flag, 7 DMA request, 8 DMA write request, 9 DMA read request, 10 transfer busy, 11 writing the second half of the capture buffers (only while bit 2 or 3 of $1F801DAC, the sound RAM transfer control, is set) |
 
 ### Memory areas
 
@@ -253,6 +253,38 @@ The BIOS loads the EXE, sets the PC, $gp and $sp from the header, and jumps to t
 ### Uncached and cached access
 
 Instructions run from the cache only from KUSEG and KSEG0 addresses, so run code at $8xxxxxxx. Data accesses are never cached, but a write into code that is already in the instruction cache is not seen until the cache is flushed (BIOS A(44h)): call it after loading or generating code. Put tight inner-loop data (matrices, vertex lists, small tables) in the scratchpad: its loads do not stall.
+
+### The SPU
+
+The SPU is emulated sample by sample: every 768 CPU cycles (44.1 kHz) it produces one stereo sample, and a program can read back what it would read on the console.
+
+- **Voices.** 24 voices decode 4-bit ADPCM (filters 0-4, shifts 0-12, the clamping of 13-15), follow the block flags (loop start sets the repeat address, loop end sets ENDX, loop end without repeat releases the voice at level 0), step a 4.12 pitch counter (clamped to 4000h, modulated by the previous voice when its FM bit is set), interpolate with the Gaussian table, and mix in the noise generator when their noise bit is set. Key on and key off take effect at the next sample.
+- **Envelopes.** ADSR in all four phases, linear and exponential, increasing and decreasing; ENVX at voice +0Ch reads back live. Voice volumes and the main volumes support sweeps, and the current volumes read back at $1F801E00.
+- **Mix and reverb.** The main, reverb and CD volumes, the reverb at 22.05 kHz working in sound RAM from the base address in SPU+$1A2 (its writes need SPU_CNT bit 7), then the clamp to 16 bits. SPU_CNT bit 15 off stops the voices; bit 14 off silences the output while the voices keep running.
+- **Capture buffers.** The CD left and right and the voice 1 and 3 buffers in the first 4 KiB of sound RAM are written one halfword a sample, and SPU_STAT bit 11 reports the half being written. Both, and the capture interrupts, depend on bit 2 or 3 of the sound RAM transfer control register ($1F801DAC), as psx-spx says; SPU_CNT bits 2-3 are the CD and external audio reverb enables.
+- **Transfers.** Manual writes go through the 32-halfword FIFO into sound RAM, one halfword at a time (busy in SPU_STAT bit 10 meanwhile); DMA channel 4 writes and reads. The FIFO is flushed when SPU_CNT's transfer mode leaves 3 (DMA read) and when $1F801DA6 is written in mode 3. The FIFO's timing (16 cycles a halfword) is an estimate; DMA 4's timing follows the ps1-tests memory-transfer log.
+- **Interrupt.** With SPU_CNT bit 6 set, touching the IRQ address ($1F801DA4, 8-byte units) by a voice's block fetch, a transfer, a capture write or a reverb access sets SPU_STAT bit 6 and requests IRQ 9; clearing bit 6 acknowledges it.
+
+Voice n's registers are at $1F801C00 + n x $10: +0 volume left, +2 volume right, +4 pitch (1000h = 44.1 kHz), +6 start address, +8 and +0Ah ADSR, +0Ch current envelope (ENVX), +0Eh repeat address. The others, as psx-spx names them: $1F801D84 and D86 reverb output volume, $1F801D90 and D92 pitch modulation (FM) enable, $1F801D94 and D96 noise enable, $1F801D98 and D9A reverb enable, $1F801D9C and D9E ENDX (voice loop-end flags), $1F801DA2 reverb work area start, $1F801DA4 IRQ address, $1F801DA6 sound RAM transfer address, $1F801DA8 transfer data FIFO, $1F801DAC sound RAM transfer control, $1F801DB0 and DB2 CD volume, $1F801DB4 and DB6 external audio volume, $1F801DB8 and DBA current main volume, $1F801DC0-DFF the reverb configuration.
+
+Known gaps:
+
+- **CD audio.** There is no disc, so the CD input (its volumes, enables and capture) runs on silence.
+- **Timing inside a sample.** The voices, the mix and the reverb all happen at once, at the sample's cycle; a register read between two samples sees the state of the last one.
+- **The reverb's FIR.** The reverb has no 39-tap output filter.
+- **Per-voice audio.** Only the final mix is recorded, so the debugger cannot solo or mute a voice on playback.
+
+Against MAME (tests/vm/psx/spu.s, compared by tools/vm/compare.py; MAME is the weaker side here). MAME's SPUSTAT reads 0 (psx-spx, SPU Control Registers: bits 0-5 mirror SPU_CNT, bit 6 is the IRQ flag); it reads 0 for the current voice volumes (SPU Voice Volume, VOLXL); it does not update a voice's current address when a loop-start block is reached (SPU Voice Flags); it does not set ENDX at a loop end without repeat (SPU Voice Flags); it raises no SPU interrupt when a voice fetches the IRQ address (SPU Interrupt); and it writes neither the capture buffers (SPU Capture Buffers) nor the reverb work area. The comparison therefore checks mostly the program's flow, voice 3's ENVX and the sound RAM upload and read-back. ENVX of some voices differs by one or two samples of attack or release, which depends on the two CPUs' timing and is undetermined. The audio is compared by correlation, as a report: audio.s 0.76 at a lag of 8 samples; spu.s, whose voices MAME plays differently, -0.04.
+
+### The SPU in the debugger
+
+For the PlayStation, the playground's Debug button shows the SPU beside the GPU and the GTE.
+
+- **SPU tab.** The right column's lower half has two tabs, GTE and SPU. A run that stops at an SPU breakpoint shows the SPU tab. The tab has SPU_CNT and SPU_STAT decoded, the main volume, a strip of all 512 KiB of sound RAM (the capture buffers, the reverb work area, each active voice's start, repeat and current address, the transfer and IRQ addresses; a click opens the memory view in sound RAM), and 24 voice rows with their key state, pitch, ADSR phase and level, volumes and current address.
+- **Audio lane.** The timeline's Audio lane, after the SPU lane, draws the output's waveform (minimum and maximum per pixel, left and right overlaid). The SPU lane also shows runs for sound RAM transfers and points for key on, key off, the SPU interrupt and each voice's loop end.
+- **Playback.** The SPU tab's ▶ button plays the timeline's visible range and ▶| plays from the cursor to the frontier; playing again stops the last one. The audio log holds up to 10 minutes; stepping makes no sound.
+- **Breakpoints.** The tab's checkboxes set `spuirq` (the SPU interrupt is raised), `keyon` (any voice is keyed on; `keyon:N` voice N) and `voiceend` (a voice sets its ENDX bit; `voiceend:N`).
+- **Search.** The search's kinds include key on, voice loop end, SPU IRQ and sound RAM transfer.
 
 ## MIPS R3000A — CPU and GTE
 
