@@ -37,13 +37,7 @@ fn logic<const OP: u8, const S: u8>(c: &mut M68k) {
     set_logic(c, r, size);
 }
 
-macro_rules! per_size {
-    ($op:expr) => {
-        [logic::<$op, 0>, logic::<$op, 1>, logic::<$op, 2>]
-    };
-}
-
-const LOGIC: [PerSize; 4] = [per_size!(AND), per_size!(OR), per_size!(EOR), per_size!(NOT)];
+const LOGIC: [PerSize; 4] = [per_size!(logic, AND), per_size!(logic, OR), per_size!(logic, EOR), per_size!(logic, NOT)];
 
 /// The bit instructions, numbered as in bits 7-6 of their opcodes.
 const BTST: u8 = 0;

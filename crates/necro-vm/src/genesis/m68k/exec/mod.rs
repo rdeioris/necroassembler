@@ -4,9 +4,17 @@
 //! fields (a register number, MOVEQ's data) reads them from `M68k::opcode`, not from IRD, which
 //! holds the next opcode once `Ir` has run.
 
+/// `[f::<A.., 0>, f::<A.., 1>, f::<A.., 2>]`: a computation's three sizes, as a `PerSize`.
+macro_rules! per_size {
+    ($f:ident, $($a:expr),+) => {
+        [$f::<$($a,)+ 0>, $f::<$($a,)+ 1>, $f::<$($a,)+ 2>]
+    };
+}
+
 pub mod arith;
 pub mod logic;
 pub mod moves;
+pub mod shift;
 
 use super::ea::Size;
 use super::{M68k, Op};
@@ -26,7 +34,11 @@ pub fn decode(op: u16) -> Vec<Op> {
         // Line 1010 and line 1111 emulators: exceptions 10 and 11.
         0xA000..=0xAFFF => vec![Op::Do(|c| c.raise(10))],
         0xF000..=0xFFFF => vec![Op::Do(|c| c.raise(11))],
-        _ => moves::decode(op).or_else(|| arith::decode(op)).or_else(|| logic::decode(op)).unwrap_or_else(|| {
+        _ => moves::decode(op)
+            .or_else(|| arith::decode(op))
+            .or_else(|| logic::decode(op))
+            .or_else(|| shift::decode(op))
+            .unwrap_or_else(|| {
             vec![Op::Do(|c| c.halted = Some(format!("{:04X} at {:06X} is not emulated yet", opcode(c), c.ird_pc)))]
         }),
     }

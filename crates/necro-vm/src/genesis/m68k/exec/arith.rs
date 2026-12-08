@@ -96,14 +96,15 @@ fn alu<const OP: u8, const S: u8>(c: &mut M68k) {
     }
 }
 
-macro_rules! per_size {
-    ($op:expr) => {
-        [alu::<$op, 0>, alu::<$op, 1>, alu::<$op, 2>]
-    };
-}
-
-const ALU: [PerSize; 7] =
-    [per_size!(ADD), per_size!(SUB), per_size!(CMP), per_size!(ADDX), per_size!(SUBX), per_size!(NEG), per_size!(NEGX)];
+const ALU: [PerSize; 7] = [
+    per_size!(alu, ADD),
+    per_size!(alu, SUB),
+    per_size!(alu, CMP),
+    per_size!(alu, ADDX),
+    per_size!(alu, SUBX),
+    per_size!(alu, NEG),
+    per_size!(alu, NEGX),
+];
 
 /// ADDA, SUBA and CMPA on the An in bits 11-9, with `t.src` (a word sign-extended).
 fn address_op<const OP: u8, const S: u8>(c: &mut M68k) {
