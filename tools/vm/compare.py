@@ -66,8 +66,9 @@ SPU_MAME_DIFFERENCES = [
      "voices 1 and 2, whose block A has loop start: psx-spx says that copies the block's address (200h) into LSAX. "
      "ENVX of voices 1, 2, 4, 5 differs by one or two samples of attack or release: undetermined, the key on and off "
      "land a sample or two apart relative to timer 2 (MAME's CPU timing), which psx-spx doesn't settle"),
-    ("spu.s", spu_voice_words([1, 2, 3, 4, 5], True), 5, "current voice volumes (1E00h + 4n) read 0 under MAME; "
-     "psx-spx (\"Voice Volume\": VOLXL, the current volume, 1F801E00h)"),
+    ("spu.s", spu_voice_words([1, 2, 3, 4, 5], True), 4, "current voice volumes (1E00h + 4n) of voices 1-4 read 0 "
+     "under MAME; psx-spx (\"Voice Volume\": VOLXL, the current volume, 1F801E00h). Voice 5's exponential "
+     "sweep has reached 0 on both"),
     ("spu.s", [(SPU_OUT + 0x34, SPU_OUT + 0x38)], 1, "SPUSTAT reads 0 under MAME: here bit 6, the IRQ flag, which "
      "psx-spx's STATX has set after the SPU IRQ (bits 0-5, SPUCNT's, are 0 in this program)"),
     ("spu.s", [(SPU_OUT + 0x38, SPU_OUT + 0x3C)], 1, "I_STAT bit 9: MAME raises no SPU IRQ when voice 3 fetches the "

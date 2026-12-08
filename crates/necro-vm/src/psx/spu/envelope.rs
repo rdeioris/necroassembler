@@ -3,9 +3,9 @@
 //! sweeps), a shift 0..31 and a step 0..3 (+7..+4 increasing, -8..-5 decreasing). Each 44.1 kHz
 //! tick adds a counter increment `8000h >> max(0, shift-11)`; when the counter reaches bit 15 it
 //! goes back to 0 and the level moves by `(7-step) << max(0, 11-shift)` (negated when
-//! decreasing). Exponential decrease scales the step by level/8000h; exponential increase above
-//! 6000h is slower (step >> 2 below shift 10, increment >> 2 from 11, both >> 1 at 10). A rate of
-//! all ones (shift 31, step 3) never steps.
+//! decreasing). Exponential decrease scales the step by level/8000h (an arithmetic shift, so it
+//! still reaches 0); exponential increase above 6000h is slower (step >> 2 below shift 10,
+//! increment >> 2 from 11, both >> 1 at 10). A rate of all ones (shift 31, step 3) never steps.
 //!
 //! ADSR: key on starts attack (increasing, exponential if ADSR1 bit 15) at level 0 up to 7FFFh;
 //! decay (exponential decrease, shift ADSR1 bits 4-7, step -8) down to the sustain level
@@ -44,7 +44,9 @@ pub fn step(level: i16, counter: &mut u16, r: Rate) -> i16 {
             ci >>= 1;
         }
     } else if r.exp && r.dec {
-        st = st * lv / 0x8000;
+        // psx-spx's AdsrStep*AdsrLevel/8000h as an arithmetic shift: it rounds toward -inf, so
+        // every step moves the level by at least 1 and a decrease reaches 0.
+        st = (st * lv) >> 15;
     }
     if (r.step as i32 | (shift << 2)) != 0x7F {
         ci = ci.max(1);
@@ -262,6 +264,36 @@ mod tests {
         a.key_off();
         ticks_until(&mut a, 0, 0, |a| a.phase == Phase::Off);
         assert_eq!(a.level, 0);
+    }
+
+    #[test]
+    fn an_exponential_release_reaches_0_and_the_voice_is_off() {
+        let mut a = Adsr { phase: Phase::Sustain, level: 0x3000, counter: 0 };
+        a.key_off();
+        ticks_until(&mut a, 0, 0x0020, |a| a.phase == Phase::Off);
+        assert_eq!(a.level, 0);
+    }
+
+    #[test]
+    fn an_exponential_decay_at_shift_11_to_15_reaches_sustain_level_0() {
+        for shift in 11..=15u16 {
+            let mut a = Adsr { phase: Phase::Decay, level: 0x7FFF, counter: 0 };
+            ticks_until(&mut a, shift << 4, 0, |a| a.phase == Phase::Sustain);
+            assert!(a.level <= 0x800, "shift {shift}: {:X}", a.level);
+        }
+    }
+
+    #[test]
+    fn an_exponential_decrease_sweep_reaches_0() {
+        for shift in [0u16, 11, 15] {
+            let mut s = Sweep { level: 0x7FFE, counter: 0 };
+            let reg = 0xE000 | shift << 2;
+            (0..2_000_000).find(|_| {
+                s.tick(reg);
+                s.level == 0
+            });
+            assert_eq!(s.level, 0, "shift {shift}");
+        }
     }
 
     #[test]

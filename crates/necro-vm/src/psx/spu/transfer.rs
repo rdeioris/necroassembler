@@ -11,6 +11,10 @@
 //! that prefetch is dropped when the mode leaves DMA read or the transfer address is written in
 //! it (psx-spx doesn't say what clears the FIFO; this is the least that keeps read data out of
 //! later transfers).
+//!
+//! DMA write only asks for a word while two halfword slots are free, so DMA 4 in mode 1 never
+//! overflows the FIFO. Known gap: DMA 4 in mode 0 (the whole transfer at once) ignores the
+//! request line, pushes faster than the SPU drains and drops what doesn't fit; games use mode 1.
 
 use crate::{PagedMem, Reader, Writer};
 use std::collections::VecDeque;
@@ -81,10 +85,11 @@ impl Transfer {
         }
     }
 
-    /// Whether the SPU asks DMA 4 for data (write) or offers it (read).
+    /// Whether the SPU asks DMA 4 for data (write) or offers it (read). A write asks only while
+    /// a whole word (two halfwords) still fits in the FIFO.
     pub fn dma_request(&self, mode: u16) -> bool {
         match mode {
-            2 => !self.full,
+            2 => !self.full && self.fifo.len() <= 30,
             3 => self.full,
             _ => false,
         }

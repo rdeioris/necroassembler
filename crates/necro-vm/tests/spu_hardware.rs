@@ -108,6 +108,19 @@ fn dma_write_and_read_round_trip() {
 }
 
 #[test]
+fn a_1024_byte_dma_write_reaches_sound_ram_intact() {
+    let (mut p, mut t) = machine();
+    let data: Vec<u8> = (0..1024u32).map(|k| (k * 7 + k / 256) as u8).collect();
+    p.sys.ram.write_slice(0x10_0000, &data);
+    dma(&mut p, &mut t, true, 1024);
+    run(&mut p, &mut t, 32 * 16 + 16);
+    let ram = &p.sys.spu.ram.bytes()[0x1000..0x1400];
+    if let Some(k) = (0..1024).find(|&k| ram[k] != data[k]) {
+        panic!("byte {k}: {:02X} instead of {:02X}", ram[k], data[k]);
+    }
+}
+
+#[test]
 fn dma_timing_is_inside_the_hardware_window() {
     for write in [true, false] {
         let (mut p, mut t) = machine();
