@@ -12,7 +12,7 @@ and side-load the program at the shell; 180 frames are added for the boot. MAME'
 doesn't fire under OpenBIOS, so MAME side-loads from a Lua script at the first frame boundary with
 OpenBIOS in its shell, while necro-vm side-loads at the exact shell entry: that is the source of
 the constant cycle drift, and of RAM differences in the BIOS's area, which under --bios are
-reported but only the program's own memory is compared. Loops are folded
+reported but not compared: the kernel, the shell and the stack (BIOS_RAM). Loops are folded
 before comparing (a block of up to 8 instructions repeated is kept once), since a loop waiting
 for hardware runs a different number of times when timing differs. Exits 1 if the instructions
 differ, or the RAM does for a tests/vm program, except in the KNOWN_MAME_DIFFERENCES: RAM where
@@ -31,6 +31,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 FRAME = 571212
 BOOT_FRAMES = 180
+# under --bios, the RAM OpenBIOS uses (physical, end excluded): the kernel below the programs, the
+# shell at 80030000h and its data, and the stack at the top of RAM. The rest is the program's.
+BIOS_RAM = [(0x00000, 0x10000), (0x30000, 0x50000), (0x1FF000, 0x200000)]
 CLOCK = 33868800
 # Where the CPU goes on an exception: with SR's BEV bit clear, then set.
 VECTORS = (0x80000080, 0xBFC00180)
@@ -304,13 +307,14 @@ def main():
         diffs = [i for i in range(0, min(len(ra), len(rb)), 4) if ra[i:i + 4] != rb[i:i + 4]]
         outside = []
         if args.bios:
-            # under OpenBIOS only the program's own memory is compared; the kernel's area differs
-            # because MAME side-loads at a frame boundary
+            # under OpenBIOS the BIOS's own RAM isn't compared: it differs because MAME side-loads
+            # at a frame boundary. The program's image is always compared, even where it overlaps
             hdr = open(exe, "rb").read()
             load = int.from_bytes(hdr[0x18:0x1C], "little") & 0x1FFFFFFF
             size = min(int.from_bytes(hdr[0x1C:0x20], "little"), len(hdr) - 0x800)
-            outside = [i for i in diffs if not load <= i < load + size]
-            diffs = [i for i in diffs if load <= i < load + size]
+            bios = lambda i: not load <= i < load + size and any(s <= i < e for s, e in BIOS_RAM)
+            outside = [i for i in diffs if bios(i)]
+            diffs = [i for i in diffs if not bios(i)]
         if outside:
             print(f"{len(outside)} words differ outside the program, in the BIOS's area (not a failure)")
         found = set()
