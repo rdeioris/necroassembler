@@ -45,3 +45,13 @@ test("pad: the on-screen pad has a button for each of the digital pad's 14", () 
   assertEqual(n, 14, "buttons");
   assertEqual(padHtml().includes('data-button="Cross" title="Cross (key Z)"'), true, "Cross says its key");
 });
+
+test("pad: the Mega Drive's 3-button pad has its own buttons and keys", () => {
+  assertEqual(bit("Up", "genesis"), 1, "Up is bit 0");
+  assertEqual(bit("Start", "genesis"), 0x80, "Start is bit 7");
+  const p = padInput("genesis");
+  assertEqual(p.key("KeyZ", true), true, "Z is A");
+  assertEqual(p.held(), bit("A", "genesis"), "A held");
+  assertEqual((padHtml("genesis").match(/data-button=/g) || []).length, 8, "8 buttons");
+  assertEqual(gamepadButtons(gp([0, 9]), "genesis"), bit("A", "genesis") | bit("Start", "genesis"), "gamepad A and Start");
+});

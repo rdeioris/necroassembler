@@ -1,71 +1,96 @@
 // Port 1's digital pad in the debugger: the keyboard, a gamepad and the on-screen buttons all
-// press it. The buttons are a 16-bit mask, 1 = pressed, in the pad's own order.
+// press it. The buttons are a mask, 1 = pressed, in the machine's own order: one table per
+// machine gives its buttons, keys, gamepad mapping and on-screen layout, and every function takes
+// the machine (`kind`, "psx" when left out) last.
 
-export const BUTTONS = ["Select", "L3", "R3", "Start", "Up", "Right", "Down", "Left",
-  "L2", "R2", "L1", "R1", "Triangle", "Circle", "Cross", "Square"];
-export const bit = (name) => 1 << BUTTONS.indexOf(name);
-
-// KeyboardEvent.code -> button
-export const KEYS = {
-  ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
-  KeyZ: "Cross", KeyX: "Circle", KeyA: "Square", KeyS: "Triangle",
-  KeyQ: "L1", KeyW: "R1", KeyE: "L2", KeyR: "R2",
-  Enter: "Start", Backspace: "Select",
+export const PADS = {
+  // the PlayStation's digital pad: 16 bits in the order the pad sends them
+  psx: {
+    buttons: ["Select", "L3", "R3", "Start", "Up", "Right", "Down", "Left",
+      "L2", "R2", "L1", "R1", "Triangle", "Circle", "Cross", "Square"],
+    // KeyboardEvent.code -> button
+    keys: {
+      ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
+      KeyZ: "Cross", KeyX: "Circle", KeyA: "Square", KeyS: "Triangle",
+      KeyQ: "L1", KeyW: "R1", KeyE: "L2", KeyR: "R2",
+      Enter: "Start", Backspace: "Select",
+    },
+    // the standard gamepad mapping's buttons, in order -> the pad's
+    gamepad: ["Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2",
+      "Select", "Start", "L3", "R3", "Up", "Down", "Left", "Right"],
+    never: ["L3", "R3"], // a digital pad has neither
+    // the on-screen pad: [button, label, key], left to right
+    layout: [["L2", "L2", "E"], ["L1", "L1", "Q"], ["Up", "↑", "↑"], ["Left", "←", "←"],
+      ["Down", "↓", "↓"], ["Right", "→", "→"], ["Select", "SEL", "⌫"], ["Start", "START", "⏎"],
+      ["Triangle", "△", "S"], ["Square", "□", "A"], ["Circle", "○", "X"], ["Cross", "✕", "Z"],
+      ["R1", "R1", "W"], ["R2", "R2", "R"]],
+  },
+  // the Mega Drive's 3-button pad: 8 bits in the order of the machine's input word
+  // (crates/necro-vm/src/genesis/io.rs)
+  genesis: {
+    buttons: ["Up", "Down", "Left", "Right", "B", "C", "A", "Start"],
+    keys: { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
+      KeyZ: "A", KeyX: "B", KeyC: "C", Enter: "Start" },
+    gamepad: ["A", "B", "C", null, null, null, null, null, null, "Start", null, null,
+      "Up", "Down", "Left", "Right"],
+    never: [],
+    layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"],
+      ["A", "A", "Z"], ["B", "B", "X"], ["C", "C", "C"], ["Start", "Start", "Enter"]],
+  },
 };
 
-// the standard gamepad mapping's buttons, in order -> the pad's
-const GAMEPAD = ["Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2",
-  "Select", "Start", "L3", "R3", "Up", "Down", "Left", "Right"];
+/** The PlayStation's buttons and keys, as the module exported them before it knew other pads. */
+export const BUTTONS = PADS.psx.buttons;
+export const KEYS = PADS.psx.keys;
+
+export const bit = (name, kind = "psx") => 1 << PADS[kind].buttons.indexOf(name);
 
 // The buttons a gamepad holds; its left stick works as the d-pad too.
-export function gamepadButtons(gp) {
+export function gamepadButtons(gp, kind = "psx") {
   if (!gp) return 0;
+  const pad = PADS[kind];
   let m = 0;
   gp.buttons.forEach((b, i) => {
-    if (GAMEPAD[i] && (b.pressed || b.value > 0.5)) m |= bit(GAMEPAD[i]);
+    if (pad.gamepad[i] && (b.pressed || b.value > 0.5)) m |= bit(pad.gamepad[i], kind);
   });
   const [x = 0, y = 0] = gp.axes;
-  if (x < -0.5) m |= bit("Left");
-  if (x > 0.5) m |= bit("Right");
-  if (y < -0.5) m |= bit("Up");
-  if (y > 0.5) m |= bit("Down");
-  return m & ~(bit("L3") | bit("R3")); // a digital pad has neither
+  if (x < -0.5) m |= bit("Left", kind);
+  if (x > 0.5) m |= bit("Right", kind);
+  if (y < -0.5) m |= bit("Up", kind);
+  if (y > 0.5) m |= bit("Down", kind);
+  for (const n of pad.never) m &= ~bit(n, kind);
+  return m;
 }
 
-export function heldNames(mask) {
-  return BUTTONS.filter((_, i) => mask & (1 << i)).join(" ") || "none";
+export function heldNames(mask, kind = "psx") {
+  return PADS[kind].buttons.filter((_, i) => mask & (1 << i)).join(" ") || "none";
 }
 
-// the on-screen pad: [button, label, key], left to right
-const LAYOUT = [["L2", "L2", "E"], ["L1", "L1", "Q"], ["Up", "↑", "↑"], ["Left", "←", "←"],
-  ["Down", "↓", "↓"], ["Right", "→", "→"], ["Select", "SEL", "⌫"], ["Start", "START", "⏎"],
-  ["Triangle", "△", "S"], ["Square", "□", "A"], ["Circle", "○", "X"], ["Cross", "✕", "Z"],
-  ["R1", "R1", "W"], ["R2", "R2", "R"]];
-
-export function padHtml() {
-  return LAYOUT.map(([b, label, key]) =>
+export function padHtml(kind = "psx") {
+  return PADS[kind].layout.map(([b, label, key]) =>
     `<button type="button" data-button="${b}" title="${b} (key ${key})">${label}</button>`).join("");
 }
 
 // Lights the buttons `mask` holds.
-export function drawPad(el, mask) {
+export function drawPad(el, mask, kind = "psx") {
   for (const btn of el.querySelectorAll("button[data-button]")) {
-    btn.classList.toggle("held", (mask & bit(btn.dataset.button)) !== 0);
+    btn.classList.toggle("held", (mask & bit(btn.dataset.button, kind)) !== 0);
   }
 }
 
 // Tracks the keys and on-screen buttons held; `held()` adds the gamepads'.
-export function padInput() {
+export function padInput(kind = "psx") {
+  const keymap = PADS[kind].keys;
   let keys = 0, mouse = 0;
   return {
     key(code, down) {
-      const b = KEYS[code];
+      const b = keymap[code];
       if (!b) return false;
-      keys = down ? keys | bit(b) : keys & ~bit(b);
+      keys = down ? keys | bit(b, kind) : keys & ~bit(b, kind);
       return true;
     },
     mouse(name, down) {
-      mouse = down ? mouse | bit(name) : mouse & ~bit(name);
+      mouse = down ? mouse | bit(name, kind) : mouse & ~bit(name, kind);
     },
     release() {
       keys = 0;
@@ -73,7 +98,7 @@ export function padInput() {
     },
     held(gamepads = []) {
       let m = keys | mouse;
-      for (const gp of gamepads) m |= gamepadButtons(gp);
+      for (const gp of gamepads) m |= gamepadButtons(gp, kind);
       return m;
     },
   };

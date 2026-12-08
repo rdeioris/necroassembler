@@ -122,7 +122,10 @@
   #dbgpanels { flex:1; display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1.15fr); min-height:0; font-size:12px; }
   #dbgcpu { overflow:auto; padding:0 12px 12px; min-height:0; }
   #dbgcop { display:flex; flex-direction:column; min-height:0; overflow-y:auto; padding:0 12px 12px; border-left:1px solid var(--line); }
-  #dbgcop > h3, #dbggpu { flex:none; }
+  #dbgcop h3, #dbggpu { flex:none; }
+  /* each machine's own panels (web/psx-view.js, web/md-view.js): the wrappers don't change the layout */
+  .dbg-psx, .dbg-md { display:contents; }
+  .dbg-psx[hidden], .dbg-md[hidden] { display:none; }
   #dbggte { flex:1 0 auto; min-height:16em; overflow:auto; margin:0; white-space:pre; font-size:11px; }
   #dbgspu { flex:1 0 auto; min-height:20em; overflow:auto; font-size:11px; }
   #dbgspu[hidden] { display:none; }
@@ -199,7 +202,7 @@
       <button id="dbgfwdi" title="Forward one instruction (→)">⟹</button>
       <button id="dbgrun" class="primary" title="Run until a breakpoint (F5)">Run</button>
       <button id="dbgcursor" title="Run to the line the caret is on">To caret</button>
-      <label id="dbgbioslabel" class="t-check"><input type="checkbox" id="dbgbios"> Boot with OpenBIOS</label>
+      <div class="dbg-psx"><label id="dbgbioslabel" class="t-check"><input type="checkbox" id="dbgbios"> Boot with OpenBIOS</label></div>
       <span id="dbgpos"></span>
       <button id="dbgclose">Close</button>
     </div>
@@ -220,21 +223,28 @@
     <div id="dbgstop"></div>
     <div id="dbgpanels">
      <div id="dbgcpu">
+      <div id="dbgpsx" class="dbg-psx">
       <h3>Pipeline</h3><table id="dbgpipe"></table>
       <h3>Registers</h3><div id="dbgregs"></div>
       <h3>System</h3><pre id="dbgsys"></pre>
-      <h3>Memory <select id="dbgspace"><option value="cpu">CPU (RAM, scratchpad, BIOS)</option><option value="vram">VRAM</option><option value="spu">sound RAM</option></select>
+      </div>
+      <div id="dbgmd" class="dbg-md" hidden></div>
+      <h3>Memory <select id="dbgspace" aria-label="Memory space"></select>
         <input id="dbgaddr" type="text" value="80010000" size="9" aria-label="Address"></h3>
       <pre id="dbgmem"></pre>
       <h3>This cycle</h3><ul id="dbgevents"></ul>
       <h3>Breakpoints</h3><ul id="dbgbps"></ul>
      </div>
      <div id="dbgcop">
+      <div id="dbgpsxgpu" class="dbg-psx">
       <h3>GPU <select id="dbggpumode"><option value="vram">VRAM</option><option value="display">display</option></select>
         <button id="dbggpubig" title="Enlarge">⤢</button></h3>
       <div id="dbggpu"><canvas id="dbggpucanvas" width="1024" height="512"></canvas><div id="dbggpulegend"></div><div id="dbggpuinfo" class="t-dim"></div><ul id="dbgfifo"></ul></div>
+      </div>
+      <div id="dbgmdvdp" class="dbg-md" hidden></div>
       <h3>Pad 1 <span class="t-dim" id="dbgpadhint">keys and gamepads while running · paused, a click holds or lets go from the cursor on</span></h3>
       <div id="dbgpad"></div>
+      <div id="dbgpsxcop" class="dbg-psx">
       <h3 class="tabs"><button id="dbgtabgte" class="on">GTE</button><button id="dbgtabspu">SPU</button></h3>
       <pre id="dbggte"></pre>
       <div id="dbgspu" hidden>
@@ -247,6 +257,7 @@
           <label class="t-check"><input type="checkbox" id="dbgbpvoiceend"> loop end</label></div>
         <canvas id="dbgspustrip" width="512" height="16"></canvas><div id="dbgspulegend"></div>
         <table id="dbgspuvoices"></table>
+      </div>
       </div>
      </div>
     </div>
@@ -774,12 +785,13 @@ $("tools").disabled = false;
 showFiles();
 if (failedTools.length) toast(`${failedTools.length} tool module(s) failed to load: see the console`);
 $("run").onclick = run;
-// the cycle-level debugger (web/debugger.js), for the PlayStation so far
-const debugReady = () => { $("debug").disabled = $("target").value !== "psx"; };
+// the cycle-level debugger (web/debugger.js), for the targets that have a view module
+const DEBUG_TARGETS = ["psx"];
+const debugReady = () => { $("debug").disabled = !DEBUG_TARGETS.includes($("target").value); };
 $("debug").onclick = () => {
   run();
   if (!lastResult?.ok) return;
-  openDebugger({ Debugger, $, exe: lastResult.bytes, listing: lastResult.listing }).catch((e) => toast(String(e)));
+  openDebugger({ Debugger, $, exe: lastResult.bytes, listing: lastResult.listing, target: $("target").value }).catch((e) => toast(String(e)));
 };
 $("download").onclick = download;
 $("src").addEventListener("keydown", (e) => {
