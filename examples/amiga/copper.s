@@ -85,10 +85,10 @@ start	lea	CUSTOM,a6
 	move.w	d0,AUD1PER(a6)
 	move.w	d0,AUD2PER(a6)
 	move.w	d0,AUD3PER(a6)
-	clr.w	AUD0VOL(a6)
+	move.w	#0,AUD0VOL(a6)
 	move.w	#ARP_VOL,AUD1VOL(a6)
-	clr.w	AUD2VOL(a6)
-	clr.w	AUD3VOL(a6)
+	move.w	#0,AUD2VOL(a6)
+	move.w	#0,AUD3VOL(a6)
 
 	moveq	#0,d7			d7 = frame counter
 	lea	copper_a,a5		a5 = list being written

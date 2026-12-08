@@ -172,7 +172,7 @@ sparks	btst	#6,DMACONR+1(a6)		BLTEN off: leave them (a blit would
 	bsr	bwait
 	move.l	#$09f00000,BLTCON0(a6)		A and D, D = A
 	move.l	#$ffffffff,BLTAFWM(a6)
-	clr.l	BLTAMOD(a6)			BLTAMOD and BLTDMOD: 0, whole lines
+	move.l	#0,BLTAMOD(a6)			BLTAMOD and BLTDMOD: 0, whole lines
 	move.l	#planes+(SPARKS_Y+1)*ROW,BLTAPTH(a6)
 	move.l	#planes+SPARKS_Y*ROW,BLTDPTH(a6)
 	move.w	#(SPARKS_H-1)<<6|ROW/2,BLTSIZE(a6)

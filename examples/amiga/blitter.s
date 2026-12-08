@@ -52,7 +52,7 @@ start	lea	CUSTOM,a6
 * Clear: only D, minterm 0. The whole screen, 768 lines (256 x 3 planes) of 20 words.
 	bsr	bwait
 	move.l	#$01000000,BLTCON0(a6)		BLTCON0 = $0100 (D, LF 0), BLTCON1 = 0
-	clr.w	BLTDMOD(a6)
+	move.w	#0,BLTDMOD(a6)
 	move.l	#screen,BLTDPTH(a6)
 	move.w	#(HEIGHT*PLANES)<<6|ROW/2,BLTSIZE(a6)	go
 
@@ -60,7 +60,7 @@ start	lea	CUSTOM,a6
 	bsr	bwait
 	move.l	#$09f00000,BLTCON0(a6)		A and D, D = A
 	move.l	#$ffffffff,BLTAFWM(a6)		no masking (BLTAFWM and BLTALWM)
-	clr.w	BLTAMOD(a6)			the tile's lines follow each other
+	move.w	#0,BLTAMOD(a6)			the tile's lines follow each other
 	move.w	#ROW-4,BLTDMOD(a6)		the background's are 40 bytes apart
 	lea	bg,a0
 	moveq	#HEIGHT/16-1,d1
@@ -78,7 +78,7 @@ start	lea	CUSTOM,a6
 * Clear again, a band of 16 lines for the title: the rows are whole, so no modulo.
 	bsr	bwait
 	move.l	#$01000000,BLTCON0(a6)
-	clr.w	BLTDMOD(a6)
+	move.w	#0,BLTDMOD(a6)
 	move.l	#bg+6*LINE,BLTDPTH(a6)
 	move.w	#(16*PLANES)<<6|ROW/2,BLTSIZE(a6)
 	bsr	bwait
@@ -88,7 +88,7 @@ start	lea	CUSTOM,a6
 
 * Copy the finished background to the screen: one blit.
 	move.l	#$09f00000,BLTCON0(a6)
-	clr.l	BLTDMOD(a6)			BLTDMOD (and BLTCDAT next to it): 0
+	move.w	#0,BLTDMOD(a6)
 	move.l	#bg,BLTAPTH(a6)
 	move.l	#screen,BLTDPTH(a6)
 	move.w	#(HEIGHT*PLANES)<<6|ROW/2,BLTSIZE(a6)
@@ -185,7 +185,7 @@ draw	lea	bobs,a2
 	moveq	#NBOBS-1,d7
 	bsr	bwait
 	move.l	#$ffff0000,BLTAFWM(a6)		the mask's last word: none of it
-	clr.l	BLTBMOD(a6)			BLTBMOD and BLTAMOD: the ball's lines
+	move.l	#0,BLTBMOD(a6)			BLTBMOD and BLTAMOD: the ball's lines
 *						follow each other
 	move.w	#ROW-BOB_W*2,BLTCMOD(a6)
 	move.w	#ROW-BOB_W*2,BLTDMOD(a6)
