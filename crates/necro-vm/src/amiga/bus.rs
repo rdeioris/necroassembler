@@ -221,6 +221,9 @@ impl System {
     /// The CCK's owner on the slots lane, once the 68000 has had its clock: one run a CCK.
     pub fn trace_slot(&self, trace: &mut Trace) {
         let o = self.agnus.owner;
+        // TODO(Task 18): while the 68000 is busy its CCKs alternate with free ones, so this makes
+        // one heap-allocated run per CCK, which adds up over a long traced replay: consider
+        // coalescing them (one run for a stretch of the line, say) when the lanes are reworked
         trace.span(Lane::Slots, self.cycle, "slot", o.code() as u64, || o.name());
     }
 
