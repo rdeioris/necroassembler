@@ -13,8 +13,8 @@
 //! 5. the blitter, on any CCK left that one of its channel cycles needs (`blitter.rs`; its idle
 //!    cycles pass without the bus), except that with DMACON's BLTPRI clear, once the 68000 has
 //!    been refused three even CCKs in a row by the blitter, the next one it waits for is its own
-//!    (HRM, "blitter nasty"; with BLTPRI set the 68000 waits until the blit ends). The bus counts
-//!    the refusals (`cpu_refused`), as the 68000 is told to wait;
+//!    (HRM, "blitter nasty"; with BLTPRI set the 68000 waits while the blitter's channel cycles
+//!    need the bus). The bus counts the refusals (`cpu_refused`), as the 68000 is told to wait;
 //! 6. the 68000, on even CCKs left: a free even CCK is the 68000's if it uses it, and the bus
 //!    records it as `Cpu` when it does (`grant_cpu`).
 //!

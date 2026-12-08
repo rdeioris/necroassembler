@@ -160,6 +160,10 @@ impl Blitter {
     }
 
     /// Its next cycle needs no bus: Agnus runs it without giving it the CCK.
+    ///
+    /// ESTIMATE: idle cycles do not hold the bus. The D phase that follows from it (a D-only
+    /// clear with BLTPRI set leaves the 68000 about 4 DMACONR polls, because its D cycles settle
+    /// on even CCKs) is to be checked against vAmiga in Task 24.
     pub fn idle(&self) -> bool {
         self.bbusy() && !self.wants()
     }
