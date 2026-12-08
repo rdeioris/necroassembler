@@ -276,5 +276,111 @@ test("worker: pause reaches a worker while its continue is running", async () =>
   }
 });
 
+/** An adapter on an in-process engine; `req(command, args)` resolves with the response. */
+async function adapter() {
+  const { Adapter } = await import(dap("adapter.mjs"));
+  const { newLocalSession } = await import(dap("client.mjs"));
+  const out = [];
+  const waiters = [];
+  const send = (m) => { out.push(m); waiters.splice(0).forEach((w) => w()); };
+  const a = new Adapter({ client: await newLocalSession(), send, description: JSON.parse(host.necro.Debugger.describe("psx")) });
+  let seq = 1;
+  const req = async (command, args = {}) => {
+    const s = seq++;
+    await a.handle({ seq: s, type: "request", command, arguments: args });
+    const r = out.find((m) => m.type === "response" && m.request_seq === s);
+    if (!r.success) throw new Error(`${command}: ${r.message}`);
+    return r.body || {};
+  };
+  const event = async (name, after = 0) => {
+    for (;;) {
+      const e = out.slice(after).find((m) => m.type === "event" && m.event === name);
+      if (e) return e;
+      await new Promise((r) => waiters.push(r));
+    }
+  };
+  return { a, req, event, out };
+}
+
+test("adapter: initialize lists the machine's filters and the reverse capabilities", async () => {
+  const { req, event } = await adapter();
+  const caps = await req("initialize", { adapterID: "necro", linesStartAt1: true });
+  assert(caps.supportsStepBack && caps.supportsConfigurationDoneRequest && caps.supportsReadMemoryRequest, JSON.stringify(caps));
+  const unmapped = caps.exceptionBreakpointFilters.find((f) => f.filter === "unmapped");
+  assertEqual(unmapped.default, true);
+  assert(caps.exceptionBreakpointFilters.find((f) => f.filter === "irq").supportsCondition, "irq takes a condition");
+  await event("initialized");
+});
+
+test("adapter: launch, breakpoint, continue, stack, scopes, variables, step back", async () => {
+  const { req, event, out } = await adapter();
+  await req("initialize", { adapterID: "necro", linesStartAt1: true });
+  const launching = req("launch", { program: FIXTURE, stopOnEntry: true }); // answered after configurationDone
+  const set = await req("setBreakpoints", { source: { path: FIXTURE }, breakpoints: [{ line: at("after") }] });
+  assertEqual(set.breakpoints[0].verified, true);
+  await req("setExceptionBreakpoints", { filters: ["unmapped"] });
+  await req("configurationDone");
+  await launching;
+  await event("stopped");
+  const n = out.length;
+  await req("continue", { threadId: 1 });
+  const stopped = await event("stopped", n);
+  assertEqual(stopped.body.reason, "breakpoint");
+  const { threads } = await req("threads");
+  assertEqual(threads.length, 1);
+  const { stackFrames } = await req("stackTrace", { threadId: 1 });
+  assertEqual(stackFrames[0].line, at("after"));
+  assertEqual(stackFrames[0].source.path, FIXTURE);
+  const { scopes } = await req("scopes", { frameId: 0 });
+  const cpu = scopes.find((s) => s.name === "CPU");
+  const { variables } = await req("variables", { variablesReference: cpu.variablesReference });
+  assertEqual(variables.find((v) => v.name === "v0").value, "0000002A");
+  const m = out.length;
+  await req("stepBack", { threadId: 1 });
+  assertEqual((await event("stopped", m)).body.reason, "step");
+  assert(out.some((x) => x.event === "necro/status"), "status events");
+  const mem = await req("readMemory", { memoryReference: stackFrames[0].instructionPointerReference, count: 4 });
+  assertEqual(Buffer.from(mem.data, "base64").length, 4);
+});
+
+test("necro-dap: the same adapter over stdio", async () => {
+  const { spawn } = await import("node:child_process");
+  const p = spawn(process.execPath, [join(root, "editors", "vscode", "dap", "necro-dap.mjs"), "--target", "psx"], { stdio: ["pipe", "pipe", "inherit"] });
+  let buf = Buffer.alloc(0);
+  const msgs = [];
+  let wake = () => {};
+  p.stdout.on("data", (d) => {
+    buf = Buffer.concat([buf, d]);
+    for (;;) {
+      const h = buf.indexOf("\r\n\r\n");
+      if (h < 0) break;
+      const len = Number(/Content-Length: (\d+)/i.exec(buf.subarray(0, h).toString())[1]);
+      if (buf.length < h + 4 + len) break;
+      msgs.push(JSON.parse(buf.subarray(h + 4, h + 4 + len).toString()));
+      buf = buf.subarray(h + 4 + len);
+      wake();
+    }
+  });
+  const send = (seq, command, args) => {
+    const body = JSON.stringify({ seq, type: "request", command, arguments: args });
+    p.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+  };
+  const until = async (pred) => { for (;;) { const m = msgs.find(pred); if (m) return m; await new Promise((r) => (wake = r)); } };
+  try {
+    send(1, "initialize", { adapterID: "necro", linesStartAt1: true });
+    await until((m) => m.event === "initialized");
+    send(2, "launch", { program: FIXTURE, stopOnEntry: false });
+    send(3, "setBreakpoints", { source: { path: FIXTURE }, breakpoints: [{ line: at("after") }] });
+    send(4, "configurationDone", {});
+    const stop = await until((m) => m.event === "stopped");
+    assertEqual(stop.body.reason, "breakpoint");
+    send(5, "stackTrace", { threadId: 1 });
+    const st = await until((m) => m.request_seq === 5);
+    assertEqual(st.body.stackFrames[0].line, at("after"));
+  } finally {
+    p.kill();
+  }
+});
+
 const failed = await runTests();
 process.exit(failed ? 1 : 0);
