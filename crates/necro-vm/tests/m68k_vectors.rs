@@ -143,10 +143,12 @@ const PENDING_EXCEPTIONS: &[(u8, u32, u32)] = &[(3, 0xC, 0xE), (5, 0x14, 0x16)];
 /// idle clocks. Task 14 removes the rule.
 fn needs_exception(t: &Test, cpu: &M68k, done: &[(Tx, bool)]) -> bool {
     let pending = PENDING_EXCEPTIONS.iter().any(|&(v, hi, lo)| {
-        let reads_vector = |w: &[Tx]| {
-            matches!((&w[0], &w[1]), (Tx::Bus('r', _, _, a, false, _), Tx::Bus('r', _, _, b, false, _)) if *a == hi && *b == lo)
+        let reads_vector = |w: &[Tx]| match (&w[0], &w[1]) {
+            (Tx::Bus('r', _, _, a, false, _), Tx::Bus('r', _, _, b, false, _)) => *a == hi && *b == lo,
+            _ => false,
         };
-        t.tx.windows(2).any(reads_vector) && cpu.halted.as_deref() == Some(format!("exception {v} is not emulated yet").as_str())
+        let halted = format!("exception {v} is not emulated yet");
+        t.tx.windows(2).any(reads_vector) && cpu.halted.as_deref() == Some(halted.as_str())
     });
     if !pending {
         return false;

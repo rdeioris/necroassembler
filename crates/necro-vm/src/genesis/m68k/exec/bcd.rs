@@ -47,9 +47,8 @@ pub fn abcd(d: u8, s: u8, x: bool) -> (u8, u16) {
 /// `d - s - x` in decimal.
 pub fn sbcd(d: u8, s: u8, x: bool) -> (u8, u16) {
     let bin = (d as u16).wrapping_sub(s as u16).wrapping_sub(x as u16);
-    // the binary borrows into each digit's top
-    let borrows = ((!d & s) as u16 | (!(d as u16) | s as u16) & bin) & 0x88;
-    let low_borrow = borrows & 0x08 != 0;
+    // the low digit borrowed, the high one when the whole byte did
+    let low_borrow = ((d & 0xF) as u16) < (s & 0xF) as u16 + x as u16;
     let high_borrow = bin & 0x100 != 0;
     let mut fix = 0u16;
     if low_borrow {
@@ -163,5 +162,20 @@ mod tests {
         assert_eq!(sbcd(0x47, 0x28, false), (0x19, 0));
         assert_eq!(sbcd(0x00, 0x01, false), (0x99, X | N | C));
         assert_eq!(sbcd(0x00, 0x00, true), (0x99, X | N | C), "NBCD of 0 with X");
+    }
+
+    #[test]
+    fn z_is_only_ever_cleared() {
+        let mut cpu = M68k::new();
+        let mut run = |data: u32, src: u32, sr: u16| {
+            cpu.t.data = data;
+            cpu.t.src = src;
+            cpu.sr = sr;
+            bcd::<ADD>(&mut cpu);
+            cpu.sr & Z
+        };
+        assert_eq!(run(0, 0, 0x2704), Z, "a 0 result keeps Z set");
+        assert_eq!(run(0, 0, 0x2700), 0, "a 0 result leaves Z clear");
+        assert_eq!(run(0x12, 0x01, 0x2704), 0, "a result that isn't 0 clears Z");
     }
 }

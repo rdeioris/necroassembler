@@ -8,8 +8,9 @@
 //! Their times depend on the data. The multiplier is a shift-and-add over the source's 16 bits:
 //! MULU spends two clocks more for every 1 in the source, MULS for every pair of unlike adjacent
 //! bits in the source with a 0 appended below it (Booth's recoding). The divider produces a
-//! quotient bit per step, and a step's clocks depend on whether it subtracts; DIVS also spends
-//! clocks on the operands' signs. `divu_clocks` and `divs_clocks` walk the steps as the chip does.
+//! quotient bit per step, and a step's clocks depend on whether it subtracts. `divu_clocks` walks
+//! DIVU's 15 steps one by one; `divs_clocks` is a formula over the operands' signs and the
+//! quotient's bits, which comes to the same as walking DIVS's steps. The vectors agree with both.
 //!
 //! A multiplication's prefetch comes right after the operand, then the idle clocks; a division
 //! idles first and prefetches last. The idle clocks are a `Jump` loop of two-clock steps over
@@ -56,11 +57,12 @@ pub fn divu_clocks(dividend: u32, divisor: u16) -> u32 {
     clocks
 }
 
-/// DIVS's clocks with a register source, for a divisor that isn't 0. The signs cost first: 12
-/// clocks, 14 with a negative dividend; an overflow ends there, 4 clocks later. Otherwise the
-/// unsigned division runs on the magnitudes, 110 clocks more, plus 2 for each of the quotient
-/// magnitude's top 15 bits that is 0, less 2 when both operands are positive and plus 2 for a
-/// positive divisor and a negative dividend.
+/// DIVS's clocks with a register source, for a divisor that isn't 0, as a formula rather than a
+/// walk of the steps (the vectors agree with it). The signs cost first: 12 clocks, 14 with a
+/// negative dividend; an overflow ends there, 4 clocks later. Otherwise the unsigned division of
+/// the magnitudes costs 110 clocks more, plus 2 for each of the quotient magnitude's top 15 bits
+/// that is 0, less 2 when both operands are positive and plus 2 for a positive divisor and a
+/// negative dividend.
 pub fn divs_clocks(dividend: u32, divisor: u16) -> u32 {
     let (n, d) = (dividend as i32, divisor as i16);
     let mut clocks = if n < 0 { 14 } else { 12 };
@@ -250,5 +252,27 @@ mod tests {
             c.d[1] = 1;
         });
         assert_eq!((cpu.d[0], cpu.sr & V, n), (0x0002_0000, V, 10));
+    }
+
+    #[test]
+    fn divs_with_both_operands_negative() {
+        // divs.w d1,d0, from DIVS's vectors: $EC5513DD / $9BB9 in 142 clocks
+        let (cpu, n) = exec(0x81C1, |c| {
+            c.d[0] = 0xEC55_13DD;
+            c.d[1] = 0x9BB9;
+        });
+        assert_eq!((cpu.d[0], cpu.sr & 0x0F, n), (0xB490_3235, 0, 142));
+        assert_eq!(divs_clocks(0xEC55_13DD, 0x9BB9), 142);
+    }
+
+    #[test]
+    fn divu_by_zero_raises_exception_5() {
+        let mut bus = TestBus::default();
+        let mut cpu = M68k::new();
+        cpu.d[0] = 1234;
+        cpu.begin_at(0x1000, 0x80C1, 0x4E71); // divu.w d1,d0 with d1 = 0
+        crate::genesis::m68k::tests::run(&mut cpu, &mut bus, 10);
+        assert_eq!(cpu.halted.as_deref(), Some("exception 5 is not emulated yet"));
+        assert_eq!(cpu.d[0], 1234);
     }
 }
