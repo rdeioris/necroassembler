@@ -162,3 +162,22 @@ fn the_blitter_copies_cuts_shifts_and_descends_and_shares_the_bus_by_bltpri() {
     println!("  clear {polls}, clear with BLTPRI {nasty}, copy with BLTPRI {copy}");
     assert_eq!(word(0), 0x600D, "check {} failed; polls {polls}, {nasty}, {copy}", word(0));
 }
+
+#[test]
+fn the_blitter_fills_outlines_inclusively_and_exclusively() {
+    let m = run_frames("tests/vm/amiga/blitter_fill.s", 10);
+    let status = necro_vm::amiga::be16(&m.sys.chip, 0x10000);
+    assert_eq!(status, 0x600D, "check {status} failed");
+}
+
+#[test]
+fn the_blitter_draws_a_star_in_every_octant_as_the_68000_does() {
+    let m = run_frames("tests/vm/amiga/blitter_line.s", 10);
+    let word = |at: usize| necro_vm::amiga::be16(&m.sys.chip, 0x10000 + at);
+    let long = |at: usize| (word(at) as u32) << 16 | word(at + 2) as u32;
+    // the beam before the first line and after the last: V8 in VPOSR bit 0, V7-V0 and H in VHPOSR
+    let beam = |vpos: u16, vhpos: u16| ((vpos as u32 & 1) << 8 | (vhpos >> 8) as u32) * 227 + (vhpos & 0xFF) as u32;
+    let (from, to) = (beam(word(10), word(12)), beam(word(14), word(16)));
+    println!("the 16-line star took {} CCKs, from the first VHPOSR read to the last line's end", to - from);
+    assert_eq!(word(0), 0x600D, "check {} failed; checksums {:08X} {:08X}", word(0), long(2), long(6));
+}
