@@ -84,7 +84,7 @@ start	lea	CUSTOM,a6
 .chan	move.l	d0,(a1)				AUDnLC
 	move.w	#WAVE/2,4(a1)			AUDnLEN, in words
 	move.w	#400,6(a1)			AUDnPER
-	move.w	#0,8(a1)				AUDnVOL: silent until the first note
+	move.w	#0,8(a1)			AUDnVOL: silent until the first note
 	add.l	#WAVE,d0
 	lea	$10(a1),a1
 	dbra	d1,.chan
