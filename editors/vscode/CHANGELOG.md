@@ -4,6 +4,8 @@
 
 - Debug PlayStation programs in the necro-vm: breakpoints, stepping forwards and backwards,
   registers, memory and the cycle count.
+- The Machine panel beside a debug session: the GPU's VRAM, the SPU's voices with playback, the
+  pad and a timeline to click through, following every stop and refreshing while running.
 
 ## 0.2.0
 

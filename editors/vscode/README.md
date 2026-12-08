@@ -65,6 +65,22 @@ no emulator needed. The file is built first; a failed build shows in Problems an
 
 Other editors can run `node dap/necro-dap.mjs --target psx` as a debug adapter.
 
+### The Machine panel
+
+The Machine panel opens beside the editor when a session starts, or from the debug toolbar's
+button (**necroassembler: Show the Machine**). It follows every stop, and refreshes a few times a
+second while the program runs:
+
+* **GPU**: VRAM, or only the display area, with the GPU's FIFO.
+* **SPU**: the voices, sound RAM and a playback of the timeline's visible range or from the cursor on.
+* **The timeline**: the mouse wheel zooms (so the lanes scroll with the scrollbar), dragging pans,
+  and a click goes to that cycle, which the Call Stack, Variables and the highlighted line follow.
+* **Pad 1**: the keyboard and gamepads while running; paused, a click on a button holds or lets
+  go of it from the cursor on. What the pad does is recorded on the timeline.
+
+Closing the panel doesn't end the session; when the session ends the panel dims. Turn
+`necro.debug.showMachine` off to open it only from the button.
+
 ## Settings
 
 | Setting | |
@@ -79,6 +95,7 @@ Other editors can run `node dap/necro-dap.mjs --target psx` as a debug adapter.
 | `necro.lineInfo` | `full` (address, bytes and cycles), `cycles`, or `off`. **necroassembler: Toggle Line Addresses, Bytes and Cycles** cycles through them. |
 | `necro.lineInfoColumn` | The column that information is lined up at (60), or further right if a line is longer. |
 | `necro.liveCheck`, `necro.liveCheckDelay` | Assemble while typing, and how long after the last key. |
+| `necro.debug.showMachine` | Open the Machine panel when a debug session starts (on by default). |
 
 For example, in `.vscode/settings.json`:
 
