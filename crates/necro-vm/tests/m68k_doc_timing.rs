@@ -221,7 +221,13 @@ fn documented_cycle_counts_match_the_machine() {
     let mut checked = 0;
     for f in forms(&doc()) {
         let Some(figures) = plain(&f.cycles) else {
-            skipped.push(format!("{} ({})", f.syntax, f.cycles));
+            // only figures that depend on the operand (+ea, +4n, max.) or DBcc's three cases
+            let dbcc = f.syntax.starts_with("DBcc") && f.cycles.split(" / ").count() == 3;
+            if f.cycles.contains('+') || f.cycles.contains("max.") || dbcc {
+                skipped.push(format!("{} ({})", f.syntax, f.cycles));
+            } else {
+                wrong.push(format!("{}: cycles {:?} is neither plain nor skippable", f.syntax, f.cycles));
+            }
             continue;
         };
         let cases = match cases(&f, &figures) {

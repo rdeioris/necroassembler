@@ -600,8 +600,13 @@ mod tests {
 
     /// The instruction `words` at $1000.
     fn dis(words: &[u16]) -> (String, u32) {
+        dis_at(0x1000, words)
+    }
+
+    /// The instruction `words` at `pc`.
+    fn dis_at(pc: u32, words: &[u16]) -> (String, u32) {
         let w = words.to_vec();
-        disasm(0x1000, &move |a: u32| w.get(((a - 0x1000) / 2) as usize).copied().unwrap_or(0))
+        disasm(pc, &move |a: u32| w.get((a.wrapping_sub(pc) / 2) as usize).copied().unwrap_or(0))
     }
 
     #[test]
@@ -683,24 +688,38 @@ mod tests {
 
     /// `text` assembled at $1000.
     fn assemble(text: &str) -> Result<Vec<u8>, String> {
-        use necroassembler::{assemble_str, source::NoFs};
-        assemble_str(&format!(" org $1000\n {text}\n"), "68000", &NoFs).map(|o| o.bytes).map_err(|e| e.render())
+        assemble_at(0x1000, text)
     }
 
-    /// Every legal opcode, with extension words of 2 and then of $00F0 (hex displacements, a
-    /// negative index displacement, a long register list), assembles back to the same words,
-    /// except for the encodings the module's documentation lists.
+    /// `text` assembled at `org`.
+    fn assemble_at(org: u32, text: &str) -> Result<Vec<u8>, String> {
+        use necroassembler::{assemble_str, source::NoFs};
+        assemble_str(&format!(" org ${org:x}\n {text}\n"), "68000", &NoFs).map(|o| o.bytes).map_err(|e| e.render())
+    }
+
+    /// Every legal opcode, with extension words of 2, then of $00F0 (hex displacements, a
+    /// negative index displacement, a long register list), then of $9800 (an An.l index with a
+    /// zero displacement, a negative d16 and abs.W, A-bank MOVEM masks, reversed for -(An)),
+    /// assembles back to the same words, except for the encodings the module's documentation
+    /// lists.
     #[test]
     fn every_legal_opcode_assembles_back() {
         assembles_back(2);
         assembles_back(0x00F0);
+        assembles_back(0x9800);
+    }
+
+    /// The text has a byte immediate (`#$xx`, two digits).
+    fn byte_immediate(text: &str) -> bool {
+        text.split("#$").skip(1).any(|s| s.len() >= 2 && !s[2..].starts_with(|c: char| c.is_ascii_hexdigit()))
     }
 
     fn assembles_back(ext: u16) {
         let mut wrong = vec![];
         for op in 0..=0xFFFFu16 {
             let words = [op, ext, ext, ext, ext];
-            let (text, len) = dis(&words);
+            // at $10000, so that a negative PC-relative or branch displacement stays above 0
+            let (text, len) = dis_at(0x10000, &words);
             if text.starts_with("dc.w") {
                 continue;
             }
@@ -720,8 +739,12 @@ mod tests {
             if op & 0xFF00 == 0x0800 && ext > 31 {
                 continue;
             }
+            // a byte immediate's high byte, which the 68000 ignores (the text shows the low byte)
+            if ext > 0xFF && byte_immediate(&text) {
+                continue;
+            }
             let bytes: Vec<u8> = words[..len as usize / 2].iter().flat_map(|w| w.to_be_bytes()).collect();
-            match assemble(&text) {
+            match assemble_at(0x10000, &text) {
                 Ok(b) if b == bytes => {}
                 Ok(b) => wrong.push(format!("{op:04X} {text}: {b:02X?}")),
                 Err(_) => wrong.push(format!("{op:04X} {text}: refused")),

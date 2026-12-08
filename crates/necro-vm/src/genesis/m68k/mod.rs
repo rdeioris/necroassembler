@@ -519,6 +519,7 @@ impl M68k {
     /// from memory, which may have changed since it was fetched.
     pub fn instr_text(&self, op: u16, bus: &impl CpuBus) -> String {
         let pc = self.instr_pc;
+        // the opcode itself needs no read: the word after it tells whether the bus can peek at all
         if bus.peek(pc.wrapping_add(2) & 0xFF_FFFF).is_none() {
             return format!("{op:04X}");
         }
