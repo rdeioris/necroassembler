@@ -19,6 +19,11 @@
 //! 68000 takes the autovector: the IACK cycle answers `FFFFh` after `IACK_VPA_WAIT` wait clocks,
 //! the E clock's synchronisation, and the VDP clears the pending interrupt of the level on A3-A1.
 //!
+//! The VDP's data port holds the 68000's bus cycle: a write while the VDP's FIFO is full waits
+//! (`VDP FIFO full`) until an external slot drains an entry, and a read waits (`VDP read`) until
+//! the FIFO is empty and the read-ahead has read the word. The VDP ticks before the 68000 each
+//! clock, so a slot that frees the FIFO ends the wait on the same clock.
+//!
 //! A byte written to the VDP's data or control port is written to both halves of the word; a byte
 //! read takes its half of the word. A long access is two word accesses, the high word first (the
 //! 68000 makes them).
@@ -28,7 +33,7 @@
 
 use super::io::Io;
 use super::m68k::bus::{Access, CpuBus, Kind, Reply};
-use super::m68k::VPA;
+use super::m68k::{VDP_FIFO_FULL, VDP_READ, VPA};
 use super::sound::Sound;
 use super::timing::IACK_VPA_WAIT;
 use super::vdp::Vdp;
@@ -305,6 +310,17 @@ impl CpuBus for System {
             return Reply::Ready(0xFFFF);
         }
         let addr = a.addr & 0xFF_FFFF;
+        if (0xC0_0000..=0xC0_0003).contains(&addr) {
+            let wait = match a.kind {
+                Kind::Write if !self.vdp.data_port_ready() => Some(VDP_FIFO_FULL),
+                Kind::Read | Kind::Fetch if !self.vdp.data_read_ready() => Some(VDP_READ),
+                _ => None,
+            };
+            if let Some(cause) = wait {
+                self.vdp_access();
+                return Reply::Wait(cause);
+            }
+        }
         let range = Some((addr, if a.byte { addr } else { addr + 1 }));
         match a.kind {
             Kind::Write => {
@@ -378,9 +394,11 @@ mod tests {
 
     fn read(sys: &mut System, addr: u32, byte: bool) -> u16 {
         let a = Access { kind: Kind::Read, addr, byte, fc: 5, value: 0, rmw: false };
+        // a wait lets the VDP tick, as the machine does between the 68000's clocks
         loop {
-            if let Reply::Ready(v) = sys.access(&a, &mut Trace::default(), 0) {
-                return v;
+            match sys.access(&a, &mut Trace::default(), 0) {
+                Reply::Ready(v) => return v,
+                Reply::Wait(_) => sys.vdp.tick(7, &mut Trace::default(), 0),
             }
         }
     }
@@ -485,6 +503,7 @@ mod tests {
         write(&mut sys, 0xC0_0006, false, 0x0000, &mut t);
         write(&mut sys, 0xC0_0000, false, 0x1234, &mut t);
         write(&mut sys, 0xC0_0002, true, 0x56, &mut t);
+        sys.vdp.settle();
         assert_eq!(sys.vdp.vram.bytes()[0..4], [0x12, 0x34, 0x56, 0x56]);
         write(&mut sys, 0xC0_0004, false, 0x0000, &mut t);
         write(&mut sys, 0xC0_0004, false, 0x0000, &mut t);
@@ -492,6 +511,8 @@ mod tests {
         assert_eq!(read(&mut sys, 0xC0_0003, true), 0x56, "a byte read takes its half and moves on");
         sys.open_bus = 0xFFFF;
         assert_eq!(read(&mut sys, 0xC0_0004, false), 0xFE08, "open bus above the status's 10 bits");
+        // the beam back at its power-on place: the waits above ticked it
+        (sys.vdp.line, sys.vdp.pixel, sys.vdp.mclk, sys.vdp.fired) = (0, 0, 0, 0);
         sys.vdp.tick(3420 * 3 + 100, &mut t, 0);
         assert_eq!(read(&mut sys, 0xC0_0008, false), sys.vdp.hv());
         assert_eq!(read(&mut sys, 0xC0_0008, true), 3, "the V counter");
@@ -593,5 +614,33 @@ mod tests {
         write(&mut sys, 0xA1_0003, true, 0x40, &mut t);
         assert_eq!(read(&mut sys, 0xA1_0003, true) & 0x3F, 0x3E);
         assert_eq!(read(&mut sys, 0xA1_0002, false), 0x7E7E, "UNVERIFIED: the register on both halves");
+    }
+
+    #[test]
+    fn the_data_port_holds_the_68000_while_the_fifo_is_full_and_until_a_read_is_there() {
+        let mut sys = System::new(&[0; 0x200]);
+        sys.io.tmss_unlocked = true;
+        let mut t = Trace::default();
+        (sys.vdp.regs[1], sys.vdp.regs[12], sys.vdp.regs[15]) = (0x44, 0x81, 2); // display on, H40
+        write(&mut sys, 0xC0_0004, false, 0x4000, &mut t);
+        write(&mut sys, 0xC0_0006, false, 0x0000, &mut t);
+        for k in 1..=4 {
+            write(&mut sys, 0xC0_0000, false, k, &mut t);
+        }
+        sys.happened = Happened::default();
+        let a = Access { kind: Kind::Write, addr: 0xC0_0000, byte: false, fc: 5, value: 5, rmw: false };
+        assert_eq!(sys.access(&a, &mut t, 0), Reply::Wait(VDP_FIFO_FULL));
+        assert_eq!(sys.happened.write, None, "not taken yet");
+        while sys.access(&a, &mut t, 0) != Reply::Ready(5) {
+            sys.vdp.tick(7, &mut t, 0);
+        }
+        assert_eq!(sys.happened.write, Some((0xC0_0000, 0xC0_0001)));
+        assert_eq!(sys.vdp.fifo.entries().last(), Some(&(1, 8, 5)));
+        write(&mut sys, 0xC0_0004, false, 0x0000, &mut t); // VRAM read at 0
+        write(&mut sys, 0xC0_0006, false, 0x0000, &mut t);
+        let r = Access { kind: Kind::Read, addr: 0xC0_0000, byte: false, fc: 5, value: 0, rmw: false };
+        assert_eq!(sys.access(&r, &mut t, 0), Reply::Wait(VDP_READ));
+        assert_eq!(read(&mut sys, 0xC0_0000, false), 1, "after the writes");
+        assert_eq!(read(&mut sys, 0xC0_0000, false), 2);
     }
 }

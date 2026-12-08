@@ -7,8 +7,9 @@
 //!   VSRAM read, C an 8-bit VRAM read (undocumented); CD5 starts a DMA. Reading the status or using
 //!   the data port clears the pending flag.
 //! - **Data** ($C00000): a word read or written at the address, which then moves on by the
-//!   auto-increment (register 15). VRAM takes a word at the even address, its bytes swapped when
-//!   the address is odd (genvdp).
+//!   auto-increment (register 15). A write goes into the FIFO (`fifo.rs`), which writes VRAM a
+//!   byte at a time: a word at an odd address lands on its even word, bytes swapped (genvdp). A
+//!   read takes the word the read-ahead read (`Vdp::read_buf`), which ignores A0 in VRAM.
 //! - **Status** ($C00004, read): bit 9 FIFO empty, 8 FIFO full, 7 VINT pending, 6 sprite overflow,
 //!   5 sprite collision, 4 odd frame (interlace), 3 vblank, 2 hblank, 1 DMA busy, 0 PAL. The 68000
 //!   reads the open bus in bits 15-10 (the bus adds them).
@@ -17,12 +18,12 @@
 //!   so nothing else latches it).
 
 use super::{Vdp, CRAM_SIZE, VSRAM_SIZE};
+use crate::genesis::be16;
 use crate::genesis::timing::{H_JUMP, LINES};
-use crate::genesis::{be16, set_be16};
 use crate::{Lane, Trace};
 
 /// The name of an access code (CD3-CD0).
-fn code_name(code: u8) -> &'static str {
+pub(super) fn code_name(code: u8) -> &'static str {
     match code & 0xF {
         0 => "VRAM read",
         1 => "VRAM write",
@@ -124,6 +125,7 @@ impl Vdp {
             let n = (v >> 8 & 0x1F) as usize;
             // as on the hardware, a register write clears the access code
             self.code = 0;
+            self.read_buf = None;
             if n >= self.regs.len() {
                 trace.point(Lane::Vdp, cycle, "reg", || format!("reg {n}: no such register (ignored)"));
                 return;
@@ -145,12 +147,15 @@ impl Vdp {
             self.code = self.code & 0x3C | (v >> 14) as u8;
             self.addr = self.addr & 0xC000 | v & 0x3FFF;
             self.pending = true;
+            self.read_buf = None;
             return;
         }
         // the second word: CD5-CD2 in bits 7-4, A15-A14 in bits 1-0
         self.addr = self.addr & 0x3FFF | (v & 3) << 14;
         self.code = self.code & 3 | (v >> 2 & 0x3C) as u8;
         self.pending = false;
+        // the read-ahead reads at the new address in the next external slot
+        self.read_buf = None;
         let (code, addr) = (self.code, self.addr);
         trace.point(Lane::Vdp, cycle, "command", || format!("{} at {addr:04X}h", code_name(code)));
         if code & 0x20 != 0 && self.regs[1] & 0x10 != 0 {
@@ -160,7 +165,13 @@ impl Vdp {
 
     /// The status bits 9-0, without reading them (nothing is cleared).
     pub fn status_bits(&self) -> u16 {
-        let mut s = 0x0200 | self.status & 0x0060; // the FIFO is always empty until Task 19
+        let mut s = self.status & 0x0060;
+        if self.fifo.is_empty() {
+            s |= 0x0200;
+        }
+        if self.fifo.is_full() {
+            s |= 0x0100;
+        }
         if self.vint_pending {
             s |= 0x0080;
         }
@@ -184,32 +195,29 @@ impl Vdp {
         s
     }
 
-    /// A word written to the data port.
+    /// A word written to the data port: into the FIFO, with the code and address it was written
+    /// at. The bus calls it only while `data_port_ready()`; a write into a full FIFO is lost.
     pub fn write_data(&mut self, v: u16, trace: &mut Trace, cycle: u64) {
         self.pending = false;
-        let a = self.addr as usize;
-        match self.code & 0xF {
-            1 if a & 1 == 0 => set_be16(&mut self.vram, a, v),
-            1 => set_be16(&mut self.vram, a & !1, v.swap_bytes()),
-            3 => set_be16(&mut self.cram, a & (CRAM_SIZE - 2), v & 0x0EEE),
-            5 if a & 0x7E < VSRAM_SIZE => set_be16(&mut self.vsram, a & 0x7E, v & 0x03FF),
-            // past VSRAM's 40 words: nothing there
-            5 => {}
-            code => {
-                let what = code_name(code);
-                trace.point(Lane::Vdp, cycle, "data", || format!("data write with a {what} command (ignored)"));
-            }
+        let (code, addr) = (self.code, self.addr);
+        if !matches!(code & 0xF, 1 | 3 | 5) {
+            let what = code_name(code);
+            trace.point(Lane::Vdp, cycle, "data", || format!("data write with a {what} command (ignored)"));
+        }
+        if self.fifo.push(code, addr, v) {
+            trace.point(Lane::Fifo, cycle, "push", || format!("{} {addr:04X}h <- {v:04X}h", code_name(code)));
+        } else {
+            trace.point(Lane::Fifo, cycle, "push", || format!("{v:04X}h written into a full FIFO (lost)"));
         }
         self.addr = self.addr.wrapping_add(self.regs[15] as u16);
     }
 
-    /// A word read from the data port.
-    pub fn read_data(&mut self) -> u16 {
-        self.pending = false;
+    /// The word at the address, as the read-ahead reads it for the access code.
+    pub(super) fn read_memory(&self) -> u16 {
         let a = self.addr as usize;
-        let v = match self.code & 0xF {
+        match self.code & 0xF {
             0 => be16(&self.vram, a & !1),
-            // the unused bits come from the FIFO's next entry: 0 until Task 19
+            // the unused bits come from the FIFO's next entry: 0 here (UNVERIFIED)
             8 => be16(&self.cram, a & (CRAM_SIZE - 2)) & 0x0EEE,
             // UNVERIFIED: past VSRAM's 40 words reads 0
             4 if a & 0x7E < VSRAM_SIZE => be16(&self.vsram, a & 0x7E) & 0x03FF,
@@ -218,7 +226,14 @@ impl Vdp {
             0xC => self.vram.read8(a) as u16,
             // a read with a write command: UNVERIFIED, the hardware hangs or returns garbage
             _ => 0,
-        };
+        }
+    }
+
+    /// A word read from the data port: the read-ahead's word; the address moves on and the next
+    /// word is read ahead. The bus calls it only while `data_read_ready()`.
+    pub fn read_data(&mut self) -> u16 {
+        self.pending = false;
+        let v = self.read_buf.take().unwrap_or(0);
         self.addr = self.addr.wrapping_add(self.regs[15] as u16);
         v
     }
@@ -275,16 +290,18 @@ mod tests {
         assert!(v.pending);
         v.write_control(0x0000, &mut t, 0);
         assert!(!v.pending);
-        v.write_data(0x1234, &mut t, 0);
-        v.write_data(0x5678, &mut t, 0);
+        v.put(0x1234, &mut t);
+        v.put(0x5678, &mut t);
+        v.settle();
         assert_eq!(v.vram.bytes()[0..4], [0x12, 0x34, 0x56, 0x78]);
         v.write_control(0xC000, &mut t, 0); // CRAM write at 0
         v.write_control(0x0000, &mut t, 0);
-        v.write_data(0x0EEE, &mut t, 0);
+        v.put(0x0EEE, &mut t);
+        v.settle();
         assert_eq!(v.cram.bytes()[0..2], [0x0E, 0xEE]);
         v.write_control(0x0000, &mut t, 0); // VRAM read at 0
         v.write_control(0x0000, &mut t, 0);
-        assert_eq!(v.read_data(), 0x1234);
+        assert_eq!(v.get(), 0x1234);
     }
 
     #[test]
@@ -342,27 +359,29 @@ mod tests {
         };
         v.regs[15] = 1;
         command(&mut v, &mut t, 1, 0x0010);
-        v.write_data(0xAABB, &mut t, 0);
-        v.write_data(0xCCDD, &mut t, 0); // odd address: the word at 10h, bytes swapped
+        v.put(0xAABB, &mut t);
+        v.put(0xCCDD, &mut t); // odd address: the word at 10h, bytes swapped
+        v.settle();
         assert_eq!(v.vram.bytes()[0x10..0x12], [0xDD, 0xCC]);
         v.regs[15] = 2;
         command(&mut v, &mut t, 0, 0x0011);
-        assert_eq!(v.read_data(), 0xDDCC, "a read ignores A0");
+        assert_eq!(v.get(), 0xDDCC, "a read ignores A0");
         command(&mut v, &mut t, 0xC, 0x0011);
-        assert_eq!(v.read_data(), 0x00CC, "the 8-bit read");
+        assert_eq!(v.get(), 0x00CC, "the 8-bit read");
         command(&mut v, &mut t, 3, 0x0080); // CRAM wraps at 128 bytes
-        v.write_data(0xFFFF, &mut t, 0);
+        v.put(0xFFFF, &mut t);
         command(&mut v, &mut t, 8, 0x0000);
-        assert_eq!(v.read_data(), 0x0EEE, "9 bits of colour");
+        assert_eq!(v.get(), 0x0EEE, "9 bits of colour");
         v.regs[15] = 4;
         command(&mut v, &mut t, 5, 0x004C);
-        v.write_data(0xFFFF, &mut t, 0); // 4Ch: the 39th word
-        v.write_data(0x1234, &mut t, 0); // 50h: past the 40 words
+        v.put(0xFFFF, &mut t); // 4Ch: the 39th word
+        v.put(0x1234, &mut t); // 50h: past the 40 words
         command(&mut v, &mut t, 4, 0x004C);
-        assert_eq!((v.read_data(), v.read_data()), (0x03FF, 0), "10 bits; nothing past 40 words");
+        assert_eq!((v.get(), v.get()), (0x03FF, 0), "10 bits; nothing past 40 words");
         assert_eq!(v.addr, 0x54);
         command(&mut v, &mut t, 0, 0);
-        v.write_data(0x5555, &mut t, 0);
+        v.put(0x5555, &mut t);
+        v.settle();
         assert_eq!(v.vram.bytes()[0..2], [0, 0]);
         assert!(t.points.iter().any(|p| p.text == "data write with a VRAM read command (ignored)"));
     }

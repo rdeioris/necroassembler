@@ -67,3 +67,20 @@ fn vdp_ports() {
     assert_eq!(v.vsram.bytes()[0..4], [0x01, 0x23, 0x02, 0xF0]);
     assert_eq!((v.regs[0], v.regs[1], v.regs[12], v.regs[15]), (0x04, 0x44, 0x81, 0x02));
 }
+
+#[test]
+fn vdp_fifo() {
+    let g = run("tests/vm/genesis/vdp_fifo.s", 4, |_| {});
+    let w = |a: usize| be16(&g.sys.ram, a);
+    assert_eq!(
+        w(0) as u32,
+        PASS,
+        "measurements at FF0010h: {:04X?}",
+        (0x10..0x20).step_by(2).map(w).collect::<Vec<_>>()
+    );
+    let (active, blank) = (w(0x18), w(0x1A));
+    assert!(active > blank, "active {active:#X}, blank {blank:#X}");
+    let v = &g.sys.vdp;
+    assert_eq!(v.vram.bytes()[0..4], [0, 1, 0, 2]);
+    assert_eq!(v.vram.bytes()[0x1E..0x20], [0, 8]);
+}

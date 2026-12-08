@@ -354,4 +354,55 @@ mod tests {
         g.tick(&mut t);
         assert_eq!(g.cycle(), c, "a halted machine stays put");
     }
+
+    #[test]
+    fn a_snapshot_while_the_68000_waits_on_the_vdp_fifo_continues_identically() {
+        // vectors SSP FFFE00h, PC 200h; at 200h: unlock TMSS, display on, H40, a VRAM write
+        // command, then write the data port forever
+        let mut rom = vec![0u8; 0x400];
+        rom[0..8].copy_from_slice(&[0x00, 0xFF, 0xFE, 0x00, 0x00, 0x00, 0x02, 0x00]);
+        let code = [
+            0x23, 0xFC, 0x53, 0x45, 0x47, 0x41, 0x00, 0xA1, 0x40, 0x00, // move.l #'SEGA',$A14000
+            0x33, 0xFC, 0x81, 0x44, 0x00, 0xC0, 0x00, 0x04, // move.w #$8144,$C00004
+            0x33, 0xFC, 0x8C, 0x81, 0x00, 0xC0, 0x00, 0x04, // move.w #$8C81,$C00004
+            0x33, 0xFC, 0x8F, 0x02, 0x00, 0xC0, 0x00, 0x04, // move.w #$8F02,$C00004
+            0x23, 0xFC, 0x40, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x04, // move.l #$40000000,$C00004
+            0x41, 0xF9, 0x00, 0xC0, 0x00, 0x00, // lea $C00000,a0
+            0x52, 0x40, // addq.w #1,d0
+            0x30, 0x80, // move.w d0,(a0)
+            0x60, 0xFA, // bra.s back to the addq
+        ];
+        rom[0x200..0x200 + code.len()].copy_from_slice(&code);
+        let mut a = Genesis::new(&rom).unwrap();
+        let mut t = Trace::default();
+        let mut waits = 0;
+        while waits < 3 {
+            a.tick(&mut t);
+            assert!(a.cycle() < timing::CPU_PER_FRAME, "no FIFO wait");
+            waits = if a.cpu.waiting == Some(m68k::VDP_FIFO_FULL) { waits + 1 } else { 0 };
+        }
+        assert!(a.sys.vdp.fifo.is_full());
+        let mut w = Writer::new();
+        a.save(&mut w);
+        let mut b = Genesis::new(&rom).unwrap();
+        let mut r = Reader::new(&w.buf);
+        b.restore(&mut r);
+        assert!(r.done());
+        for (mb, ma) in b.memories_mut().into_iter().zip(a.memories()) {
+            mb.write_slice(0, ma.bytes());
+        }
+        assert_eq!(a.state_hash(), b.state_hash());
+        let (mut ta, mut tb) = (Trace::on(), Trace::on());
+        for _ in 0..5_000 {
+            a.tick(&mut ta);
+            b.tick(&mut tb);
+        }
+        assert_eq!(a.state_hash(), b.state_hash());
+        let log = |t: &Trace| -> Vec<(u64, u64, String)> {
+            t.runs.iter().filter(|r| r.lane == Lane::Wait).map(|r| (r.from, r.to, r.text.clone())).collect()
+        };
+        assert!(log(&ta).iter().any(|(_, _, s)| s == "VDP FIFO full"), "{:?}", log(&ta));
+        assert_eq!(log(&ta), log(&tb));
+        assert_eq!(a.sys.vdp.vram.bytes()[..0x100], b.sys.vdp.vram.bytes()[..0x100]);
+    }
 }

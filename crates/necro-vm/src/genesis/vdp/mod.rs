@@ -17,11 +17,23 @@
 //!   set. Both are points on the `IRQ` lane when raised, HINT only while enabled (disabled, it
 //!   would mark every line). The external interrupt (level 2) is out.
 //!
-//! The FIFO (Task 19), DMA (Task 20) and drawing (Task 21) come later: data port writes land in
-//! memory at once.
+//! - **Access slots and the FIFO** (`slots.rs`, `fifo.rs`): a slot is 2 pixels, and in each the
+//!   VDP does one memory access. Data port writes go into the 4-entry FIFO and reach memory in
+//!   the external slots; a write into a full FIFO, and a read before its word is there, hold the
+//!   68000's bus cycle (`data_port_ready`, `data_read_ready`). Reads go through the read-ahead:
+//!   after a command sets the address, and after each read, the VDP reads the word at the address
+//!   in the next external slot with the FIFO empty, and a data port read takes that word.
+//!   The `slots` lane shows each slot's kind, the `FIFO` lane each entry taken and drained, each
+//!   read-ahead, and a span while the FIFO is full.
+//!
+//! DMA (Task 20) and drawing (Task 21) come later.
 
+pub mod fifo;
 pub mod ports;
+pub mod slots;
 
+use self::fifo::{Fifo, Mems};
+use self::slots::Slot;
 use super::timing::{
     ACTIVE_PIXELS, H40_SLOW_PIXELS, HINT_PIXEL, LINES, LINE_START_PIXEL, MCLK_PER_PIXEL, PIXELS, VINT_LINE, VINT_PIXEL,
 };
@@ -70,6 +82,11 @@ pub struct Vdp {
     pub fired: u8,
     /// The HV counter's value when register 0 bit 1 was set.
     pub hv_latched: Option<u16>,
+    /// The data port's write FIFO.
+    pub fifo: Fifo,
+    /// The read-ahead: the word read at `addr` for the next data port read, once an external slot
+    /// has read it. None after a command or a read, until then.
+    pub read_buf: Option<u16>,
     /// The register the last control port write set, for `happened.vdp_reg`; the bus takes it
     /// straight away, so it is never set between cycles and isn't saved.
     pub last_reg: Option<u8>,
@@ -102,6 +119,8 @@ impl Vdp {
             hint_unloaded: true,
             fired: 0,
             hv_latched: None,
+            fifo: Fifo::default(),
+            read_buf: None,
             last_reg: None,
         }
     }
@@ -157,6 +176,11 @@ impl Vdp {
             }
         }
         if trace.enabled {
+            let slot = self.slot_now();
+            trace.span(Lane::Slots, cycle, slot.name(), slot as u64, || format!("{} slot", slot.name()));
+            if self.fifo.is_full() {
+                trace.span(Lane::Fifo, cycle, "full", 0, || "FIFO full".to_string());
+            }
             let line = self.line;
             let key = self.frame * LINES as u64 + line as u64;
             if self.in_hblank() {
@@ -178,6 +202,46 @@ impl Vdp {
             self.fired = 0;
         }
         self.beam_events(self.pixel, trace, cycle);
+        if self.pixel & 1 == 0 && self.slot_now() == Slot::External {
+            self.external_slot(trace, cycle);
+        }
+    }
+
+    /// The slots of this line: the blanking table in vertical blanking or with the display off.
+    fn slot_table(&self) -> &'static [Slot] {
+        slots::table(self.h40(), self.regs[1] & 0x40 != 0 && !self.in_vblank_lines())
+    }
+
+    /// The slot the beam is in: from the pixel counter, so a switch of H32/H40 keeps it in step.
+    pub fn slot_now(&self) -> Slot {
+        self.slot_table().get(self.pixel as usize / 2).copied().unwrap_or(Slot::Idle)
+    }
+
+    /// An external slot: drains the FIFO, or with the FIFO empty, reads ahead.
+    fn external_slot(&mut self, trace: &mut Trace, cycle: u64) {
+        if !self.fifo.is_empty() {
+            let mut m = Mems { vram: &mut self.vram, cram: &mut self.cram, vsram: &mut self.vsram };
+            self.fifo.drain(&mut m, trace, cycle);
+        } else if self.read_buf.is_none() {
+            let v = self.read_memory();
+            self.read_buf = Some(v);
+            let (code, addr) = (self.code, self.addr);
+            trace.point(Lane::Fifo, cycle, "read", || {
+                format!("read-ahead: {} {addr:04X}h = {v:04X}h", ports::code_name(code))
+            });
+        }
+    }
+
+    /// A data port write now would be taken (the FIFO has room); the bus answers
+    /// `Wait("VDP FIFO full")` while this is false.
+    pub fn data_port_ready(&self) -> bool {
+        !self.fifo.is_full()
+    }
+
+    /// A data port read now would get its word: the FIFO is empty and the read-ahead has read it.
+    /// The bus answers `Wait("VDP read")` while this is false.
+    pub fn data_read_ready(&self) -> bool {
+        self.fifo.is_empty() && self.read_buf.is_some()
     }
 
     /// Handles, in their order in the line, the beam events at or before pixel `upto` that this
@@ -258,6 +322,34 @@ impl Vdp {
     }
 }
 
+/// For tests: the data port as the 68000 sees it through the bus, which waits on the FIFO and
+/// the read-ahead.
+#[cfg(test)]
+impl Vdp {
+    /// Ticks until the FIFO is empty.
+    pub(crate) fn settle(&mut self) {
+        while !self.fifo.is_empty() {
+            self.tick(7, &mut Trace::default(), 0);
+        }
+    }
+
+    /// Writes the data port once the FIFO has room.
+    pub(crate) fn put(&mut self, v: u16, trace: &mut Trace) {
+        while !self.data_port_ready() {
+            self.tick(7, &mut Trace::default(), 0);
+        }
+        self.write_data(v, trace, 0);
+    }
+
+    /// Reads the data port once the read-ahead has its word.
+    pub(crate) fn get(&mut self) -> u16 {
+        while !self.data_read_ready() {
+            self.tick(7, &mut Trace::default(), 0);
+        }
+        self.read_data()
+    }
+}
+
 impl Component for Vdp {
     /// The memories are kept as pages (`Genesis::memories`); `last_reg` is never set between
     /// cycles.
@@ -278,6 +370,9 @@ impl Component for Vdp {
         w.u8(self.fired);
         w.bool(self.hv_latched.is_some());
         w.u16(self.hv_latched.unwrap_or(0));
+        self.fifo.save(w);
+        w.bool(self.read_buf.is_some());
+        w.u16(self.read_buf.unwrap_or(0));
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -298,6 +393,10 @@ impl Component for Vdp {
         let latched = r.bool();
         let hv = r.u16();
         self.hv_latched = latched.then_some(hv);
+        self.fifo.restore(r);
+        let read = r.bool();
+        let buf = r.u16();
+        self.read_buf = read.then_some(buf);
         self.last_reg = None;
     }
 }
@@ -444,7 +543,8 @@ mod tests {
         for c in 0..2 * MCLK_PER_LINE as u64 / 7 {
             v.tick(7, &mut t, c);
         }
-        let runs: Vec<(&str, &str)> = t.runs.iter().map(|r| (r.kind, r.text.as_str())).collect();
+        let runs: Vec<(&str, &str)> =
+            t.runs.iter().filter(|r| r.lane == Lane::Line).map(|r| (r.kind, r.text.as_str())).collect();
         assert_eq!(
             runs,
             [
@@ -517,5 +617,128 @@ mod tests {
         run_lines(&mut a, 7);
         run_lines(&mut b, 7);
         assert_eq!((a.line, a.pixel, a.mclk, a.hint_counter), (b.line, b.pixel, b.mclk, b.hint_counter));
+    }
+
+    /// A VDP with the display on, H40, at line 10 (active) or 230 (vblank).
+    fn at_line(line: u32) -> Vdp {
+        let mut v = Vdp::new();
+        v.regs[1] = 0x44;
+        v.regs[12] = 0x81;
+        v.regs[15] = 2;
+        run_lines(&mut v, line);
+        v
+    }
+
+    #[test]
+    fn the_fifo_drains_only_in_external_slots_and_shows_in_the_status() {
+        let mut t = Trace::on();
+        let mut v = at_line(10);
+        assert_eq!(v.status_bits() & 0x0300, 0x0200, "empty");
+        v.write_control(0x4000, &mut t, 0);
+        v.write_control(0x0000, &mut t, 0);
+        for k in 0..4 {
+            v.write_data(0x1100 * (k + 1), &mut t, 0);
+        }
+        assert_eq!(v.status_bits() & 0x0300, 0x0100, "full");
+        assert_eq!(v.addr, 8, "the address moved on as each word was taken");
+        let mut drained = vec![];
+        while !v.fifo.is_empty() {
+            let before = v.fifo.entries().len();
+            let slot = v.slot_now();
+            v.tick(7, &mut t, 0);
+            if v.fifo.entries().len() != before {
+                drained.push(slot);
+            }
+        }
+        assert_eq!(v.vram.bytes()[0..8], [0x11, 0x00, 0x22, 0x00, 0x33, 0x00, 0x44, 0x00]);
+        let texts: Vec<&str> = t.points.iter().filter(|p| p.lane == Lane::Fifo).map(|p| p.text.as_str()).collect();
+        assert_eq!(texts[0], "VRAM write 0000h <- 1100h");
+        assert_eq!(texts[4..6], ["VRAM 0000h = 11h", "VRAM 0001h = 00h"]);
+        assert!(t.runs.iter().any(|r| r.lane == Lane::Fifo && r.text == "FIFO full"));
+    }
+
+    #[test]
+    fn blanking_drains_the_fifo_faster_than_the_active_display() {
+        let ticks_to_drain = |mut v: Vdp| {
+            let mut t = Trace::default();
+            v.write_control(0x4000, &mut t, 0);
+            v.write_control(0x0000, &mut t, 0);
+            for _ in 0..4 {
+                v.write_data(0xFFFF, &mut t, 0);
+            }
+            let mut n = 0;
+            while !v.fifo.is_empty() {
+                v.tick(7, &mut t, 0);
+                n += 1;
+            }
+            n
+        };
+        let active = ticks_to_drain(at_line(10));
+        let blank = ticks_to_drain(at_line(230));
+        // 8 bytes: a slot is 16 master clocks in blanking (H40), so about 8 x 16 / 7 clocks
+        assert!(blank <= 20, "{blank}");
+        assert!(active > 3 * blank, "active {active}, blank {blank}");
+        let mut off = at_line(10);
+        off.regs[1] = 0x04; // display off: blanking's slots
+        assert!(ticks_to_drain(off) <= 20);
+    }
+
+    #[test]
+    fn a_read_waits_for_the_fifo_then_the_read_ahead() {
+        let mut t = Trace::on();
+        let mut v = at_line(10);
+        v.vram.write_slice(0x100, &[0xAB, 0xCD, 0x12, 0x34]);
+        v.write_control(0x4100, &mut t, 0);
+        v.write_control(0x0000, &mut t, 0);
+        v.write_data(0x5678, &mut t, 0);
+        v.write_control(0x0100, &mut t, 0); // VRAM read at 0100h
+        v.write_control(0x0000, &mut t, 0);
+        assert!(!v.data_read_ready());
+        while !v.fifo.is_empty() {
+            v.tick(7, &mut t, 0);
+            assert!(!v.data_read_ready(), "the read-ahead waits for the FIFO");
+        }
+        assert_eq!(v.get(), 0x5678, "the write went first");
+        assert!(!v.data_read_ready(), "the next word is read ahead in a slot");
+        while !v.data_read_ready() {
+            v.tick(7, &mut t, 0);
+        }
+        assert_eq!(v.read_data(), 0x1234);
+        assert!(t.points.iter().any(|p| p.text == "read-ahead: VRAM read 0102h = 1234h"));
+    }
+
+    #[test]
+    fn the_slots_lane_has_a_run_per_kind() {
+        let mut v = at_line(10);
+        let mut t = Trace::on();
+        for c in 0..MCLK_PER_LINE as u64 / 7 {
+            v.tick(7, &mut t, c);
+        }
+        let runs: Vec<&str> = t.runs.iter().filter(|r| r.lane == Lane::Slots).map(|r| r.kind).collect();
+        assert!(runs.contains(&"external") && runs.contains(&"H-scroll") && runs.contains(&"refresh"));
+        assert!(runs.windows(2).all(|w| w[0] != w[1]), "runs of the same kind merge");
+    }
+
+    #[test]
+    fn save_and_restore_keep_the_fifo_and_the_read_ahead() {
+        let mut t = Trace::default();
+        let mut a = at_line(10);
+        a.write_control(0x4000, &mut t, 0);
+        a.write_control(0x0000, &mut t, 0);
+        for k in 0..4 {
+            a.write_data(k, &mut t, 0);
+        }
+        a.read_buf = Some(0x4242);
+        let mut w = Writer::new();
+        a.save(&mut w);
+        let mut b = Vdp::new();
+        let mut r = Reader::new(&w.buf);
+        b.restore(&mut r);
+        assert!(r.done());
+        assert_eq!((b.fifo.entries(), b.read_buf), (a.fifo.entries(), Some(0x4242)));
+        a.settle();
+        b.settle();
+        assert_eq!(a.vram.bytes(), b.vram.bytes());
+        assert_eq!((a.line, a.pixel, a.mclk), (b.line, b.pixel, b.mclk));
     }
 }

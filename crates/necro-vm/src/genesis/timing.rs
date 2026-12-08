@@ -1,5 +1,7 @@
 //! The Mega Drive's clocks (NTSC). One timeline cycle is one 68000 clock: 7 master clocks.
 
+use super::vdp::slots::Slot::{self, External as E, HScroll as H, Name as N, Pattern as P, Refresh as R, Sprite as S};
+
 /// Master clocks a second.
 pub const MASTER_HZ: u64 = 53_693_175;
 /// Master clocks per 68000 clock.
@@ -72,3 +74,93 @@ pub const VINT_LINE: [u16; 2] = [224, 240];
 // until then the HV counter still shows the previous line. ESTIMATE: public timing notes put the
 // V counter's step elsewhere in the line (near H counter A5h in H40); settled against BlastEm in
 // Task 26 along with `LINE_START_PIXEL`.
+
+// The VDP's access slots. A slot is 2 pixels, so a line has 171 in H32 and 210 in H40; slot `n`
+// starts at pixel `2n` (`Vdp::pixel`, counted from H counter 00h). In each slot the VDP does one
+// memory access: a name, pattern, sprite or H-scroll fetch for drawing, a DRAM refresh, or an
+// external access, the only slots in which the FIFO is drained and the read-ahead reads.
+//
+// The counts per line are documented: the external slots are the bytes a line of 68000-to-VRAM
+// DMA moves in Sega Retro's DMA table (H32 16 active / 167 blank, H40 18 active / 205 blank), and
+// the fetches follow from what a line draws (the planes' 2-cell columns, one more for the fine
+// scroll, each a name and two pattern slots per plane; one H-scroll fetch; a sprite attribute
+// slot per sprite and a pattern slot per 8 sprite pixels, at 20 sprites / 320 pixels in H40 and
+// 16 / 256 in H32), which leaves 5 (H40) and 4 (H32) refresh slots. The column layout "A name,
+// X, A pattern, A pattern, B name, X, B pattern, B pattern", with the sprite attribute,
+// refresh and external slots in the X places, and the sprite patterns in horizontal blanking, is
+// the one the public analyses of the VDP give (Nemesis' slot maps, Plutiedev).
+//
+// ESTIMATE: where exactly each X slot, the refresh slots and the blanking's external slots fall
+// is not in a public document this table can name to the slot: refresh here is every fourth
+// column's second X slot, and the blanking's external slots sit before the H-scroll fetch. Task
+// 26 compares the FIFO's timing with BlastEm (tests/vm/genesis/vdp_fifo.s measures it).
+//
+// With the display off, or in vertical blanking, every slot is external except the refresh
+// ones, which stay where they are in the active tables (`vdp::slots::table`). ESTIMATE: the same
+// positions; Sega Retro gives only the counts.
+//
+// The FIFO takes two external slots for a VRAM word (a byte each) and one for a CRAM or VSRAM
+// word (Sega's manual, genvdp). ESTIMATE: the read-ahead takes one external slot to read a word
+// from any of the three memories; BlastEm's figure is compared in Task 26.
+
+/// H32, display on, an active line: 16 columns of 2 cells (slots 0-127, pixels 0-255), the sprite
+/// patterns and the H-scroll fetch in horizontal blanking, then the column the fine scroll brings
+/// in. ESTIMATE (positions), see above.
+#[rustfmt::skip]
+pub const H32_ACTIVE_SLOTS: [Slot; 171] = [
+    N, S, P, P, N, E, P, P, // cells 0-1: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 2-3: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 4-5: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, R, P, P, // cells 6-7: A name, sprite attributes, A patterns, B name, refresh, B patterns
+    N, S, P, P, N, E, P, P, // cells 8-9: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 10-11: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 12-13: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, R, P, P, // cells 14-15: A name, sprite attributes, A patterns, B name, refresh, B patterns
+    N, S, P, P, N, E, P, P, // cells 16-17: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 18-19: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 20-21: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, R, P, P, // cells 22-23: A name, sprite attributes, A patterns, B name, refresh, B patterns
+    N, S, P, P, N, E, P, P, // cells 24-25: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 26-27: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 28-29: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, R, P, P, // cells 30-31: A name, sprite attributes, A patterns, B name, refresh, B patterns
+    S, S, S, S, S, S, S, S, // sprite patterns 0-7
+    S, S, S, S, S, S, S, S, // sprite patterns 8-15
+    S, S, S, S, S, S, S, S, // sprite patterns 16-23
+    S, S, S, S, S, S, S, S, // sprite patterns 24-31
+    E, H, E, // external, the H-scroll fetch, external
+    N, E, P, P, N, E, P, P, // the column the fine scroll brings in, before H counter 00h: as above, two external
+];
+
+/// H40, display on, an active line: 20 columns of 2 cells (slots 0-159, pixels 0-319), then as in
+/// H32. ESTIMATE (positions), see above.
+#[rustfmt::skip]
+pub const H40_ACTIVE_SLOTS: [Slot; 210] = [
+    N, S, P, P, N, E, P, P, // cells 0-1: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 2-3: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 4-5: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, R, P, P, // cells 6-7: A name, sprite attributes, A patterns, B name, refresh, B patterns
+    N, S, P, P, N, E, P, P, // cells 8-9: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 10-11: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 12-13: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, R, P, P, // cells 14-15: A name, sprite attributes, A patterns, B name, refresh, B patterns
+    N, S, P, P, N, E, P, P, // cells 16-17: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 18-19: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 20-21: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, R, P, P, // cells 22-23: A name, sprite attributes, A patterns, B name, refresh, B patterns
+    N, S, P, P, N, E, P, P, // cells 24-25: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 26-27: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 28-29: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, R, P, P, // cells 30-31: A name, sprite attributes, A patterns, B name, refresh, B patterns
+    N, S, P, P, N, E, P, P, // cells 32-33: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 34-35: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, E, P, P, // cells 36-37: A name, sprite attributes, A patterns, B name, external, B patterns
+    N, S, P, P, N, R, P, P, // cells 38-39: A name, sprite attributes, A patterns, B name, refresh, B patterns
+    S, S, S, S, S, S, S, S, // sprite patterns 0-7
+    S, S, S, S, S, S, S, S, // sprite patterns 8-15
+    S, S, S, S, S, S, S, S, // sprite patterns 16-23
+    S, S, S, S, S, S, S, S, // sprite patterns 24-31
+    S, S, S, S, S, S, S, S, // sprite patterns 32-39
+    E, H, // external, the H-scroll fetch
+    N, E, P, P, N, E, P, P, // the column the fine scroll brings in, before H counter 00h: as above, two external
+];
