@@ -224,7 +224,9 @@ node tools/editors/compare.mjs          # the grammars colour like the playgroun
 [editors/vscode](editors/vscode/README.md) is a Visual Studio Code extension with those grammars,
 one language per CPU picked from the file name (`game.nes.s`, `demo.amiga.s`), and the assembler
 built in as WebAssembly: it builds, shows errors as you type and each line's address, bytes and
-cycles, runs the output in an emulator, and has hover help from the hardware reference.
+cycles, runs the output in an emulator, and has hover help from the hardware reference. It also
+debugs PlayStation programs in the necro-vm with VS Code's own debugger, stepping backwards
+included.
 
 ## Syntax
 

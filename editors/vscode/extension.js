@@ -361,6 +361,7 @@ async function activate(context) {
     refreshEditors();
   }));
   vscode.workspace.textDocuments.forEach(checkSoon);
+  require("./debug").activate(context, { build, buildPlan, documentToBuild });
 }
 
 module.exports = { activate, deactivate() {} };

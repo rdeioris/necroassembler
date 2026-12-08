@@ -160,7 +160,9 @@ for (const cpu of Object.keys(CPUS)) {
 const manifest = JSON.parse(readFileSync(join(ext, "package.json"), "utf8"));
 manifest.contributes.languages = languages;
 manifest.contributes.grammars = grammars;
-manifest.activationEvents = languages.map((l) => `onLanguage:${l.id}`);
+manifest.activationEvents = [...languages.map((l) => `onLanguage:${l.id}`), "onDebugResolve:necro", "onDebugDynamicConfigurations:necro"];
+// gutter breakpoints in every necro language (launching says which targets the debugger knows)
+manifest.contributes.breakpoints = languages.map((l) => ({ language: l.id }));
 write("package.json", json(manifest));
 
 if (check) {

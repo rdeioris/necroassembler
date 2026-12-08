@@ -46,6 +46,24 @@ in your settings, and set the target:
 "necro.target": "nes"
 ```
 
+## Debugging
+
+Press F5 on a PlayStation source to debug it in the necro-vm, with VS Code's own debugger and
+no emulator needed. The file is built first; a failed build shows in Problems and doesn't start.
+
+* Gutter breakpoints work in every necro language. Step Over treats a call and its delay slot as
+  one step.
+* Step Back and Reverse Continue go backwards through the timeline.
+* The Call Stack shows the pipeline, WB first.
+* The Variables view shows the CPU, COP0, GTE, interrupts and DMA, timers, GPU and SPU.
+* The Breakpoints view's checkboxes break on unmapped accesses, SPU IRQs, key on, voice end, a
+  full GPU FIFO, or an interrupt by number.
+* `"bios": "openbios"` in a launch configuration boots through the bundled OpenBIOS (a path
+  loads that BIOS ROM); the program stops when it is side-loaded.
+* The status bar shows the cycle, frame, scanline and the cycles since the last stop.
+
+Other editors can run `node dap/necro-dap.mjs --target psx` as a debug adapter.
+
 ## Settings
 
 | Setting | |

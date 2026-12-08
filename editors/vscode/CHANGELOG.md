@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Debug PlayStation programs in the necro-vm: breakpoints, stepping forwards and backwards,
+  registers, memory and the cycle count.
+
 ## 0.2.0
 
 - The assembler is built in (the WebAssembly build the online playground uses): build from the

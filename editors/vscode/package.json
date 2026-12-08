@@ -48,7 +48,9 @@
     "onLanguage:necro-arm",
     "onLanguage:necro-mips",
     "onLanguage:necro-ppc",
-    "onLanguage:necro-sh2"
+    "onLanguage:necro-sh2",
+    "onDebugResolve:necro",
+    "onDebugDynamicConfigurations:necro"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -457,6 +459,102 @@
         "language": "necro-sh2",
         "scopeName": "source.necro.sh2",
         "path": "./syntaxes/sh2.tmLanguage.json"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "necro",
+        "label": "necroassembler (necro-vm)",
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The source file to assemble and debug.",
+                "default": "${file}"
+              },
+              "target": {
+                "type": "string",
+                "description": "The target (only psx so far). Empty: from the file name or the language, as for a build."
+              },
+              "bios": {
+                "type": "string",
+                "description": "\"openbios\" to boot through the bundled OpenBIOS, or the path of a BIOS ROM. Empty: no BIOS, the program starts at once."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stop before the first instruction (with a BIOS: when the program is side-loaded).",
+                "default": true
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "necro",
+            "request": "launch",
+            "name": "Debug with necro-vm",
+            "program": "${file}",
+            "stopOnEntry": true
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "necroassembler: Debug with necro-vm",
+            "body": {
+              "type": "necro",
+              "request": "launch",
+              "name": "Debug with necro-vm",
+              "program": "^\"${file}\"",
+              "stopOnEntry": true
+            }
+          },
+          {
+            "label": "necroassembler: Debug with necro-vm through OpenBIOS",
+            "body": {
+              "type": "necro",
+              "request": "launch",
+              "name": "Debug with necro-vm (OpenBIOS)",
+              "program": "^\"${file}\"",
+              "bios": "openbios"
+            }
+          }
+        ]
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "necro-6502"
+      },
+      {
+        "language": "necro-8086"
+      },
+      {
+        "language": "necro-65816"
+      },
+      {
+        "language": "necro-68000"
+      },
+      {
+        "language": "necro-spc700"
+      },
+      {
+        "language": "necro-z80"
+      },
+      {
+        "language": "necro-lr35902"
+      },
+      {
+        "language": "necro-arm"
+      },
+      {
+        "language": "necro-mips"
+      },
+      {
+        "language": "necro-ppc"
+      },
+      {
+        "language": "necro-sh2"
       }
     ]
   },
