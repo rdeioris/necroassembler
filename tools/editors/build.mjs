@@ -182,6 +182,11 @@ if (check) {
   writeFileSync(join(lib, "package.json"), json({ type: "module" }));
   for (const f of ["necro_wasm.js", "necro_wasm_bg.wasm"]) copyFileSync(join(pkg, f), join(lib, f));
   for (const f of ["refsearch.js", "cycles.js"]) copyFileSync(join(root, "web", "tools", f), join(lib, f));
+  // lib/views/: the Machine panel's webview scripts, the playground's views and the panel's own
+  // (machine.html stays in panel/: debug.js fills it in, with lib/views/ as its <base href>)
+  mkdirSync(join(lib, "views"), { recursive: true });
+  for (const f of ["gpu-view.js", "spu-view.js", "pad.js", "timeline-view.js"]) copyFileSync(join(root, "web", f), join(lib, "views", f));
+  for (const f of ["machine.js", "protocol.mjs"]) copyFileSync(join(ext, "panel", f), join(lib, "views", f));
   for (const f of readdirSync(join(root, "docs", "reference")).filter((f) => f.endsWith(".md"))) copyFileSync(join(root, "docs", "reference", f), join(lib, "reference", f));
   writeFileSync(join(lib, "languages.json"), json(Object.fromEntries(Object.keys(CPUS).map((cpu) => [`necro-${cpu}`, { targets: CPUS[cpu].targets, comment: CPUS[cpu].comment }]))));
   for (const f of ["index.json", "cycles.json"]) {
