@@ -11,9 +11,10 @@
 //!     necro-vm --target genesis ROM.BIN [--frames N] [--trace FILE] [--dump DIR]
 //!
 //! Runs the Mega Drive from reset for N frames of time (default 2; a frame is 262 lines of 3420
-//! master clocks) and writes "cycle pc" for every instruction that finishes, then work RAM, VRAM,
-//! CRAM, VSRAM and the frame buffer to DIR as ram.bin, vram.bin, cram.bin, vsram.bin and
-//! frame.bin (320x240 big-endian words `0000BBB0GGG0RRR0`).
+//! master clocks) and writes "cycle pc" for every instruction that finishes (the cycle of its last
+//! clock; a first line "# first instruction starts at cycle N" says when reset ended), then work
+//! RAM, VRAM, CRAM, VSRAM and the frame buffer to DIR as ram.bin, vram.bin, cram.bin, vsram.bin
+//! and frame.bin (320x240 big-endian words: bits 8-0 BBBGGGRRR, bits 10-9 the shade).
 
 use necro_vm::genesis::timing::{LINES, MCLK_PER_CPU, MCLK_PER_LINE};
 use necro_vm::genesis::Genesis;
@@ -62,8 +63,15 @@ fn genesis(args: &[String]) {
     let mut out = opt.get("trace").map(|p| create(p));
     let mut trace = Trace::default();
     let cycles = genesis_cycles(frames);
+    let mut started = false;
     while g.cycle() < cycles {
         g.tick(&mut trace);
+        if !started && g.cpu.opcode().is_some() {
+            started = true;
+            if let Some(out) = out.as_mut() {
+                writeln!(out, "# first instruction starts at cycle {}", g.cycle() - 1).unwrap();
+            }
+        }
         if let Some(why) = g.halted() {
             eprintln!("necro-vm: stopped at cycle {}: {why}", g.cycle());
             break;

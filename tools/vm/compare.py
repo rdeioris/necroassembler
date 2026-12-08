@@ -373,24 +373,8 @@ def main():
             print(f"dropped {len(mame) - len(kept)} MAME entries replaced by an exception or interrupt", file=sys.stderr)
         mame = kept
         vm = align(vm, mame)
-        a, b = collapse([pc for _, pc in vm]), collapse([pc for _, pc in mame])
-        ok = True
-        k = first_difference(a, b)
-        ended = k is not None and next((n for n, x in [("necro-vm", a), ("MAME", b)] if ends_mid_loop(x, k)), None)
-        if ended:
-            short, other = (a, b) if ended == "necro-vm" else (b, a)
-            print(f"instructions match: {k} after folding loops, then {ended}'s trace ends partway round a loop "
-                  f"(necro-vm ran {len(vm)}, MAME {len(mame)})")
-            print(f"  at {k}: {ended}'s trace ended at {short[-1]:08X}, partway round the loop; "
-                  f"the other trace goes on to {other[k]:08X}")
-        elif k is None:
-            print(f"instructions match: {min(len(a), len(b))} after folding loops "
-                  f"(necro-vm ran {len(vm)}, MAME {len(mame)})")
-        else:
-            ok = False
-            print(f"instructions differ at {k} (after folding loops):")
-            for j in range(max(0, k - 5), min(k + 6, len(a), len(b))):
-                print(f"  {'>' if j == k else ' '} necro-vm {a[j]:08X}   MAME {b[j]:08X}")
+        # a PSX trace difference always fails: there are no known ones
+        ok = trace_ok("MAME", "", trace_verdict(vm, mame), True, {})
         print("cycles to reach the same instructions:")
         print("\n".join(drift(vm, mame)))
 
@@ -408,18 +392,11 @@ def main():
             diffs = [i for i in diffs if not bios(i)]
         if outside:
             print(f"{len(outside)} words differ outside the program, in the BIOS's area (not a failure)")
-        found = set()
-        for p, ranges, count, why in KNOWN_MAME_DIFFERENCES:
-            if p != os.path.basename(args.program):
-                continue
-            words = [i for i in diffs if any(s <= 0x80000000 + i < e for s, e in ranges)]
-            found.update(words)
-            if len(words) == count:
-                print(f"known MAME difference (not a failure): {count} word{'s' if count != 1 else ''}: {why}")
-            else:
-                ok = False
-                print(f"known difference changed: expected {count}, got {len(words)}: {why}")
-        diffs = [i for i in diffs if i not in found]
+        program = os.path.basename(args.program)
+        entries = [(r, count, why) for p, r, count, why in KNOWN_MAME_DIFFERENCES if p == program]
+        diffs, held = known_words(diffs, entries, 0x80000000, "known MAME difference (not a failure)",
+                                  "known difference changed")
+        ok = ok and held
         if diffs:
             print(f"RAM differs in {len(diffs)} words, first at: " + ", ".join(f"{0x80000000 + i:08X}" for i in diffs[:8]))
             ok = ok and not strict_ram
@@ -463,12 +440,12 @@ GENESIS_MEMORIES = [("ram", 0xFF0000), ("vram", 0), ("cram", 0), ("vsram", 0)]
 # memory, ranges of addresses (end excluded), the number of 16-bit words that differ there, why
 # and the reference that decides it). As for the PlayStation: listed, not a failure, but a
 # different number of words is.
-STACKED_PC = ("the PC a division by zero and an address error stack: the instruction's own here, as "
-              "SingleStepTests' vectors have it; {} stacks the next one (+2)")
+STACKED_PC = ("the PC an address error stacks: the MOVE's own here, as SingleStepTests' vectors have it; "
+              "{} stacks the next word's (+2)")
 VINT_HV = ("the HV counter around the VINT: the polling loop reads it every 38 clocks and each "
            "machine's beam starts a little off the others' (BlastEm's after the TMSS stand-in)")
 KNOWN_GENESIS_MAME_DIFFERENCES = [
-    ("exceptions.s", "ram", [(0xFF002C, 0xFF002E), (0xFF0048, 0xFF004E)], 4, STACKED_PC.format("MAME 0.276")),
+    ("exceptions.s", "ram", [(0xFF002C, 0xFF002E), (0xFF004C, 0xFF004E)], 2, STACKED_PC.format("MAME 0.276")),
     ("exceptions.s", "ram", [(0xFF0040, 0xFF0044)], 2, VINT_HV),
     ("refresh.s", "ram", [(0xFF0010, 0xFF0020), (0xFF0100, 0xFF0300)], 264,
      "MAME 0.276 has no DRAM refresh wait and its beam starts elsewhere: the loops' HV readings and the "
@@ -491,7 +468,7 @@ KNOWN_GENESIS_MAME_DIFFERENCES = [
      "MAME 0.276 fails check 3, the Z80's RAM written and read back (BlastEm 1.0 passes it)"),
 ]
 KNOWN_GENESIS_BLASTEM_DIFFERENCES = [
-    ("exceptions.s", "ram", [(0xFF002C, 0xFF002E), (0xFF0048, 0xFF004E)], 4, STACKED_PC.format("BlastEm 1.0")),
+    ("exceptions.s", "ram", [(0xFF002C, 0xFF002E), (0xFF004C, 0xFF004E)], 2, STACKED_PC.format("BlastEm 1.0")),
     ("exceptions.s", "ram", [(0xFF0040, 0xFF0044)], 2, VINT_HV),
     ("exceptions.s", "ram", [(0xFF0000, 0xFF0002), (0xFF0034, 0xFF003C), (0xFFFDFA, 0xFFFE00)], 5,
      "BlastEm 1.0 fails check 9, the trace exception: its second and third traced PCs are 03E0h and 0424h, "
@@ -507,21 +484,23 @@ KNOWN_GENESIS_BLASTEM_DIFFERENCES = [
      "differs by a few clocks"),
 ]
 
-# Traces known to part, by (reference, source file name): why. An example's trace may part anyway
-# (it polls the beam, and the references' beams start a little off necro-vm's); a tests/vm
-# program's may not, unless it is here.
+# Traces known to part, by (reference, source file name): (where, necro-vm's PC there, why), where
+# counted after folding loops (tools/vm/compare.py --target genesis on the box, 8 frames). A
+# tests/vm program's trace may part only there, or later at that PC (a loop before it ran other
+# counts); an example's may part anyway (it polls the beam, and the references' beams start a
+# little off necro-vm's).
 KNOWN_GENESIS_TRACE_DIFFERENCES = {
-    ("MAME", "exceptions.s"): "MAME 0.276 stacks other PCs for the division by zero and the address error, "
-                              "and its VINT comes at another point of the polling loop",
-    ("MAME", "refresh.s"): "the sync loops run other counts: MAME 0.276 has no refresh and its beam starts elsewhere",
-    ("MAME", "vdp_dma.s"): "MAME 0.276 fails check 4 (the VRAM fill)",
-    ("MAME", "vdp_fifo.s"): "MAME 0.276 fails check 3 (no FIFO timing)",
-    ("MAME", "vdp_ports.s"): "MAME 0.276 fails check 6 (a status read doesn't clear a pending first word)",
-    ("MAME", "z80_bus.s"): "MAME 0.276 fails check 3 (the Z80's RAM)",
-    ("BlastEm", "z80_bus.s"): "BlastEm 1.0's YM2612 reads busy for a while after a write, so its trace goes "
-                              "round check 4's wait; here the YM2612 is a stub and never busy",
-    ("BlastEm", "vdp_ports.s"): "BlastEm 1.0 takes no interrupt while its debugger has a breakpoint on every "
-                                "instruction, so its traced run never enters the VINT handler",
+    ("MAME", "refresh.s"): (353, 0x2F2, "the sync loops run other counts: MAME 0.276 has no refresh and its beam "
+                                        "starts elsewhere"),
+    ("MAME", "vdp_dma.s"): (83, 0x2FE, "MAME 0.276 fails check 4 (the VRAM fill)"),
+    ("MAME", "vdp_fifo.s"): (94, 0x29A, "MAME 0.276 fails check 3 (no FIFO timing)"),
+    ("MAME", "vdp_ports.s"): (96, 0x458, "MAME 0.276 fails check 6 (a status read doesn't clear a pending first "
+                                         "word)"),
+    ("MAME", "z80_bus.s"): (27, 0x274, "MAME 0.276 fails check 3 (the Z80's RAM)"),
+    ("BlastEm", "z80_bus.s"): (40, 0x2C4, "BlastEm 1.0's YM2612 reads busy for a while after a write, so its trace "
+                                          "goes round check 4's wait; here the YM2612 is a stub and never busy"),
+    ("BlastEm", "vdp_ports.s"): (138, 0x460, "BlastEm 1.0 takes no interrupt while its debugger has a breakpoint on "
+                                             "every instruction, so its traced run never enters the VINT handler"),
 }
 
 DIRECTIVES = {"dc.b", "dc.w", "dc.l", "dcb.b", "dcb.w", "dcb.l", "ds.b", "ds.w", "ds.l", "incbin", "equ"}
@@ -541,7 +520,8 @@ def code_addresses(listing, root):
             full = path if os.path.isabs(path) else os.path.join(root, path)
             sources[path] = []
             if os.path.exists(full):
-                sources[path] = open(full, encoding="utf8", errors="replace").read().splitlines()
+                with open(full, encoding="utf8", errors="replace") as f:
+                    sources[path] = f.read().splitlines()
         text = sources[path][int(m.group(4)) - 1] if int(m.group(4)) <= len(sources[path]) else ""
         text = re.sub(r"^\s*[A-Za-z_.][\w.]*:", "", text.split(";")[0]).split()
         if text and not text[0].startswith(".") and text[0].lower() not in DIRECTIVES and \
@@ -638,36 +618,80 @@ def blastem_memory_script(template, entry, frames, out):
     return "\n".join(blastem_filler(sec, frames=frames, entry=f"{entry:X}", out=out)(sec["memory"])) + "\n"
 
 
-def compare_traces(name, vm, other):
-    """Prints how `other`'s instruction trace compares with necro-vm's; returns True when they match."""
-    vm = align(vm, other)
+def trace_verdict(vm, other, name="MAME", prefix="", digits=8):
+    """Prints how `other`'s instruction trace compares with necro-vm's (both already aligned), PCs
+    in `digits` hex digits, each line after `prefix`. Returns (same, k, pc): whether they match
+    (a trace that ends partway round a loop the other goes on with still does), and where they
+    part, after folding loops, with necro-vm's PC there (None, None when they don't)."""
     a, b = collapse([pc for _, pc in vm]), collapse([pc for _, pc in other])
     k = first_difference(a, b)
     ended = k is not None and next((n for n, x in [("necro-vm", a), (name, b)] if ends_mid_loop(x, k)), None)
+    if ended:
+        short, longer = (a, b) if ended == "necro-vm" else (b, a)
+        print(f"{prefix}instructions match: {k} after folding loops, then {ended}'s trace ends partway round a loop "
+              f"(necro-vm ran {len(vm)}, {name} {len(other)})")
+        print(f"  at {k}: {ended}'s trace ended at {short[-1]:0{digits}X}, partway round the loop; "
+              f"the other trace goes on to {longer[k]:0{digits}X}")
+        return True, None, None
+    if k is None:
+        print(f"{prefix}instructions match: {min(len(a), len(b))} after folding loops "
+              f"(necro-vm ran {len(vm)}, {name} {len(other)})")
+        return True, None, None
+    print(f"{prefix}instructions differ at {k} (after folding loops):")
+    for j in range(max(0, k - 5), min(k + 6, len(a), len(b))):
+        print(f"  {'>' if j == k else ' '} necro-vm {a[j]:0{digits}X}   {name} {b[j]:0{digits}X}")
+    return False, k, a[k] if k < len(a) else None
+
+
+def compare_traces(name, vm, other):
+    """Prints how `other`'s 68000 trace compares with necro-vm's; returns trace_verdict's (same, k, pc)."""
     if not other:
         print(f"{name}: no trace")
-        return False
-    if ended or k is None:
-        print(f"{name}: instructions match: {k if ended else min(len(a), len(b))} after folding loops "
-              f"(necro-vm ran {len(vm)}, {name} {len(other)})")
-        ok = True
-    else:
-        print(f"{name}: instructions differ at {k} (after folding loops):")
-        for j in range(max(0, k - 5), min(k + 6, len(a), len(b))):
-            print(f"  {'>' if j == k else ' '} necro-vm {a[j]:06X}   {name} {b[j]:06X}")
-        ok = False
+        return False, 0, None
+    vm = align(vm, other)
+    verdict = trace_verdict(vm, other, name, f"{name}: ", 6)
     print(f"  cycles to reach the same instructions (68000 clocks), necro-vm vs {name}:")
     print("\n".join(l.replace("MAME", name) for l in drift(vm, other)))
-    return ok
+    return verdict
 
 
-def trace_ok(name, program, same, strict):
-    """Whether a trace comparison passes: it fails only for a tests/vm program, and not when the
-    difference is a KNOWN_GENESIS_TRACE_DIFFERENCES entry."""
-    why = KNOWN_GENESIS_TRACE_DIFFERENCES.get((name, program))
-    if not same and why:
-        print(f"{name}: known trace difference (not a failure): {why}")
-    return same or bool(why) or not strict
+def trace_ok(name, program, verdict, strict, known=None):
+    """Whether a trace comparison passes, given trace_verdict's (same, k, pc): a difference fails
+    only a tests/vm program, and not when `known` (KNOWN_GENESIS_TRACE_DIFFERENCES by default)
+    expects it, unless it comes earlier than the entry says or at another of necro-vm's PCs. A
+    known difference that is gone fails too, so that its entry is dropped."""
+    known = KNOWN_GENESIS_TRACE_DIFFERENCES if known is None else known
+    same, k, pc = verdict
+    entry = known.get((name, program))
+    if entry is None:
+        return same or not strict
+    at, at_pc, why = entry
+    where = f"at {at}, necro-vm at {at_pc:06X}"
+    if same:
+        print(f"{name}: known trace difference gone (expected {where}): {why}")
+        return not strict
+    if k < at or pc != at_pc:
+        pc = "past its end" if pc is None else f"{pc:06X}"
+        print(f"{name}: known trace difference moved: expected {where}, got at {k}, necro-vm at {pc}: {why}")
+        return not strict
+    print(f"{name}: known trace difference (not a failure), {where}: {why}")
+    return True
+
+
+def known_words(diffs, entries, base, said, changed):
+    """Takes the words `entries` ((ranges, count, why) each) expect out of `diffs` (byte offsets
+    from `base`), printing each entry after `said`, or after `changed` when it no longer finds
+    its count. Returns the words left and whether every entry held."""
+    found, ok = set(), True
+    for ranges, count, why in entries:
+        words = [i for i in diffs if any(s <= base + i < e for s, e in ranges)]
+        found.update(words)
+        if len(words) == count:
+            print(f"{said}: {count} word{'s' if count != 1 else ''}: {why}")
+        else:
+            ok = False
+            print(f"{changed}: expected {count}, got {len(words)}: {why}")
+    return [i for i in diffs if i not in found], ok
 
 
 def compare_memories(name, program, vm_dir, other_dir, known, strict):
@@ -680,20 +704,11 @@ def compare_memories(name, program, vm_dir, other_dir, known, strict):
             ok = ok and not strict
             continue
         a, b = open(pa, "rb").read(), open(pb, "rb").read()
-        diffs = word_differences(a, b)
-        found = set()
-        for p, m, ranges, count, why in known:
-            if p != program or m != mem:
-                continue
-            words = [i for i in diffs if any(s <= base + i < e for s, e in ranges)]
-            found.update(words)
-            if len(words) == count:
-                words = f"{count} word{'s' if count != 1 else ''}"
-                print(f"{name}: known difference in {mem} (not a failure): {words}: {why}")
-            else:
-                ok = False
-                print(f"{name}: known difference in {mem} changed: expected {count}, got {len(words)}: {why}")
-        diffs = [i for i in diffs if i not in found]
+        entries = [(ranges, count, why) for p, m, ranges, count, why in known if p == program and m == mem]
+        diffs, held = known_words(word_differences(a, b), entries, base,
+                                  f"{name}: known difference in {mem} (not a failure)",
+                                  f"{name}: known difference in {mem} changed")
+        ok = ok and held
         if diffs:
             print(f"{name}: {mem} differs in {len(diffs)} words: " + ", ".join(
                 f"{base + i:06X} {a[i:i + 2].hex().upper()}/{b[i:i + 2].hex().upper()}" for i in diffs[:8]))
@@ -803,6 +818,23 @@ def pad_rom(rom):
     return rom + b"\xff" * (n - len(rom))
 
 
+def replace_once(text, old, new):
+    """text with `old` replaced by `new`, which must happen exactly once."""
+    if text.count(old) != 1:
+        sys.exit(f"expected one {old!r} in BlastEm's default.cfg, found {text.count(old)}")
+    return text.replace(old, new)
+
+
+def vm_start(lines):
+    """The 68000 clock necro-vm's first instruction started at, from its trace's
+    "# first instruction starts at cycle N" line (0 without one)."""
+    for line in lines:
+        m = re.fullmatch(r"# first instruction starts at cycle (\d+)", line.strip())
+        if m:
+            return int(m.group(1))
+    return 0
+
+
 def genesis_main(args):
     program = os.path.basename(args.program)
     strict = "tests/vm/" in os.path.abspath(args.program).replace("\\", "/")
@@ -822,7 +854,8 @@ def genesis_main(args):
                  "--trace", vm_trace, "--dump", vm_dir])
         if r.stderr:
             print(r.stderr.strip())
-        vm = parse_vm_trace(open(vm_trace).read().splitlines())
+        vm_lines = open(vm_trace).read().splitlines()
+        vm = parse_vm_trace(vm_lines)
 
         # MAME
         mame_dir, mame_trace = os.path.join(tmp, "mame"), os.path.join(tmp, "mame.txt")
@@ -850,11 +883,14 @@ def genesis_main(args):
         run([os.path.abspath(args.necro), "-t", "68000", "-o", tmss,
              os.path.join(ROOT, "tests", "emulator", "support", "genesis_tmss.s")])
         cfg = open(os.path.join(os.path.dirname(shutil.which("blastem")), "default.cfg")).read()
-        cfg = cfg.replace("\tmodel md1va3\n}", f"\tmodel md1va6\n\ttmss_path {tmss}\n}}", 1)
+        cfg = replace_once(cfg, "\tmodel md1va3\n}", f"\tmodel md1va6\n\ttmss_path {tmss}\n}}")
         # a 3-button pad in port 1 and nothing in port 2, as necro-vm's machine has
-        cfg = cfg.replace("\t\t1 gamepad6.1\n\t\t2 gamepad6.2\n", "\t\t1 gamepad3.1\n\t\t2 none\n", 1)
+        cfg = replace_once(cfg, "\tdevices {\n\t\t1 gamepad6.1\n\t\t2 gamepad6.2\n",
+                           "\tdevices {\n\t\t1 gamepad3.1\n\t\t2 none\n")
         open(os.path.join(home, ".config", "blastem", "blastem.cfg"), "w").write(cfg)
-        offset = (vm[0][0] if vm else 0) * 7
+        # BlastEm's script counts from the start of the cartridge's first instruction: less the
+        # clocks necro-vm ran before its own first instruction started, it stops when necro-vm does
+        offset = vm_start(vm_lines) * 7
         # a breakpoint on every instruction of the ROM, and on every PC necro-vm ran (RAM too)
         pcs = sorted({pc for _, pc in vm} | code_addresses(open(listing).read().splitlines(), os.getcwd()))
         bl_script = os.path.join(tmp, "blastem.txt")

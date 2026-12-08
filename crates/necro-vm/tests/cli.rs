@@ -42,7 +42,10 @@ fn genesis_traces_from_reset_and_dumps_the_memories() {
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let text = std::fs::read_to_string(&trace).unwrap();
-    let (cycle, pc) = text.lines().next().unwrap().split_once(' ').unwrap();
+    let mut lines = text.lines();
+    let start = lines.next().unwrap().strip_prefix("# first instruction starts at cycle ").unwrap();
+    let (cycle, pc) = lines.next().unwrap().split_once(' ').unwrap();
+    assert!(start.parse::<u64>().unwrap() < cycle.parse::<u64>().unwrap(), "it starts before it finishes");
     assert!(cycle.parse::<u64>().is_ok());
     let rom = std::fs::read(&rom).unwrap();
     assert_eq!(u32::from_str_radix(pc, 16).unwrap(), u32::from_be_bytes(rom[4..8].try_into().unwrap()), "reset's PC");
