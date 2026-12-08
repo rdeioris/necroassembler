@@ -151,6 +151,7 @@ impl Genesis {
                 "z80",
                 obj(&[
                     ("busreq", z80.busreq.to_string()),
+                    ("granted", z80.granted.to_string()),
                     ("reset", z80.reset.to_string()),
                     ("bank", h6(z80.bank_address())),
                 ]),
@@ -198,7 +199,7 @@ mod tests {
         assert!(s.contains("\"regs\":[\"00\","), "{s}");
         assert!(s.contains("\"decoded\":[\"reg 0 = 00h: "), "{s}");
         assert!(s.contains("\"dma\":null"), "{s}");
-        assert!(s.contains("\"z80\":{\"busreq\":false,\"reset\":true,\"bank\":\"000000\"}"), "{s}");
+        assert!(s.contains("\"z80\":{\"busreq\":false,\"granted\":false,\"reset\":true,\"bank\":\"000000\"}"), "{s}");
         assert!(s.contains("\"pad\":0,\"tmss\":false"), "{s}");
         assert_eq!(s.matches('{').count(), s.matches('}').count());
         assert_eq!(s.matches('[').count(), s.matches(']').count());

@@ -304,10 +304,14 @@ impl System {
         };
         if !reset {
             self.z80.write_busreq(word);
-            let granted = self.z80.busreq;
+            let (asked, granted) = (self.z80.busreq, self.z80.granted);
             trace.point(Lane::Z80, cycle, "z80", || {
-                if granted { "BUSREQ: the 68000 takes the Z80's bus" } else { "BUSREQ: the Z80 has its bus back" }
-                    .to_string()
+                match (asked, granted) {
+                    (true, true) => "BUSREQ: the 68000 takes the Z80's bus",
+                    (true, false) => "BUSREQ: asked, but the Z80 is held in reset: not granted until it is released",
+                    _ => "BUSREQ: the Z80 has its bus back",
+                }
+                .to_string()
             });
         } else if self.z80.write_reset(word) {
             trace.point(Lane::Z80, cycle, "z80", || {
@@ -762,5 +766,59 @@ mod tests {
         assert_eq!(sys.access(&r, &mut t, 0), Reply::Wait(VDP_READ));
         assert_eq!(read(&mut sys, 0xC0_0000, false), 1, "after the writes");
         assert_eq!(read(&mut sys, 0xC0_0000, false), 2);
+    }
+
+    /// Accesses `a` on DTACK clock `cycle` until it is answered: (the wait clocks, the reply).
+    fn answer(sys: &mut System, a: &Access, mut cycle: u64) -> (u64, Reply) {
+        let mut waited = 0;
+        loop {
+            match sys.access(a, &mut Trace::default(), cycle) {
+                Reply::Wait(cause) => {
+                    assert_eq!(cause, REFRESH);
+                    waited += 1;
+                    cycle += 1;
+                }
+                r => return (waited, r),
+            }
+        }
+    }
+
+    #[test]
+    fn a_dram_access_after_a_refresh_waits_two_clocks_once() {
+        let mut sys = System::new(&[0; 0x400]);
+        let rom = Access { kind: Kind::Fetch, addr: 0x200, byte: false, fc: 6, value: 0, rmw: false };
+        let ram = Access { kind: Kind::Read, addr: 0xFF_0000, byte: false, fc: 5, value: 0, rmw: false };
+        // the accesses start 2 clocks before their DTACK clock; the first refresh is at 148
+        assert_eq!(answer(&mut sys, &rom, 100 + 2).0, 0, "before the first refresh");
+        assert_eq!(answer(&mut sys, &rom, 147 + 2).0, 0);
+        assert_eq!(answer(&mut sys, &ram, 150 + 2).0, 2, "the first access on or after it");
+        assert_eq!(answer(&mut sys, &rom, 156 + 2).0, 0, "once");
+        // three refreshes go by without an access: still one wait of 2
+        assert_eq!(answer(&mut sys, &rom, 148 + 3 * 128 + 5 + 2).0, 2);
+    }
+
+    #[test]
+    fn the_vdp_io_and_z80_areas_dont_wait_for_a_refresh() {
+        let mut sys = System::new(&[0; 0x400]);
+        sys.z80.write_busreq(0x0100);
+        for addr in [0xC0_0008, 0xA1_0000, 0xA0_0000] {
+            let a = Access { kind: Kind::Read, addr, byte: false, fc: 5, value: 0, rmw: false };
+            assert_eq!(answer(&mut sys, &a, 148 + 2 + 128).0, 0, "{addr:06X}");
+        }
+        // and they don't count as the access the refresh delays: the next ROM access waits
+        let rom = Access { kind: Kind::Fetch, addr: 0x200, byte: false, fc: 6, value: 0, rmw: false };
+        assert_eq!(answer(&mut sys, &rom, 148 + 2 + 130).0, 2);
+    }
+
+    #[test]
+    fn the_z80s_window_on_the_vdp_is_unmapped_for_the_68000() {
+        let mut sys = System::new(&[0; 0x200]);
+        sys.z80.write_busreq(0x0100);
+        sys.z80.write_reset(0x0100);
+        sys.open_bus = 0x1234;
+        assert_eq!(read(&mut sys, 0xA0_7F11, true), 0x34, "open bus");
+        assert!(sys.happened.unmapped.take().unwrap().contains("locks up"));
+        assert_eq!(read(&mut sys, 0xA0_7F00, false), 0x1234);
+        assert!(sys.happened.unmapped.is_some());
     }
 }

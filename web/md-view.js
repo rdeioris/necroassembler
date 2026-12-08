@@ -421,7 +421,7 @@ export async function mountView({ $, signal, refresh }) {
     const z = s.z80;
     $("dbgmdsys").textContent = [
       `IPL ${s.irq.ipl} · VINT ${s.vdp.vint ? "pending" : "-"} · HINT ${s.vdp.hint ? "pending" : "-"} · bus owner ${s.busowner}`,
-      `Z80 ${z.busreq ? "bus taken by the 68000" : "has its bus"} · ${z.reset ? "held in reset" : "out of reset"} · bank ${z.bank}`,
+      `Z80 ${z.granted ? "bus taken by the 68000" : z.busreq ? "bus asked for, not granted (held in reset)" : "has its bus"} · ${z.reset ? "held in reset" : "out of reset"} · bank ${z.bank}`,
       `pad 1: ${heldNames(s.pad, "genesis")} · TMSS ${s.tmss ? "unlocked" : "locked"}`,
       `frame ${s.frame} · line ${s.scanline} · pixel ${s.pixel}`,
     ].join("\n");
