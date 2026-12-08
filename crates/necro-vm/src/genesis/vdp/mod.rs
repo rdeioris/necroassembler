@@ -35,6 +35,7 @@
 //!   a change later in the line shows from the next line on. The line step is a beam event, so a
 //!   switch of H32/H40 mid-line neither skips nor repeats a line. On the first line past the active
 //!   ones, the frame buffer's lines below are cleared (a switch from V30 to V28 leaves none behind).
+//!   The sprites' overflow and collision flags latch into the status as each line is drawn.
 
 pub mod dma;
 pub mod fifo;
@@ -73,7 +74,7 @@ pub struct Vdp {
     pub code: u8,
     pub addr: u16,
     /// Only the status bits that latch until the status is read: bit 6 sprite overflow and bit 5
-    /// collision (Task 22 sets them). The others are worked out when it is read: readers use
+    /// collision, which the line renderer sets. The others are worked out when it is read: readers use
     /// `status_bits()` (no side effects) or `read_status()`, not this field.
     pub status: u16,
     /// The beam: line 0-261, pixel within the line (0-341 in H32, 0-419 in H40).
@@ -298,22 +299,28 @@ impl Vdp {
                         self.line = 0;
                         self.frame += 1;
                     }
-                    self.draw_line();
+                    self.draw_line(trace, cycle);
                 }
                 _ => {}
             }
         }
     }
 
-    /// The line step: draws the line the beam starts if it is active; on the first line past
-    /// them, clears the frame buffer's lines from there down.
-    fn draw_line(&mut self) {
+    /// The line step: draws the line the beam starts if it is active, and latches the status bits
+    /// its sprites set; on the first line past them, clears the frame buffer's lines from there
+    /// down.
+    fn draw_line(&mut self, trace: &mut Trace, cycle: u64) {
         let active = VINT_LINE[self.v30() as usize];
         if self.line < active {
+            if self.line == 0 && self.regs[12] & 0x06 == 0x06 {
+                trace.point(Lane::Vdp, cycle, "interlace", || {
+                    "interlace mode 2 isn't emulated: drawn as mode 1".to_string()
+                });
+            }
             // the renderer reads the VDP and writes the frame buffer: take it out for the call
             // (an empty `PagedMem` allocates nothing)
             let mut fb = std::mem::replace(&mut self.frame_buffer, PagedMem::new(0));
-            render::line(self, self.line, &mut fb);
+            self.status |= render::line(self, self.line, &mut fb);
             self.frame_buffer = fb;
         } else if self.line == active {
             render::clear_below(active as usize, &mut self.frame_buffer);

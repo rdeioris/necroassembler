@@ -97,3 +97,39 @@ fn vdp_dma() {
     // the copy left its source in registers 21-22, the length 0
     assert_eq!(v.regs[19..23], [0, 0, 0x10, 0x10]);
 }
+
+/// FNV-1a, 64 bits.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xCBF2_9CE4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x0100_0000_01B3))
+}
+
+/// The frame buffer's hash after 2 frames of vdp_render.s. How it was checked (Task 22): the
+/// picture (dumped with `NECRO_DUMP_FB`) was looked at by eye: the window's top row and right 16
+/// pixels, plane B's tiles scrolled 4 right and 2 up, plane A's band with its high row of balls
+/// over sprite 6, sprite 0 over sprite 1, the four flips of the F, sprites 8 and 9 hidden on the
+/// mask's lines 100-107, sprite 10 cut at the right edge, lines 224-239 black. It was then
+/// compared with MAME 0.276's snapshot (`mame genesis`, frame 30): the 30 colours map one to one
+/// and every pixel agrees except the 154 of the masked band (x 200-272, lines 100-107), where
+/// MAME draws sprites 8 and 9. The masking there follows genvdp and Plutiedev (a sprite at X = 0
+/// after one at another X on the line); Task 26 settles it against BlastEm.
+const VDP_RENDER_HASH: u64 = 10889919765990397049;
+
+#[test]
+fn vdp_render() {
+    let g = run("tests/vm/genesis/vdp_render.s", 2, |_| {});
+    assert_eq!(be16(&g.sys.ram, 0), 0x600D);
+    assert_eq!(g.sys.vdp.status & 0x60, 0x20, "sprites 0 and 1 collide; no line overflows");
+    let fb = g.sys.vdp.frame_buffer.bytes();
+    // NECRO_DUMP_FB=path writes the picture as a PPM, to look at it
+    if let Ok(path) = std::env::var("NECRO_DUMP_FB") {
+        let mut ppm = b"P6 320 240 255
+"
+        .to_vec();
+        for w in fb.chunks(2) {
+            let p = u16::from_be_bytes([w[0], w[1]]);
+            ppm.extend([(p & 7) as u8 * 36, (p >> 3 & 7) as u8 * 36, (p >> 6 & 7) as u8 * 36]);
+        }
+        std::fs::write(path, ppm).unwrap();
+    }
+    assert_eq!(fnv1a(fb), VDP_RENDER_HASH);
+}
