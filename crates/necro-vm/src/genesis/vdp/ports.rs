@@ -22,6 +22,11 @@ use crate::genesis::be16;
 use crate::genesis::timing::{H_JUMP, LINES};
 use crate::{Lane, Trace};
 
+/// A code the data port reads with: VRAM, VSRAM, CRAM or the 8-bit VRAM read.
+pub(super) fn is_read_code(code: u8) -> bool {
+    matches!(code & 0xF, 0 | 4 | 8 | 0xC)
+}
+
 /// The name of an access code (CD3-CD0).
 pub(super) fn code_name(code: u8) -> &'static str {
     match code & 0xF {
@@ -210,6 +215,9 @@ impl Vdp {
             trace.point(Lane::Fifo, cycle, "push", || format!("{v:04X}h written into a full FIFO (lost)"));
         }
         self.addr = self.addr.wrapping_add(self.regs[15] as u16);
+        // UNVERIFIED: a write invalidates the read-ahead, so a later read doesn't return a word
+        // read at the address before it
+        self.read_buf = None;
     }
 
     /// The word at the address, as the read-ahead reads it for the access code.

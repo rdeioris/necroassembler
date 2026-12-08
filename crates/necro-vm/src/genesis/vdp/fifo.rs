@@ -33,6 +33,7 @@ struct Entry {
     value: u16,
 }
 
+/// The 4-entry write FIFO: data port writes waiting for an external slot, oldest first.
 #[derive(Default)]
 pub struct Fifo {
     /// The entries, oldest first; `len` of them are taken.
@@ -53,10 +54,12 @@ impl Fifo {
         true
     }
 
+    /// All 4 entries are taken: a data port write waits.
     pub fn is_full(&self) -> bool {
         self.len as usize == FIFO_ENTRIES
     }
 
+    /// Nothing waits to be written: status bit 9, and a data port read may go ahead.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -145,8 +148,8 @@ mod tests {
         let mut t = Trace::default();
         v.regs[1] = 0x44;
         v.regs[12] = 0x81;
-        v.regs[15] = 2; // display on, H40
-                        // the beam in the active area: run to line 10
+        v.regs[15] = 2;
+        // display on, H40; the beam in the active area: run to line 10
         for _ in 0..10 * MCLK_PER_LINE / 7 {
             v.tick(7, &mut t, 0);
         }

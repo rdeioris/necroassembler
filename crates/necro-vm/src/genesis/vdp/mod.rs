@@ -222,7 +222,7 @@ impl Vdp {
         if !self.fifo.is_empty() {
             let mut m = Mems { vram: &mut self.vram, cram: &mut self.cram, vsram: &mut self.vsram };
             self.fifo.drain(&mut m, trace, cycle);
-        } else if self.read_buf.is_none() {
+        } else if self.read_buf.is_none() && ports::is_read_code(self.code) {
             let v = self.read_memory();
             self.read_buf = Some(v);
             let (code, addr) = (self.code, self.addr);
@@ -239,9 +239,12 @@ impl Vdp {
     }
 
     /// A data port read now would get its word: the FIFO is empty and the read-ahead has read it.
+    /// With a code that doesn't read (a write code), nothing is read ahead and the read gives 0
+    /// once the FIFO is empty, rather than holding the 68000 forever (UNVERIFIED: the hardware
+    /// may hang).
     /// The bus answers `Wait("VDP read")` while this is false.
     pub fn data_read_ready(&self) -> bool {
-        self.fifo.is_empty() && self.read_buf.is_some()
+        self.fifo.is_empty() && (self.read_buf.is_some() || !ports::is_read_code(self.code))
     }
 
     /// Handles, in their order in the line, the beam events at or before pixel `upto` that this
@@ -740,5 +743,43 @@ mod tests {
         b.settle();
         assert_eq!(a.vram.bytes(), b.vram.bytes());
         assert_eq!((a.line, a.pixel, a.mclk), (b.line, b.pixel, b.mclk));
+    }
+
+    #[test]
+    fn switching_h32_and_h40_mid_line_keeps_the_slots_in_step() {
+        let mut v = Vdp::new();
+        v.regs[1] = 0x44; // display on, H32
+        run_lines(&mut v, 10);
+        let mut t = Trace::default();
+        while v.pixel != 0 {
+            v.tick(1, &mut t, 0);
+        }
+        // one pass: H32 to pixel 200, H40 to pixel 380, then H32 again, past its last slot
+        let (mut seen, mut last, mut idle) = (vec![0u16], 0, None);
+        loop {
+            v.tick(1, &mut t, 0);
+            if v.pixel == last {
+                continue;
+            }
+            last = v.pixel;
+            if v.pixel == 0 {
+                break;
+            }
+            if v.pixel & 1 == 0 {
+                seen.push(v.pixel / 2);
+            }
+            match (v.h40(), v.pixel) {
+                (false, 200) => v.regs[12] = 0x81,
+                (true, 380) => {
+                    v.regs[12] = 0;
+                    idle = Some(v.slot_now());
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(idle, Some(Slot::Idle), "slot 190 is past H32's 171");
+        assert_eq!(seen, (0..=190).collect::<Vec<u16>>(), "each slot once, in order, none skipped");
+        // the next pass starts at slot 0 of H32's table
+        assert_eq!((v.pixel, v.slot_now()), (0, slots::table(false, true)[0]));
     }
 }

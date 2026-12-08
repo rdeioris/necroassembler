@@ -89,6 +89,8 @@ impl Machine for Genesis {
             return;
         }
         self.sys.happened = Happened::default();
+        // the VDP first: a data port write waiting on a full FIFO is taken on the clock of the
+        // slot that drains it. ESTIMATE: no extra clock of latency; compared with BlastEm in Task 26
         self.sys.vdp.tick(timing::MCLK_PER_CPU, trace, self.cycle);
         self.sys.io.trace_pad(trace, self.cycle);
         self.cpu.tick(&mut self.sys, trace, self.cycle);

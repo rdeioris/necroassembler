@@ -22,7 +22,9 @@
 //! The VDP's data port holds the 68000's bus cycle: a write while the VDP's FIFO is full waits
 //! (`VDP FIFO full`) until an external slot drains an entry, and a read waits (`VDP read`) until
 //! the FIFO is empty and the read-ahead has read the word. The VDP ticks before the 68000 each
-//! clock, so a slot that frees the FIFO ends the wait on the same clock.
+//! clock, so a slot that frees the FIFO ends the wait on the same clock. ESTIMATE: that the
+//! 68000 sees DTACK on the very clock the slot frees the FIFO (or reads the word) is this order's
+//! consequence, not a measured figure; BlastEm's latency is compared in Task 26.
 //!
 //! A byte written to the VDP's data or control port is written to both halves of the word; a byte
 //! read takes its half of the word. A long access is two word accesses, the high word first (the
