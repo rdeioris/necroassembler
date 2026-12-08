@@ -6,6 +6,10 @@
 //!
 //! The 68000's PC has 32 bits but only A23-A1 go out, and Mega Drive code often runs at $FFxxxx
 //! with a PC of $00FFxxxx or $FFFFxxxx: every address here is 24 bits.
+//!
+//! Work RAM's 64 KB answers all over $E00000-$FFFFFF. `read:` and `write:` compare its addresses
+//! as $FF0000-$FFFFFF: an access through a mirror is taken at $FFxxxx (the stop names the address
+//! as issued), and a range inside one mirror's 64 KB is read as the same range at $FFxxxx.
 
 use super::Genesis;
 
@@ -24,6 +28,20 @@ pub enum Breakpoint {
 }
 
 const MASK: u32 = 0xFF_FFFF;
+/// Where work RAM's mirrors start; `| RAM` moves an address in them onto $FF0000-$FFFFFF.
+const RAM: u32 = 0xFF_0000;
+const RAM_MIRRORS: u32 = 0xE0_0000;
+
+/// An inclusive range of addresses in work RAM's mirrors as the same range at $FF0000-$FFFFFF;
+/// any other range as it is. The end moves with the start, so a range across a mirror's end goes
+/// on past $FFFFFF.
+fn in_ram((a, b): (u32, u32)) -> (u32, u32) {
+    if a >= RAM_MIRRORS {
+        (a | RAM, (a | RAM) + (b - a))
+    } else {
+        (a, b)
+    }
+}
 /// The first autovector: a level N interrupt takes vector 24 + N.
 const AUTOVECTOR: u8 = 24;
 
@@ -40,7 +58,8 @@ fn range(s: &str) -> Result<(u32, u32), String> {
     if a > b {
         return Err(format!("'{s}': the range ends before it starts"));
     }
-    Ok((a, b))
+    // inside one mirror of work RAM: the same range at $FFxxxx
+    Ok(if a >= RAM_MIRRORS && a >> 16 == b >> 16 { in_ram((a, b)) } else { (a, b) })
 }
 
 impl Breakpoint {
@@ -68,7 +87,12 @@ impl Breakpoint {
     /// Why it stops at this cycle, if it does.
     pub fn hit(&self, g: &Genesis) -> Option<String> {
         let h = &g.sys.happened;
-        let overlaps = |r: Option<(u32, u32)>, lo: u32, hi: u32| r.filter(|&(a, b)| a <= hi && b >= lo);
+        let overlaps = |r: Option<(u32, u32)>, lo: u32, hi: u32| {
+            r.filter(|&r| {
+                let (a, b) = in_ram(r);
+                a <= hi && b >= lo
+            })
+        };
         match *self {
             Breakpoint::Pc(a) => {
                 let pc = g.cpu.retired? & MASK;
@@ -139,6 +163,22 @@ mod tests {
         t.m.breakpoints.clear();
         assert_eq!(t.run(100), None);
         assert_eq!(t.m.cpu.d[0] & 0xFFFF, 0x1234);
+    }
+
+    #[test]
+    fn reads_and_writes_through_work_rams_mirrors_match_at_ff0000() {
+        assert_eq!(Breakpoint::parse("write:E01234-E01235"), Ok(Breakpoint::Write(0xFF_1234, 0xFF_1235)));
+        assert_eq!(Breakpoint::parse("read:E00000-FFFFFF"), Ok(Breakpoint::Read(0xE0_0000, 0xFF_FFFF)));
+        assert_eq!(Breakpoint::parse("read:A00000-A0FFFF"), Ok(Breakpoint::Read(0xA0_0000, 0xA0_FFFF)));
+        let mut g = Genesis::new(&rom(&[0x60, 0xFE])).unwrap();
+        g.sys.happened.write = Some((0xE0_1234, 0xE0_1235));
+        assert_eq!(Breakpoint::Write(0xFF_1234, 0xFF_1234).hit(&g), Some("write at E01234".into()));
+        assert_eq!(Breakpoint::parse("write:E81234").unwrap().hit(&g), Some("write at E01234".into()));
+        assert_eq!(Breakpoint::Write(0xFF_1236, 0xFF_1237).hit(&g), None);
+        g.sys.happened.read = Some((0xFE_FFFE, 0xFF_0001)); // a long across a mirror's end
+        assert_eq!(Breakpoint::Read(0xFF_FFFE, 0xFF_FFFF).hit(&g), Some("read at FEFFFE".into()));
+        g.sys.happened.read = Some((0xA0_1234, 0xA0_1235)); // the Z80's RAM is not work RAM
+        assert_eq!(Breakpoint::Read(0xFF_1234, 0xFF_1235).hit(&g), None);
     }
 
     #[test]
