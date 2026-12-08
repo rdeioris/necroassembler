@@ -1,0 +1,419 @@
+//! SingleStepTests' 68000 vectors (fetched into target/68000-tests by
+//! tools/vm/fetch-68000-tests.py; never committed): every instruction's registers, RAM, bus
+//! cycles and length. Files in MUST_PASS must pass completely; the others are reported.
+
+use necro_vm::genesis::m68k::bus::{Access, CpuBus, Kind, Reply};
+use necro_vm::genesis::m68k::M68k;
+use necro_vm::Trace;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+/// Files that must pass with no failure. Each 68000 task adds its own.
+const MUST_PASS: &[&str] = &["NOP"];
+
+/// Tests skipped because they need exceptions (Task 14 empties this): (file, test name).
+const NEEDS_EXCEPTIONS: &[(&str, &str)] = &[];
+
+/// Tests whose data is wrong (github.com/SingleStepTests/680x0/issues/4): (file, test name).
+/// The two ASL.b tests, numbers 1583 and 1761 of the file.
+const BAD_DATA: &[(&str, &str)] = &[("ASL.b", "e502 [ASL.b Q, D2] 1583"), ("ASL.b", "e502 [ASL.b Q, D2] 1761")];
+
+/// Every file, with the task of the plan that makes it pass.
+const PLANNED: &[(&str, u8)] = &[
+    ("ABCD", 12),
+    ("ADD.b", 9),
+    ("ADD.l", 9),
+    ("ADD.w", 9),
+    ("ADDA.l", 9),
+    ("ADDA.w", 9),
+    ("ADDX.b", 9),
+    ("ADDX.l", 9),
+    ("ADDX.w", 9),
+    ("AND.b", 10),
+    ("AND.l", 10),
+    ("AND.w", 10),
+    ("ANDItoCCR", 10),
+    ("ANDItoSR", 10),
+    ("ASL.b", 11),
+    ("ASL.l", 11),
+    ("ASL.w", 11),
+    ("ASR.b", 11),
+    ("ASR.l", 11),
+    ("ASR.w", 11),
+    ("BCHG", 10),
+    ("BCLR", 10),
+    ("BSET", 10),
+    ("BSR", 13),
+    ("BTST", 10),
+    ("Bcc", 13),
+    ("CHK", 14),
+    ("CLR.b", 8),
+    ("CLR.l", 8),
+    ("CLR.w", 8),
+    ("CMP.b", 9),
+    ("CMP.l", 9),
+    ("CMP.w", 9),
+    ("CMPA.l", 9),
+    ("CMPA.w", 9),
+    ("DBcc", 13),
+    ("DIVS", 12),
+    ("DIVU", 12),
+    ("EOR.b", 10),
+    ("EOR.l", 10),
+    ("EOR.w", 10),
+    ("EORItoCCR", 10),
+    ("EORItoSR", 10),
+    ("EXG", 8),
+    ("EXT.l", 8),
+    ("EXT.w", 8),
+    ("JMP", 13),
+    ("JSR", 13),
+    ("LEA", 8),
+    ("LINK", 8),
+    ("LSL.b", 11),
+    ("LSL.l", 11),
+    ("LSL.w", 11),
+    ("LSR.b", 11),
+    ("LSR.l", 11),
+    ("LSR.w", 11),
+    ("MOVE.b", 8),
+    ("MOVE.l", 8),
+    ("MOVE.q", 8),
+    ("MOVE.w", 8),
+    ("MOVEA.l", 8),
+    ("MOVEA.w", 8),
+    ("MOVEM.l", 8),
+    ("MOVEM.w", 8),
+    ("MOVEP.l", 8),
+    ("MOVEP.w", 8),
+    ("MOVEfromSR", 8),
+    ("MOVEfromUSP", 8),
+    ("MOVEtoCCR", 8),
+    ("MOVEtoSR", 8),
+    ("MOVEtoUSP", 8),
+    ("MULS", 12),
+    ("MULU", 12),
+    ("NBCD", 12),
+    ("NEG.b", 9),
+    ("NEG.l", 9),
+    ("NEG.w", 9),
+    ("NEGX.b", 9),
+    ("NEGX.l", 9),
+    ("NEGX.w", 9),
+    ("NOP", 6),
+    ("NOT.b", 10),
+    ("NOT.l", 10),
+    ("NOT.w", 10),
+    ("OR.b", 10),
+    ("OR.l", 10),
+    ("OR.w", 10),
+    ("ORItoCCR", 10),
+    ("ORItoSR", 10),
+    ("PEA", 8),
+    ("RESET", 14),
+    ("ROL.b", 11),
+    ("ROL.l", 11),
+    ("ROL.w", 11),
+    ("ROR.b", 11),
+    ("ROR.l", 11),
+    ("ROR.w", 11),
+    ("ROXL.b", 11),
+    ("ROXL.l", 11),
+    ("ROXL.w", 11),
+    ("ROXR.b", 11),
+    ("ROXR.l", 11),
+    ("ROXR.w", 11),
+    ("RTE", 13),
+    ("RTR", 13),
+    ("RTS", 13),
+    ("SBCD", 12),
+    ("SUB.b", 9),
+    ("SUB.l", 9),
+    ("SUB.w", 9),
+    ("SUBA.l", 9),
+    ("SUBA.w", 9),
+    ("SUBX.b", 9),
+    ("SUBX.l", 9),
+    ("SUBX.w", 9),
+    ("SWAP", 8),
+    ("Scc", 10),
+    ("TAS", 10),
+    ("TRAP", 14),
+    ("TRAPV", 14),
+    ("TST.b", 8),
+    ("TST.l", 8),
+    ("TST.w", 8),
+    ("UNLINK", 8),
+];
+
+#[derive(Debug, PartialEq, Clone)]
+enum Tx {
+    Idle(u32),
+    /// (r/w/t, clocks, fc, addr, byte, value)
+    Bus(char, u32, u8, u32, bool, u16),
+}
+
+#[derive(Default)]
+struct Test {
+    name: String,
+    init: Vec<u32>,
+    fin: Vec<u32>,
+    ram_i: Vec<(u32, u8)>,
+    ram_f: Vec<(u32, u8)>,
+    tx: Vec<Tx>,
+    length: u32,
+}
+
+fn hexes(s: &str) -> Vec<u32> {
+    s.split_whitespace().map(|w| u32::from_str_radix(w, 16).unwrap()).collect()
+}
+
+fn pairs(s: &str) -> Vec<(u32, u8)> {
+    hexes(s).chunks(2).map(|p| (p[0], p[1] as u8)).collect()
+}
+
+fn parse(text: &str) -> Vec<Test> {
+    let mut v: Vec<Test> = vec![];
+    for line in text.lines() {
+        let (tag, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match tag {
+            "T" => v.push(Test { name: rest.to_string(), ..Default::default() }),
+            "I" => v.last_mut().unwrap().init = hexes(rest),
+            "F" => v.last_mut().unwrap().fin = hexes(rest),
+            "RI" => v.last_mut().unwrap().ram_i = pairs(rest),
+            "RF" => v.last_mut().unwrap().ram_f = pairs(rest),
+            "L" => v.last_mut().unwrap().length = rest.parse().unwrap(),
+            "X" => {
+                let f: Vec<&str> = rest.split_whitespace().collect();
+                let tx = if f[0] == "n" {
+                    Tx::Idle(f[1].parse().unwrap())
+                } else {
+                    Tx::Bus(
+                        f[0].chars().next().unwrap(),
+                        f[1].parse().unwrap(),
+                        f[2].parse().unwrap(),
+                        u32::from_str_radix(f[3], 16).unwrap(),
+                        f[4] == "b",
+                        u16::from_str_radix(f[5], 16).unwrap(),
+                    )
+                };
+                v.last_mut().unwrap().tx.push(tx);
+            }
+            _ => panic!("unknown line {line}"),
+        }
+    }
+    v
+}
+
+/// The test bus: memory, and the transactions in SingleStepTests' form (idle clocks between bus
+/// cycles merged into one Idle, a bus cycle's clocks counted from its first clock to its last).
+#[derive(Default)]
+struct Bus {
+    mem: HashMap<u32, u8>,
+    tx: Vec<Tx>,
+    /// The clock the previous bus cycle ended on.
+    last_end: u64,
+}
+
+impl Bus {
+    fn byte(&self, a: u32) -> u8 {
+        *self.mem.get(&(a & 0xFF_FFFF)).unwrap_or(&0)
+    }
+}
+
+impl CpuBus for Bus {
+    fn access(&mut self, a: &Access, _t: &mut Trace, cycle: u64) -> Reply {
+        // the access is answered on the cycle's third clock: it started 2 clocks before
+        let start = cycle.saturating_sub(2);
+        if start > self.last_end {
+            self.tx.push(Tx::Idle((start - self.last_end) as u32));
+        }
+        self.last_end = start + 4;
+        let addr = a.addr & 0xFF_FFFF;
+        let v = match (a.kind, a.byte) {
+            (Kind::Write, true) => {
+                self.mem.insert(addr, a.value as u8);
+                a.value & 0xFF
+            }
+            (Kind::Write, false) => {
+                self.mem.insert(addr, (a.value >> 8) as u8);
+                self.mem.insert((addr + 1) & 0xFF_FFFF, a.value as u8);
+                a.value
+            }
+            (_, true) => self.byte(addr) as u16,
+            (_, false) => (self.byte(addr) as u16) << 8 | self.byte(addr + 1) as u16,
+        };
+        let kind = if a.rmw {
+            't'
+        } else if a.kind == Kind::Write {
+            'w'
+        } else {
+            'r'
+        };
+        self.tx.push(Tx::Bus(kind, 4, a.fc, addr, a.byte, v));
+        Reply::Ready(v)
+    }
+    fn ipl(&self) -> u8 {
+        0
+    }
+    fn bus_requested(&self) -> bool {
+        false
+    }
+}
+
+/// TAS's read-modify-write is one 't' transaction in the vectors, with the clocks of the read, the
+/// idle clocks between and the write (10 in all), and the value written: a 't' read, the idle
+/// clocks after it if any, and the 't' write at the same address become one entry.
+fn merge_rmw(raw: Vec<Tx>) -> Vec<Tx> {
+    let mut tx: Vec<Tx> = vec![];
+    for x in raw {
+        if let Tx::Bus('t', _, _, a, _, v) = &x {
+            let n = tx.len();
+            let idle = match tx.last() {
+                Some(Tx::Idle(i)) if n >= 2 => Some(*i),
+                _ => None,
+            };
+            let prev = n.checked_sub(1 + idle.is_some() as usize);
+            if let Some(p) = prev {
+                if let Tx::Bus('t', c, _, a2, _, v2) = &mut tx[p] {
+                    if *a2 == *a && *c == 4 {
+                        *c = 8 + idle.unwrap_or(0);
+                        *v2 = *v;
+                        tx.truncate(p + 1);
+                        continue;
+                    }
+                }
+            }
+        }
+        tx.push(x);
+    }
+    tx
+}
+
+/// Runs one test; `Err` names the first difference.
+fn run(t: &Test) -> Result<(), String> {
+    let mut bus = Bus::default();
+    for &(a, b) in &t.ram_i {
+        bus.mem.insert(a, b);
+    }
+    let r = &t.init;
+    let mut cpu = M68k::new();
+    cpu.d.copy_from_slice(&r[0..8]);
+    cpu.a[..7].copy_from_slice(&r[8..15]);
+    cpu.usp = r[15];
+    cpu.ssp = r[16];
+    cpu.sr = r[17] as u16;
+    cpu.a[7] = if cpu.sr & 0x2000 != 0 { cpu.ssp } else { cpu.usp };
+    cpu.begin_at(r[18], r[19] as u16, r[20] as u16);
+    let mut trace = Trace::default();
+    let mut clocks = 0u64;
+    loop {
+        cpu.tick(&mut bus, &mut trace, clocks);
+        clocks += 1;
+        if cpu.retired.is_some() || cpu.halted.is_some() {
+            break;
+        }
+        if clocks > 200_000 {
+            return Err("never finished".into());
+        }
+    }
+    if let Some(h) = &cpu.halted {
+        return Err(format!("halted: {h}"));
+    }
+    if clocks > bus.last_end {
+        bus.tx.push(Tx::Idle((clocks - bus.last_end) as u32));
+    }
+    let tx = merge_rmw(std::mem::take(&mut bus.tx));
+    let f = &t.fin;
+    let (usp, ssp) = if cpu.sr & 0x2000 != 0 { (cpu.usp, cpu.a[7]) } else { (cpu.a[7], cpu.ssp) };
+    let got: Vec<u32> = cpu
+        .d
+        .iter()
+        .chain(cpu.a[..7].iter())
+        .copied()
+        .chain([usp, ssp, cpu.sr as u32, cpu.ird_pc, cpu.ird as u32, cpu.irc as u32])
+        .collect();
+    const NAMES: [&str; 21] = [
+        "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "usp", "ssp", "sr",
+        "pc", "ird", "irc",
+    ];
+    for k in 0..21 {
+        if got[k] != f[k] {
+            return Err(format!("{} is {:X}, expected {:X}", NAMES[k], got[k], f[k]));
+        }
+    }
+    for &(a, b) in &t.ram_f {
+        if bus.byte(a) != b {
+            return Err(format!("RAM {a:06X} is {:02X}, expected {b:02X}", bus.byte(a)));
+        }
+    }
+    if tx != t.tx {
+        return Err(format!("bus: {tx:?}\nexpected {:?}", t.tx));
+    }
+    if clocks as u32 != t.length {
+        return Err(format!("{clocks} clocks, expected {}", t.length));
+    }
+    Ok(())
+}
+
+fn dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/68000-tests")
+}
+
+fn files() -> Option<Vec<PathBuf>> {
+    let d = dir();
+    if !d.join("COMMIT").exists() {
+        eprintln!("skipped: no vectors in {} (run tools/vm/fetch-68000-tests.py)", d.display());
+        return None;
+    }
+    let mut v: Vec<_> = std::fs::read_dir(&d)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "txt"))
+        .collect();
+    v.sort();
+    Some(v)
+}
+
+fn stem(p: &std::path::Path) -> String {
+    p.file_stem().unwrap().to_string_lossy().to_string()
+}
+
+#[test]
+fn every_file_is_planned() {
+    let Some(files) = files() else { return };
+    let missing: Vec<String> = files.iter().map(|f| stem(f)).filter(|n| !PLANNED.iter().any(|p| p.0 == n)).collect();
+    assert!(missing.is_empty(), "files no task covers: {missing:?}");
+}
+
+#[test]
+fn vectors() {
+    let Some(files) = files() else { return };
+    let mut failed = vec![];
+    for f in files {
+        let name = stem(&f);
+        let tests = parse(&std::fs::read_to_string(&f).unwrap());
+        let (mut fails, mut first) = (0, None);
+        for t in &tests {
+            let key = (name.as_str(), t.name.as_str());
+            if BAD_DATA.contains(&key) || NEEDS_EXCEPTIONS.contains(&key) {
+                continue;
+            }
+            if let Err(e) = run(t) {
+                fails += 1;
+                first.get_or_insert(format!("{}: {e}", t.name));
+            }
+        }
+        eprintln!(
+            "{name}: {}/{} pass{}",
+            tests.len() - fails,
+            tests.len(),
+            first.as_ref().map(|f| format!(" (first failure {f})")).unwrap_or_default()
+        );
+        if fails > 0 && MUST_PASS.contains(&name.as_str()) {
+            failed.push(format!("{name}: {}", first.unwrap()));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}

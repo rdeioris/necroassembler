@@ -183,6 +183,9 @@ licence), which `tools/bios/build-openbios.sh` builds from source in the tools i
 tests (`cargo test -p necro-vm`), by test programs in `tests/vm/psx`, and against MAME with
 `tools/vm/compare.py`, which compares the instructions executed and the RAM. The PlayStation
 emulator tests also run under OpenBIOS in MAME.
+The Mega Drive's 68000 is also checked against SingleStepTests' vectors: `python3 tools/vm/fetch-68000-tests.py`
+downloads them into `target/68000-tests` (they are never committed), then
+`cargo test -p necro-vm --release --test m68k_vectors -- --nocapture` runs them, and skips when they are missing.
 
 ## Hardware reference
 
