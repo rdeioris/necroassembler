@@ -11,6 +11,8 @@ use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 pub mod adpcm;
 #[allow(dead_code)]
 mod gauss;
+#[allow(dead_code)]
+pub mod envelope;
 
 /// CPU cycles per sample: 33 868 800 Hz / 44 100 Hz.
 pub const SAMPLE_CYCLES: u64 = 768;
