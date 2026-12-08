@@ -9,10 +9,51 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// Files that must pass with no failure. Each 68000 task adds its own.
-const MUST_PASS: &[&str] = &["NOP"];
+const MUST_PASS: &[&str] = &[
+    "NOP",
+    // Task 8: the moves
+    "MOVE.b",
+    "MOVE.w",
+    "MOVE.l",
+    "MOVEA.w",
+    "MOVEA.l",
+    "MOVE.q",
+    "LEA",
+    "PEA",
+    "CLR.b",
+    "CLR.w",
+    "CLR.l",
+    "TST.b",
+    "TST.w",
+    "TST.l",
+    "EXT.w",
+    "EXT.l",
+    "SWAP",
+    "EXG",
+    "MOVEfromSR",
+    "MOVEtoSR",
+    "MOVEtoCCR",
+    "MOVEfromUSP",
+    "MOVEtoUSP",
+    "MOVEM.w",
+    "MOVEM.l",
+    "MOVEP.w",
+    "MOVEP.l",
+    "LINK",
+    "UNLINK",
+];
 
 /// Tests skipped because they need exceptions (Task 14 empties this): (file, test name).
 const NEEDS_EXCEPTIONS: &[(&str, &str)] = &[];
+
+/// The other tests that need exceptions, by rule rather than by name (there are tens of thousands):
+/// the vectors expect an address error (they read vector 3, at $00C and $00E) and the 68000
+/// raised exception 3, whose processing is Task 14's. Task 14 removes the rule.
+fn needs_address_error(t: &Test, cpu: &M68k) -> bool {
+    let vector_3 =
+        |w: &[Tx]| matches!((&w[0], &w[1]), (Tx::Bus('r', _, _, 0xC, false, _), Tx::Bus('r', _, _, 0xE, false, _)));
+    t.tx.windows(2).any(vector_3) && cpu.halted.as_deref() == Some("exception 3 is not emulated yet")
+}
 
 /// Tests whose data is wrong (github.com/SingleStepTests/680x0/issues/4): (file, test name).
 /// The two ASL.b tests, numbers 1583 and 1761 of the file.
@@ -301,8 +342,26 @@ fn merge_rmw(raw: Vec<(Tx, bool)>) -> Vec<Tx> {
     tx
 }
 
-/// Runs one test; `Err` names the first difference.
-fn run(t: &Test) -> Result<(), String> {
+/// How a test ended.
+enum Outcome {
+    Pass,
+    /// It needs an exception that is not emulated yet.
+    Skip,
+    /// The first difference.
+    Fail(String),
+}
+
+/// Runs one test.
+fn run(t: &Test) -> Outcome {
+    match run_(t) {
+        Ok(()) => Outcome::Pass,
+        Err(None) => Outcome::Skip,
+        Err(Some(e)) => Outcome::Fail(e),
+    }
+}
+
+/// `Err(Some(..))` names the first difference; `Err(None)` is a skip.
+fn run_(t: &Test) -> Result<(), Option<String>> {
     let mut bus = Bus::default();
     for &(a, b) in &t.ram_i {
         bus.mem.insert(a, b);
@@ -325,11 +384,14 @@ fn run(t: &Test) -> Result<(), String> {
             break;
         }
         if clocks > 200_000 {
-            return Err("never finished".into());
+            return Err(Some("never finished".into()));
         }
     }
+    if needs_address_error(t, &cpu) {
+        return Err(None);
+    }
     if let Some(h) = &cpu.halted {
-        return Err(format!("halted: {h}"));
+        return Err(Some(format!("halted: {h}")));
     }
     if clocks > bus.last_end {
         bus.tx.push((Tx::Idle((clocks - bus.last_end) as u32), false));
@@ -350,19 +412,19 @@ fn run(t: &Test) -> Result<(), String> {
     ];
     for k in 0..21 {
         if got[k] != f[k] {
-            return Err(format!("{} is {:X}, expected {:X}", NAMES[k], got[k], f[k]));
+            return Err(Some(format!("{} is {:X}, expected {:X}", NAMES[k], got[k], f[k])));
         }
     }
     for &(a, b) in &t.ram_f {
         if bus.byte(a) != b {
-            return Err(format!("RAM {a:06X} is {:02X}, expected {b:02X}", bus.byte(a)));
+            return Err(Some(format!("RAM {a:06X} is {:02X}, expected {b:02X}", bus.byte(a))));
         }
     }
     if tx != t.tx {
-        return Err(format!("bus: {tx:?}\nexpected {:?}", t.tx));
+        return Err(Some(format!("bus: {tx:?}\nexpected {:?}", t.tx)));
     }
     if clocks as u32 != t.length {
-        return Err(format!("{clocks} clocks, expected {}", t.length));
+        return Err(Some(format!("{clocks} clocks, expected {}", t.length)));
     }
     Ok(())
 }
@@ -399,32 +461,62 @@ fn every_file_is_planned() {
     assert!(missing.is_empty(), "files no task covers: {missing:?}");
 }
 
+/// A partial fetch must not pass quietly: when there are vectors, every MUST_PASS file is there.
+#[test]
+fn every_must_pass_file_is_present() {
+    let Some(files) = files() else { return };
+    let names: Vec<String> = files.iter().map(|f| stem(f)).collect();
+    let missing: Vec<&&str> = MUST_PASS.iter().filter(|m| !names.iter().any(|n| n == **m)).collect();
+    assert!(missing.is_empty(), "MUST_PASS files missing from {}: {missing:?}", dir().display());
+}
+
+/// Every file, or with `M68K_ONLY=MOVE.w,LEA` only those; `M68K_SHOW=<n>` prints the first n
+/// failures of each file instead of one.
 #[test]
 fn vectors() {
     let Some(files) = files() else { return };
+    let only = std::env::var("M68K_ONLY").unwrap_or_default();
+    let only: Vec<&str> = only.split(',').filter(|s| !s.is_empty()).collect();
+    let show: usize = std::env::var("M68K_SHOW").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     let mut failed = vec![];
     for f in files {
         let name = stem(&f);
+        if !only.is_empty() && !only.contains(&name.as_str()) {
+            continue;
+        }
         let tests = parse(&std::fs::read_to_string(&f).unwrap());
-        let (mut fails, mut first) = (0, None);
+        let (mut fails, mut skips, mut shown) = (0, 0, vec![]);
         for t in &tests {
             let key = (name.as_str(), t.name.as_str());
             if BAD_DATA.contains(&key) || NEEDS_EXCEPTIONS.contains(&key) {
+                skips += 1;
                 continue;
             }
-            if let Err(e) = run(t) {
-                fails += 1;
-                first.get_or_insert(format!("{}: {e}", t.name));
+            match run(t) {
+                Outcome::Pass => {}
+                Outcome::Skip => skips += 1,
+                Outcome::Fail(e) => {
+                    fails += 1;
+                    if shown.len() < show {
+                        shown.push(format!("{}: {e}", t.name));
+                    }
+                }
             }
         }
         eprintln!(
-            "{name}: {}/{} pass{}",
-            tests.len() - fails,
+            "{name}: {}/{} pass, {skips} skipped, {fails} fail{}",
+            tests.len() - fails - skips,
             tests.len(),
-            first.as_ref().map(|f| format!(" (first failure {f})")).unwrap_or_default()
+            shown
+                .iter()
+                .map(|f| format!(
+                    "
+    {f}"
+                ))
+                .collect::<String>()
         );
         if fails > 0 && MUST_PASS.contains(&name.as_str()) {
-            failed.push(format!("{name}: {}", first.unwrap()));
+            failed.push(format!("{name}: {}", shown[0]));
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
@@ -436,13 +528,15 @@ mod tests {
 
     #[test]
     fn adjacent_idle_entries_parse_as_one() {
-        let t = parse("T x
+        let t = parse(
+            "T x
 X n 2
 X n 4
 X r 4 6 C04 w 4E71
 X n 1
 L 11
-");
+",
+        );
         assert_eq!(t[0].tx, [Tx::Idle(6), Tx::Bus('r', 4, 6, 0xC04, false, 0x4E71), Tx::Idle(1)]);
     }
 
@@ -450,7 +544,10 @@ L 11
     fn a_tas_pair_is_one_entry_and_two_reads_are_not() {
         let r = |a| (Tx::Bus('t', 4, 5, a, true, 0x01), false);
         let w = |a| (Tx::Bus('t', 4, 5, a, true, 0x81), true);
-        assert_eq!(merge_rmw(vec![r(0x2000), (Tx::Idle(2), false), w(0x2000)]), [Tx::Bus('t', 10, 5, 0x2000, true, 0x81)]);
+        assert_eq!(
+            merge_rmw(vec![r(0x2000), (Tx::Idle(2), false), w(0x2000)]),
+            [Tx::Bus('t', 10, 5, 0x2000, true, 0x81)]
+        );
         let two = merge_rmw(vec![r(0x2000), r(0x2000)]);
         assert_eq!(two.len(), 2, "a read followed by a read is not a read-modify-write");
         let apart = merge_rmw(vec![r(0x2000), w(0x2002)]);

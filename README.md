@@ -187,7 +187,7 @@ emulator tests also run under OpenBIOS in MAME.
 The Mega Drive's 68000 is also checked against SingleStepTests' vectors, which are never committed:
 `python3 tools/vm/fetch-68000-tests.py` downloads them into `target/68000-tests`, and
 `cargo test -p necro-vm --release --test m68k_vectors -- --nocapture` runs them (it skips when they
-are missing).
+are missing; `M68K_ONLY=MOVE.w,LEA` runs only those files, `M68K_SHOW=5` prints five failures per file).
 
 ## Hardware reference
 

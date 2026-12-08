@@ -11,6 +11,7 @@
 //! opcode gets latched before the current one ends.
 
 pub mod bus;
+pub mod ea;
 pub mod exec;
 #[cfg(test)]
 pub mod testbus;
@@ -227,6 +228,16 @@ impl M68k {
         self.start(Program::Instr(ird));
     }
 
+    /// The opcode of the instruction whose program is running, None during reset or an
+    /// exception's processing. Not IRD: once the program's `Ir` has run, IRD holds the next
+    /// instruction's opcode.
+    pub fn opcode(&self) -> Option<u16> {
+        match self.prog {
+            Program::Instr(op) => Some(op),
+            _ => None,
+        }
+    }
+
     pub fn supervisor(&self) -> bool {
         self.sr & SR_S != 0
     }
@@ -374,13 +385,20 @@ impl M68k {
     /// One clock of a bus op; true on its last clock.
     fn bus_clock(&mut self, op: Op, bus: &mut impl CpuBus, trace: &mut Trace, cycle: u64) -> bool {
         if self.clock == 0 && self.current.is_none() {
+            // A word at an odd address is an address error, found before the cycle starts. Task 14
+            // gives the exception its processing.
+            let acc = self.access(op);
+            if !acc.byte && acc.addr & 1 != 0 && acc.kind != Kind::Iack {
+                self.raise(3);
+                return false;
+            }
             if bus.bus_requested() {
                 self.wait(BUS_GRANTED, trace, cycle);
                 return false;
             }
             self.waiting = None;
             self.bus_start = cycle;
-            self.current = Some((self.access(op), 0));
+            self.current = Some((acc, 0));
         }
         let (acc, _) = self.current.expect("a bus cycle in progress");
         let clock = self.clock;
@@ -546,7 +564,7 @@ impl Component for M68k {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::testbus::TestBus;
     use super::*;
 
