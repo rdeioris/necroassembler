@@ -20,6 +20,7 @@ use super::paula::{int, state as audio};
 use super::Amiga;
 use crate::genesis::m68k::bus::Kind;
 use crate::json::{arr, hex, obj, str};
+use crate::Machine;
 
 const MASK: u32 = 0xFF_FFFF;
 
@@ -388,7 +389,7 @@ pub fn state_json(m: &Amiga, line_of: &dyn Fn(u32) -> Option<u32>) -> String {
     let dmaconr = a.dmaconr();
     obj(&[
         ("machine", str("amiga")),
-        ("cycle", m.sys.cycle.to_string()),
+        ("cycle", m.cycle().to_string()),
         ("cpu", cpu_json(m, line_of)),
         ("beam", obj(&[("v", a.v.to_string()), ("h", a.h.to_string()), ("lof", a.lof.to_string())])),
         ("dmacon", obj(&[("value", h4(dmaconr)), ("bits", bits(dmaconr as u32, &DMACON_NAMES))])),
@@ -427,5 +428,16 @@ mod tests {
         assert!(s.contains(r#""copper":{"pc":"000000","lc1":"000000","lc2":"000000""#), "{s}");
         assert!(s.contains(r#""state":"stopped""#), "{s}");
         assert!(s.contains(r#""blitter":{"bltcon0":"0000""#), "{s}");
+    }
+
+    #[test]
+    fn the_cycle_is_the_machines_the_next_tick_runs() {
+        let mut m = Amiga::new(&[0; 256 * 1024]).unwrap();
+        let mut t = crate::Trace::default();
+        for _ in 0..3 {
+            m.tick(&mut t);
+        }
+        assert_eq!(m.cycle(), 3);
+        assert!(state_json(&m, &|_| None).starts_with(r#"{"machine":"amiga","cycle":3,"#));
     }
 }
