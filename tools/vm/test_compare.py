@@ -206,9 +206,23 @@ class GenesisVerdicts(unittest.TestCase):
         self.assertFalse(self.quiet(compare.trace_ok, "MAME", "known.s", (False, 40, 0x236), True, known))
         self.assertFalse(self.quiet(compare.trace_ok, "MAME", "known.s", (False, 40, None), True, known))
         # gone: the entry must go too
-        self.assertFalse(self.quiet(compare.trace_ok, "MAME", "known.s", (True, None, None), True, known))
+        self.assertFalse(self.quiet(compare.trace_ok, "MAME", "known.s", (True, 60, None), True, known))
         # an example's is only reported
         self.assertTrue(self.quiet(compare.trace_ok, "MAME", "known.s", (False, 39, 0x234), False, known))
+
+    def test_traces_too_short_to_reach_a_known_difference_do_not_tell(self):
+        known = {("MAME", "known.s"): (40, 0x234, "why")}
+        # 30 or 40 entries compared (indices up to 39): the difference at 40 is not reached
+        self.assertTrue(self.quiet(compare.trace_ok, "MAME", "known.s", (True, 30, None), True, known))
+        self.assertTrue(self.quiet(compare.trace_ok, "MAME", "known.s", (True, 40, None), True, known))
+        self.assertFalse(self.quiet(compare.trace_ok, "MAME", "known.s", (True, 41, None), True, known))
+
+    def test_frames_default_per_target(self):
+        base = ["--necro", "n", "--vm", "v", "x.s"]
+        self.assertEqual(compare.parse_args(base).frames, 2)
+        self.assertEqual(compare.parse_args(base + ["--target", "psx"]).frames, 2)
+        self.assertEqual(compare.parse_args(base + ["--target", "genesis"]).frames, 8)
+        self.assertEqual(compare.parse_args(base + ["--target", "genesis", "--frames", "3"]).frames, 3)
 
     def test_every_known_trace_difference_has_an_index_and_a_pc(self):
         for (name, program), (at, pc, why) in compare.KNOWN_GENESIS_TRACE_DIFFERENCES.items():
@@ -219,7 +233,7 @@ class GenesisVerdicts(unittest.TestCase):
         vm = [(n, pc) for n, pc in enumerate([0x200, 0x202, 0x204, 0x206])]
         other = [(n, pc) for n, pc in enumerate([0x200, 0x202, 0x300, 0x302])]
         self.assertEqual(self.quiet(compare.trace_verdict, vm, other), (False, 2, 0x204))
-        self.assertEqual(self.quiet(compare.trace_verdict, vm, vm), (True, None, None))
+        self.assertEqual(self.quiet(compare.trace_verdict, vm, vm), (True, 4, None))
         self.assertEqual(self.quiet(compare.compare_traces, "BlastEm", vm, []), (False, 0, None))
 
     def test_known_words_take_their_count_and_leave_the_rest(self):

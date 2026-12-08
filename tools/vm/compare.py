@@ -302,11 +302,13 @@ def run(cmd, **kw):
     return r
 
 
-def main():
+def parse_args(argv=None):
+    """The command line, --frames given its default for the target."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--necro", required=True)
     ap.add_argument("--vm", required=True)
-    ap.add_argument("--frames", type=int, default=2)
+    ap.add_argument("--frames", type=int, help="frames of time to run (default: 2 on the PlayStation, 8 on the Mega "
+                    "Drive, as far as KNOWN_GENESIS_TRACE_DIFFERENCES were counted)")
     ap.add_argument("--bios", help="OpenBIOS's openbios.bin (with openbios.sym next to it)")
     ap.add_argument("--wav", action="store_true", help="also record both sides' audio and report their correlation")
     ap.add_argument("--target", choices=["psx", "genesis"], default="psx")
@@ -315,7 +317,14 @@ def main():
                     "directory)")
     ap.add_argument("--keep", help="genesis: work in this directory and keep it (the ROM, the traces, the scripts)")
     ap.add_argument("program")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    if args.frames is None:
+        args.frames = GENESIS_FRAMES if args.target == "genesis" else 2
+    return args
+
+
+def main():
+    args = parse_args()
     if args.target == "genesis":
         sys.exit(genesis_main(args))
     strict_ram = "tests/vm/" in os.path.abspath(args.program).replace("\\", "/")
@@ -420,7 +429,7 @@ def report_audio(vm_wav, mame_wav):
 # --- The Mega Drive (--target genesis) --------------------------------------------------------
 #
 #     python3 tools/vm/compare.py --target genesis --necro target/release/necro \
-#         --vm target/release/necro-vm [--frames 2] [--picture --out DIR] tests/vm/genesis/cpu.s
+#         --vm target/release/necro-vm [--frames 8] [--picture --out DIR] tests/vm/genesis/cpu.s
 #
 # Runs the ROM for --frames frames of time from reset in necro-vm (`necro-vm --target genesis`),
 # MAME's genesis driver (tools/vm/genesis_mame.lua) and BlastEm 1.0's debugger
@@ -434,6 +443,8 @@ def report_audio(vm_wav, mame_wav):
 
 GENESIS_MCLK = 53693175
 GENESIS_FRAME_MCLK = 262 * 3420
+# --frames by default on the Mega Drive: the KNOWN_GENESIS_TRACE_DIFFERENCES were counted over 8.
+GENESIS_FRAMES = 8
 GENESIS_MEMORIES = [("ram", 0xFF0000), ("vram", 0), ("cram", 0), ("vsram", 0)]
 
 # Memory where MAME or BlastEm is known to differ from necro-vm, by program: (source file name,
@@ -623,7 +634,8 @@ def trace_verdict(vm, other, name="MAME", prefix="", digits=8):
     """Prints how `other`'s instruction trace compares with necro-vm's (both already aligned), PCs
     in `digits` hex digits, each line after `prefix`. Returns (same, k, pc): whether they match
     (a trace that ends partway round a loop the other goes on with still does), and where they
-    part, after folding loops, with necro-vm's PC there (None, None when they don't)."""
+    part, after folding loops, with necro-vm's PC there; when they match, k is how many entries
+    were compared after folding loops, and pc None."""
     a, b = collapse([pc for _, pc in vm]), collapse([pc for _, pc in other])
     k = first_difference(a, b)
     ended = k is not None and next((n for n, x in [("necro-vm", a), (name, b)] if ends_mid_loop(x, k)), None)
@@ -633,11 +645,11 @@ def trace_verdict(vm, other, name="MAME", prefix="", digits=8):
               f"(necro-vm ran {len(vm)}, {name} {len(other)})")
         print(f"  at {k}: {ended}'s trace ended at {short[-1]:0{digits}X}, partway round the loop; "
               f"the other trace goes on to {longer[k]:0{digits}X}")
-        return True, None, None
+        return True, k, None
     if k is None:
         print(f"{prefix}instructions match: {min(len(a), len(b))} after folding loops "
               f"(necro-vm ran {len(vm)}, {name} {len(other)})")
-        return True, None, None
+        return True, min(len(a), len(b)), None
     print(f"{prefix}instructions differ at {k} (after folding loops):")
     for j in range(max(0, k - 5), min(k + 6, len(a), len(b))):
         print(f"  {'>' if j == k else ' '} necro-vm {a[j]:0{digits}X}   {name} {b[j]:0{digits}X}")
@@ -660,7 +672,8 @@ def trace_ok(name, program, verdict, strict, known=None):
     """Whether a trace comparison passes, given trace_verdict's (same, k, pc): a difference fails
     only a tests/vm program, and not when `known` (KNOWN_GENESIS_TRACE_DIFFERENCES by default)
     expects it, unless it comes earlier than the entry says or at another of necro-vm's PCs. A
-    known difference that is gone fails too, so that its entry is dropped."""
+    known difference that is gone fails too, so that its entry is dropped; but traces that match
+    only as far as they go, not reaching the entry's index, don't tell, and pass."""
     known = KNOWN_GENESIS_TRACE_DIFFERENCES if known is None else known
     same, k, pc = verdict
     entry = known.get((name, program))
@@ -668,6 +681,10 @@ def trace_ok(name, program, verdict, strict, known=None):
         return same or not strict
     at, at_pc, why = entry
     where = f"at {at}, necro-vm at {at_pc:06X}"
+    if same and k is not None and k <= at:
+        print(f"{name}: known trace difference not reached: the traces match for the {k} entries they have "
+              f"(expected {where}; run more --frames): {why}")
+        return True
     if same:
         print(f"{name}: known trace difference gone (expected {where}): {why}")
         return not strict
