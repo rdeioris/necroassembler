@@ -13,6 +13,8 @@ pub struct TestBus {
     /// `TestBus { waits, ..Default::default() }`).
     pub(crate) waited: u8,
     pub ipl: u8,
+    /// The vector number an IACK answers; None answers 0xFFFF, the autovector.
+    pub iack_vector: Option<u8>,
     pub br: bool,
     pub rmw_seen: bool,
     /// (kind, addr, byte, fc, value) per bus cycle, in order.
@@ -52,7 +54,7 @@ impl CpuBus for TestBus {
                 self.set_word(addr, a.value);
                 a.value
             }
-            (Kind::Iack, _) => 0xFFFF,
+            (Kind::Iack, _) => self.iack_vector.map_or(0xFFFF, |v| v as u16),
             (_, true) => *self.mem.get(&addr).unwrap_or(&0) as u16,
             (_, false) => self.word(addr),
         };

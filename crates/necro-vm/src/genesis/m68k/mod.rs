@@ -24,6 +24,7 @@ pub mod exec;
 pub mod testbus;
 
 use self::bus::{Access, CpuBus, Kind, Reply};
+use self::exceptions::SR_T;
 use super::timing::{DTACK_CLOCK, RESET_IDLE};
 use crate::{Component, Lane, Reader, Trace, Writer};
 use std::sync::OnceLock;
@@ -51,6 +52,7 @@ pub enum At {
 /// A step of a program. Bus ops take BUS_CYCLE clocks plus waits; Idle takes its clocks;
 /// Do and Jump take none (the sequencer runs them at once and goes on to the next op).
 #[derive(Clone, Copy)]
+#[rustfmt::skip] // rustfmt spreads the struct variants over several lines
 pub enum Op {
     /// The prefetch: IRC <- word at PC, PC += 2.
     Np,
@@ -59,24 +61,12 @@ pub enum Op {
     /// fetched the target's first word).
     Ir,
     /// A read into `t.data`'s low word (or byte), or with `hi` its high word.
-    Read {
-        at: At,
-        sz: Sz,
-        hi: bool,
-    },
+    Read { at: At, sz: Sz, hi: bool },
     /// A write of `t.data`'s low word (or byte), or with `hi` its high word.
-    Write {
-        at: At,
-        sz: Sz,
-        hi: bool,
-    },
+    Write { at: At, sz: Sz, hi: bool },
     /// The read and the write of TAS's read-modify-write cycle (Task 10).
-    RmwRead {
-        at: At,
-    },
-    RmwWrite {
-        at: At,
-    },
+    RmwRead { at: At },
+    RmwWrite { at: At },
     /// Interrupt acknowledge for the level of the `Program::Interrupt` running: reads the vector
     /// number into `t.data` (0xFFFF: autovector).
     Iack,
@@ -129,7 +119,6 @@ const BUS_GRANTED: &str = "bus granted to DMA";
 /// SR's bits the 68000 has: T, S, I2-I0, X, N, Z, V, C.
 const SR_MASK: u16 = 0xA71F;
 const SR_S: u16 = 0x2000;
-use self::exceptions::SR_T;
 
 /// The program's ops: instructions are decoded once, on first use, and kept.
 fn program(p: Program) -> &'static [Op] {
@@ -156,7 +145,7 @@ fn reset_program() -> Box<[Op]> {
     }
     ops.extend([
         Op::Do(|c| {
-            c.set_sr((c.sr | SR_S | 0x0700) & !0x8000);
+            c.set_sr((c.sr | SR_S | 0x0700) & !SR_T);
             c.t.vec = 0;
         }),
         Op::Read { at: At::ProgVector(0), sz: Sz::Word, hi: true },
@@ -433,6 +422,8 @@ impl M68k {
         self.t.pc = match vector {
             32..=47 => self.pc.wrapping_sub(2),
             TRAPV | CHK => self.pc.wrapping_sub(4),
+            // UNVERIFIED for a division by zero: its PC rests on the vectors' one zero divisor, a
+            // memory operand; with Dn it may differ. Task 26 cross-checks it against BlastEm.
             _ => self.instr_pc,
         };
         self.enter_exception(vector);

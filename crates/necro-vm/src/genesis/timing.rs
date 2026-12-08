@@ -22,5 +22,5 @@ pub const RESET_LINE: u8 = 124;
 pub const INTERRUPT_CLOCKS: u8 = 44;
 /// The wait clocks the Mega Drive's IACK cycle adds to those four: the VDP answers it with VPA, a
 /// synchronous 6800-style cycle whose length depends on the E clock's phase. The bus gives them as
-/// `Reply::Wait`. ESTIMATE: the shortest E-synchronised cycle; settled against BlastEm in Task 26.
+/// `Reply::Wait`; the Mega Drive's bus (Task 16) applies them, not the 68000. ESTIMATE: the shortest E-synchronised cycle; settled against BlastEm in Task 26.
 pub const IACK_VPA_WAIT: u8 = 6;

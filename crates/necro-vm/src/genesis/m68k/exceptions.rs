@@ -5,7 +5,7 @@
 //!
 //! - Group 0, an address error (a word access at an odd address): a 14-byte frame. From the top:
 //!   PC, SR, IR (the opcode in IRD), the access address (all 32 bits) and a status word with the
-//!   access's R/W (bit 4, 1 = read), I/N (bit 3, 1 = not an instruction's access) and function
+//!   access's R/W (bit 4, 1 = read), I/N (bit 3, 1 = a prefetch, as the vectors show) and function
 //!   code (bits 2-0), its other bits IR's. A fault while building it is a double bus fault: the
 //!   68000 halts.
 //! - Groups 1 and 2: a 6-byte frame, PC above SR. The PC is the faulting instruction's for an
@@ -103,13 +103,8 @@ pub fn program(v: u8) -> Vec<Op> {
         ops.push(Op::Idle(idle));
     }
     let at = if v == ADDRESS_ERROR { 8 } else { 0 };
-    ops.extend([
-        Op::Write { at: At::Ea(at + 4), sz: Sz::Word, hi: false },
-        Op::Do(|c| c.t.data = c.t.sr),
-        Op::Write { at: At::Ea(at), sz: Sz::Word, hi: false },
-        Op::Do(|c| c.t.data = c.t.pc),
-        Op::Write { at: At::Ea(at + 2), sz: Sz::Word, hi: true },
-    ]);
+    ops.push(Op::Write { at: At::Ea(at + 4), sz: Sz::Word, hi: false });
+    frame_tail(&mut ops, at);
     if v == ADDRESS_ERROR {
         ops.extend([
             Op::Do(|c| c.t.data = c.t.ir),
@@ -129,6 +124,22 @@ pub fn program(v: u8) -> Vec<Op> {
     }));
     handler(&mut ops);
     ops
+}
+
+/// The frame's SR (at `at`) and PC's high word (above it): `t.data` holds the PC on entry.
+fn frame_tail(ops: &mut Vec<Op>, at: u8) {
+    ops.extend([
+        Op::Do(|c| c.t.data = c.t.sr),
+        Op::Write { at: At::Ea(at), sz: Sz::Word, hi: false },
+        Op::Do(|c| c.t.data = c.t.pc),
+        Op::Write { at: At::Ea(at + 2), sz: Sz::Word, hi: true },
+    ]);
+}
+
+/// The level of the interrupt being processed.
+fn level(c: &M68k) -> u8 {
+    let Program::Interrupt(level) = c.prog else { unreachable!("an interrupt's program") };
+    level
 }
 
 /// The handler's address read from the vector in `t.vec`, then the prefetch queue refilled.
@@ -153,24 +164,19 @@ pub fn interrupt_program() -> Vec<Op> {
     let mut ops = vec![
         Op::Idle(6),
         Op::Do(|c| {
-            let Program::Interrupt(level) = c.prog else { unreachable!("an interrupt's program") };
             enter(c, 6);
-            c.sr = (c.sr & !0x0700) | (level as u16) << 8;
+            c.sr = (c.sr & !0x0700) | (level(c) as u16) << 8;
         }),
         Op::Write { at: At::Ea(4), sz: Sz::Word, hi: false },
         Op::Iack,
         Op::Do(|c| {
-            let Program::Interrupt(level) = c.prog else { unreachable!("an interrupt's program") };
-            let v = if c.t.data as u16 == 0xFFFF { AUTOVECTOR + level } else { c.t.data as u8 };
+            let v = if c.t.data as u16 == 0xFFFF { AUTOVECTOR + level(c) } else { c.t.data as u8 };
             c.t.count = v as u32;
             c.t.vec = v as u32 * 4;
-            c.t.data = c.t.sr;
         }),
         Op::Idle(4),
-        Op::Write { at: At::Ea(0), sz: Sz::Word, hi: false },
-        Op::Do(|c| c.t.data = c.t.pc),
-        Op::Write { at: At::Ea(2), sz: Sz::Word, hi: true },
     ];
+    frame_tail(&mut ops, 0);
     handler(&mut ops);
     ops
 }
@@ -350,5 +356,86 @@ mod tests {
         assert_eq!(clocks_to_retire(&mut cpu, &mut bus), clocks_to_retire(&mut copy, &mut bus2));
         assert_eq!((cpu.retired, copy.retired), (Some(0x3000), Some(0x3000)), "the interrupt retires nothing");
         assert_eq!(bus.log[bus.log.len() - bus2.log.len()..], bus2.log);
+    }
+
+    /// The PC in the 6-byte frame at `sp`.
+    fn stacked_pc(bus: &TestBus, sp: u32) -> u32 {
+        (bus.word(sp + 2) as u32) << 16 | bus.word(sp + 4) as u32
+    }
+
+    /// Runs `ird` at 1000h in supervisor mode with SSP at 8000h: the exception it raises and the
+    /// PC its frame holds.
+    fn raised_by(ird: u16) -> (u8, u32) {
+        let mut bus = TestBus::default();
+        let mut cpu = M68k::new();
+        cpu.a[7] = 0x8000;
+        cpu.begin_at(0x1000, ird, 0x4E71);
+        let (v, _) = exception(&mut cpu, &mut bus);
+        assert_eq!(cpu.a[7], 0x7FFA);
+        (v, stacked_pc(&bus, 0x7FFA))
+    }
+
+    #[test]
+    fn illegal_instructions_and_lines_a_and_f_push_the_faulting_instruction() {
+        assert_eq!(raised_by(0x4AFC), (4, 0x1000), "ILLEGAL");
+        assert_eq!(raised_by(0x4E7A), (4, 0x1000), "MOVEC, a 68010 opcode, undecoded on the 68000");
+        assert_eq!(raised_by(0xA123), (10, 0x1000), "line A");
+        assert_eq!(raised_by(0xF123), (11, 0x1000), "line F");
+    }
+
+    #[test]
+    fn a_privilege_violation_pushes_the_faulting_instruction() {
+        let mut bus = TestBus::default();
+        let mut cpu = M68k::new();
+        cpu.sr = 0x0000;
+        cpu.a[7] = 0x4000;
+        cpu.ssp = 0x8000;
+        cpu.begin_at(0x1000, 0x007C, 0x0700); // ori #$0700,sr
+        exception(&mut cpu, &mut bus);
+        assert_eq!((cpu.a[7], cpu.usp), (0x7FFA, 0x4000), "the frame is on the supervisor stack");
+        assert_eq!((bus.word(0x7FFA), stacked_pc(&bus, 0x7FFA)), (0x0000, 0x1000));
+    }
+
+    #[test]
+    fn a_trace_is_taken_before_a_pending_interrupt() {
+        let mut bus = TestBus { ipl: 6, ..Default::default() };
+        bus.set_long(0x24, 0x5000);
+        bus.set_long(0x78, 0x6000);
+        let mut cpu = M68k::new();
+        cpu.a[7] = 0x8000;
+        cpu.sr = 0xA300;
+        cpu.begin_at(0x1000, 0x4E71, 0x4E71);
+        assert_eq!(exception(&mut cpu, &mut bus), (9, 0x1002), "the trace first");
+        assert_eq!(exception(&mut cpu, &mut bus), (30, 0x5000), "then the interrupt, before the trace handler");
+        assert_eq!(stacked_pc(&bus, 0x7FF4), 0x5000);
+    }
+
+    #[test]
+    fn a_trap_begun_with_t_set_is_followed_by_a_trace() {
+        let mut bus = TestBus::default();
+        bus.set_long(0x80, 0x0400);
+        bus.set_long(0x24, 0x5000);
+        let mut cpu = M68k::new();
+        cpu.a[7] = 0x8000;
+        cpu.sr = 0xA700;
+        cpu.begin_at(0x1000, 0x4E40, 0x4E71); // trap #0
+        assert_eq!(exception(&mut cpu, &mut bus), (32, 0x1000));
+        assert_eq!(exception(&mut cpu, &mut bus), (9, 0x0400), "the trace, at the TRAP handler");
+        assert_eq!((stacked_pc(&bus, 0x7FFA), stacked_pc(&bus, 0x7FF4)), (0x1002, 0x0400));
+        assert_eq!(bus.word(0x7FF4), 0x2700, "the trace pushes the SR the TRAP left, T clear");
+    }
+
+    #[test]
+    fn an_iack_answered_with_a_vector_number_takes_that_vector() {
+        let mut bus = TestBus { ipl: 5, iack_vector: Some(0x40), ..Default::default() };
+        bus.set_long(0x100, 0x7000);
+        let mut cpu = M68k::new();
+        cpu.a[7] = 0x8000;
+        cpu.sr = 0x2000;
+        cpu.begin_at(0x1000, 0x4E71, 0x4E71);
+        assert_eq!(exception(&mut cpu, &mut bus), (0x40, 0x1002));
+        assert_eq!((cpu.pc, cpu.sr & 0x0700), (0x7000, 0x0500));
+        let iack = bus.log.iter().find(|l| l.0 == Kind::Iack).expect("an IACK");
+        assert_eq!((iack.1, iack.3), (0xFF_FFFB, 7), "level 5 on A3-A1");
     }
 }
