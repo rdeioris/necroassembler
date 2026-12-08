@@ -1,0 +1,351 @@
+// The Machine panel's webview script: the playground's GPU and SPU views (one tab each), port 1's
+// pad and the timeline, drawn from the snapshots the extension sends. It keeps no machine of its
+// own: it says what it wants on every refresh ("want"), and asks the extension to seek, press the
+// pad's buttons and play the audio. See protocol.mjs for the messages.
+//
+// The build copies this file, protocol.mjs (as protocol.js) and the views from web/ into the
+// extension's lib/views/, the page's <base href>.
+
+import { mountGpuView } from "./gpu-view.js";
+import { mountSpuView, playSamples } from "./spu-view.js";
+import { padHtml, drawPad, padInput, heldNames, bit } from "./pad.js";
+import { LANE_H, LABEL_W, RULER_H, laneH, drawTimeline, cycleAt } from "./timeline-view.js";
+import { wantFor, zoomView, followCursor, memoryProxy, ALWAYS_SHOWN } from "./protocol.js";
+
+const vscode = acquireVsCodeApi();
+const $ = (id) => document.getElementById(id);
+const canvas = $("timeline"), tip = $("tip");
+
+let description = null, lanes = [], tab = null;
+let snap = null, running = false, ended = false;
+let view = [0, 20_000], hits = [], drag = null, playing = null, note = "";
+let gpuView = null, spuView = null, mounted = null;
+
+const post = (m) => { if (!ended) vscode.postMessage(m); };
+const has = (v) => !!description?.views?.includes(v);
+const eventsWidth = () => Math.max(1, Math.round(canvas.clientWidth - LABEL_W));
+
+// what to fetch, at most once a frame's time however fast the wheel or a drag moves the view
+let wantTimer = null;
+function want() {
+  if (!description || wantTimer) return;
+  wantTimer = setTimeout(() => {
+    wantTimer = null;
+    post(wantFor({ description, lanes, tab, view, width: eventsWidth() }));
+  }, 16);
+}
+
+function init(msg) {
+  gpuView?.clear();
+  mounted?.abort();
+  mounted = new AbortController();
+  const signal = mounted.signal;
+  description = msg.description;
+  lanes = msg.lanes || [];
+  snap = null;
+  running = false;
+  ended = false;
+  note = "";
+  padAt = null;
+  scrubTo = scrubSent = null;
+  clearTimeout(scrubTimer);
+  document.body.classList.remove("ended");
+  // a tab for each view with a section of the same id in the page; a view without one gets none
+  const tabs = (description.views || []).filter((v) => !ALWAYS_SHOWN.includes(v) && $(v));
+  $("tabs").replaceChildren(...tabs.map((v) => {
+    const b = document.createElement("button");
+    b.textContent = v.toUpperCase();
+    b.dataset.tab = v;
+    b.addEventListener("click", () => select(v), { signal });
+    return b;
+  }));
+  if (!tabs.includes(tab)) tab = tabs[0] ?? null;
+  gpuView = has("gpu") ? mountGpuView($, signal) : null;
+  spuView = has("spu") ? mountSpuView($, signal, { onBreakpoints() {}, onPlay: (which) => play(which), onMemory() {} }) : null;
+  $("dbggpumode").addEventListener("change", draw, { signal });
+  $("dbgpad").innerHTML = has("pad") ? padHtml() : "";
+  $("dbgpad").previousElementSibling.hidden = !has("pad");
+  $("timelinebox").hidden = !has("timeline");
+  showTab();
+  status();
+  want();
+}
+
+function select(v) {
+  tab = v;
+  showTab();
+  draw();
+  want();
+}
+
+function showTab() {
+  for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.tab === tab);
+  for (const b of $("tabs").children) $(b.dataset.tab).hidden = b.dataset.tab !== tab;
+}
+
+function status() {
+  const lines = [];
+  if (snap) {
+    const s = snap.state, keys = description.status || { cycle: "cycle" };
+    lines.push(Object.entries(keys).map(([name, key]) => `${name} ${Number(s[key]).toLocaleString()}`).join(" · ") +
+      (ended ? " · session ended" : running ? " · running" : ""));
+  } else if (ended) lines.push("session ended");
+  if (note) lines.push(note);
+  $("status").textContent = lines.join("\n");
+}
+
+function onSnapshot(msg) {
+  const was = running, before = snap?.state.cycle;
+  snap = msg.snapshot;
+  running = !!msg.running;
+  if (running && !was) lastHeld = pad.held(gamepads());
+  if (!running && was) pad.release();
+  let v = view;
+  if (running) {
+    // running, the view keeps its width and moves so the cursor stays inside (at most once a
+    // snapshot), unless the user is dragging it
+    const [a, b] = view, c = snap.state.cycle, w = b - a;
+    if (!drag?.moved && (c < a || c > b)) {
+      const na = Math.max(0, Math.round(c > b ? c - w * 0.9 : c));
+      v = [na, na + w];
+    }
+  } else if (was || snap.state.cycle !== before) {
+    // paused, the view follows the cursor only when it moved (a step, a seek) or a run just stopped:
+    // the reply to a pan or a zoom keeps the view it asked for
+    v = followCursor(view, snap.state.cycle);
+  }
+  if (v !== view) {
+    view = v;
+    want();
+  }
+  // the snapshot after a seek: the next of a scrub may go
+  if (scrubSent !== null && snap.state.cycle !== scrubSent.from) {
+    scrubSent = null;
+    clearTimeout(scrubTimer);
+  }
+  pumpScrub();
+  draw();
+}
+
+function draw() {
+  if (!snap) return;
+  const s = snap.state, dbg = memoryProxy(snap, description);
+  // a view draws once the snapshot carries the memory the description gives it
+  const fetched = (v) => !!(description.memories?.[v] && snap.memories?.[v]);
+  status();
+  if (tab === "gpu" && gpuView && s.gpu && fetched("gpu")) gpuView.draw(s, dbg);
+  if (tab === "spu" && spuView && s.spu && fetched("spu")) spuView.draw(s, dbg);
+  if (has("pad")) drawPad($("dbgpad"), padAt?.cycle === s.cycle ? padAt.held : Number(s.pad));
+  drawTl();
+}
+
+// The timeline at `view`. The snapshot's events may cover an older view while the next is on its
+// way: they are drawn where their cycles fall, and the audio's peaks (one per pixel of the view
+// they were made for) only when the view is theirs.
+function drawTl() {
+  if (!snap?.timeline || !has("timeline")) return;
+  const dpr = window.devicePixelRatio || 1;
+  // every lane, however tall: the strip (160 px) scrolls through them
+  const W = canvas.clientWidth, H = RULER_H + lanes.reduce((h, l) => h + laneH(l), 0);
+  canvas.style.height = H + "px";
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  const g = canvas.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const tl = snap.timeline;
+  const peaks = tl.from === view[0] && tl.to === view[1] ? tl.peaks : null;
+  hits = drawTimeline(g, W, H, { view, lanes, state: snap.state, events: tl.events, peaks });
+}
+
+function play(which) {
+  playing?.stop();
+  playing = null;
+  if (!snap) return;
+  const s = snap.state;
+  const [a, b] = which === "view" ? view : [s.cycle, s.frontier];
+  post({ type: "play", from: a, to: Math.min(b, s.frontier) });
+}
+
+function end() {
+  ended = true;
+  running = false;
+  pad.release();
+  drag = null;
+  tip.hidden = true;
+  document.body.classList.add("ended");
+  status();
+}
+
+window.addEventListener("message", (e) => {
+  const msg = e.data;
+  if (msg.type === "init") init(msg);
+  else if (ended) return;
+  else if (msg.type === "snapshot") onSnapshot(msg);
+  else if (msg.type === "audio") {
+    playing?.stop();
+    playing = playSamples(msg.samples);
+  } else if (msg.type === "ended") end();
+});
+// the listener is in place: the extension can send "init"
+vscode.postMessage({ type: "ready" });
+
+// The pad. While running, port 1's buttons follow the keys, the on-screen pad and any gamepad: a
+// change in what they hold is sent. Paused, a click on the on-screen pad toggles that button from
+// the cursor on, and what was recorded after the cursor is gone.
+const pad = padInput();
+// the webview's permissions policy may deny the Gamepad API
+const gamepads = () => {
+  try {
+    return navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+};
+let lastHeld = 0;
+function sendPad() {
+  if (!running || ended) return;
+  const held = pad.held(gamepads());
+  if (held === lastHeld) return;
+  lastHeld = held;
+  post({ type: "buttons", buttons: held });
+}
+const poll = () => {
+  sendPad();
+  requestAnimationFrame(poll);
+};
+requestAnimationFrame(poll);
+
+// The buttons set at the cursor: the machine only takes them on its next cycle.
+let padAt = null;
+function togglePad(name) {
+  const s = snap.state, c = s.cycle;
+  const held = (padAt?.cycle === c ? padAt.held : Number(s.pad)) ^ bit(name);
+  post({ type: "buttons", buttons: held });
+  padAt = { cycle: c, held };
+  note = `Pad 1 from cycle ${c.toLocaleString()} on: ${heldNames(held)} held. What was recorded after it is gone.`;
+  draw();
+}
+
+$("dbgpad").addEventListener("pointerdown", (e) => {
+  const b = e.target.closest("button[data-button]");
+  if (!b || !snap || ended) return;
+  e.preventDefault();
+  if (!running) return togglePad(b.dataset.button);
+  b.setPointerCapture(e.pointerId);
+  pad.mouse(b.dataset.button, true);
+  sendPad();
+});
+const padUp = (e) => {
+  const b = e.target.closest?.("button[data-button]");
+  if (b) pad.mouse(b.dataset.button, false);
+  sendPad();
+};
+$("dbgpad").addEventListener("pointerup", padUp);
+$("dbgpad").addEventListener("pointercancel", padUp);
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.altKey || e.metaKey) return; // VS Code's own shortcuts
+  if (e.target.closest?.("input, select, textarea, [contenteditable]")) return;
+  if (running && !ended && pad.key(e.code, true)) {
+    e.preventDefault();
+    sendPad();
+  }
+});
+document.addEventListener("keyup", (e) => {
+  if (running && pad.key(e.code, false)) sendPad();
+});
+window.addEventListener("blur", () => pad.release());
+
+// The timeline: the wheel zooms around the pointer, dragging the lanes scrolls the view, dragging
+// the ruler scrubs (paused: one seek a frame at most), a click seeks; hovering a run or a point
+// tells what it is.
+const at = (clientX) => cycleAt(clientX - canvas.getBoundingClientRect().left, view, canvas.clientWidth);
+const onRuler = (e) => e.clientY - canvas.getBoundingClientRect().top < RULER_H;
+const viewMoved = () => {
+  drawTl();
+  want();
+};
+
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  if (!snap || ended) return;
+  view = zoomView(view, at(e.clientX), e.deltaY > 0 ? 1.25 : 0.8, Math.max(snap.state.frontier, view[1]));
+  viewMoved();
+}, { passive: false });
+
+// Each seek is a stop VS Code answers with a stack, scopes and variables requests, so a scrub sends
+// the next one only after the snapshot that followed the previous (or a second, should none come);
+// the latest position is always sent, also once the drag has ended.
+let scrubTo = null, scrubSent = null, scrubTimer = null;
+function pumpScrub() {
+  if (scrubTo === null || scrubSent !== null || !snap || ended) return;
+  const cycle = scrubTo;
+  scrubTo = null;
+  if (cycle === snap.state.cycle) return;
+  scrubSent = { from: snap.state.cycle };
+  scrubTimer = setTimeout(() => {
+    scrubSent = null;
+    pumpScrub();
+  }, 1000);
+  post({ type: "seek", cycle });
+}
+let scrubFrame = false;
+function scrub(clientX) {
+  const c = Math.round(at(clientX));
+  scrubTo = Math.max(0, Math.max(view[0], Math.min(c, view[1], snap.state.frontier)));
+  if (scrubFrame) return;
+  scrubFrame = true;
+  requestAnimationFrame(() => {
+    scrubFrame = false;
+    pumpScrub();
+  });
+}
+
+canvas.addEventListener("mousedown", (e) => {
+  if (!snap || ended) return;
+  const ruler = onRuler(e) && !running;
+  drag = { x: e.clientX, view: [...view], moved: false, ruler };
+  tip.hidden = true;
+  if (ruler) {
+    e.preventDefault();
+    scrub(e.clientX);
+  }
+});
+window.addEventListener("mousemove", (e) => {
+  if (drag?.ruler) {
+    drag.moved = true;
+    scrub(e.clientX);
+  } else if (drag) {
+    const dx = e.clientX - drag.x;
+    if (Math.abs(dx) > 3) drag.moved = true;
+    if (!drag.moved) return;
+    const per = (drag.view[1] - drag.view[0]) / (canvas.clientWidth - LABEL_W);
+    const a = Math.max(0, Math.round(drag.view[0] - dx * per));
+    view = [a, a + drag.view[1] - drag.view[0]];
+    viewMoved();
+  } else if (e.target === canvas && !ended) {
+    const r = canvas.getBoundingClientRect();
+    const px = e.clientX - r.left, py = e.clientY - r.top;
+    const h = hits.find((t) => px >= t.x0 && px <= t.x1 && py >= t.y && py < t.y + LANE_H);
+    const text = h ? h.text : onRuler(e) && !running ? "Drag to scrub through time" : "";
+    canvas.style.cursor = onRuler(e) && !running ? "ew-resize" : "";
+    tip.hidden = !text;
+    if (text) {
+      tip.textContent = text;
+      tip.style.left = Math.min(e.clientX + 12, window.innerWidth - tip.offsetWidth - 4) + "px";
+      tip.style.top = Math.max(0, e.clientY - tip.offsetHeight - 8) + "px";
+    }
+  }
+});
+canvas.addEventListener("mouseleave", () => { tip.hidden = true; });
+window.addEventListener("mouseup", (e) => {
+  if (snap && !ended && drag && !drag.ruler && !drag.moved && e.target === canvas) {
+    const c = Math.round(at(e.clientX));
+    if (c >= 0 && c <= snap.state.frontier) post({ type: "seek", cycle: c });
+  }
+  drag = null;
+});
+window.addEventListener("resize", () => {
+  if (!description) return;
+  drawTl();
+  want();
+});

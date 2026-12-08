@@ -25,6 +25,28 @@ fn get(o: &JsValue, key: &str) -> JsValue {
     Reflect::get(o, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
 }
 
+thread_local! {
+    static LAST_PANIC: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Keeps the text of a panic, which reaches JS only as `RuntimeError: unreachable`, for `last_panic`.
+fn install_panic_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            let text = info.to_string();
+            LAST_PANIC.with(|p| *p.borrow_mut() = Some(text));
+        }));
+    });
+}
+
+/// The message of the last panic in the module, if any: after a call throws
+/// `WebAssembly.RuntimeError`, this says why. The debugger cannot go on after one.
+#[wasm_bindgen]
+pub fn last_panic() -> Option<String> {
+    LAST_PANIC.with(|p| p.borrow().clone())
+}
+
 #[wasm_bindgen]
 pub struct Debugger {
     s: Session,
@@ -37,6 +59,7 @@ impl Debugger {
     /// A session on `exe` (a PS-X EXE). `listing` is assemble()'s, for source lines.
     /// `options.bios`, `{ rom: Uint8Array, symbols: string }`, boots OpenBIOS first.
     pub fn load(target: &str, exe: &[u8], listing: JsValue, options: JsValue) -> Result<Debugger, JsValue> {
+        install_panic_hook();
         if target != "psx" {
             return Err(JsValue::from_str(&format!("the debugger only knows the PlayStation (psx) so far, not '{target}'")));
         }
@@ -66,6 +89,19 @@ impl Debugger {
     /// The timeline's lane names, in display order.
     pub fn lanes() -> Vec<String> {
         Lane::all().iter().map(|l| l.name()).collect()
+    }
+
+    /// Back to the last breakpoint hit before the cursor (JSON like run()); with none, the start.
+    pub fn run_back(&mut self) -> String {
+        self.s.run_back()
+    }
+
+    /// The machine description for `target`, as JSON (see necro_vm::psx::session::DESCRIPTION).
+    pub fn describe(target: &str) -> Result<String, JsValue> {
+        match target {
+            "psx" => Ok(necro_vm::psx::session::DESCRIPTION.to_string()),
+            _ => Err(JsValue::from_str(&format!("the debugger only knows the PlayStation (psx) so far, not '{target}'"))),
+        }
     }
 
     /// Runs up to `max_cycles`; JSON `{ cycle, stop }`.

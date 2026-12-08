@@ -27,6 +27,24 @@ pub struct Line {
     pub length: u32,
 }
 
+/// The PlayStation as the debugger front ends see it: Call Stack entries (`frames`: the key of
+/// state()'s pipeline stages, shown last stage first), Variables scopes (the keys of state() each
+/// shows; an object or array among them is spread into its members), the breakpoint checkboxes,
+/// the status line's keys, how a call looks (for Step Over) and where it returns, and how many
+/// cycles one chunk of Continue runs (about a frame). `entry` is the breakpoint that marks the
+/// program's entry when booting a BIOS (the program is side-loaded there). `views`: the panels a
+/// front end may show; `memories`: for a view, the `memory()` space and size it draws from.
+pub const DESCRIPTION: &str = r#"{"machine":"psx","frames":"stages","status":{"cycle":"cycle","frame":"frame","line":"scanline"},"scopes":[{"name":"CPU","keys":["pc","named","hi","lo"]},{"name":"COP0","keys":["cop0"]},{"name":"GTE","keys":["gte"]},{"name":"Interrupts and DMA","keys":["irq","dma"]},{"name":"Timers","keys":["timers"]},{"name":"GPU","keys":["gpustat","gpu"]},{"name":"SPU","keys":["spu"]}],"breakpoints":[{"id":"unmapped","label":"Unmapped access","default":true},{"id":"spuirq","label":"SPU IRQ"},{"id":"keyon","label":"SPU key on"},{"id":"voiceend","label":"SPU voice end"},{"id":"gpufull","label":"GPU FIFO full"},{"id":"irq","label":"Interrupt","condition":"IRQ number, 0-10"}],"step":{"call":"^(jalr?|bltzal|bgezal) ","returnAfter":8,"returnRegister":"named.ra"},"memory":"cpu","chunk":564480,"entry":"sideload","views":["gpu","spu","pad","timeline"],"memories":{"gpu":["vram",1048576],"spu":["spu",524288]}}"#;
+
+fn stop_json(cycle: u64, stop: Option<Stop>) -> String {
+    let stop = match stop {
+        None => "null".to_string(),
+        Some(Stop::Breakpoint(w)) => obj(&[("kind", str("breakpoint")), ("text", str(&w))]),
+        Some(Stop::Error(w)) => obj(&[("kind", str("error")), ("text", str(&w))]),
+    };
+    obj(&[("cycle", cycle.to_string()), ("stop", stop)])
+}
+
 pub struct Session {
     pub t: Timeline<Psx>,
     /// Physical address of each word of code or data -> (file, line).
@@ -50,12 +68,14 @@ impl Session {
     }
 
     pub fn run(&mut self, max: u64) -> String {
-        let stop = match self.t.run(max) {
-            None => "null".to_string(),
-            Some(Stop::Breakpoint(w)) => obj(&[("kind", str("breakpoint")), ("text", str(&w))]),
-            Some(Stop::Error(w)) => obj(&[("kind", str("error")), ("text", str(&w))]),
-        };
-        obj(&[("cycle", self.t.cycle().to_string()), ("stop", stop)])
+        let stop = self.t.run(max);
+        stop_json(self.t.cycle(), stop)
+    }
+
+    /// Back to the last breakpoint hit (or error) before the cursor; with none, to the start.
+    pub fn run_back(&mut self) -> String {
+        let stop = self.t.run_back();
+        stop_json(self.t.cycle(), stop)
     }
 
     /// Forwards (stopping at a breakpoint) or backwards by `n` cycles.
@@ -198,6 +218,23 @@ mod tests {
             Line { file: "main.s".into(), line: 2, address: 0x8001_0000, length: 0 }, // a label
         ];
         Session::new(&exe_bytes(0x8001_0000, 0x8001_0000, &words(&code)), None, &listing).unwrap()
+    }
+
+    #[test]
+    fn run_back_returns_to_the_previous_breakpoint_as_json() {
+        let mut s = session();
+        s.set_breakpoints(&["pc:80010008".into()]).unwrap();
+        let first = s.run(1_000_000);
+        assert!(first.contains("80010008"), "{first}");
+        let hit = s.step_cycle(0);
+        // the program loops through that address: the next hit is a later cycle
+        let second = s.run(1_000_000);
+        assert!(second.contains("80010008"), "{second}");
+        assert!(s.step_cycle(0) > hit);
+        let back = s.run_back();
+        assert!(back.contains("\"kind\":\"breakpoint\"") && back.contains("80010008"), "{back}");
+        assert_eq!(s.step_cycle(0), hit);
+        assert!(DESCRIPTION.contains("\"machine\":\"psx\""));
     }
 
     #[test]

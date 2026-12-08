@@ -269,6 +269,37 @@ impl<M: Machine> Timeline<M> {
         self.cycle()
     }
 
+    /// Goes back to the last cycle before this one where the machine stopped (a breakpoint or
+    /// an error), replaying one snapshot interval at a time going backwards, and returns that
+    /// stop. With none, goes to the first snapshot and returns None.
+    pub fn run_back(&mut self) -> Option<Stop> {
+        let cur = self.cycle();
+        let mut end = cur;
+        let mut quiet = Trace::default();
+        loop {
+            let k = self.snaps.partition_point(|s| s.cycle < end).max(1) - 1;
+            let start = self.snaps[k].cycle;
+            self.goto(start);
+            let mut last = None;
+            while self.cycle() < end && self.m.halted().is_none() {
+                if let Some(s) = self.step_with(&mut quiet) {
+                    if self.cycle() < cur {
+                        last = Some((self.cycle(), s));
+                    }
+                }
+            }
+            if let Some((c, s)) = last {
+                self.seek(c);
+                return Some(s);
+            }
+            if k == 0 {
+                self.seek(start);
+                return None;
+            }
+            end = start;
+        }
+    }
+
     /// Goes back to the last cycle before this one where an instruction finished.
     pub fn step_back_instr(&mut self) -> u64 {
         let cur = self.cycle();
@@ -424,11 +455,13 @@ mod tests {
         halt_at: u64,
         stop: Option<Stop>,
         sample: Option<(i16, i16)>,
+        /// Cycles at which a breakpoint stops it.
+        breaks: Vec<u64>,
     }
 
     impl Toy {
         fn new() -> Toy {
-            Toy { cycle: 0, x: 0x1234_5678, mem: PagedMem::new(64 * 1024), retired: None, halt_at: u64::MAX, stop: None, sample: None }
+            Toy { cycle: 0, x: 0x1234_5678, mem: PagedMem::new(64 * 1024), retired: None, halt_at: u64::MAX, stop: None, sample: None, breaks: vec![] }
         }
     }
 
@@ -453,6 +486,9 @@ mod tests {
             self.sample = (self.cycle % 4 == 0).then(|| (self.cycle as i16, (self.cycle as i16).wrapping_neg()));
             if self.cycle == self.halt_at {
                 self.stop = Some(Stop::Error("halt".into()));
+            }
+            if self.breaks.contains(&self.cycle) {
+                self.stop = Some(Stop::Breakpoint(format!("at {}", self.cycle)));
             }
         }
         fn retired(&self) -> Option<u32> {
@@ -517,6 +553,24 @@ mod tests {
         t.seek(40);
         t.set_input(0, 1);
         assert_eq!(t.audio.len(), 2 * 10, "the future after an input change is gone");
+    }
+
+    #[test]
+    fn running_back_lands_on_each_earlier_stop_then_the_start() {
+        let mut t = timeline();
+        t.m.breaks = vec![1_500, 4_200, 9_000];
+        assert_eq!(t.run(20_000), Some(Stop::Breakpoint("at 1500".into())));
+        assert_eq!(t.run(20_000), Some(Stop::Breakpoint("at 4200".into())));
+        assert_eq!(t.run(20_000), Some(Stop::Breakpoint("at 9000".into())));
+        t.run(500);
+        assert_eq!(t.run_back(), Some(Stop::Breakpoint("at 9000".into())));
+        assert_eq!(t.cycle(), 9_000);
+        assert_eq!(t.m.state_hash(), hash_at(9_000));
+        assert_eq!(t.run_back(), Some(Stop::Breakpoint("at 4200".into())), "strictly before the cursor");
+        assert_eq!(t.cycle(), 4_200);
+        assert_eq!(t.run_back(), Some(Stop::Breakpoint("at 1500".into())));
+        assert_eq!(t.run_back(), None);
+        assert_eq!(t.cycle(), 0, "no earlier stop: the start");
     }
 
     #[test]

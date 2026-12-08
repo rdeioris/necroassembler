@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- The Machine panel: the playground's GPU, SPU, pad and timeline views in a VS Code webview.
+     A template: debug.js fills in the placeholders cspSource, nonce, baseHref (the webview URI of
+     the extension's lib/views/, where the build copies the scripts) and machineJs. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cspSource} data:; style-src ${cspSource} 'unsafe-inline'; script-src ${cspSource} 'nonce-${nonce}'; media-src ${cspSource}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<base href="${baseHref}">
+<title>Machine</title>
+<style>
+  :root { --bg:var(--vscode-editor-background); --line:var(--vscode-panel-border, #2a3127); --bone:var(--vscode-foreground);
+    --dim:var(--vscode-descriptionForeground, #8a8f86); --glow:var(--vscode-focusBorder, #7dff4f);
+    --err:var(--vscode-errorForeground, #ff6b5b); --warn:var(--vscode-editorWarning-foreground, #f2c14e); --tl:160px; }
+  html, body { height:100%; }
+  body { margin:0; padding:0 12px calc(var(--tl) + 8px); box-sizing:border-box; background:var(--bg); color:var(--bone);
+    font:12px/1.45 var(--vscode-editor-font-family, ui-monospace, Consolas, monospace); overflow-y:auto; }
+  body.ended { opacity:.5; }
+  body.ended #timeline, body.ended #dbgpad, body.ended #tabs, body.ended button { pointer-events:none; }
+  button, select { font:inherit; background:var(--vscode-button-secondaryBackground, transparent); color:var(--bone);
+    border:1px solid var(--line); border-radius:4px; padding:1px 8px; cursor:pointer; }
+  button:focus-visible, select:focus-visible { outline:1px solid var(--glow); }
+  h3 { font-size:12px; color:var(--glow); margin:10px 0 4px; font-weight:600; }
+  .t-dim { color:var(--dim); }
+  .t-check { display:inline-flex; gap:4px; align-items:center; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:4px 0; }
+  #tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); padding:6px 0 0; }
+  #tabs button { border:0; border-bottom:2px solid transparent; border-radius:0; background:none; color:var(--dim); padding:2px 10px; }
+  #tabs button.on { color:var(--bone); border-bottom-color:var(--glow); }
+  #status { color:var(--dim); padding:4px 0; white-space:pre-wrap; }
+  #status:empty { display:none; }
+  section[hidden] { display:none; }
+  #dbggpu canvas { width:100%; image-rendering:pixelated; background:#000; display:block; }
+  #dbggpu.big { position:fixed; inset:8px 8px calc(var(--tl) + 8px); z-index:20; background:var(--bg); border:1px solid var(--line); padding:8px; overflow:auto; }
+  #dbggpulegend, #dbgspulegend { display:flex; flex-wrap:wrap; gap:2px 12px; margin:4px 0 2px; color:var(--dim); }
+  #dbggpulegend[hidden] { display:none; }
+  #dbggpulegend i, #dbgspulegend i { display:inline-block; width:10px; height:8px; border:2px solid; margin-right:5px; vertical-align:-1px; }
+  #dbgfifo { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:6.5em; overflow:auto; }
+  #dbgfifo .head { color:var(--dim); } #dbgfifo .full { color:var(--err); } #dbgfifo .cmd { color:var(--glow); }
+  #dbgfifo .now { color:var(--warn); } #dbgfifo .word { padding-left:12px; }
+  #dbgspu { font-size:11px; }
+  #dbgspuhead { margin:0; white-space:pre; overflow-x:auto; }
+  #dbgspustrip { width:100%; height:32px; image-rendering:pixelated; display:block; }
+  #dbgspuvoices { border-collapse:collapse; }
+  #dbgspuvoices td { padding:0 10px 0 0; white-space:pre; }
+  #dbgspuvoices tr.off { color:var(--dim); }
+  #dbgspuvoices .lvl { display:inline-block; height:6px; background:var(--glow); margin-right:4px; }
+  #dbgpad { display:flex; flex-wrap:wrap; gap:3px; }
+  #dbgpad button { min-width:2.2em; padding:2px 5px; font-size:11px; border:1px solid var(--line); border-radius:4px; background:transparent; color:var(--dim); cursor:pointer; touch-action:none; }
+  #dbgpad button.held { background:var(--glow); border-color:var(--glow); color:var(--bg); }
+  #dbgpadhint { font-size:11px; font-weight:normal; }
+  #timelinebox { position:fixed; left:0; right:0; bottom:0; height:var(--tl); overflow-y:auto; border-top:1px solid var(--line); background:#10140f; }
+  #timeline { width:100%; display:block; }
+  #tip { position:fixed; z-index:30; pointer-events:none; max-width:60vw; padding:2px 6px; white-space:pre-wrap;
+    background:var(--vscode-editorHoverWidget-background, #181d16); color:var(--vscode-editorHoverWidget-foreground, var(--bone));
+    border:1px solid var(--vscode-editorHoverWidget-border, var(--line)); border-radius:3px; }
+  #tip[hidden] { display:none; }
+</style>
+</head>
+<body>
+<nav id="tabs"></nav>
+<div id="status"></div>
+
+<section id="gpu" hidden>
+  <h3>GPU <select id="dbggpumode"><option value="vram">VRAM</option><option value="display">display</option></select>
+    <button id="dbggpubig" title="Enlarge">⤢</button></h3>
+  <div id="dbggpu"><canvas id="dbggpucanvas" width="1024" height="512"></canvas><div id="dbggpulegend"></div><div id="dbggpuinfo" class="t-dim"></div><ul id="dbgfifo"></ul></div>
+</section>
+
+<section id="spu" hidden>
+  <h3>SPU</h3>
+  <div id="dbgspu">
+    <pre id="dbgspuhead"></pre>
+    <div class="row"><button id="dbgspuplay" title="Play the timeline's visible range">▶</button>
+      <button id="dbgspuplaycur" title="Play from the cursor to the furthest cycle reached">▶|</button>
+      <span hidden><label class="t-check"><input type="checkbox" id="dbgbpspuirq"> SPU IRQ</label>
+      <label class="t-check"><input type="checkbox" id="dbgbpkeyon"> key on</label>
+      <label class="t-check"><input type="checkbox" id="dbgbpvoiceend"> loop end</label></span></div>
+    <canvas id="dbgspustrip" width="512" height="16"></canvas><div id="dbgspulegend"></div>
+    <table id="dbgspuvoices"></table>
+  </div>
+</section>
+
+<h3>Pad 1 <span class="t-dim" id="dbgpadhint">keys and gamepads while running · paused, a click holds or lets go from the cursor on</span></h3>
+<div id="dbgpad"></div>
+
+<div id="timelinebox"><canvas id="timeline"></canvas></div>
+<div id="tip" hidden></div>
+
+<script nonce="${nonce}" type="module" src="${machineJs}"></script>
+</body>
+</html>
