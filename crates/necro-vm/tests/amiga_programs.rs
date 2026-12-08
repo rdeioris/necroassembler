@@ -181,3 +181,87 @@ fn the_blitter_draws_a_star_in_every_octant_as_the_68000_does() {
     println!("the 16-line star took {} CCKs, from the first VHPOSR read to the last line's end", to - from);
     assert_eq!(word(0), 0x600D, "check {} failed; checksums {:08X} {:08X}", word(0), long(2), long(6));
 }
+
+/// FNV-1a, 64 bits: a stable hash of the frame buffer's bytes.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xCBF2_9CE4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x0100_0000_01B3))
+}
+
+#[test]
+fn denise_draws_bars_ehb_ham_dual_playfield_and_a_copper_split_into_the_frame_buffer() {
+    use necro_vm::amiga::timing::{FRAME_W, FRAME_X0, FRAME_Y0, TICKS_PER_FRAME};
+    let path = "tests/vm/amiga/denise.s";
+    let mut m = Amiga::new(&boot_rom(&assemble_amiga(path))).unwrap();
+    let mut t = Trace::default();
+    // each scene's frame buffer, taken as its frame ends (the program says which scene the
+    // running frame shows at res_shown, as the frame starts)
+    let mut scenes: Vec<Option<Vec<u8>>> = vec![None; 5];
+    let mut last_v = 0;
+    for _ in 0..TICKS_PER_FRAME * 40 {
+        m.tick(&mut t);
+        assert_eq!(m.halted(), None);
+        let v = m.sys.agnus.v;
+        if v == 0 && last_v != 0 {
+            let shown = necro_vm::amiga::be16(&m.sys.chip, 0x10002) as usize;
+            if (1..=5).contains(&shown) && scenes[shown - 1].is_none() {
+                scenes[shown - 1] = Some(m.sys.denise.frame.bytes().to_vec());
+            }
+        }
+        last_v = v;
+        if scenes.iter().all(|s| s.is_some()) {
+            break;
+        }
+    }
+    assert_eq!(necro_vm::amiga::be16(&m.sys.chip, 0x10000), 0x600D, "the program did not finish");
+    let scenes: Vec<Vec<u8>> = scenes.into_iter().map(|s| s.expect("a scene never shown")).collect();
+    // the colour of low-res pixel x (DIW units) on line v, from its first high-res column
+    let px = |s: usize, x: u16, v: u16| {
+        let at = (((v - FRAME_Y0) as usize * 2) * FRAME_W + (x - FRAME_X0) as usize * 2) * 2;
+        u16::from_le_bytes([scenes[s][at], scenes[s][at + 1]])
+    };
+    // the window: pixels $81-$1C0, lines $2C-$12B
+    let (x0, v0) = (0x81u16, 0x2Cu16);
+    // 1: bar n at word 2 + n, 16 x (n + 1) lines tall, standing on the last line
+    let bar = |n: u16| x0 + 16 * (2 + n);
+    assert_eq!(px(0, x0 - 1, v0 + 100), 0x112, "bars: the border");
+    assert_eq!(px(0, bar(15), v0), 0x444, "bars: bar 15's top");
+    assert_eq!(px(0, bar(15) + 11, v0 + 255), 0x444, "bars: bar 15's last pixel");
+    assert_eq!(px(0, bar(15) + 12, v0 + 255), 0x112, "bars: the gap after bar 15");
+    assert_eq!(px(0, bar(1), v0 + 224), 0xF00, "bars: bar 1's top");
+    assert_eq!(px(0, bar(1), v0 + 223), 0x112, "bars: above bar 1");
+    assert_eq!(px(0, bar(7), v0 + 128), 0xF80, "bars: bar 7's top");
+    assert_eq!(px(0, bar(7), v0 + 127), 0x112, "bars: above bar 7");
+    // 2: index x / 5; colours 32-63 are 0-31 halved
+    let ehb = |i: u16| x0 + 5 * i;
+    assert_eq!(px(1, ehb(2), v0 + 10), 0x110);
+    assert_eq!(px(1, ehb(31), v0 + 10), 0xFFF);
+    assert_eq!(px(1, ehb(33), v0 + 200), 0x007, "EHB: COLOR01 ($00F) halved");
+    assert_eq!(px(1, ehb(63) + 4, v0 + 255), 0x777, "EHB: COLOR31 ($FFF) halved");
+    // 3: the HAM ramp's ends and corners
+    let ham = |step: u16| x0 + 5 * step + 4;
+    assert_eq!(px(2, x0 - 1, v0 + 50), 0x024, "HAM: the border");
+    assert_eq!(px(2, x0, v0 + 50), 0x000, "HAM: COLOR01 at the left end");
+    assert_eq!(px(2, ham(15), v0 + 50), 0xF00, "HAM: red up");
+    assert_eq!(px(2, ham(31), v0 + 50), 0xFF0, "HAM: green up");
+    assert_eq!(px(2, ham(47), v0 + 50), 0xFFF, "HAM: blue up");
+    assert_eq!(px(2, x0 + 319, v0 + 50), 0x0FF, "HAM: red down, at the right end");
+    // 4: PF1 words 2-11, lines 32-159; PF2 words 8-17, lines 96-223; PF2PRI from line 128
+    let word = |w: u16| x0 + 16 * w;
+    assert_eq!(px(3, word(3), v0 + 40), 0xF80, "dual: PF1 alone");
+    assert_eq!(px(3, word(15), v0 + 200), 0x08F, "dual: PF2 alone");
+    assert_eq!(px(3, word(15), v0 + 40), 0x222, "dual: neither");
+    assert_eq!(px(3, word(9), v0 + 100), 0xF80, "dual: both, PF1 in front");
+    assert_eq!(px(3, word(9), v0 + 140), 0x08F, "dual: both, PF2 in front");
+    // 5: the copper's MOVE lands 4 CCKs after the WAIT's h $80: pixel $108 on line $80
+    assert_eq!(px(4, 0x107, 0x80), 0x00F, "split: before the write");
+    assert_eq!(px(4, 0x108, 0x80), 0xF00, "split: from the write");
+    assert_eq!(px(4, 0x50, 0x7F), 0x00F, "split: the line above");
+    assert_eq!(px(4, 0x50, 0x81), 0xF00, "split: the line below");
+    let hashes: Vec<u64> = scenes.iter().map(|s| fnv1a(s)).collect();
+    println!("frame buffer hashes (bars, EHB, HAM, dual playfield, split): {hashes:016X?}");
+    // the samples above say where a changed hash went wrong
+    assert_eq!(
+        hashes,
+        [0x3628C0C4D623E0C5, 0x905FBD9CAC916F25, 0x2EE246079CCDB825, 0xDBBA8AD721D533A5, 0x64FF3AA688536D65]
+    );
+}

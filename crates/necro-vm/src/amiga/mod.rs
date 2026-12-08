@@ -9,6 +9,7 @@ pub mod breakpoint;
 pub mod bus;
 pub mod cia;
 pub mod custom;
+pub mod denise;
 pub mod hunks;
 pub mod paula;
 pub mod timing;
@@ -128,13 +129,13 @@ impl Machine for Amiga {
         self.stop = None;
     }
 
-    /// Chip RAM, then Agnus's slot map.
+    /// Chip RAM, Agnus's slot map, then Denise's frame buffer.
     fn memories(&self) -> Vec<&PagedMem> {
-        vec![&self.sys.chip, &self.sys.agnus.slots]
+        vec![&self.sys.chip, &self.sys.agnus.slots, &self.sys.denise.frame]
     }
 
     fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
-        vec![&mut self.sys.chip, &mut self.sys.agnus.slots]
+        vec![&mut self.sys.chip, &mut self.sys.agnus.slots, &mut self.sys.denise.frame]
     }
 }
 
@@ -188,6 +189,7 @@ mod tests {
         m.save(&mut w);
         let chip = m.sys.chip.clone();
         let slots = m.sys.agnus.slots.clone();
+        let frame = m.sys.denise.frame.clone();
         for _ in 0..777 {
             m.tick(&mut t);
         }
@@ -200,6 +202,7 @@ mod tests {
         assert!(r.done());
         n.sys.chip = chip;
         n.sys.agnus.slots = slots;
+        n.sys.denise.frame = frame;
         for _ in 0..777 {
             n.tick(&mut t);
         }

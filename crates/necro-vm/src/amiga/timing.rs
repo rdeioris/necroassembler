@@ -44,6 +44,23 @@ pub const AUDIO_SLOTS: [u16; 4] = [0x0D, 0x0F, 0x11, 0x13];
 /// Sprite n fetches its two words at SPRITE_SLOT + 4n and SPRITE_SLOT + 4n + 2.
 pub const SPRITE_SLOT: u16 = 0x15;
 
+/// Low-res pixels from the CCK a fetch unit starts on to the first pixel it shows:
+/// HRM, "DDFSTRT = HSTART / 2 - 8.5" for low-res, so pixel = 2 * DDFSTRT + 17 (in DIW units).
+/// ESTIMATE: vAmiga (Task 24): the HRM's formula leaves the exact one-pixel phase open.
+pub const DDF_TO_PIXEL: u16 = 17;
+/// Low-res pixels from a BPL1DAT write to the first pixel it shows (with no scroll): plane 1 is
+/// fetched on a low-res unit's last CCK, 7 CCKs (14 pixels) after the unit starts. The same delay
+/// gives the HRM's high-res "DDFSTRT = HSTART / 2 - 4.5", where plane 1 is 3 CCKs into the unit.
+pub const BPLDAT_TO_PIXEL: u16 = DDF_TO_PIXEL - 14;
+/// The frame buffer: low-res pixel positions FRAME_X0.. (in DIW units) and lines FRAME_Y0..,
+/// two high-res columns per low-res pixel and two rows per line.
+pub const FRAME_X0: u16 = 0x3C;
+pub const FRAME_LORES: usize = 400;
+pub const FRAME_Y0: u16 = 0x1A;
+pub const FRAME_LINES: usize = 286;
+pub const FRAME_W: usize = FRAME_LORES * 2;
+pub const FRAME_H: usize = FRAME_LINES * 2;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,5 +71,8 @@ mod tests {
         assert_eq!(TICKS_PER_FRAME, LINES_LONG as u64 * TICKS_PER_LINE);
         assert_eq!(CPU_HZ / E_DIV, 709_379);
         assert_eq!(SLOT_MAP, 227 * 313);
+        // the high-res formula, HSTART = 2 * DDFSTRT + 9, from plane 1's place in a high-res unit
+        assert_eq!(2 * 3 + BPLDAT_TO_PIXEL, 9);
+        assert_eq!(FRAME_Y0 as usize + FRAME_LINES, LINES_SHORT as usize);
     }
 }

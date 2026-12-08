@@ -27,6 +27,7 @@
 use super::agnus::{Agnus, Events, Owner};
 use super::cia::Cia;
 use super::custom::{self, Dir};
+use super::denise::Denise;
 use super::paula::Paula;
 use super::timing::{CHIP_RAM, E_DIV, E_MIN_WAIT, E_SYNC, TICKS_PER_CCK};
 use super::{be16, set_be16};
@@ -79,6 +80,7 @@ pub struct System {
     pub cia_b: Cia,
     pub paula: Paula,
     pub agnus: Agnus,
+    pub denise: Denise,
     /// The last value written to each custom register ($DFF000 + 2*i).
     pub custom: [u16; 256],
     pub cycle: u64,
@@ -117,6 +119,7 @@ impl System {
             cia_b: Cia::new(),
             paula: Paula::new(),
             agnus: Agnus::new(),
+            denise: Denise::new(),
             custom: [0; 256],
             cycle: 0,
             open_bus: 0,
@@ -134,7 +137,9 @@ impl System {
 
     /// Agnus, Denise, Paula and the CIAs, once a tick before the 68000's clock: the CIAs' E clock;
     /// Agnus on the first tick of each colour clock, whose beam gives the CIAs' TOD pulses (CIA-A's
-    /// at each new frame, CIA-B's at each new line) and requests VERTB; and Paula, which takes the
+    /// at each new frame, CIA-B's at each new line) and requests VERTB, and whose bitplane fetch
+    /// goes to Denise's BPLxDAT; Denise, one pixel a tick after Agnus (and after the copper's
+    /// MOVE, which it sees on the tick it lands); and Paula, which takes the
     /// CIAs' /IRQ lines. The line is traced on every tick; the slot's owner is traced by
     /// `trace_slot`, after the 68000's clock, which may take a free CCK.
     pub fn chipset(&mut self, trace: &mut Trace) {
@@ -159,10 +164,15 @@ impl System {
             self.happened.new_line = ev.new_line;
             self.happened.copper_fetch = ev.copper_fetch;
             self.happened.dma_write = ev.dma_write;
+            if let Some(f) = ev.bpl {
+                self.denise.write_bpldat(f.plane, f.word);
+            }
             if let Some((reg, value)) = ev.copper_move {
                 self.write_custom(reg, value, true);
             }
         }
+        let a = &self.agnus;
+        self.denise.tick(a.v, a.h, self.cycle % TICKS_PER_CCK != 0, a.lof);
         let (c, a) = (self.cycle, &self.agnus);
         trace.span(Lane::Line, c, Agnus::line_kind(a.v), a.v as u64, || format!("line {}", a.v));
         self.paula.tick(self.cia_a.irq(), self.cia_b.irq());
@@ -373,15 +383,20 @@ impl System {
             0x088 => self.agnus.copper.jump(1),
             0x08A => self.agnus.copper.jump(2),
             0x02C => self.agnus.write_vhposw(v),
-            0x08E => self.agnus.bpl.diwstrt = v,
-            0x090 => self.agnus.bpl.diwstop = v,
+            0x08E => (self.agnus.bpl.diwstrt, self.denise.diwstrt) = (v, v),
+            0x090 => (self.agnus.bpl.diwstop, self.denise.diwstop) = (v, v),
             0x092 => self.agnus.bpl.ddfstrt = v,
             0x094 => self.agnus.bpl.ddfstop = v,
             0x0E0..=0x0F7 => self.agnus.bpl.write_pt((offset - 0x0E0) as u8 / 4 + 1, offset & 2 != 0, v),
             0x100 => {
                 self.agnus.bpl.write_bplcon0(v);
                 self.agnus.lace = v & 4 != 0;
+                self.denise.bplcon0 = v;
             }
+            0x102 => self.denise.bplcon1 = v,
+            0x104 => self.denise.bplcon2 = v,
+            0x110..=0x11B => self.denise.write_bpldat((offset - 0x110) as u8 / 2 + 1, v),
+            0x180..=0x1BF => self.denise.write_color((offset - 0x180) as usize / 2, v),
             0x108 => self.agnus.bpl.mod1 = v as i16,
             0x10A => self.agnus.bpl.mod2 = v as i16,
             0x040 => self.agnus.blitter.con0 = v,
@@ -473,6 +488,7 @@ impl Component for System {
         self.cia_b.save(w);
         self.paula.save(w);
         self.agnus.save(w);
+        self.denise.save(w);
         for v in self.custom {
             w.u16(v);
         }
@@ -490,6 +506,7 @@ impl Component for System {
         self.cia_b.restore(r);
         self.paula.restore(r);
         self.agnus.restore(r);
+        self.denise.restore(r);
         for v in self.custom.iter_mut() {
             *v = r.u16();
         }
