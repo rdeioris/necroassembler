@@ -47,12 +47,21 @@ const MUST_PASS: &[&str] = &[
 const NEEDS_EXCEPTIONS: &[(&str, &str)] = &[];
 
 /// The other tests that need exceptions, by rule rather than by name (there are tens of thousands):
-/// the vectors expect an address error (they read vector 3, at $00C and $00E) and the 68000
-/// raised exception 3, whose processing is Task 14's. Task 14 removes the rule.
-fn needs_address_error(t: &Test, cpu: &M68k) -> bool {
+/// the vectors expect an address error (they read vector 3, at $00C and $00E), the 68000 raised
+/// exception 3, whose processing is Task 14's, and it faulted at the same point: the bus cycles it
+/// ran (`done`) are exactly the vectors' up to the exception, whose first entry is its idle clocks.
+/// Task 14 removes the rule.
+fn needs_address_error(t: &Test, cpu: &M68k, done: &[(Tx, bool)]) -> bool {
     let vector_3 =
         |w: &[Tx]| matches!((&w[0], &w[1]), (Tx::Bus('r', _, _, 0xC, false, _), Tx::Bus('r', _, _, 0xE, false, _)));
-    t.tx.windows(2).any(vector_3) && cpu.halted.as_deref() == Some("exception 3 is not emulated yet")
+    if !t.tx.windows(2).any(vector_3) || cpu.halted.as_deref() != Some("exception 3 is not emulated yet") {
+        return false;
+    }
+    let mut done = merge_rmw(done.to_vec());
+    if let Some(Tx::Idle(_)) = done.last() {
+        done.pop();
+    }
+    t.tx.len() > done.len() && t.tx.starts_with(&done) && matches!(t.tx[done.len()], Tx::Idle(_))
 }
 
 /// Tests whose data is wrong (github.com/SingleStepTests/680x0/issues/4): (file, test name).
@@ -387,7 +396,7 @@ fn run_(t: &Test) -> Result<(), Option<String>> {
             return Err(Some("never finished".into()));
         }
     }
-    if needs_address_error(t, &cpu) {
+    if needs_address_error(t, &cpu, &bus.tx) {
         return Err(None);
     }
     if let Some(h) = &cpu.halted {
@@ -477,6 +486,8 @@ fn vectors() {
     let Some(files) = files() else { return };
     let only = std::env::var("M68K_ONLY").unwrap_or_default();
     let only: Vec<&str> = only.split(',').filter(|s| !s.is_empty()).collect();
+    let unknown: Vec<&&str> = only.iter().filter(|o| !files.iter().any(|f| stem(f) == **o)).collect();
+    assert!(unknown.is_empty(), "M68K_ONLY names no file: {unknown:?}");
     let show: usize = std::env::var("M68K_SHOW").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     let mut failed = vec![];
     for f in files {
@@ -507,16 +518,10 @@ fn vectors() {
             "{name}: {}/{} pass, {skips} skipped, {fails} fail{}",
             tests.len() - fails - skips,
             tests.len(),
-            shown
-                .iter()
-                .map(|f| format!(
-                    "
-    {f}"
-                ))
-                .collect::<String>()
+            shown.iter().map(|f| format!("\n    {f}")).collect::<String>()
         );
         if fails > 0 && MUST_PASS.contains(&name.as_str()) {
-            failed.push(format!("{name}: {}", shown[0]));
+            failed.push(format!("{name}: {}", shown.first().map_or("(M68K_SHOW=0)", |s| s.as_str())));
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");

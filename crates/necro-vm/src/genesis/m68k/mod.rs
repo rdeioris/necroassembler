@@ -386,7 +386,9 @@ impl M68k {
     fn bus_clock(&mut self, op: Op, bus: &mut impl CpuBus, trace: &mut Trace, cycle: u64) -> bool {
         if self.clock == 0 && self.current.is_none() {
             // A word at an odd address is an address error, found before the cycle starts. Task 14
-            // gives the exception its processing.
+            // gives the exception its processing. Unlike a raise from a Do, which runs the new
+            // program's op 0 on the same clock, this one spends the clock: the exception's program
+            // starts on the next tick.
             let acc = self.access(op);
             if !acc.byte && acc.addr & 1 != 0 && acc.kind != Kind::Iack {
                 self.raise(3);

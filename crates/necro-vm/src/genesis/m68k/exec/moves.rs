@@ -401,7 +401,7 @@ fn movem(ops: &mut Vec<Op>, op: u16, ea: Mode) -> Option<()> {
         _ => ea::address(ops, ea, size),
     }
     let predec = matches!(ea, Mode::PreDec(_));
-    let top = ops.len() as u8;
+    let top = u8::try_from(ops.len()).expect("a program under 256 ops");
     ops.push(Op::Jump(|c| c.t.count == 0, 0)); // the target is patched below
     ops.push(Op::Do(if predec { next_reg::<true> } else { next_reg::<false> }));
     match (to_regs, long) {
@@ -452,7 +452,7 @@ fn movem(ops: &mut Vec<Op>, op: u16, ea: Mode) -> Option<()> {
         ]),
     }
     ops.push(Op::Jump(|_| true, top));
-    let end = ops.len() as u8;
+    let end = u8::try_from(ops.len()).expect("a program under 256 ops");
     ops[top as usize] = Op::Jump(|c| c.t.count == 0, end);
     if to_regs {
         // the extra word past the last register
@@ -536,6 +536,36 @@ mod tests {
             "two registers and one more word"
         );
         assert_eq!(n, 12 + 4 * 2);
+    }
+
+    #[test]
+    fn a_snapshot_in_the_middle_of_a_movem_loop_finishes_the_same() {
+        use crate::{Component, Reader, Writer};
+        // movem.l d0-d7/a0-a6,-(a7), then movem.w (a7)+,d0-d7/a0-a6 from a fresh state
+        for (ird, irc) in [(0x48E7, 0xFFFE), (0x4C9F, 0x7FFF)] {
+            let setup = |c: &mut M68k| {
+                for i in 0..8 {
+                    c.d[i] = 0x1000_0001 * i as u32;
+                    c.a[i] = 0x2000_0002 * i as u32;
+                }
+                c.a[7] = 0x8000;
+            };
+            let mut bus = TestBus::default();
+            let mut cpu = M68k::new();
+            setup(&mut cpu);
+            cpu.begin_at(0x1000, ird, irc);
+            crate::genesis::m68k::tests::run(&mut cpu, &mut bus, 30);
+            let mut w = Writer::new();
+            cpu.save(&mut w);
+            let mut copy = M68k::new();
+            copy.restore(&mut Reader::new(&w.buf));
+            let mut bus2 = TestBus { mem: bus.mem.clone(), ..Default::default() };
+            let logged = bus.log.len();
+            assert_eq!(clocks_to_retire(&mut cpu, &mut bus), clocks_to_retire(&mut copy, &mut bus2));
+            assert_eq!(bus.log[logged..], bus2.log[..]);
+            assert_eq!((cpu.d, cpu.a, cpu.sr, cpu.pc), (copy.d, copy.a, copy.sr, copy.pc));
+            assert_eq!(bus.mem, bus2.mem);
+        }
     }
 
     #[test]
