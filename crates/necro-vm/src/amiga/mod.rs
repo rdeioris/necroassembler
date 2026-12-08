@@ -4,6 +4,7 @@
 //! and its PC from the ROM; the ROM then clears CIA-A's OVL bit and chip RAM appears there.
 //! There is no Kickstart: tests boot the project's stand-in ROM (`tests/emulator/support/amiga_boot.s`).
 
+pub mod agnus;
 pub mod breakpoint;
 pub mod bus;
 pub mod cia;
@@ -126,13 +127,13 @@ impl Machine for Amiga {
         self.stop = None;
     }
 
-    /// Chip RAM.
+    /// Chip RAM, then Agnus's slot map.
     fn memories(&self) -> Vec<&PagedMem> {
-        vec![&self.sys.chip]
+        vec![&self.sys.chip, &self.sys.agnus.slots]
     }
 
     fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
-        vec![&mut self.sys.chip]
+        vec![&mut self.sys.chip, &mut self.sys.agnus.slots]
     }
 }
 
@@ -183,6 +184,7 @@ mod tests {
         let mut w = Writer::new();
         m.save(&mut w);
         let chip = m.sys.chip.clone();
+        let slots = m.sys.agnus.slots.clone();
         for _ in 0..777 {
             m.tick(&mut t);
         }
@@ -194,6 +196,7 @@ mod tests {
         n.restore(&mut r);
         assert!(r.done());
         n.sys.chip = chip;
+        n.sys.agnus.slots = slots;
         for _ in 0..777 {
             n.tick(&mut t);
         }

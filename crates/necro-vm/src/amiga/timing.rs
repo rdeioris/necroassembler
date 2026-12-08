@@ -23,6 +23,21 @@ pub const E_MIN_WAIT: u64 = 4;
 pub const IPL_DELAY: u8 = 2;
 /// Chip RAM.
 pub const CHIP_RAM: usize = 512 * 1024;
+/// The slot map: one byte per CCK of a long frame.
+pub const SLOT_MAP: usize = CCKS_PER_LINE as usize * LINES_LONG as usize;
+/// Lines 0-25 are the vertical blank (the line lane's "vblank" runs).
+pub const VBLANK_LINES: u16 = 26;
+
+// The fixed slots (HRM Figure 6-9, "DMA time slot allocation"), as horizontal positions in CCKs.
+// ESTIMATE until Task 24, which checks them against vAmiga.
+/// Memory refresh.
+pub const REFRESH_SLOTS: [u16; 4] = [0xE2, 0x01, 0x03, 0x05];
+/// Disk DMA (idle in this milestone).
+pub const DISK_SLOTS: [u16; 3] = [0x07, 0x09, 0x0B];
+/// Audio channels 0-3.
+pub const AUDIO_SLOTS: [u16; 4] = [0x0D, 0x0F, 0x11, 0x13];
+/// Sprite n fetches its two words at SPRITE_SLOT + 4n and SPRITE_SLOT + 4n + 2.
+pub const SPRITE_SLOT: u16 = 0x15;
 
 #[cfg(test)]
 mod tests {
@@ -33,5 +48,6 @@ mod tests {
         assert_eq!(TICKS_PER_LINE, CCKS_PER_LINE as u64 * TICKS_PER_CCK);
         assert_eq!(TICKS_PER_FRAME, LINES_LONG as u64 * TICKS_PER_LINE);
         assert_eq!(CPU_HZ / E_DIV, 709_379);
+        assert_eq!(SLOT_MAP, 227 * 313);
     }
 }

@@ -112,8 +112,9 @@ impl Breakpoint {
                     format!("{name} requested")
                 })
             }
+            Breakpoint::Line(n) => (h.new_line && m.sys.agnus.v == n).then(|| format!("line {n}")),
             // matched by the tasks that produce their events
-            Breakpoint::Copper(_) | Breakpoint::Blit | Breakpoint::Line(_) => None,
+            Breakpoint::Copper(_) | Breakpoint::Blit => None,
         }
     }
 }
@@ -181,6 +182,17 @@ mod tests {
         let first = t.m.cycle();
         let Some(Stop::Breakpoint(_)) = t.run(1000) else { panic!() };
         assert_eq!(t.m.cycle() - first, 10, "bra.s takes 10 clocks");
+    }
+
+    #[test]
+    fn a_line_breakpoint_stops_where_the_beam_starts_the_line() {
+        let mut t = Timeline::new(machine(&[0x60, 0xFE]));
+        t.m.breakpoints = vec![Breakpoint::Line(44)];
+        let Some(Stop::Breakpoint(why)) = t.run(100_000) else { panic!("no line 44") };
+        assert_eq!(why, "line 44");
+        assert_eq!((t.m.sys.agnus.v, t.m.sys.agnus.h), (44, 0));
+        let Some(Stop::Breakpoint(_)) = t.run(200_000) else { panic!("no line 44 in the next frame") };
+        assert_eq!((t.m.sys.agnus.v, t.m.sys.agnus.h), (44, 0));
     }
 
     #[test]

@@ -1,0 +1,468 @@
+//! Agnus: the beam counters and the DMA slot sequencer. Agnus runs once per colour clock (CCK,
+//! two ticks). The beam counts horizontal positions $00-$E2 (227 CCKs a line) and lines 0-312; a
+//! long frame has 313 lines. With interlace (BPLCON0's LACE) the frames alternate long and short
+//! (312 lines), and LOF (VPOSR bit 15) says which one is running; without it every frame is long.
+//! VERTB is requested at the start of line 0.
+//!
+//! Each CCK is one chip-memory slot, with one owner, decided in the HRM's priority order:
+//!
+//! 1. the fixed slots: memory refresh, disk and audio (Figure 6-9, "DMA time slot allocation");
+//! 2. sprites, at their fixed slots;
+//! 3. bitplanes, in their fetch window;
+//! 4. the copper, on even CCKs;
+//! 5. the blitter, on any CCK left;
+//! 6. the 68000, on even CCKs left.
+//!
+//! DMACON enables the channels: DMAEN is the master switch, then one bit per channel. It is
+//! written the set/clear way (bit 15 set sets the bits given, clear clears them).
+//!
+//! The `slots` memory records each CCK's owner (`Owner::code`) at `v * 227 + h`: one frame,
+//! overwritten frame after frame, for the debugger's DMA map.
+
+use super::paula::int;
+use super::timing::{
+    AUDIO_SLOTS, CCKS_PER_LINE, DISK_SLOTS, LINES_LONG, LINES_SHORT, REFRESH_SLOTS, SLOT_MAP, VBLANK_LINES,
+};
+use crate::{Component, PagedMem, Reader, Writer};
+
+/// DMACON's bits.
+pub mod dmacon {
+    pub const AUD0EN: u16 = 1 << 0;
+    pub const AUD1EN: u16 = 1 << 1;
+    pub const AUD2EN: u16 = 1 << 2;
+    pub const AUD3EN: u16 = 1 << 3;
+    pub const DSKEN: u16 = 1 << 4;
+    pub const SPREN: u16 = 1 << 5;
+    pub const BLTEN: u16 = 1 << 6;
+    pub const COPEN: u16 = 1 << 7;
+    pub const BPLEN: u16 = 1 << 8;
+    /// The master switch.
+    pub const DMAEN: u16 = 1 << 9;
+    /// Blitter priority ("blitter nasty").
+    pub const BLTPRI: u16 = 1 << 10;
+    /// DMACONR only: the blitter is busy.
+    pub const BBUSY: u16 = 1 << 14;
+    /// DMACONR only: the blitter's result was all zeros.
+    pub const BZERO: u16 = 1 << 13;
+    /// The bits a DMACON write can change.
+    pub const WRITABLE: u16 = 0x07FF;
+}
+
+/// Who a colour clock's slot went to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Free,
+    Refresh,
+    Disk,
+    /// A channel, 0-3.
+    Audio(u8),
+    /// A sprite, 0-7.
+    Sprite(u8),
+    /// A plane, 1-6.
+    Bitplane(u8),
+    Copper,
+    Blitter,
+    Cpu,
+}
+
+impl Owner {
+    /// The byte the `slots` memory stores: Free 0, Refresh 1, Disk 2, Audio(0-3) 3-6,
+    /// Sprite(0-7) 7-14, Bitplane(1-6) 15-20, Copper 21, Blitter 22, Cpu 23.
+    pub fn code(self) -> u8 {
+        match self {
+            Owner::Free => 0,
+            Owner::Refresh => 1,
+            Owner::Disk => 2,
+            Owner::Audio(n) => 3 + n,
+            Owner::Sprite(n) => 7 + n,
+            Owner::Bitplane(n) => 14 + n,
+            Owner::Copper => 21,
+            Owner::Blitter => 22,
+            Owner::Cpu => 23,
+        }
+    }
+
+    /// The owner a `slots` byte stands for (an unknown code is `Free`).
+    pub fn from_code(c: u8) -> Owner {
+        match c {
+            1 => Owner::Refresh,
+            2 => Owner::Disk,
+            3..=6 => Owner::Audio(c - 3),
+            7..=14 => Owner::Sprite(c - 7),
+            15..=20 => Owner::Bitplane(c - 14),
+            21 => Owner::Copper,
+            22 => Owner::Blitter,
+            23 => Owner::Cpu,
+            _ => Owner::Free,
+        }
+    }
+
+    /// "refresh", "audio 2", "sprite 5", "bitplane 3", "copper", "CPU"...
+    pub fn name(self) -> String {
+        match self {
+            Owner::Free => "free".into(),
+            Owner::Refresh => "refresh".into(),
+            Owner::Disk => "disk".into(),
+            Owner::Audio(n) => format!("audio {n}"),
+            Owner::Sprite(n) => format!("sprite {n}"),
+            Owner::Bitplane(n) => format!("bitplane {n}"),
+            Owner::Copper => "copper".into(),
+            Owner::Blitter => "blitter".into(),
+            Owner::Cpu => "CPU".into(),
+        }
+    }
+}
+
+/// What a CCK raised, for Paula and the bus (VERTB, COPER, BLIT; a new line; a new frame).
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Events {
+    /// INTREQ bits to request.
+    pub request: u16,
+    /// The beam started a line (CIA-B's TOD).
+    pub new_line: bool,
+    /// The beam started a frame (CIA-A's TOD).
+    pub new_frame: bool,
+}
+
+pub struct Agnus {
+    /// The line, 0-312.
+    pub v: u16,
+    /// The horizontal position in CCKs, $00-$E2.
+    pub h: u16,
+    /// The running frame is a long one (313 lines).
+    pub lof: bool,
+    /// Interlace (BPLCON0 bit 2): frames alternate long and short.
+    pub lace: bool,
+    /// DMACON's writable bits.
+    pub dmacon: u16,
+    /// This CCK's owner.
+    pub owner: Owner,
+    /// 227 * 313 bytes: one frame of owners.
+    pub slots: PagedMem,
+}
+
+impl Default for Agnus {
+    fn default() -> Self {
+        Agnus::new()
+    }
+}
+
+impl Agnus {
+    /// At power-on: line 0, position 0, a long frame, no DMA.
+    pub fn new() -> Agnus {
+        Agnus { v: 0, h: 0, lof: true, lace: false, dmacon: 0, owner: Owner::Free, slots: PagedMem::new(SLOT_MAP) }
+    }
+
+    /// Called on the first tick of each CCK: advances the beam, decides the owner, runs the DMA.
+    pub fn cck(&mut self, cpu_wants: bool, _chip: &mut PagedMem, events: &mut Events) {
+        self.advance(events);
+        self.owner = self.decide(cpu_wants);
+        let at = self.v as usize * CCKS_PER_LINE as usize + self.h as usize;
+        // a VPOSW can put the beam past the last line until the line ends
+        if at < SLOT_MAP {
+            self.slots.write8(at, self.owner.code());
+        }
+    }
+
+    /// The beam moves one CCK on.
+    fn advance(&mut self, events: &mut Events) {
+        self.h += 1;
+        if self.h < CCKS_PER_LINE {
+            return;
+        }
+        self.h = 0;
+        self.v += 1;
+        events.new_line = true;
+        let lines = if self.lof { LINES_LONG } else { LINES_SHORT };
+        if self.v >= lines {
+            self.v = 0;
+            self.lof = !self.lace || !self.lof;
+            events.new_frame = true;
+            events.request |= int::VERTB;
+        }
+    }
+
+    /// The owner of the CCK at the beam, in priority order. Each DMA channel's check is false
+    /// until the task that builds the channel.
+    fn decide(&self, cpu_wants: bool) -> Owner {
+        let h = self.h;
+        if REFRESH_SLOTS.contains(&h) {
+            return Owner::Refresh;
+        }
+        if DISK_SLOTS.contains(&h) && self.disk_wants() {
+            return Owner::Disk;
+        }
+        if let Some(n) = AUDIO_SLOTS.iter().position(|&s| s == h) {
+            if self.audio_wants(n as u8) {
+                return Owner::Audio(n as u8);
+            }
+        }
+        if let Some(n) = self.sprite_fetch() {
+            return Owner::Sprite(n);
+        }
+        if let Some(n) = self.bitplane_fetch() {
+            return Owner::Bitplane(n);
+        }
+        let even = h & 1 == 0;
+        if even && self.copper_wants() {
+            return Owner::Copper;
+        }
+        if self.blitter_wants() {
+            return Owner::Blitter;
+        }
+        if even && cpu_wants {
+            return Owner::Cpu;
+        }
+        Owner::Free
+    }
+
+    /// Disk DMA comes with the floppy drive (milestone 2): its slots stay free.
+    fn disk_wants(&self) -> bool {
+        false
+    }
+
+    /// Audio channel `n` wants a word (Task 13).
+    fn audio_wants(&self, _n: u8) -> bool {
+        false
+    }
+
+    /// The sprite fetching in this slot (Task 12).
+    fn sprite_fetch(&self) -> Option<u8> {
+        None
+    }
+
+    /// The plane fetching in this slot (Task 7).
+    fn bitplane_fetch(&self) -> Option<u8> {
+        None
+    }
+
+    /// The copper wants this slot (Task 8).
+    fn copper_wants(&self) -> bool {
+        false
+    }
+
+    /// The blitter wants this slot (Task 9).
+    fn blitter_wants(&self) -> bool {
+        false
+    }
+
+    /// DMAEN and `bit` are both set.
+    pub fn dma(&self, bit: u16) -> bool {
+        self.dmacon & dmacon::DMAEN != 0 && self.dmacon & bit != 0
+    }
+
+    /// A DMACON write: bit 15 set sets the other bits given, clear clears them.
+    pub fn write_dmacon(&mut self, v: u16) {
+        if v & 0x8000 != 0 {
+            self.dmacon |= v & dmacon::WRITABLE;
+        } else {
+            self.dmacon &= !(v & dmacon::WRITABLE);
+        }
+    }
+
+    /// DMACONR: DMACON with the blitter's BBUSY and BZERO (both 0 until the blitter, Task 9).
+    pub fn dmaconr(&self) -> u16 {
+        self.dmacon
+    }
+
+    /// LOF | Agnus ID 0 (OCS, PAL) | V8.
+    pub fn vposr(&self) -> u16 {
+        (self.lof as u16) << 15 | self.v >> 8 & 1
+    }
+
+    /// V7-0 | H8-1.
+    pub fn vhposr(&self) -> u16 {
+        (self.v & 0xFF) << 8 | self.h & 0xFF
+    }
+
+    /// A VPOSW write: LOF and V8.
+    pub fn write_vposw(&mut self, v: u16) {
+        self.lof = v & 0x8000 != 0;
+        self.v = self.v & 0xFF | (v & 1) << 8;
+    }
+
+    /// The kind of the line lane's run for line `v`.
+    pub fn line_kind(v: u16) -> &'static str {
+        if v < VBLANK_LINES {
+            "vblank"
+        } else {
+            "line"
+        }
+    }
+}
+
+impl Component for Agnus {
+    fn save(&self, w: &mut Writer) {
+        w.u16(self.v);
+        w.u16(self.h);
+        w.bool(self.lof);
+        w.bool(self.lace);
+        w.u16(self.dmacon);
+        w.u8(self.owner.code());
+    }
+
+    fn restore(&mut self, r: &mut Reader) {
+        self.v = r.u16();
+        self.h = r.u16();
+        self.lof = r.bool();
+        self.lace = r.bool();
+        self.dmacon = r.u16();
+        self.owner = Owner::from_code(r.u8());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::amiga::timing::CHIP_RAM;
+
+    /// Runs `n` CCKs, gathering what they raised: (VERTB positions, new lines, new frames).
+    fn run(a: &mut Agnus, n: usize) -> (Vec<(u16, u16)>, usize, usize) {
+        let mut chip = PagedMem::new(CHIP_RAM);
+        let (mut vertb, mut lines, mut frames) = (vec![], 0, 0);
+        for _ in 0..n {
+            let mut e = Events::default();
+            a.cck(false, &mut chip, &mut e);
+            if e.request & int::VERTB != 0 {
+                vertb.push((a.v, a.h));
+            }
+            lines += e.new_line as usize;
+            frames += e.new_frame as usize;
+        }
+        (vertb, lines, frames)
+    }
+
+    /// Puts the beam so that the next CCK is at `(v, h)`.
+    fn before(a: &mut Agnus, v: u16, h: u16) {
+        if h == 0 {
+            (a.v, a.h) = (v - 1, CCKS_PER_LINE - 1);
+        } else {
+            (a.v, a.h) = (v, h - 1);
+        }
+    }
+
+    #[test]
+    fn the_beam_comes_round_once_a_frame() {
+        let mut a = Agnus::new();
+        let (vertb, lines, frames) = run(&mut a, 227 * 313);
+        assert_eq!((a.v, a.h), (0, 0));
+        assert_eq!(frames, 1);
+        assert_eq!(lines, 313);
+        assert_eq!(vertb, vec![(0, 0)]);
+        assert!(a.lof);
+    }
+
+    #[test]
+    fn vposr_and_vhposr_give_the_beam() {
+        let mut a = Agnus::new();
+        (a.v, a.h) = (0x2C, 0x40);
+        assert_eq!(a.vhposr(), 0x2C40);
+        a.v = 0x105;
+        assert_eq!(a.vposr(), 0x8001);
+        a.lof = false;
+        assert_eq!(a.vposr(), 0x0001);
+        a.write_vposw(0x8000);
+        assert_eq!((a.v, a.lof), (0x05, true));
+    }
+
+    #[test]
+    fn interlaced_frames_alternate_long_and_short() {
+        let mut a = Agnus::new();
+        a.lace = true;
+        let mut lengths = vec![];
+        let mut lofs = vec![];
+        for _ in 0..4 {
+            lofs.push(a.lof);
+            let n = (1..=227 * 314).find(|_| run(&mut a, 1).2 == 1).unwrap_or(0);
+            lengths.push(n / 227);
+        }
+        assert_eq!(lengths, vec![313, 312, 313, 312]);
+        assert_eq!(lofs, vec![true, false, true, false]);
+    }
+
+    fn owner_at(a: &mut Agnus, v: u16, h: u16) -> Owner {
+        before(a, v, h);
+        run(a, 1);
+        a.owner
+    }
+
+    #[test]
+    fn the_fixed_slots_have_their_owners() {
+        let mut a = Agnus::new();
+        assert_eq!(owner_at(&mut a, 10, 0x01), Owner::Refresh);
+        assert_eq!(owner_at(&mut a, 10, 0xE2), Owner::Refresh);
+        assert_eq!(owner_at(&mut a, 10, 0x07), Owner::Free);
+        a.write_dmacon(0x8000 | dmacon::DMAEN | dmacon::DSKEN);
+        assert_eq!(owner_at(&mut a, 10, 0x07), Owner::Free, "no disk DMA in this milestone");
+        a.write_dmacon(0x8000 | dmacon::AUD0EN);
+        assert_eq!(owner_at(&mut a, 10, 0x0D), Owner::Free, "audio is idle");
+    }
+
+    #[test]
+    fn the_slot_map_holds_each_ccks_owner() {
+        let mut a = Agnus::new();
+        run(&mut a, 227 * 313);
+        for v in [0usize, 44, 312] {
+            assert_eq!(a.slots.read8(v * 227 + 1), Owner::Refresh.code());
+            assert_eq!(a.slots.read8(v * 227 + 0xE2), Owner::Refresh.code());
+            assert_eq!(a.slots.read8(v * 227 + 0x40), Owner::Free.code());
+        }
+        let mut chip = PagedMem::new(CHIP_RAM);
+        before(&mut a, 44, 0x40);
+        a.cck(true, &mut chip, &mut Events::default());
+        assert_eq!(a.slots.read8(44 * 227 + 0x40), Owner::Cpu.code(), "an even CCK the 68000 wants");
+        a.cck(true, &mut chip, &mut Events::default());
+        assert_eq!(a.slots.read8(44 * 227 + 0x41), Owner::Free.code(), "odd CCKs are not the 68000's");
+    }
+
+    #[test]
+    fn owner_codes_round_trip_and_have_names() {
+        let all = [Owner::Free, Owner::Refresh, Owner::Disk]
+            .into_iter()
+            .chain((0..4).map(Owner::Audio))
+            .chain((0..8).map(Owner::Sprite))
+            .chain((1..=6).map(Owner::Bitplane))
+            .chain([Owner::Copper, Owner::Blitter, Owner::Cpu]);
+        for (i, o) in all.enumerate() {
+            assert_eq!(o.code() as usize, i);
+            assert_eq!(Owner::from_code(i as u8), o);
+        }
+        assert_eq!(Owner::Bitplane(3).name(), "bitplane 3");
+        assert_eq!(Owner::Audio(2).name(), "audio 2");
+        assert_eq!(Owner::Sprite(5).name(), "sprite 5");
+        assert_eq!(Owner::Cpu.name(), "CPU");
+        assert_eq!(Owner::Refresh.name(), "refresh");
+    }
+
+    #[test]
+    fn dmacon_sets_and_clears_and_dmaconr_reads_it_back() {
+        let mut a = Agnus::new();
+        a.write_dmacon(0x8200 | 0x0100);
+        assert!(a.dma(dmacon::BPLEN));
+        assert!(!a.dma(dmacon::COPEN));
+        assert_eq!(a.dmaconr(), 0x0300);
+        a.write_dmacon(0x0100);
+        assert!(!a.dma(dmacon::BPLEN));
+        assert_eq!(a.dmaconr(), 0x0200);
+        a.write_dmacon(0xFFFF);
+        assert_eq!(a.dmaconr() & (dmacon::BBUSY | dmacon::BZERO), 0, "no blitter yet");
+        a.write_dmacon(0x8000 | dmacon::BPLEN);
+        a.write_dmacon(dmacon::DMAEN);
+        assert!(!a.dma(dmacon::BPLEN), "DMAEN is the master switch");
+    }
+
+    #[test]
+    fn save_and_restore_round_trip() {
+        let mut a = Agnus::new();
+        a.lace = true;
+        a.write_dmacon(0x8301);
+        run(&mut a, 227 * 313 + 1234);
+        let mut w = Writer::new();
+        a.save(&mut w);
+        let mut b = Agnus::new();
+        let mut r = Reader::new(&w.buf);
+        b.restore(&mut r);
+        assert!(r.done());
+        assert_eq!((b.v, b.h, b.lof, b.lace, b.dmacon, b.owner), (a.v, a.h, a.lof, a.lace, a.dmacon, a.owner));
+    }
+}

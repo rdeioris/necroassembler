@@ -13,15 +13,16 @@
 //!
 //! A CIA access, and the interrupt acknowledge (the Amiga autovectors every level through VPA), is synchronised to the E clock (one tick in ten): it waits until the tick on which
 //! `cycle % E_DIV == E_SYNC`, and at least `E_MIN_WAIT` ticks after it began. Everything else is
-//! answered at once for now: the 68000's chip-bus slots come with Agnus.
+//! answered at once for now: the 68000's contention for chip-bus slots comes with Task 7.
 
+use super::agnus::{Agnus, Events};
 use super::cia::Cia;
 use super::custom::{self, Dir};
 use super::paula::Paula;
-use super::timing::{CHIP_RAM, E_DIV, E_MIN_WAIT, E_SYNC, TICKS_PER_FRAME, TICKS_PER_LINE};
+use super::timing::{CHIP_RAM, E_DIV, E_MIN_WAIT, E_SYNC, TICKS_PER_CCK};
 use super::{be16, set_be16};
 use crate::genesis::m68k::bus::{Access, CpuBus, Kind, Reply};
-use crate::{Component, PagedMem, Reader, Trace, Writer};
+use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 /// The wait cause every Amiga wait gives the 68000: the core can only save the causes it knows.
 /// The real cause is in `System::wait_cause`.
@@ -46,6 +47,8 @@ pub struct Happened {
     pub int_set: u16,
     /// Paula's sources cleared.
     pub int_cleared: u16,
+    /// The beam started a line.
+    pub new_line: bool,
 }
 
 /// Everything outside the 68000.
@@ -57,6 +60,7 @@ pub struct System {
     pub cia_a: Cia,
     pub cia_b: Cia,
     pub paula: Paula,
+    pub agnus: Agnus,
     /// The last value written to each custom register ($DFF000 + 2*i).
     pub custom: [u16; 256],
     pub cycle: u64,
@@ -91,6 +95,7 @@ impl System {
             cia_a: Cia::new(),
             cia_b: Cia::new(),
             paula: Paula::new(),
+            agnus: Agnus::new(),
             custom: [0; 256],
             cycle: 0,
             open_bus: 0,
@@ -105,21 +110,32 @@ impl System {
         !(self.cia_a.ddra & 1 != 0 && self.cia_a.pra & 1 == 0)
     }
 
-    /// Agnus, Denise, Paula and the CIAs, once a tick before the 68000's clock. For now the CIAs:
-    /// the E clock, and the TOD pulses computed from the tick (CIA-A's once a frame, CIA-B's once
-    /// a line; Agnus's beam replaces those); and Paula, which takes the CIAs' /IRQ lines.
-    pub fn chipset(&mut self, _trace: &mut Trace) {
+    /// Agnus, Denise, Paula and the CIAs, once a tick before the 68000's clock: the CIAs' E clock;
+    /// Agnus on the first tick of each colour clock, whose beam gives the CIAs' TOD pulses (CIA-A's
+    /// at each new frame, CIA-B's at each new line) and requests VERTB; and Paula, which takes the
+    /// CIAs' /IRQ lines. The slot's owner and the line are traced on every tick.
+    pub fn chipset(&mut self, trace: &mut Trace) {
+        let before = self.paula.intreq;
         if self.cycle % E_DIV == 0 {
             self.cia_a.e_tick();
             self.cia_b.e_tick();
         }
-        if self.cycle % TICKS_PER_FRAME == 0 {
-            self.cia_a.tod_tick();
+        if self.cycle % TICKS_PER_CCK == 0 {
+            let mut ev = Events::default();
+            // Task 7 tells Agnus when the 68000 waits for the chip bus (the blitter's BLTPRI rule)
+            self.agnus.cck(false, &mut self.chip, &mut ev);
+            self.paula.request(ev.request);
+            if ev.new_frame {
+                self.cia_a.tod_tick();
+            }
+            if ev.new_line {
+                self.cia_b.tod_tick();
+            }
+            self.happened.new_line = ev.new_line;
         }
-        if self.cycle % TICKS_PER_LINE == 0 {
-            self.cia_b.tod_tick();
-        }
-        let before = self.paula.intreq;
+        let (c, a) = (self.cycle, &self.agnus);
+        trace.span(Lane::Slots, c, "slot", a.owner.code() as u64, || a.owner.name());
+        trace.span(Lane::Line, c, Agnus::line_kind(a.v), a.v as u64, || format!("line {}", a.v));
         self.paula.tick(self.cia_a.irq(), self.cia_b.irq());
         self.int_changed(before);
     }
@@ -144,6 +160,9 @@ impl System {
             Some(r) if r.dir == Dir::R && r.name == "DENISEID" => self.open_bus,
             Some(r) if r.dir == Dir::R && r.name == "INTENAR" => self.paula.intena,
             Some(r) if r.dir == Dir::R && r.name == "INTREQR" => self.paula.intreq,
+            Some(r) if r.dir == Dir::R && r.name == "DMACONR" => self.agnus.dmaconr(),
+            Some(r) if r.dir == Dir::R && r.name == "VPOSR" => self.agnus.vposr(),
+            Some(r) if r.dir == Dir::R && r.name == "VHPOSR" => self.agnus.vhposr(),
             // the chips that drive the read registers come in later tasks
             Some(r) if r.dir == Dir::R => 0,
             _ => self.open_bus,
@@ -277,6 +296,8 @@ impl System {
         match offset {
             0x09A => self.paula.write_intena(v),
             0x09C => self.paula.write_intreq(v),
+            0x096 => self.agnus.write_dmacon(v),
+            0x02A => self.agnus.write_vposw(v),
             _ => {}
         }
         self.int_changed(before);
@@ -333,6 +354,7 @@ impl Component for System {
         self.cia_a.save(w);
         self.cia_b.save(w);
         self.paula.save(w);
+        self.agnus.save(w);
         for v in self.custom {
             w.u16(v);
         }
@@ -348,6 +370,7 @@ impl Component for System {
         self.cia_a.restore(r);
         self.cia_b.restore(r);
         self.paula.restore(r);
+        self.agnus.restore(r);
         for v in self.custom.iter_mut() {
             *v = r.u16();
         }
@@ -365,6 +388,7 @@ impl Component for System {
 mod tests {
     use super::*;
     use crate::amiga::paula::int;
+    use crate::amiga::timing::TICKS_PER_FRAME;
     use crate::genesis::m68k::bus::{Access, Kind};
     use crate::{Reader, Trace, Writer};
 
@@ -467,11 +491,70 @@ mod tests {
             sys.chipset(&mut Trace::default());
         }
         assert_eq!(sys.cia_a.ta, 90, "ten E clocks in a hundred ticks");
-        assert_eq!(sys.cia_a.tod, 1, "once, at the start of the frame");
-        assert_eq!(sys.cia_b.tod, 1, "once, at the start of the line");
-        sys.cycle = 454;
-        sys.chipset(&mut Trace::default());
-        assert_eq!(sys.cia_b.tod, 2);
+        assert_eq!((sys.cia_a.tod, sys.cia_b.tod), (0, 0));
+        // the beam starts at line 0, position 0: line 1 begins 226 CCKs on, line 0 again a frame on
+        let mut lines = 0;
+        let mut frame_at = None;
+        for c in 100..TICKS_PER_FRAME + 100 {
+            sys.cycle = c;
+            sys.happened = Happened::default();
+            sys.chipset(&mut Trace::default());
+            lines += sys.happened.new_line as u32;
+            if sys.cia_a.tod == 1 && frame_at.is_none() {
+                frame_at = Some(c);
+            }
+            if c == 452 {
+                assert_eq!(sys.cia_b.tod, 1, "CIA-B's TOD counts the first new line");
+            }
+        }
+        assert_eq!(sys.cia_b.tod, 313);
+        assert_eq!(lines, 313);
+        assert_eq!(frame_at, Some(TICKS_PER_FRAME - 2), "CIA-A's TOD counts the new frame");
+        assert_eq!(sys.paula.intreq & int::VERTB, int::VERTB);
+    }
+
+    #[test]
+    fn the_beam_and_dmacon_are_read_and_written_through_the_custom_registers() {
+        let mut sys = System::new(&rom());
+        (sys.agnus.v, sys.agnus.h) = (0x12C, 0x40);
+        assert_eq!(access(&mut sys, Kind::Read, 0x00DF_F006, false, 0), 0x2C40, "VHPOSR");
+        assert_eq!(access(&mut sys, Kind::Read, 0x00DF_F004, false, 0), 0x8001, "VPOSR");
+        access(&mut sys, Kind::Write, 0x00DF_F02A, false, 0x0000); // VPOSW: short frame, V8 clear
+        assert_eq!((sys.agnus.v, sys.agnus.lof), (0x2C, false));
+        access(&mut sys, Kind::Write, 0x00DF_F096, false, 0x8300); // DMACON: DMAEN, BPLEN
+        assert_eq!(access(&mut sys, Kind::Read, 0x00DF_F002, false, 0), 0x0300, "DMACONR");
+        access(&mut sys, Kind::Write, 0x00DF_F096, false, 0x0100);
+        assert_eq!(access(&mut sys, Kind::Read, 0x00DF_F002, false, 0), 0x0200);
+    }
+
+    #[test]
+    fn agnus_is_saved_and_restored_and_traced() {
+        let mut sys = System::new(&rom());
+        sys.agnus.write_dmacon(0x8210);
+        let mut t = Trace::on();
+        for c in 0..1000 {
+            sys.cycle = c;
+            sys.chipset(&mut t);
+        }
+        let mut w = Writer::new();
+        sys.save(&mut w);
+        let mut s2 = System::new(&rom());
+        let mut r = Reader::new(&w.buf);
+        s2.restore(&mut r);
+        assert!(r.done());
+        let a = (sys.agnus.v, sys.agnus.h, sys.agnus.lof, sys.agnus.dmacon, sys.agnus.owner);
+        assert_eq!((s2.agnus.v, s2.agnus.h, s2.agnus.lof, s2.agnus.dmacon, s2.agnus.owner), a);
+        let texts = |lane| t.runs.iter().filter(|r| r.lane == lane).map(|r| r.text.clone()).collect::<Vec<_>>();
+        assert_eq!(texts(Lane::Line), vec!["line 0", "line 1", "line 2"]);
+        assert_eq!(t.runs.iter().find(|r| r.lane == Lane::Line).unwrap().kind, "vblank");
+        let slots = texts(Lane::Slots);
+        assert_eq!(
+            &slots[..4],
+            &["refresh", "free", "refresh", "free"],
+            "the beam starts at h = 0: the first CCK is h = 1"
+        );
+        let refresh = t.runs.iter().find(|r| r.lane == Lane::Slots && r.text == "refresh").unwrap();
+        assert_eq!((refresh.from, refresh.to), (0, 1), "a CCK is two ticks");
     }
 
     #[test]
