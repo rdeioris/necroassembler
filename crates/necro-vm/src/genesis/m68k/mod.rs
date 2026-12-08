@@ -32,8 +32,11 @@ pub enum Sz {
 pub enum At {
     /// The temporary address `t.ea` plus a byte offset (2 for a long's low word).
     Ea(u8),
-    /// `t.vec` plus a byte offset: an exception's vector (Task 14) or reset's.
+    /// `t.vec` plus a byte offset, in data space: an exception's vector (Task 14).
     Vector(u8),
+    /// `t.vec` plus a byte offset, in program space: reset's SSP and PC, which the MC68000 manual's
+    /// vector table puts in supervisor program space (FC 6).
+    ProgVector(u8),
 }
 
 /// A step of a program. Bus ops take BUS_CYCLE clocks plus waits; Idle takes its clocks;
@@ -125,11 +128,11 @@ fn reset_program() -> Box<[Op]> {
             c.set_sr((c.sr | SR_S | 0x0700) & !0x8000);
             c.t.vec = 0;
         }),
-        Op::Read { at: At::Vector(0), sz: Sz::Word, hi: true },
-        Op::Read { at: At::Vector(2), sz: Sz::Word, hi: false },
+        Op::Read { at: At::ProgVector(0), sz: Sz::Word, hi: true },
+        Op::Read { at: At::ProgVector(2), sz: Sz::Word, hi: false },
         Op::Do(|c| c.a[7] = c.t.data),
-        Op::Read { at: At::Vector(4), sz: Sz::Word, hi: true },
-        Op::Read { at: At::Vector(6), sz: Sz::Word, hi: false },
+        Op::Read { at: At::ProgVector(4), sz: Sz::Word, hi: true },
+        Op::Read { at: At::ProgVector(6), sz: Sz::Word, hi: false },
         Op::Do(|c| c.pc = c.t.data),
         Op::Np,
         Op::Ir,
@@ -288,21 +291,22 @@ impl M68k {
             self.op += 1;
             self.clock = 0;
             self.ready = false;
-            if self.run_free() && self.op >= ops.len() {
+            if self.run_free() && self.op >= program(self.prog).len() {
                 self.finish();
             }
         }
     }
 
     /// Runs the ops that take no clock, up to the next one that does or the program's end.
-    /// False when one of them halted the 68000.
+    /// False when one of them halted the 68000. A `Do` may start another program (see `raise`):
+    /// the op index moves on before it runs and the ops are looked up again each step, so the
+    /// new program goes on from its op 0.
     fn run_free(&mut self) -> bool {
-        let ops = program(self.prog);
-        while let Some(&op) = ops.get(self.op) {
+        while let Some(&op) = program(self.prog).get(self.op) {
             match op {
                 Op::Do(f) => {
-                    f(self);
                     self.op += 1;
+                    f(self);
                     if self.halted.is_some() {
                         return false;
                     }
@@ -320,6 +324,13 @@ impl M68k {
         true
     }
 
+    /// Leaves the program running for the processing of exception `vector`, from a `Do` (CHK,
+    /// a division by zero, TRAP, a privilege violation, an illegal instruction, an address error).
+    /// The program itself is Task 14's.
+    pub fn raise(&mut self, vector: u8) {
+        self.start(Program::Exception(vector));
+    }
+
     /// The last op of the program ended: an instruction retires, and the one in IRD starts.
     fn finish(&mut self) {
         if let Program::Instr(_) = self.prog {
@@ -333,16 +344,18 @@ impl M68k {
     fn access(&self, op: Op) -> Access {
         let s = self.supervisor();
         let data_fc = if s { 5 } else { 1 };
+        let prog_fc = if s { 6 } else { 2 };
         let at = |at: At| {
             let (base, off) = match at {
                 At::Ea(o) => (self.t.ea, o),
-                At::Vector(o) => (self.t.vec, o),
+                At::Vector(o) | At::ProgVector(o) => (self.t.vec, o),
             };
             base.wrapping_add(off as u32) & 0xFF_FFFF
         };
         let half = |hi: bool| if hi { (self.t.data >> 16) as u16 } else { self.t.data as u16 };
         let (kind, addr, byte, fc, value, rmw) = match op {
-            Op::Np => (Kind::Fetch, self.pc & 0xFF_FFFF, false, if s { 6 } else { 2 }, 0, false),
+            Op::Np => (Kind::Fetch, self.pc & 0xFF_FFFF, false, prog_fc, 0, false),
+            Op::Read { at: a @ At::ProgVector(_), sz, .. } => (Kind::Read, at(a), sz == Sz::Byte, prog_fc, 0, false),
             Op::Read { at: a, sz, .. } => (Kind::Read, at(a), sz == Sz::Byte, data_fc, 0, false),
             Op::Write { at: a, sz: Sz::Byte, .. } => {
                 (Kind::Write, at(a), true, data_fc, self.t.data as u16 & 0xFF, false)
@@ -571,6 +584,8 @@ mod tests {
         assert_eq!(cpu.sr & 0x0700, 0x0700, "interrupts masked");
         let reads: Vec<u32> = bus.log.iter().take(6).map(|l| l.1).collect();
         assert_eq!(reads, [0, 2, 4, 6, 0x200, 0x202], "vectors, then the two prefetches");
+        let fcs: Vec<u8> = bus.log.iter().take(6).map(|l| l.3).collect();
+        assert_eq!(fcs, [6; 6], "reset's vectors are read in supervisor program space");
     }
 
     #[test]
@@ -618,6 +633,19 @@ mod tests {
         let mut bus2 = TestBus::default();
         assert_eq!(clocks_to_retire(&mut cpu, &mut bus), clocks_to_retire(&mut copy, &mut bus2));
         assert_eq!(bus.log, bus2.log);
+    }
+
+    #[test]
+    fn a_do_can_hand_over_to_another_program_which_starts_at_its_op_0() {
+        // Line 1111 raises exception 11 from a Do; the exception's program (a halting Do until Task
+        // 14) must run from its op 0 on the same clock.
+        let mut bus = TestBus::default();
+        let mut cpu = M68k::new();
+        cpu.begin_at(0x1000, 0xF000, 0x4E71);
+        run(&mut cpu, &mut bus, 1);
+        assert_eq!(cpu.prog, Program::Exception(11));
+        assert_eq!(cpu.halted.as_deref(), Some("exception 11 is not emulated yet"), "op 0 ran");
+        assert!(bus.log.is_empty());
     }
 
     #[test]
