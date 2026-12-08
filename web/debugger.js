@@ -181,6 +181,7 @@ export async function openDebugger({ Debugger, $, exe, listing, target = "psx" }
   }
 
   function drawMemory() {
+    if (!dbg) return; // nothing loaded, or the load failed
     const addr = (parseInt($("dbgaddr").value, 16) || 0) >>> 0;
     $("dbgmem").textContent = dumpLines(addr, dbg.memory(addr, 256, $("dbgspace").value)).join("\n");
   }
