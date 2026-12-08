@@ -197,6 +197,7 @@ impl Spu {
 
     pub fn write(&mut self, off: u32, v: u16, c: u64, trace: &mut Trace) {
         let off = off & 0x3FE;
+        let old_mode = (self.cnt() >> 4) & 3;
         self.regs[off as usize / 2] = v;
         match off {
             0x000..=0x17F if off & 0xF == 0xC => self.voices[off as usize / 16].adsr.level = v as i16,
@@ -224,9 +225,17 @@ impl Spu {
                 }
             }
             REVERB_BASE => self.reverb.cur = v as u32 * 8,
-            0x1A6 => self.transfer.addr = v as u32 * 8,
+            0x1A6 => {
+                if old_mode == 3 {
+                    self.transfer.flush(); // what a DMA read prefetched belongs to the old address
+                }
+                self.transfer.addr = v as u32 * 8;
+            }
             0x1A8 => self.transfer.push(v),
             0x1AA => {
+                if old_mode == 3 && (v >> 4) & 3 != 3 {
+                    self.transfer.flush(); // the end of a DMA read: its prefetch is dropped
+                }
                 if v & 0x40 == 0 {
                     self.irq_flag = false;
                 }
@@ -622,6 +631,62 @@ mod tests {
         assert_eq!(s.ram.read16(0x1000), 0xBEEF);
         s.write(0x1AA, 0x0020, 40, &mut t);
         assert_eq!(s.read(0x1AE) & 0x3F, 0x20, "SPUSTAT follows SPUCNT");
+    }
+
+    /// Runs the transfer alone for `n` cycles from cycle `c`.
+    fn transfer_cycles(s: &mut Spu, c: u64, n: u64) {
+        let (mut irq, mut t) = (Irq::default(), Trace::default());
+        for c in c..c + n {
+            s.tick(c, &mut irq, &mut t);
+        }
+    }
+
+    /// An SPU whose sound RAM holds 1000h + k at halfword k from 2000h, after a DMA read of 4
+    /// halfwords there; the FIFO has refilled since (the read mode is still on).
+    fn after_a_dma_read() -> Spu {
+        let mut s = Spu::new();
+        let mut t = Trace::default();
+        for k in 0..64 {
+            s.ram.write16(0x2000 + 2 * k, 0x1000 + k as u16);
+        }
+        s.write(0x1A6, 0x2000 / 8, 0, &mut t);
+        s.write(CNT, 0x0030, 0, &mut t); // DMA read
+        transfer_cycles(&mut s, 0, 40 * transfer::FIFO_HALFWORD);
+        assert_eq!(s.dma_read(), 0x1001_1000);
+        assert_eq!(s.dma_read(), 0x1003_1002);
+        transfer_cycles(&mut s, 1000, 40 * transfer::FIFO_HALFWORD);
+        assert!(!s.transfer.fifo.is_empty(), "the read mode keeps fetching");
+        s
+    }
+
+    #[test]
+    fn a_manual_write_after_a_dma_read_writes_only_its_own_data() {
+        let mut s = after_a_dma_read();
+        let mut t = Trace::default();
+        s.write(CNT, 0x0000, 2000, &mut t); // stop
+        s.write(0x1A6, 0x3000 / 8, 2000, &mut t);
+        for k in 0..32 {
+            s.write(0x1A8, 0xA000 + k, 2000, &mut t);
+        }
+        s.write(CNT, 0x0010, 2000, &mut t); // manual write
+        transfer_cycles(&mut s, 2000, 40 * transfer::FIFO_HALFWORD);
+        let got: Vec<u16> = (0..33).map(|k| s.ram.read16(0x3000 + 2 * k)).collect();
+        let want: Vec<u16> = (0..32).map(|k| 0xA000 + k).chain([0]).collect();
+        assert_eq!(got, want, "all 32 halfwords, none of the read's");
+    }
+
+    #[test]
+    fn a_dma_read_at_a_new_address_starts_with_its_own_data() {
+        let mut s = after_a_dma_read();
+        let mut t = Trace::default();
+        s.write(0x1A6, 0x2040 / 8, 2000, &mut t); // still in read mode: a new address
+        transfer_cycles(&mut s, 2000, 40 * transfer::FIFO_HALFWORD);
+        assert_eq!(s.dma_read(), 0x1021_1020);
+        s.write(CNT, 0x0000, 3000, &mut t); // stop, then read again from 2000h
+        s.write(0x1A6, 0x2000 / 8, 3000, &mut t);
+        s.write(CNT, 0x0030, 3000, &mut t);
+        transfer_cycles(&mut s, 3000, 40 * transfer::FIFO_HALFWORD);
+        assert_eq!(s.dma_read(), 0x1001_1000);
     }
 
     #[test]

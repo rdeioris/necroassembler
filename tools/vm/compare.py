@@ -68,20 +68,21 @@ SPU_MAME_DIFFERENCES = [
      "land a sample or two apart relative to timer 2 (MAME's CPU timing), which psx-spx doesn't settle"),
     ("spu.s", spu_voice_words([1, 2, 3, 4, 5], True), 5, "current voice volumes (1E00h + 4n) read 0 under MAME; "
      "psx-spx (\"Voice Volume\": VOLXL, the current volume, 1F801E00h)"),
-    ("spu.s", [(SPU_OUT + 0x34, SPU_OUT + 0x38)], 1, "SPUSTAT reads 0 under MAME; psx-spx: bits 0-5 are SPUCNT's, "
-     "bit 6 the IRQ flag"),
+    ("spu.s", [(SPU_OUT + 0x34, SPU_OUT + 0x38)], 1, "SPUSTAT reads 0 under MAME: here bit 6, the IRQ flag, which "
+     "psx-spx's STATX has set after the SPU IRQ (bits 0-5, SPUCNT's, are 0 in this program)"),
     ("spu.s", [(SPU_OUT + 0x38, SPU_OUT + 0x3C)], 1, "I_STAT bit 9: MAME raises no SPU IRQ when voice 3 fetches the "
      "IRQ address; psx-spx (\"SPU Interrupt\": a voice reading ADPCM data from the IRQ address)"),
-    ("spu.s", [(SPU_OUT + 0x100, SPU_OUT + 0x1100)], 256, "capture buffers: MAME leaves them 0; psx-spx (\"Capture "
-     "Buffers\": voice 1 and 3 capture always active). necro-vm's copy is one word late: its FIFO kept the two "
-     "halfwords it fetched after the previous DMA read (psx-spx doesn't say whether a new transfer flushes it)"),
+    ("spu.s", [(SPU_OUT + 0x900, SPU_OUT + 0xD00)], 256, "voice 1's capture buffer: MAME leaves it 0; psx-spx "
+     "(\"Capture Buffers\": voice capture always active). The CD buffers and voice 3's, silent on both by the "
+     "read-back, are compared"),
     ("spu.s", [(SPU_OUT + 0x1100, SPU_OUT + 0x1900)], 512, "reverb work area: MAME leaves it 0; psx-spx's reverb "
      "writes it while SPUCNT bit 7 is set (here without the 39-tap FIR, a known gap)"),
     ("spu.s", [(0x801F0000, 0x801F0004)], 1, "RESULT: checks 1 and 2 (ENDX bit 3, the SPU IRQ) give 1 under MAME; "
      "they are made without a branch so the instructions still match"),
 ]
 
-# RAM where MAME is known to be wrong, by program: (source file name, RAM ranges (end excluded),
+# RAM where MAME is known to be wrong, or where the two CPUs' timings make it legitimately differ,
+# by program: (source file name, RAM ranges (end excluded),
 # the number of words that differ there, why and the reference that decides it). Those words are
 # listed but don't fail; a different number of them does, so a change inside an excused area is
 # seen. The ps1-tests references (tests/gpu_hardware.rs) are captures of real hardware.
@@ -250,11 +251,13 @@ def drift(vm, mame):
     return out
 
 
-def correlation(a, b, max_lag=4096):
+def correlation(a, b, max_lag=4096, window=1 << 15):
     """The normalised cross-correlation of sample lists a and b at the lag (-max_lag..max_lag) where
     its magnitude is greatest, as (correlation, lag): at lag L, a[i] is compared with b[i + L], so a
     positive lag means b is late. Each lag is normalised over the samples the two overlap in, and only
-    lags that keep at least half of the shorter list are tried; the smallest lag wins a tie."""
+    lags that keep at least half of the shorter list are tried; the smallest lag wins a tie. Only the
+    first `window` samples are used, so a long run (--bios) stays a matter of seconds."""
+    a, b = a[:window], b[:window]
     n = min(len(a), len(b))
     max_lag = min(max_lag, n // 2)
     sa, sb = [0], [0]           # running sums of squares, so each lag's energies are a subtraction

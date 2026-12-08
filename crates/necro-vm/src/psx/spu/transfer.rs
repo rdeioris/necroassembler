@@ -7,7 +7,10 @@
 //! and DMA 4's request line) is a latch: DMA write asks until the FIFO is full and again once
 //! it is empty; DMA read asks once it is full, until it is empty. So DMA 4 in mode 1 moves a
 //! 16-word block at a time and lets the CPU run while the SPU drains it (ps1-tests'
-//! memory-transfer timings).
+//! memory-transfer timings). In DMA read mode the SPU keeps fetching ahead after the DMA stops;
+//! that prefetch is dropped when the mode leaves DMA read or the transfer address is written in
+//! it (psx-spx doesn't say what clears the FIFO; this is the least that keeps read data out of
+//! later transfers).
 
 use crate::{PagedMem, Reader, Writer};
 use std::collections::VecDeque;
@@ -45,6 +48,12 @@ impl Transfer {
             self.full = false;
         }
         v
+    }
+
+    /// Empties the FIFO (the prefetch of a DMA read).
+    pub fn flush(&mut self) {
+        self.fifo.clear();
+        self.full = false;
     }
 
     /// One cycle: moves a halfword between the FIFO and sound RAM if it is time, noting the

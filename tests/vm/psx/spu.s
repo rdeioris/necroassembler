@@ -3,10 +3,11 @@
 # and a sweeping volume (voice 5), voices 1 and 3 into a small reverb, with the SPU IRQ on block
 # C's address. After 2048 samples voice 1 is keyed off; 256 samples later the voice registers,
 # the capture buffers and the reverb work area are read back for compare.py to check against
-# MAME. Samples are counted with timer 2's IRQ, every 64 samples (49 152 cycles of the system
-# clock): MAME's SPUSTAT reads 0, so neither its capture half (bit 11) nor the transfer mode
-# (bits 4-5) can be waited on there (SPUSTAT is only read back), and MAME's timer 2 in mode
-# 208h (system clock / 8, reset at the target, no IRQ) ran past its target.
+# MAME. Samples are counted with timer 2's IRQ, about every 64 samples (target 49 152 cycles of
+# the system clock; the counter runs 0..target, so 49 153 a period): MAME's SPUSTAT reads 0, so
+# neither its capture half (bit 11) nor the transfer mode (bits 4-5) can be waited on there
+# (SPUSTAT is only read back), and MAME's timer 2 in mode 208h (system clock / 8, reset at the
+# target, no IRQ) ran past its target.
 #
 # Read-back at OUT (80100000h), offsets:
 #   000h  ENDX, voices 0-15 then 16-23 (two halfwords)
@@ -192,9 +193,9 @@ start:  la      $fp, IO
         lui     $t1, 0x0008
         or      $t0, $t0, $t1
         sw      $t0, DPCR-IO($fp)
-        li      $a0, BLOCK_A            # first, while the FIFO is empty: after a DMA read
-        la      $a1, OUT + 0x1900       # necro-vm's FIFO keeps what it fetched since, which
-        jal     dma_read                # the next read gets first (psx-spx doesn't say)
+        li      $a0, BLOCK_A            # the blocks uploaded
+        la      $a1, OUT + 0x1900
+        jal     dma_read
         li      $a2, 2
         li      $a0, 0
         la      $a1, OUT + 0x100
@@ -248,8 +249,8 @@ upload: lhu     $t0, 0($a0)
         jr      $ra
         sh      $t0, SPU_CNT-IO($fp)
 
-# Waits for $a0 times 64 samples: timer 2 counts the system clock up to 49 152 and starts again,
-# raising IRQ 6 each time (polled in I_STAT and acknowledged; writing the mode resets the count).
+# Waits for $a0 times 64 samples (and a cycle each): timer 2 counts the system clock 0..49 152
+# and starts again, raising IRQ 6 each time (polled in I_STAT and acknowledged; writing the mode resets the count).
 wait64: li      $t0, 49152
         sh      $t0, T2_TARGET-IO($fp)
         li      $t0, 0xFFBF

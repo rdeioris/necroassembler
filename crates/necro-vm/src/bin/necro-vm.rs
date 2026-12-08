@@ -107,7 +107,12 @@ mod tests {
         assert_eq!(&w[..4], b"RIFF");
         assert_eq!(u32::from_le_bytes(w[4..8].try_into().unwrap()), 36 + 8);
         assert_eq!(&w[8..16], b"WAVEfmt ");
+        assert_eq!(u16::from_le_bytes([w[20], w[21]]), 1, "PCM");
+        assert_eq!(u16::from_le_bytes([w[22], w[23]]), 2, "channels");
         assert_eq!(u32::from_le_bytes(w[24..28].try_into().unwrap()), 44_100);
+        assert_eq!(u32::from_le_bytes(w[28..32].try_into().unwrap()), 176_400, "bytes a second");
+        assert_eq!(u16::from_le_bytes([w[32], w[33]]), 4, "block align");
+        assert_eq!(u16::from_le_bytes([w[34], w[35]]), 16, "bits a sample");
         assert_eq!(&w[36..40], b"data");
         assert_eq!(u32::from_le_bytes(w[40..44].try_into().unwrap()), 8);
         assert_eq!(&w[44..], &[1, 0, 0xFF, 0xFF, 0x34, 0x12, 0, 0]);
