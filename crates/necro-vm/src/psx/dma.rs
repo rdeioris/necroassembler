@@ -389,8 +389,12 @@ mod tests {
         r.w(0x40, 0x3000);
         r.w(0x44, (2 << 16) | 4);
         r.w(0x48, 0x0100_0201);
+        r.spu.write(0x1AA, 0x0020, 0, &mut r.t); // DMA write: the FIFO drains into sound RAM
         assert_eq!(r.run(), 8);
         assert_eq!(r.dma.read(0x44) >> 16, 0, "blocks counted down");
+        for c in 0..16 * crate::psx::spu::transfer::FIFO_HALFWORD {
+            r.spu.tick(c, &mut r.irq, &mut r.t);
+        }
         assert_eq!(r.spu.ram.read32(4), 0x1111_1111);
     }
 

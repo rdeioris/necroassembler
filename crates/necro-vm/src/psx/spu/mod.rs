@@ -20,6 +20,7 @@ use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 use envelope::Sweep;
 use noise::Noise;
 use reverb::Reverb;
+use transfer::Transfer;
 use voice::{Regs, Voice};
 
 pub mod adpcm;
@@ -27,6 +28,7 @@ pub mod envelope;
 mod gauss;
 pub mod noise;
 mod reverb;
+pub mod transfer;
 pub mod voice;
 
 /// CPU cycles per sample: 33 868 800 Hz / 44 100 Hz.
@@ -82,7 +84,8 @@ pub struct SpuHappened {
 pub struct Spu {
     pub regs: Vec<u16>,
     pub ram: PagedMem,
-    addr: u32,
+    /// The sound RAM transfer: its address and FIFO.
+    pub transfer: Transfer,
     /// What happened this cycle.
     pub happened: SpuHappened,
     /// The 24 voices.
@@ -118,7 +121,7 @@ impl Spu {
         Spu {
             regs: vec![0; 512],
             ram: PagedMem::new(512 * 1024),
-            addr: 0,
+            transfer: Transfer::default(),
             happened: SpuHappened::default(),
             voices: vec![Voice::default(); 24],
             main: [Sweep::default(); 2],
@@ -137,6 +140,18 @@ impl Spu {
     /// Called every cycle; makes a stereo sample on the last cycle of each 768.
     pub fn tick(&mut self, c: u64, irq: &mut Irq, trace: &mut Trace) -> Option<(i16, i16)> {
         self.happened = SpuHappened::default();
+        let mode = (self.cnt() >> 4) & 3;
+        let mut touched = std::mem::take(&mut self.touched);
+        touched.clear();
+        self.transfer.tick(mode, c, &mut self.ram, &mut touched);
+        for &a in &touched {
+            self.hit_irq(a, 2, c, irq, trace);
+        }
+        if !touched.is_empty() {
+            let what = ["", "manual write", "DMA write", "DMA read"][mode as usize];
+            trace.span(Lane::Spu, c, "transfer", 1, || format!("{what} at {:05X}h", touched[0]));
+        }
+        self.touched = touched;
         (c % SAMPLE_CYCLES == SAMPLE_CYCLES - 1).then(|| self.sample(c, irq, trace))
     }
 
@@ -160,9 +175,15 @@ impl Spu {
         (cnt & 0x3F) | (self.irq_flag as u16) << 6 | ((self.capture >= 0x100) as u16) << 11 | self.transfer_stat()
     }
 
-    /// The transfer bits of SPUSTAT (Task 7).
+    /// The transfer bits of SPUSTAT: busy, the DMA read and write requests, and the DMA request
+    /// bit (SPUCNT bit 5).
     fn transfer_stat(&self) -> u16 {
-        0
+        let mode = (self.cnt() >> 4) & 3;
+        let req = self.transfer.dma_request(mode);
+        (self.transfer.busy(mode) as u16) << 10
+            | ((req && mode == 3) as u16) << 9
+            | ((req && mode == 2) as u16) << 8
+            | ((self.cnt() >> 5) & 1) << 7
     }
 
     pub fn write(&mut self, off: u32, v: u16, c: u64, trace: &mut Trace) {
@@ -194,11 +215,8 @@ impl Spu {
                 }
             }
             REVERB_BASE => self.reverb.cur = v as u32 * 8,
-            0x1A6 => self.addr = v as u32 * 8,
-            0x1A8 => {
-                self.ram.write16((self.addr & 0x7_FFFE) as usize, v);
-                self.addr = self.addr.wrapping_add(2);
-            }
+            0x1A6 => self.transfer.addr = v as u32 * 8,
+            0x1A8 => self.transfer.push(v),
             0x1AA => {
                 if v & 0x40 == 0 {
                     self.irq_flag = false;
@@ -323,25 +341,27 @@ impl Spu {
         self.reverb.out
     }
 
-    pub fn dma_write(&mut self, w: u32) {
-        for half in [w as u16, (w >> 16) as u16] {
-            self.ram.write16((self.addr & 0x7_FFFE) as usize, half);
-            self.addr = self.addr.wrapping_add(2);
-        }
+    /// Whether DMA 4's request line is up.
+    pub fn dma_request(&self) -> bool {
+        self.transfer.dma_request((self.cnt() >> 4) & 3)
     }
 
+    /// A word from DMA 4 into the FIFO.
+    pub fn dma_write(&mut self, w: u32) {
+        self.transfer.push(w as u16);
+        self.transfer.push((w >> 16) as u16);
+    }
+
+    /// A word for DMA 4 out of the FIFO.
     pub fn dma_read(&mut self) -> u32 {
-        let lo = self.ram.read16((self.addr & 0x7_FFFE) as usize) as u32;
-        let hi = self.ram.read16((self.addr.wrapping_add(2) & 0x7_FFFE) as usize) as u32;
-        self.addr = self.addr.wrapping_add(4);
-        lo | hi << 16
+        let lo = self.transfer.pop() as u32;
+        lo | (self.transfer.pop() as u32) << 16
     }
 }
 
 impl Component for Spu {
     fn save(&self, w: &mut Writer) {
         self.regs.iter().for_each(|&v| w.u16(v));
-        w.u32(self.addr);
         w.u32(self.kon);
         w.u32(self.koff);
         w.u32(self.endx);
@@ -354,12 +374,12 @@ impl Component for Spu {
         self.main[1].save(w);
         self.noise.save(w);
         self.reverb.save(w);
+        self.transfer.save(w);
     }
     fn restore(&mut self, r: &mut Reader) {
         for v in &mut self.regs {
             *v = r.u16();
         }
-        self.addr = r.u32();
         self.kon = r.u32();
         self.koff = r.u32();
         self.endx = r.u32();
@@ -373,6 +393,7 @@ impl Component for Spu {
         self.main[1].restore(r);
         self.noise.restore(r);
         self.reverb.restore(r);
+        self.transfer.restore(r);
     }
 }
 
@@ -499,8 +520,13 @@ mod tests {
         assert_eq!(t.points.last().unwrap().text, "key on voice 3 (pitch 1000h, start 01010h)");
         s.write(0x1A6, 0x0200, 2, &mut t); // transfer address / 8
         s.write(0x1A8, 0xBEEF, 2, &mut t);
+        s.write(0x1AA, 0x0010, 3, &mut t); // manual write
+        let mut irq = Irq::default();
+        for c in 3..3 + transfer::FIFO_HALFWORD {
+            s.tick(c, &mut irq, &mut t);
+        }
         assert_eq!(s.ram.read16(0x1000), 0xBEEF);
-        s.write(0x1AA, 0x0020, 3, &mut t);
+        s.write(0x1AA, 0x0020, 40, &mut t);
         assert_eq!(s.read(0x1AE) & 0x3F, 0x20, "SPUSTAT follows SPUCNT");
     }
 

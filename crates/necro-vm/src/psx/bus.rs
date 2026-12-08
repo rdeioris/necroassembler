@@ -290,7 +290,7 @@ impl System {
         self.cd.tick(&mut self.irq, c, trace);
         self.pad.tick(c);
         self.owner = Owner::Idle;
-        let ready = 0x7F & !(((!self.gpu.dma_request()) as u8) << 2);
+        let ready = 0x7F & !(((!self.gpu.dma_request()) as u8) << 2) & !(((!self.spu.dma_request()) as u8) << 4);
         if self.dma_wait > 0 {
             self.dma_wait -= 1;
             if let Some((n, _)) = self.dma.active(ready, c, trace) {
