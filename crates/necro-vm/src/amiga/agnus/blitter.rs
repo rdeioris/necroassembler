@@ -39,7 +39,12 @@
 //!   of the word, the pointer by a word; a pixel up or down moves the pointer by BLTCMOD.
 //! - The decision term in BLTAPTL (low word, signed) gets BLTBMOD while SIGN is set, else
 //!   BLTAMOD (with the minor step), and SIGN follows its sign. D takes C's address each pixel
-//!   (BLTDPT only matters for the first one).
+//!   (BLTDPT only matters for the first one). ESTIMATE (the HRM's setup makes both invisible):
+//!   the term is BLTAPT's low 16 bits, signed, and BLTAFWM and BLTALWM are not applied in line
+//!   mode; vAmiga, Task 24.
+//! - Line mode is latched when the blit starts, as the channels are: a BLTCON1 write during a
+//!   blit changes the octant, SING and SIGN of a line, or the fill and DESC of an area blit, but
+//!   not the mode.
 //! - The texture: the first pixel uses BLTBDAT's bit BSH (the HRM: "the bit number at which to
 //!   start the line texture"), each next pixel the bit below it, wrapping from bit 0 to bit 15
 //!   (BSH counts down). ESTIMATE: the direction; vAmiga, Task 24.
@@ -135,6 +140,8 @@ pub struct Blitter {
     pub fill_carry: bool,
     /// Line mode with SING: the last step did not move vertically, so the next pixel is not drawn.
     pub same_row: bool,
+    /// BLTCON1's LINE, latched when the blit starts.
+    pub line_mode: bool,
 }
 
 impl Default for Blitter {
@@ -171,6 +178,7 @@ impl Blitter {
             d_row_end: false,
             fill_carry: false,
             same_row: false,
+            line_mode: false,
         }
     }
 
@@ -193,6 +201,7 @@ impl Blitter {
         (self.prev_a, self.prev_b) = (0, 0);
         (self.d_pending, self.d_row_end) = (false, false);
         (self.fill_carry, self.same_row) = (false, false);
+        self.line_mode = self.con1 & LINE != 0;
     }
 
     /// Once a CCK, before Agnus decides its owner: counts down to the blit's start.
@@ -236,7 +245,7 @@ impl Blitter {
     }
 
     fn line(&self) -> bool {
-        self.con1 & LINE != 0
+        self.line_mode
     }
 
     fn uses(&self, channel: u16) -> bool {
@@ -244,7 +253,7 @@ impl Blitter {
     }
 
     fn descending(&self) -> bool {
-        self.con1 & (DESC | LINE) == DESC
+        self.con1 & DESC != 0 && !self.line_mode
     }
 
     /// Moves pointer `i` by `by` bytes (backwards when descending).
@@ -330,7 +339,7 @@ impl Blitter {
                 self.line_step();
                 self.step = 0;
                 self.y += 1;
-                return self.y == self.height && self.finish();
+                return self.y >= self.height && self.finish();
             }
             _ => {}
         }
@@ -504,7 +513,16 @@ impl Component for Blitter {
         for v in [self.width, self.height, self.x, self.y, self.prev_a, self.prev_b, self.d_hold] {
             w.u16(v);
         }
-        for b in [self.busy, self.zero, self.flush, self.d_pending, self.d_row_end, self.fill_carry, self.same_row] {
+        for b in [
+            self.busy,
+            self.zero,
+            self.flush,
+            self.d_pending,
+            self.d_row_end,
+            self.fill_carry,
+            self.same_row,
+            self.line_mode,
+        ] {
             w.bool(b);
         }
         w.u8(self.starting);
@@ -544,6 +562,7 @@ impl Component for Blitter {
             &mut self.d_row_end,
             &mut self.fill_carry,
             &mut self.same_row,
+            &mut self.line_mode,
         ] {
             *b = r.bool();
         }
@@ -1059,6 +1078,52 @@ mod tests {
         assert_eq!(owners, [b, f, b, f, b, f, b, f, b, f, b, f], "C-D- for each of 3 pixels");
         assert_eq!(writes, 3, "the D writes, for write breakpoints");
         assert_eq!(a.blitter.pt[3], a.blitter.pt[2], "D follows C");
+    }
+
+    #[test]
+    fn a_bltcon1_write_during_a_blit_keeps_its_mode() {
+        // LINE cleared at each step of a 3-pixel line: still a line, 12 cycles
+        for at in 0..12 {
+            let mut chip = PagedMem::new(CHIP_RAM);
+            let (mut b, size) = line(10, 10, 12, 11, 0xFFFF, 0, false);
+            b.start(size);
+            b.starting = 0;
+            let mut n = 0;
+            loop {
+                if n == at {
+                    b.con1 &= !LINE;
+                }
+                n += 1;
+                assert!(b.wants() || b.idle());
+                if b.cycle(&mut chip) {
+                    break;
+                }
+                assert!(n < 100, "the line never ended");
+            }
+            assert_eq!(n, 12, "LINE cleared at cycle {at}");
+        }
+        // LINE set at each cycle of an area blit (AD, 2 x 2 words, flush included): still 9
+        for at in 0..9 {
+            let mut chip = chip_with(0x1000, &[0x1234; 4]);
+            let mut b = blitter(USEA | USED | 0xF0, 0);
+            (b.pt[0], b.pt[3]) = (0x1000, 0x2000);
+            b.start(2 << 6 | 2);
+            b.starting = 0;
+            let mut n = 0;
+            loop {
+                if n == at {
+                    b.con1 |= LINE;
+                }
+                n += 1;
+                assert!(b.wants() || b.idle());
+                if b.cycle(&mut chip) {
+                    break;
+                }
+                assert!(n < 100, "the area blit never ended");
+            }
+            assert_eq!(n, 9, "LINE set at cycle {at}");
+            assert_eq!(peek(&chip, 0x2000, 4), [0x1234; 4]);
+        }
     }
 
     #[test]
