@@ -179,6 +179,8 @@ fn reset_program() -> Box<[Op]> {
     ops.into_boxed_slice()
 }
 
+/// The 68000: its registers, its prefetch queue, the program it is stepping through and the bus
+/// cycle in progress. `tick` runs one clock against a `CpuBus`.
 pub struct M68k {
     pub d: [u32; 8],
     /// a[7] is the active stack pointer; the inactive one is in `usp` or `ssp`.
@@ -238,6 +240,8 @@ impl Default for M68k {
 }
 
 impl M68k {
+    /// A 68000 at power-on, about to run its reset: supervisor mode, interrupts masked (SR 2700h),
+    /// the registers clear; the reset program reads SSP and PC from the vectors at 0.
     pub fn new() -> M68k {
         M68k {
             d: [0; 8],

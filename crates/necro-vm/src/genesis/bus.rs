@@ -48,7 +48,7 @@
 
 use super::io::Io;
 use super::m68k::bus::{Access, CpuBus, Kind, Reply};
-use super::m68k::{REFRESH, VDP_FIFO_FULL, VDP_READ, VPA};
+use super::m68k::{kind_name, REFRESH, VDP_FIFO_FULL, VDP_READ, VPA};
 use super::sound::Sound;
 use super::timing::{DTACK_CLOCK, IACK_VPA_WAIT, REFRESH_CLOCKS, REFRESH_EVERY, REFRESH_FIRST};
 use super::vdp::Vdp;
@@ -98,15 +98,6 @@ pub const TMSS_LOCKED: &str = "VDP accessed before 'SEGA' was written to A14000h
 /// $A07F00-$A07FFF is the Z80's window on the VDP (its ports and the PSG at 7F11h); the 68000
 /// reaching it through the Z80's bus locks a console up (BlastEm 1.0 stops there too).
 const VDP_WINDOW: &str = "the Z80's window on the VDP: a real console locks up (write the PSG at $C00011)";
-
-fn kind_name(k: Kind) -> &'static str {
-    match k {
-        Kind::Fetch => "fetch",
-        Kind::Read => "read",
-        Kind::Write => "write",
-        Kind::Iack => "iack",
-    }
-}
 
 impl System {
     /// A system with `rom` in the cartridge slot (no mapper).

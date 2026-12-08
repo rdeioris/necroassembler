@@ -49,7 +49,9 @@
 use super::Vdp;
 use crate::PagedMem;
 
+/// The frame buffer's width in pixels: H40's 320 (an H32 picture uses the left 256).
 pub const FB_W: usize = 320;
+/// The frame buffer's height in lines: V30's 240 (a V28 picture uses the top 224).
 pub const FB_H: usize = 240;
 /// The frame buffer's size in bytes.
 pub const FB_BYTES: usize = FB_W * FB_H * 2;

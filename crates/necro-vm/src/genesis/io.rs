@@ -13,7 +13,8 @@
 //!
 //! TMSS (the Trademark Security System) keeps the VDP locked until the 68000 writes the long word
 //! `'SEGA'` to $A14000, as two word writes or four byte writes. The register holds what was
-//! written; the VDP is unlocked while it holds `'SEGA'`.
+//! written; the VDP is unlocked while it holds `'SEGA'`. UNVERIFIED: that writing anything else
+//! afterwards locks the VDP again.
 
 use crate::{Component, Lane, Reader, Trace, Writer};
 

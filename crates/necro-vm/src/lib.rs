@@ -83,6 +83,8 @@ pub trait Debuggable: Machine + Sized {
     /// How the VS Code debugger shows the machine, as JSON (`Debugger.describe`; see
     /// docs/superpowers/specs/2026-12-08-vscode-debugger-design.md), or None if it has no description yet.
     const DESCRIPTION: Option<&'static str> = None;
+    /// The lanes the machine draws, in the order the timeline shows them (`Lane::parse` takes
+    /// their names).
     fn lanes() -> Vec<Lane>;
     /// The address the line table is keyed by (physical on the PSX, 24-bit on the 68000).
     fn line_key(addr: u32) -> u32;
@@ -92,6 +94,8 @@ pub trait Debuggable: Machine + Sized {
     fn peek(&self, space: &str, addr: u32) -> u8;
     /// The machine's state as a JSON object (the session appends `frontier`).
     fn state_json(&self, line_of: &dyn Fn(u32) -> Option<(String, u32)>) -> String;
+    /// Replaces the breakpoints with `list`, in the machine's string forms (`pc:ADDR`,
+    /// `write:A-B`, ...); an error names the first one it can't read, and changes nothing.
     fn set_breakpoints(&mut self, list: &[String]) -> Result<(), String>;
 }
 
