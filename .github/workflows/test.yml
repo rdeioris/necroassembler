@@ -53,3 +53,4 @@ jobs:
           node tools/editors/build.mjs
           node tools/editors/test.mjs
           node tools/editors/test-debug.mjs
+          node tools/editors/test-panel.mjs

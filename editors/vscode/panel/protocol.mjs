@@ -5,7 +5,8 @@
 //
 // Messages, extension -> panel: { type: "init", description, lanes }, { type: "snapshot",
 // snapshot, running }, { type: "audio", samples }, { type: "ended" }.
-// Messages, panel -> extension: { type: "want", views, timeline: { from, to, width, lanes } },
+// Messages, panel -> extension: { type: "ready" } once its script listens (and "init" can come),
+// { type: "want", views, timeline: { from, to, width, lanes } },
 // { type: "seek", cycle }, { type: "buttons", buttons }, { type: "play", from, to }.
 
 /** The views that are tabs of their own: the pad and the timeline are always shown. */

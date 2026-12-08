@@ -69,5 +69,171 @@ test("panel: memoryProxy reads the snapshot's memories by address space", () => 
   assertEqual(none.length, 3);
 });
 
+// ---------------------------------------------------------------- the extension's side (relay.mjs)
+
+const { fillTemplate, MachineRelay } = await import(url("editors", "vscode", "panel", "relay.mjs"));
+const { readFileSync } = await import("node:fs");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test("panel: the page's template is filled in, escaped, and every placeholder has a value", () => {
+  const html = readFileSync(join(root, "editors", "vscode", "panel", "machine.html"), "utf8");
+  const values = { cspSource: "https://*.vscode-cdn.net", nonce: "abc123", baseHref: "https://file+.vscode-resource.vscode-cdn.net/x/lib/views/", machineJs: "https://file+.vscode-resource.vscode-cdn.net/x/lib/views/machine.js" };
+  const page = fillTemplate(html, values);
+  assert(!/\$\{\w+\}/.test(page), "no placeholder left");
+  assert(page.includes(`<base href="${values.baseHref}">`), "base href");
+  assert(page.includes(`script-src https://*.vscode-cdn.net 'nonce-abc123'`), "CSP");
+  assert(page.includes(`<script nonce="abc123" type="module" src="${values.machineJs}">`), "script");
+  assertEqual(fillTemplate('<a href="${u}">', { u: 'x"&<y$&' }), '<a href="x&quot;&amp;&lt;y$&amp;">');
+  let err = "";
+  try { fillTemplate("${missing}", {}); } catch (e) { err = e.message; }
+  assert(err.includes("missing"), "a placeholder without a value fails: " + err);
+});
+
+/** A relay on a fake engine; `calls` records its calls, `posted` what the panel was sent. */
+function relay({ interval = 30, snapshotDelay = 0 } = {}) {
+  const calls = [], posted = [];
+  const client = {
+    async call(method, params) {
+      calls.push([method, params]);
+      if (method === "lanes") return ["IF", "Audio"];
+      if (method === "snapshot") { await sleep(snapshotDelay); return { state: { cycle: calls.length } }; }
+      if (method === "audio") return new Int16Array([1, -1]);
+      if (method === "fail") throw new Error("boom");
+    },
+  };
+  const errors = [];
+  const r = new MachineRelay({ client, description: () => ({ machine: "psx" }), onError: (e) => errors.push(e.message), interval });
+  r.attach((m) => posted.push(m));
+  const launch = (stopOnEntry = true) => {
+    r.request({ type: "request", command: "launch", arguments: { stopOnEntry } });
+    r.sent({ type: "response", command: "launch", success: true });
+  };
+  const WANT = { type: "want", views: ["gpu"], timeline: { from: 0, to: 100, width: 10, lanes: ["IF"] } };
+  const snapshots = () => posted.filter((m) => m.type === "snapshot");
+  const count = (m) => calls.filter((c) => c[0] === m).length;
+  return { r, calls, posted, errors, launch, WANT, snapshots, count };
+}
+
+test("relay: init waits for both the panel's ready and the launch, and a want is answered even paused", async () => {
+  const { r, posted, launch, WANT, snapshots } = relay();
+  r.message({ type: "ready" });
+  await sleep(5);
+  assertEqual(posted.length, 0, "nothing before the program is loaded");
+  launch();
+  await sleep(5);
+  assertEqual(posted[0].type, "init");
+  assertEqual(JSON.stringify(posted[0].lanes), '["IF","Audio"]');
+  assertEqual(posted[0].description.machine, "psx");
+  r.message(WANT);
+  await sleep(5);
+  assertEqual(snapshots().length, 1);
+  assertEqual(snapshots()[0].running, false);
+  r.message({ ...WANT, timeline: { ...WANT.timeline, from: 50 } }); // a pan while paused
+  await sleep(5);
+  assertEqual(snapshots().length, 2);
+});
+
+test("relay: every stop refreshes; a run refreshes at most once an interval", async () => {
+  const { r, launch, WANT, snapshots, count } = relay({ interval: 40 });
+  launch();
+  r.message({ type: "ready" });
+  await sleep(5);
+  r.message(WANT);
+  await sleep(5);
+  r.request({ type: "request", command: "continue" });
+  const before = count("snapshot"), t0 = Date.now();
+  for (let i = 0; i < 40; i++) { r.sent({ type: "event", event: "necro/status", body: {} }); await sleep(1); }
+  const during = count("snapshot") - before, ms = Date.now() - t0;
+  assert(during >= 1 && during <= Math.floor(ms / 40) + 1, `at most one refresh per 40 ms while running: ${during} in ${ms} ms, for 40 status events`);
+  assertEqual(snapshots().at(-1).running, true);
+  r.sent({ type: "event", event: "stopped", body: { reason: "pause" } });
+  await sleep(5);
+  assertEqual(snapshots().at(-1).running, false, "the stop's snapshot says paused");
+  const n = count("snapshot");
+  await sleep(60);
+  assertEqual(count("snapshot"), n, "no running refresh left after the stop");
+  r.sent({ type: "event", event: "necro/status", body: {} }); // a stop's own status: not a run
+  await sleep(60);
+  assertEqual(count("snapshot"), n);
+});
+
+test("relay: a refresh asked during one in flight follows it; a running one is dropped", async () => {
+  const { r, launch, WANT, count } = relay({ snapshotDelay: 20 });
+  launch();
+  r.message({ type: "ready" });
+  await sleep(5);
+  r.message(WANT);
+  r.sent({ type: "event", event: "stopped", body: { reason: "step" } });
+  r.sent({ type: "event", event: "stopped", body: { reason: "step" } });
+  await sleep(80);
+  assertEqual(count("snapshot"), 2, "the first, then one more for both stops");
+  r.request({ type: "request", command: "continue" });
+  r.refresh();
+  r.refresh({ throttled: true });
+  await sleep(50);
+  assertEqual(count("snapshot"), 3, "a running refresh during one in flight is dropped");
+});
+
+test("relay: seek, buttons and play reach the engine", async () => {
+  const { r, calls, posted, launch, WANT, count } = relay();
+  launch();
+  r.message({ type: "ready" });
+  await sleep(5);
+  r.message(WANT);
+  await sleep(5);
+  r.message({ type: "seek", cycle: 1234 });
+  await sleep(5);
+  assertEqual(JSON.stringify(calls.find((c) => c[0] === "seek")[1]), '{"cycle":1234}');
+  const n = count("snapshot");
+  r.message({ type: "buttons", buttons: 0x4000 });
+  await sleep(5);
+  assertEqual(JSON.stringify(calls.find((c) => c[0] === "setButtons")[1]), '{"buttons":16384}');
+  assertEqual(count("snapshot"), n + 1, "paused, the pad's change is shown at once");
+  r.message({ type: "play", from: 10, to: 20 });
+  await sleep(5);
+  assertEqual(JSON.stringify(calls.find((c) => c[0] === "audio")[1]), '{"from":10,"to":20}');
+  const audio = posted.find((m) => m.type === "audio");
+  assert(audio.samples instanceof Int16Array && audio.samples.length === 2, "samples");
+});
+
+test("relay: errors are reported while the session lives, then swallowed; the end dims the panel", async () => {
+  const { r, posted, errors, launch } = relay();
+  launch();
+  r.message({ type: "ready" });
+  await sleep(5);
+  await r._call("fail").catch(() => {});
+  assertEqual(JSON.stringify(errors), '["boom"]');
+  r.sent({ type: "event", event: "terminated", body: {} });
+  assertEqual(posted.at(-1).type, "ended");
+  await r._call("fail").catch(() => {});
+  assertEqual(errors.length, 1, "after the end, errors are swallowed");
+  r.end();
+  assertEqual(posted.filter((m) => m.type === "ended").length, 1, "ended once");
+});
+
+test("relay: a closed panel is sent nothing; a new one starts with init", async () => {
+  const { r, posted, launch, WANT, count } = relay();
+  launch();
+  r.message({ type: "ready" });
+  await sleep(5);
+  r.detach();
+  r.message(WANT);
+  r.sent({ type: "event", event: "stopped", body: { reason: "step" } });
+  await sleep(5);
+  assertEqual(count("snapshot"), 0);
+  const again = [];
+  r.attach((m) => again.push(m));
+  r.message({ type: "ready" });
+  await sleep(5);
+  assertEqual(again[0].type, "init");
+  assertEqual(posted.length, 1, "the old panel got only its own init");
+});
+
+test("relay: launched without stopping on entry, it is running", async () => {
+  const { r, launch } = relay();
+  launch(false);
+  assertEqual(r.running, true);
+});
+
 const failed = await runTests();
 process.exit(failed ? 1 : 0);

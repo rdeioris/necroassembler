@@ -154,6 +154,12 @@
           "minimum": 0,
           "markdownDescription": "The column the line information starts at. It moves further right when a line is longer, so that all of it stays in one column.",
           "scope": "resource"
+        },
+        "necro.debug.showMachine": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Open the Machine panel (the GPU, the SPU, the pad and the timeline) beside the editor when a necro debug session starts. **necroassembler: Show the Machine**, or the debug toolbar's button, opens it at any time.",
+          "scope": "resource"
         }
       }
     },
@@ -174,9 +180,22 @@
         "command": "necro.toggleLineInfo",
         "title": "Toggle Line Addresses, Bytes and Cycles",
         "category": "necroassembler"
+      },
+      {
+        "command": "necro.showMachine",
+        "title": "Show the Machine",
+        "category": "necroassembler",
+        "icon": "$(circuit-board)"
       }
     ],
     "menus": {
+      "debug/toolbar": [
+        {
+          "command": "necro.showMachine",
+          "when": "debugType == necro",
+          "group": "navigation"
+        }
+      ],
       "editor/title": [
         {
           "command": "necro.build",
@@ -201,6 +220,10 @@
         {
           "command": "necro.toggleLineInfo",
           "when": "editorLangId =~ /^necro-/"
+        },
+        {
+          "command": "necro.showMachine",
+          "when": "inDebugMode && debugType == necro"
         }
       ]
     },

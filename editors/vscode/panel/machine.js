@@ -169,6 +169,8 @@ window.addEventListener("message", (e) => {
     playing = playSamples(msg.samples);
   } else if (msg.type === "ended") end();
 });
+// the listener is in place: the extension can send "init"
+vscode.postMessage({ type: "ready" });
 
 // The pad. While running, port 1's buttons follow the keys, the on-screen pad and any gamepad: a
 // change in what they hold is sent. Paused, a click on the on-screen pad toggles that button from

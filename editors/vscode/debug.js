@@ -1,10 +1,13 @@
 // Debugging in VS Code with the necro-vm: the "necro" debug type, F5 without a launch.json, the
 // adapter of dap/adapter.mjs run in process, its engine in a worker thread (a long run never
-// freezes the editor), and the cycle count in the status bar. Everything but this file is
+// freezes the editor), the cycle count in the status bar and the Machine panel beside the editor
+// (panel/: its page, its script and the relay to the engine). Everything but this file is
 // VS Code-free: see docs/superpowers/specs/2026-12-08-vscode-debugger-design.md.
 
 const vscode = require("vscode");
 const path = require("path");
+const fs = require("fs");
+const crypto = require("crypto");
 const { Worker } = require("worker_threads");
 const { pathToFileURL } = require("url");
 
@@ -57,9 +60,43 @@ function activate(context, ext) {
   };
   context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider("necro", provider));
 
+  // The Machine panel (panel/): one per session, beside the editor. `sessions` maps a live necro
+  // session's id to its relay (panel/relay.mjs), which watches the adapter's traffic, and its panel.
+  const sessions = new Map();
+  const views = vscode.Uri.joinPath(context.extensionUri, "lib", "views");
+
+  function showMachine(session = vscode.debug.activeDebugSession, preserveFocus = false) {
+    const entry = session && sessions.get(session.id);
+    if (!entry) return vscode.window.showWarningMessage("necroassembler: start a necro debug session to see its machine");
+    if (entry.panel) return entry.panel.reveal(undefined, preserveFocus);
+    const panel = vscode.window.createWebviewPanel("necroMachine", "Machine", { viewColumn: vscode.ViewColumn.Beside, preserveFocus },
+      { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [views] });
+    const { webview } = panel;
+    entry.panel = panel;
+    entry.relay.attach((m) => webview.postMessage(m));
+    webview.onDidReceiveMessage((m) => entry.relay.message(m));
+    panel.onDidDispose(() => {
+      if (entry.panel === panel) entry.panel = null;
+      entry.relay.detach();
+    });
+    try {
+      const template = fs.readFileSync(path.join(context.extensionPath, "panel", "machine.html"), "utf8");
+      webview.html = entry.fillTemplate(template, {
+        cspSource: webview.cspSource,
+        nonce: crypto.randomBytes(16).toString("hex"),
+        baseHref: webview.asWebviewUri(views).toString().replace(/\/?$/, "/"),
+        machineJs: webview.asWebviewUri(vscode.Uri.joinPath(views, "machine.js")).toString(),
+      });
+    } catch (e) {
+      vscode.window.showErrorMessage(`necroassembler: cannot show the machine: ${e.message}`);
+    }
+  }
+  context.subscriptions.push(vscode.commands.registerCommand("necro.showMachine", () => showMachine()));
+
   context.subscriptions.push(vscode.debug.registerDebugAdapterDescriptorFactory("necro", {
     async createDebugAdapterDescriptor(session) {
-      const [{ Adapter }, { connectWorker }] = await Promise.all([dap("adapter.mjs"), dap("client.mjs")]);
+      const [{ Adapter }, { connectWorker }, { MachineRelay, fillTemplate }] = await Promise.all([dap("adapter.mjs"), dap("client.mjs"),
+        import(pathToFileURL(path.join(__dirname, "panel", "relay.mjs")).href)]);
       const worker = new Worker(path.join(__dirname, "dap", "worker.mjs"));
       const client = connectWorker(worker);
       const emitter = new vscode.EventEmitter();
@@ -70,10 +107,29 @@ function activate(context, ext) {
         const { necro } = await import(pathToFileURL(path.join(__dirname, "src", "core.mjs")).href);
         description = JSON.parse(necro.Debugger.describe(session.configuration.target));
       } catch { /* launch reports it */ }
-      const adapter = new Adapter({ client, send: (m) => emitter.fire(m), description });
+      // the relay sees every message after VS Code does: a stop is in the Call Stack as the panel follows
+      let adapter = null;
+      const relay = new MachineRelay({
+        client,
+        description: () => adapter.description,
+        onError: (e) => vscode.window.showErrorMessage(`necroassembler: ${e && e.message ? e.message : e}`),
+      });
+      adapter = new Adapter({ client, send: (m) => { emitter.fire(m); relay.sent(m); }, description });
+      // a restart makes a new adapter for the same session: its panel is opened anew
+      const old = sessions.get(session.id);
+      const reopen = !!old?.panel;
+      old?.relay.end();
+      old?.panel?.dispose();
+      sessions.set(session.id, { relay, panel: null, fillTemplate });
+      if (reopen || vscode.workspace.getConfiguration("necro.debug", session.workspaceFolder).get("showMachine", true)) {
+        setImmediate(() => sessions.has(session.id) && showMachine(session, true));
+      }
       return new vscode.DebugAdapterInlineImplementation({
         onDidSendMessage: emitter.event,
-        handleMessage: (m) => adapter.handle(m),
+        handleMessage: (m) => {
+          relay.request(m);
+          return adapter.handle(m);
+        },
         dispose: () => client.close(),
       });
     },
@@ -86,7 +142,13 @@ function activate(context, ext) {
     status.tooltip = "necro-vm: the cycle, video frame and scanline at the cursor, and the cycles since the last stop";
     status.show();
   }));
-  context.subscriptions.push(vscode.debug.onDidTerminateDebugSession((s) => s.type === "necro" && status.hide()));
+  context.subscriptions.push(vscode.debug.onDidTerminateDebugSession((s) => {
+    if (s.type !== "necro") return;
+    status.hide();
+    // the panel stays, dimmed, until it is closed
+    sessions.get(s.id)?.relay.end();
+    sessions.delete(s.id);
+  }));
 }
 
 module.exports = { activate };

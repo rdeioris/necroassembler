@@ -473,6 +473,28 @@ test("adapter: responses precede the stops they cause", async () => {
   assert(rest.findIndex((m) => m.command === "stepIn") < rest.findIndex((m) => m.event === "stopped"), JSON.stringify(rest.map((m) => m.command || m.event)));
 });
 
+test("adapter: a seek from the Machine panel, with no request of its own, reaches VS Code as a stop", async () => {
+  const { a, req, event, out } = await adapter();
+  await req("initialize", { adapterID: "necro", linesStartAt1: true });
+  const launching = req("launch", { program: FIXTURE, stopOnEntry: true });
+  await req("configurationDone");
+  await launching;
+  await event("stopped");
+  // running: the panel calls the engine directly, as debug.js's relay does
+  await req("continue", { threadId: 1 });
+  await sleep(30);
+  const n = out.length;
+  await a.client.call("seek", { cycle: 12 });
+  const stopped = await event("stopped", n);
+  assertEqual(stopped.body.reason, "goto");
+  assertEqual(stopped.body.threadId, 1);
+  const status = out.slice(n).find((m) => m.event === "necro/status");
+  assertEqual(status.body.cycle, 12);
+  assertEqual(out.slice(n).filter((m) => m.event === "stopped").length, 1, "the seek is the only stop");
+  const { stackFrames } = await req("stackTrace", { threadId: 1 });
+  assert(stackFrames.length > 0, "the Call Stack follows");
+});
+
 test("adapter: a filter named twice is set once", async () => {
   const { Adapter } = await import(dap("adapter.mjs"));
   const calls = [];
