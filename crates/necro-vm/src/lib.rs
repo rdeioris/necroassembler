@@ -74,6 +74,8 @@ pub trait Debuggable: Machine + Sized {
     const SNAPSHOT_EVERY: u64 = 100_000;
     /// The widest range `events` replays.
     const EVENTS_MAX: u64 = 500_000;
+    /// The most snapshot intervals one search (`find`) replays before it says where it got to.
+    const FIND_BUDGET: u64 = timeline::FIND_BUDGET;
     /// Cycles between two audio samples.
     const SAMPLE_CYCLES: u64;
     /// The largest `memory` read.

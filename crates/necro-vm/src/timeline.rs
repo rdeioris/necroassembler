@@ -49,6 +49,8 @@ pub struct Timeline<M: Machine> {
     pub every: u64,
     /// Bytes the snapshots may use.
     pub budget: usize,
+    /// The most snapshot intervals one `find` replays (`FIND_BUDGET` unless the machine sets its own).
+    pub find_budget: u64,
     snaps: Vec<Snapshot>,
     used: usize,
     frontier: u64,
@@ -74,6 +76,7 @@ impl<M: Machine> Timeline<M> {
             m,
             every: 100_000,
             budget: 256 << 20,
+            find_budget: FIND_BUDGET,
             snaps: vec![],
             used: 0,
             frontier: 0,
@@ -348,7 +351,7 @@ impl<M: Machine> Timeline<M> {
     /// match; the cursor doesn't move. A run matches where it starts, so one that is still going
     /// at `from` is not a new match. Forwards it looks at cycles `from..`, up to 50 snapshot
     /// intervals past the furthest cycle the cursor has been; backwards at cycles before `from - 1` (the
-    /// cursor of the last match), down to the start. One call replays at most `FIND_BUDGET`
+    /// cursor of the last match), down to the start. One call replays at most `find_budget`
     /// snapshot intervals: past that it answers `Found::Stopped` with where to go on from.
     pub fn find(&mut self, from: u64, forward: bool, pred: &dyn Fn(&str, &str) -> bool) -> Found {
         let cur = self.cycle();
@@ -364,7 +367,7 @@ impl<M: Machine> Timeline<M> {
         self.goto(from.saturating_sub(1));
         let mut t = Trace::on();
         let mut a = from;
-        for _ in 0..FIND_BUDGET {
+        for _ in 0..self.find_budget {
             if a >= limit {
                 return Found::NotFound;
             }
@@ -399,7 +402,7 @@ impl<M: Machine> Timeline<M> {
             return Found::NotFound;
         }
         let mut hi = from - 2;
-        for _ in 0..FIND_BUDGET {
+        for _ in 0..self.find_budget {
             let k = self.snaps.partition_point(|s| s.cycle < hi).max(1) - 1;
             let lo = self.snaps[k].cycle.max(hi.saturating_sub(self.every));
             self.goto(lo);

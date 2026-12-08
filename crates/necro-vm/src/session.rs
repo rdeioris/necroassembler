@@ -48,6 +48,7 @@ impl<M: Debuggable> Session<M> {
         }
         let mut t = Timeline::new(m);
         t.every = M::SNAPSHOT_EVERY;
+        t.find_budget = M::FIND_BUDGET;
         Session { t, lines }
     }
 

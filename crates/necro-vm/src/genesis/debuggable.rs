@@ -8,6 +8,11 @@ use crate::{Debuggable, Lane};
 impl Debuggable for Genesis {
     const TARGET: &'static str = "genesis";
     const CODE_STEP: u32 = 2;
+    /// About 13 ms of Mega Drive time; the events window and the search budget are the
+    /// PlayStation's (the spec's starting point, to be tuned if a frame replays too slowly).
+    const SNAPSHOT_EVERY: u64 = 100_000;
+    const EVENTS_MAX: u64 = 500_000;
+    const FIND_BUDGET: u64 = crate::timeline::FIND_BUDGET;
     /// About 68000 clocks per 48 kHz sample; the Mega Drive makes no samples yet.
     const SAMPLE_CYCLES: u64 = 160;
     /// The frame buffer's size, the largest space.
