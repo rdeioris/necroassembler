@@ -1,0 +1,109 @@
+//! Every Mega Drive example runs 31 frames with no stop, and draws what it drew when it was
+//! checked (the hashes below; see each comment for how).
+//!
+//! 31 frames, not 3: the examples clear VRAM and build their tiles with the display off for the
+//! first 4 to 11 frames, so at 3 every picture is still blank. The run ends as the VDP starts
+//! frame 31: the frame buffer holds frame 30's picture (frames counted from 0) and frame 31's
+//! line 0.
+//!
+//! How the pictures were checked: `NECRO_DUMP_FRAMES=1` writes each one to
+//! `target/genesis-frames/<name>.ppm`; each was looked at, then compared with MAME 0.276's
+//! snapshot of the same frame (`mame genesis`, a snapshot at the end of every frame, the ROM
+//! padded to 128 KB): lines 1-223 pixel by pixel, the colours mapped one to one, and line 0 with
+//! MAME's next frame.
+
+mod common;
+
+use common::assemble_for;
+use necro_vm::genesis::Genesis;
+use necro_vm::{fnv64, Machine, Trace, FNV_START};
+
+/// The run ends as the VDP starts this frame.
+const FRAMES: u64 = 31;
+
+/// (example, hash of the frame buffer after `FRAMES` frames).
+const EXPECTED: &[(&str, u64)] = &[
+    // checked against MAME's snapshot, 2026-12-08: every pixel agrees
+    ("audio.s", 18266952661985324481),
+    // checked against MAME's snapshot, 2026-12-08: every pixel agrees with MAME's frame 29, not
+    // 30. MAME does the start-up's 64 KB VRAM fill at once; here it takes one external slot a
+    // byte (about 321 lines), so the program reaches its main loop a frame later and the
+    // animation runs a frame behind MAME's. The rest of the start-up takes the same time in
+    // both to within a few clocks (timed with MAME read taps at eight points)
+    ("dma.s", 17009939551804458271),
+    // checked against MAME's snapshot, 2026-12-08: every pixel agrees
+    ("fm.s", 11888925954906789631),
+    // checked against MAME's snapshot, 2026-12-08: every pixel agrees
+    ("hscroll.s", 8961777158100775791),
+    // checked against MAME's snapshot, 2026-12-08: every pixel agrees
+    ("input.s", 12295001585286858125),
+    // checked against MAME's snapshot, 2026-12-08: every pixel agrees
+    ("interrupts.s", 15730237480580124459),
+    // checked against MAME's snapshot, 2026-12-08: every pixel agrees
+    ("scroll.s", 4905758501214195289),
+    // checked against MAME's snapshot, 2026-12-08: every pixel agrees
+    ("sprites.s", 1112420099605967474),
+    // checked against MAME's snapshot, 2026-12-08: every pixel agrees
+    ("video.s", 5973504152266142647),
+    // checked against MAME's snapshot, 2026-12-08: every pixel agrees but the step display's 93
+    // (the two digits and the lit box): the Z80 does not run here (a stub, Task 17), so the step
+    // stays $00 and box 0 is lit; MAME's Z80 plays the tune and shows step $03
+    ("z80.s", 1407924220554227221),
+];
+
+/// The frame buffer as a PPM: each 3-bit level times 36, a shadow halving it, a highlight adding
+/// half the range.
+fn ppm(fb: &[u8]) -> Vec<u8> {
+    let mut out = b"P6 320 240 255\n".to_vec();
+    for w in fb.chunks(2) {
+        let p = u16::from_be_bytes([w[0], w[1]]);
+        let shade = p >> 9 & 3;
+        for c in [p & 7, p >> 3 & 7, p >> 6 & 7] {
+            let v = c as u32 * 36;
+            out.push(match shade {
+                1 => v / 2,
+                2 => 126 + v / 2,
+                _ => v,
+            } as u8);
+        }
+    }
+    out
+}
+
+#[test]
+fn every_example_runs_and_draws_its_picture() {
+    let dir = common::repo("examples/genesis");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.ends_with(".s"))
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), EXPECTED.len(), "an example without an expected picture");
+    let dump = std::env::var("NECRO_DUMP_FRAMES").is_ok();
+    let mut changed = vec![];
+    for name in &names {
+        let mut g = Genesis::new(&assemble_for("genesis", &format!("examples/genesis/{name}"))).unwrap();
+        let mut t = Trace::default();
+        while g.sys.vdp.frame < FRAMES {
+            g.tick(&mut t);
+            if let Some(s) = g.take_stop() {
+                panic!("{name}: {s:?}");
+            }
+            assert!(g.halted().is_none(), "{name}: {:?}", g.halted());
+        }
+        let fb = g.sys.vdp.frame_buffer.bytes();
+        if dump {
+            let dir = common::repo("target/genesis-frames");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name.replace(".s", ".ppm")), ppm(fb)).unwrap();
+        }
+        let hash = fnv64(FNV_START, fb);
+        let want = EXPECTED.iter().find(|e| e.0 == name).unwrap_or_else(|| panic!("{name}: no expected picture")).1;
+        if hash != want {
+            changed.push(format!("{name}: {hash}"));
+        }
+    }
+    assert!(changed.is_empty(), "pictures changed: {changed:?}");
+}

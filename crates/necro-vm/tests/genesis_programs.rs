@@ -133,3 +133,45 @@ fn vdp_render() {
     }
     assert_eq!(fnv1a(fb), VDP_RENDER_HASH);
 }
+
+#[test]
+fn exceptions() {
+    let g = run("tests/vm/genesis/exceptions.s", 3, |_| {});
+    let w = |a: usize| be16(&g.sys.ram, a);
+    assert_eq!(
+        w(0) as u32,
+        PASS,
+        "vector {}, SR {:04X}, PC {:04X}{:04X}, frame {:04X?}",
+        w(0x10),
+        w(0x12),
+        w(0x14),
+        w(0x16),
+        (0x20..0x2E).step_by(2).map(w).collect::<Vec<_>>()
+    );
+    assert_eq!(w(0x44), 1, "one VINT taken");
+    // the HV counter as the main loop last read it before the VINT, and as the handler's first
+    // instruction read it: stored, not checked (Task 26 compares them with BlastEm). Measured
+    // 2026-12-08: DFFBh and E01Fh; MAME 0.276 gives E027h and E078h
+    eprintln!("exceptions.s: HV in the loop {:04X}, in the VINT handler {:04X}", w(0x40), w(0x42));
+    // UNVERIFIED, both: the PC a division by zero and an address error stack, as bytes past the
+    // instruction. The 68000 follows SingleStepTests (the DIVU's and the MOVE's own address);
+    // MAME 0.276 stacks the next instruction (+2) for both. Task 26 settles them against BlastEm
+    assert_eq!(w(0x4A), 0, "division by zero");
+    assert_eq!(w(0x4C), 0, "address error");
+}
+
+#[test]
+fn tas() {
+    let mut t = Trace::on();
+    let mut g = Genesis::new(&assemble_for("genesis", "tests/vm/genesis/tas.s")).unwrap();
+    while g.cycle() < 2 * necro_vm::genesis::timing::CPU_PER_FRAME && g.halted().is_none() {
+        g.tick(&mut t);
+        if let Some(s) = g.take_stop() {
+            panic!("tas.s stopped: {s:?}");
+        }
+    }
+    assert_eq!(be16(&g.sys.ram, 0) as u32, PASS);
+    assert_eq!(g.sys.ram.bytes()[0x10..0x14], [0x00, 0x41, 0x80, 0x00], "every TAS write to work RAM was lost");
+    let lost = t.points.iter().filter(|p| p.text == "TAS write lost, as on the Mega Drive").count();
+    assert_eq!(lost, 4, "a point for each TAS on work RAM");
+}

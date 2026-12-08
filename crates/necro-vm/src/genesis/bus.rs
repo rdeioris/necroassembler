@@ -34,6 +34,11 @@
 //! it, the system reads a word for the VDP each clock the VDP asks for one (`dma_cycle`), from
 //! ROM or work RAM. The read is the VDP's bus cycle, on the `bus` lane as "VDP DMA".
 //!
+//! TAS's write is lost on work RAM: the 68000 keeps AS asserted from the read to the write of its
+//! read-modify-write cycle, and the Mega Drive's RAM does not take a write in such a cycle (games
+//! that rely on TAS break there). The write half of an `rmw` access to $E00000-$FFFFFF is dropped,
+//! with a point on the `bus` lane; the flags TAS sets come from its read, as always.
+//!
 //! ROM and RAM answer at once; DRAM refresh (`REFRESH_EVERY`, `REFRESH_CLOCKS`) is applied here
 //! once Task 26 has measured it.
 
@@ -365,7 +370,13 @@ impl CpuBus for System {
         match a.kind {
             Kind::Write => {
                 self.happened.write = range;
-                self.write(addr, a.byte, a.value, trace, cycle);
+                if a.rmw && addr >= 0xE0_0000 {
+                    // the 68000 holds AS from TAS's read to its write; the Mega Drive's work RAM
+                    // does not take a write in such a cycle, so the byte stays as it was read
+                    trace.point(Lane::Bus, cycle, "tas", || "TAS write lost, as on the Mega Drive".to_string());
+                } else {
+                    self.write(addr, a.byte, a.value, trace, cycle);
+                }
                 Reply::Ready(a.value)
             }
             kind => {
@@ -559,6 +570,24 @@ mod tests {
         assert_eq!(read(&mut sys, 0xC0_0009, true), 5, "the H counter: 100 master clocks are 10 pixels");
         assert_eq!(sys.peek(0xC0_0008), Some(0), "peek leaves the VDP alone");
         assert!(sys.happened.tmss.is_none() && sys.happened.unmapped.is_none());
+    }
+
+    #[test]
+    fn a_tas_write_to_work_ram_is_lost() {
+        let mut sys = System::new(&[0; 0x200]);
+        sys.ram.write8(0x1234, 0x05);
+        let mut t = Trace::on();
+        let a = Access { kind: Kind::Write, addr: 0xFF_1234, byte: true, fc: 5, value: 0x85, rmw: true };
+        assert_eq!(sys.access(&a, &mut t, 7), Reply::Ready(0x85));
+        assert_eq!(sys.ram.read8(0x1234), 0x05, "the byte as it was read");
+        assert!(t
+            .points
+            .iter()
+            .any(|p| p.lane == Lane::Bus && p.cycle == 7 && p.text == "TAS write lost, as on the Mega Drive"));
+        // an ordinary write still lands
+        let a = Access { rmw: false, ..a };
+        sys.access(&a, &mut t, 8);
+        assert_eq!(sys.ram.read8(0x1234), 0x85);
     }
 
     #[test]
