@@ -331,6 +331,13 @@ impl M68k {
         }
     }
 
+    /// The running instruction's `Ir` has run: IRD holds the next instruction's opcode, at
+    /// `ird_pc` (which is the running one's own address for a branch to itself).
+    pub fn next_latched(&self) -> bool {
+        let ops = program(self.prog);
+        matches!(self.prog, Program::Instr(_)) && ops[..self.op.min(ops.len())].iter().any(|o| matches!(o, Op::Ir))
+    }
+
     pub fn supervisor(&self) -> bool {
         self.sr & SR_S != 0
     }

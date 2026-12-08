@@ -216,14 +216,37 @@ test("debugger (Mega Drive): runs to the vblank handler, steps back, reads memor
 });
 
 test("debugger (Mega Drive): the pad is recorded and replayed", () => {
+  // input.s is in its setup until about frame 4 (600,000 cycles); by 700,000 its main loop has
+  // read the pad into D7 and set the ball's palette at FF0006h (A: PAL1, 2000h)
+  const ballPal = (d) => Array.from(d.memory(0xff0006, 2, "cpu")).map((b) => b.toString(16).padStart(2, "0")).join("");
+  // live: pressed at 200,000 and run on
+  const { d: live } = mdSession("input");
+  live.run(200_000);
+  live.input(0, 0x40); // A
+  live.run(500_000);
+  const l = JSON.parse(live.state());
+  assertEqual(l.cycle, 700_000, "ran on");
+  live.free();
+  // replayed: pressed at 200,000, then back before the press and its snapshot, so going on to
+  // 700,000 replays it from the recording alone (no snapshot after the press exists)
   const { d } = mdSession("input");
   d.run(200_000);
-  d.input(0, 0x40); // A
-  d.run(300_000);
+  d.input(0, 0x40);
+  d.seek(100_000);
+  assertEqual(JSON.parse(d.state()).pad, 0, "not pressed yet");
+  d.seek(700_000);
   const s1 = JSON.parse(d.state());
-  d.seek(250_000);
-  d.seek(500_000);
-  assertEqual(JSON.parse(d.state()).cpu.d, s1.cpu.d, "the same registers after replaying the press");
-  assertEqual(s1.pad, 0x40, "the pad's state");
+  assertEqual(s1.pad, 0x40, "the press replayed");
+  assertEqual(s1.cpu.d, l.cpu.d, "the same registers as the live run");
+  assertEqual(s1.cpu.d[7].slice(-2), "40", "the program read A");
+  assertEqual(ballPal(d), "2000", "A turned the ball red");
   d.free();
+  // never pressed
+  const { d: none } = mdSession("input");
+  none.run(700_000);
+  const s0 = JSON.parse(none.state());
+  assertEqual(s0.pad, 0, "no press");
+  assertEqual(s0.cpu.d[7].slice(-2), "00", "nothing read");
+  assertEqual(ballPal(none), "0000", "the ball's palette unchanged");
+  none.free();
 });

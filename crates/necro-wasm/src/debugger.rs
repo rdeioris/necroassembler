@@ -12,6 +12,9 @@
 //! d.audio(0, 768 * 100);            // an Int16Array: 44.1 kHz stereo, interleaved L,R
 //! d.audio_peaks(0, 768 * 100, 400); // per pixel: minL, maxL, minR, maxR
 //! JSON.parse(d.state());          // registers, the GTE, the 5 stages, bus, timers, DMA...
+//!
+//! const md = Debugger.load("genesis", rom.bytes, rom.listing, {}); // a Mega Drive cartridge
+//! md.memory(0, 128, "cram");      // spaces: Debugger.spaces("genesis")
 //! ```
 
 use js_sys::{Array, Reflect, Uint8Array};
@@ -72,7 +75,8 @@ pub struct Debugger {
 #[wasm_bindgen]
 impl Debugger {
     /// A session on `exe`: a PS-X EXE for "psx", a cartridge ROM for "genesis". `listing` is
-    /// assemble()'s, for source lines. For "psx", `options.bios`, `{ rom: Uint8Array, symbols: string }`, boots OpenBIOS first.
+    /// assemble()'s, for source lines. For "psx", `options.bios`, `{ rom: Uint8Array, symbols:
+    /// string }`, boots OpenBIOS first.
     pub fn load(target: &str, exe: &[u8], listing: JsValue, options: JsValue) -> Result<Debugger, JsValue> {
         if target != "psx" && target != "genesis" {
             return Err(JsValue::from_str(&format!("the debugger knows psx and genesis, not '{target}'")));

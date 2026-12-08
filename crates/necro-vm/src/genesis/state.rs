@@ -2,8 +2,8 @@
 //! (registers, SR and its flags by name, IRD and IRC, the instruction running and the prefetched one
 //! with their source lines, the bus cycle in progress, the wait cause, the exception being
 //! processed), the VDP (its 24 registers raw and decoded, the command latch, the FIFO's entries, the
-//! DMA in progress, the status, the HV counter, the beam, the pending interrupts), the interrupt
-//! level on IPL, the Z80's BUSREQ, RESET and bank, the pad and TMSS.
+//! DMA in progress, the status, the HV counter, the beam, the pending interrupts), the bus owner
+//! (the 68000 or a VDP DMA), the interrupt level on IPL, the Z80's BUSREQ, RESET and bank, the pad and TMSS.
 //!
 //! Every address and PC is 24 bits, written as 6 hex digits: only A23-A1 go out.
 
@@ -45,6 +45,7 @@ fn flags(sr: u16) -> String {
 }
 
 impl Genesis {
+    /// The state as a JSON object; `line_of` gives the source file and line of a 24-bit address.
     pub fn state_json(&self, line_of: &dyn Fn(u32) -> Option<(String, u32)>) -> String {
         let cpu = &self.cpu;
         let sys = &self.sys;
@@ -65,13 +66,12 @@ impl Genesis {
             }
         };
         // the instruction in IRD, once the running one's `Ir` has latched it
-        let next = match running {
-            Some((pc, _)) if cpu.ird_pc & MASK != pc => {
-                let mut f = vec![("pc", h6(cpu.ird_pc))];
-                source(&mut f, cpu.ird_pc);
-                obj(&f)
-            }
-            _ => "null".to_string(),
+        let next = if cpu.next_latched() {
+            let mut f = vec![("pc", h6(cpu.ird_pc))];
+            source(&mut f, cpu.ird_pc);
+            obj(&f)
+        } else {
+            "null".to_string()
         };
         // the cycle's clock: a cycle is 4 clocks, and wait clocks after the third while waiting
         let bus = match cpu.current {
@@ -90,7 +90,7 @@ impl Genesis {
         };
         // A7 is the active one; the field of the active one is stale
         let (usp, ssp) = if cpu.supervisor() { (cpu.usp, cpu.a[7]) } else { (cpu.a[7], cpu.ssp) };
-        let opt = |s: Option<String>| s.map(|s| str(&s)).unwrap_or("null".to_string());
+        let opt = |s: Option<String>| s.map_or_else(|| "null".to_string(), |s| str(&s));
         let cpu_json = obj(&[
             ("d", arr(cpu.d.iter().map(|&v| hex(v)))),
             ("a", arr(cpu.a.iter().map(|&v| hex(v)))),
@@ -133,6 +133,9 @@ impl Genesis {
             ("vint", vdp.vint_pending.to_string()),
             ("hint", vdp.hint_pending.to_string()),
         ]);
+        // a DMA from the 68000's bus holds it while the 68000 has granted it; the Z80 does not run
+        // yet, so it never takes the 68000's bus
+        let owner = if vdp.wants_bus() && cpu.bus_granted() { "VDP DMA" } else { "68000" };
         let z80 = &sys.z80;
         obj(&[
             ("machine", str("genesis")),
@@ -141,6 +144,7 @@ impl Genesis {
             ("scanline", vdp.line.to_string()),
             ("pixel", vdp.pixel.to_string()),
             ("cpu", cpu_json),
+            ("busowner", str(owner)),
             ("vdp", vdp_json),
             ("irq", obj(&[("ipl", vdp.ipl().to_string())])),
             (
@@ -184,6 +188,7 @@ mod tests {
         assert!(s.contains("\"ird\":\"7005\""), "{s}");
         assert!(s.contains("\"irc\":\"7005\""), "{s}");
         assert!(s.contains("\"h40\":"), "{s}");
+        assert!(s.contains("\"busowner\":\"68000\""), "{s}");
         assert!(s.contains("\"d\":[\"00000005\","), "{s}");
         assert!(
             s.contains("\"a\":[\"00000000\",") && s.contains("\"00FFFE00\"],\"usp\":\"000000\",\"ssp\":\"FFFE00\""),
@@ -216,5 +221,25 @@ mod tests {
         let fresh = Genesis::new(&moveq_rom()).unwrap();
         assert!(fresh.state_json(&|_| None).contains("\"instr\":null"), "reset runs no instruction");
         assert!(fresh.state_json(&|_| None).contains("\"exception\":\"reset\""));
+    }
+
+    #[test]
+    fn a_branch_to_itself_shows_itself_as_the_next_instruction() {
+        // vectors SSP FFFE00h, PC 200h; at 200h: bra.s *
+        let mut rom = vec![0u8; 0x400];
+        rom[0..8].copy_from_slice(&[0x00, 0xFF, 0xFE, 0x00, 0x00, 0x00, 0x02, 0x00]);
+        rom[0x200..0x202].copy_from_slice(&[0x60, 0xFE]);
+        let mut g = Genesis::new(&rom).unwrap();
+        let mut t = Trace::default();
+        for _ in 0..200 {
+            g.tick(&mut t);
+        }
+        while !g.cpu.next_latched() {
+            g.tick(&mut t);
+            assert!(g.cycle() < 400, "the branch never latched its target");
+        }
+        let s = g.state_json(&|_| Some(("main.s".to_string(), 9)));
+        assert!(s.contains("\"instr\":{\"pc\":\"000200\",\"text\":\"bra.s "), "{s}");
+        assert!(s.contains("\"next\":{\"pc\":\"000200\",\"file\":\"main.s\",\"line\":9}"), "{s}");
     }
 }
