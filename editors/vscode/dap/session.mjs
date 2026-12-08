@@ -26,6 +26,9 @@ export class Session {
     /** While set, only `temp` is armed: the launch's run to the sideload hears nothing else. */
     this.isolate = false;
     this.paused = false;
+    /** The promise of the run loop in flight, if any; and whether a seek is pausing it. */
+    this.running = null;
+    this.seeking = false;
     this.lastStop = 0;
     this.refs = [];
   }
@@ -125,6 +128,49 @@ export class Session {
     this.paused = true;
   }
 
+  /** Goes to a cycle (from a timeline click): a stop the debugger's views follow. */
+  async seek({ cycle }) {
+    if (this.running) {
+      this.seeking = true;
+      this.paused = true;
+      try { await this.running; } finally { this.seeking = false; }
+    }
+    this.d.seek(Math.max(0, Math.floor(cycle)));
+    this._stopped("goto");
+  }
+
+  setButtons({ buttons }) {
+    this.d.set_buttons(buttons >>> 0);
+  }
+
+  audio({ from, to }) {
+    return this.d.audio(from, to);
+  }
+
+  lanes() {
+    return this.necro.Debugger.lanes();
+  }
+
+  /** What a panel draws: the state, the memories of the views asked for, and a timeline window. */
+  snapshot({ views = [], timeline = null } = {}) {
+    const state = JSON.parse(this.d.state());
+    const memories = {};
+    for (const v of views) {
+      const m = this.desc.memories && this.desc.memories[v];
+      if (m) memories[v] = this.d.memory(0, m[1], m[0]);
+    }
+    let tl = null;
+    if (timeline) {
+      const { from, to, width, lanes } = timeline;
+      tl = {
+        from, to,
+        events: JSON.parse(this.d.events(from, Math.min(to, state.frontier), lanes, Math.max(1, width))),
+        peaks: this.d.audio_peaks(from, to, Math.max(1, width)),
+      };
+    }
+    return { state, memories, timeline: tl };
+  }
+
   stepIn() {
     this.d.step_instr(1);
     this._stopped("step");
@@ -188,7 +234,12 @@ export class Session {
   }
 
   /** Runs a chunk at a time until a breakpoint, an error or Pause: { kind, text? }. */
-  async _run() {
+  _run() {
+    this.running = this._runLoop().finally(() => (this.running = null));
+    return this.running;
+  }
+
+  async _runLoop() {
     this.paused = false;
     for (;;) {
       const r = JSON.parse(this.d.run(this.desc.chunk));
@@ -204,7 +255,7 @@ export class Session {
   }
 
   _reportStop(stop) {
-    if (stop.kind === "pause") this._stopped("pause");
+    if (stop.kind === "pause") { if (!this.seeking) this._stopped("pause"); }
     else if (stop.kind === "error") this._stopped("exception", stop.text);
     else this._stopped("breakpoint", stop.text);
   }

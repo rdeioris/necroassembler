@@ -198,6 +198,8 @@ test("debugger: runs back to the previous breakpoint, and describes the machine"
   assertEqual(d.cycle(), hit, "the same cycle");
   const desc = JSON.parse(necro.Debugger.describe("psx"));
   assertEqual(desc.machine, "psx");
+  assertEqual(desc.views, ["gpu", "spu", "pad", "timeline"]);
+  assertEqual(desc.memories.gpu, ["vram", 1048576]);
   assert(desc.breakpoints.some((b) => b.id === "unmapped" && b.default), "unmapped on by default");
   let threw = false;
   try { necro.Debugger.describe("genesis"); } catch { threw = true; }

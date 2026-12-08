@@ -500,5 +500,52 @@ test("adapter: once disconnected, terminated or ended, it sends nothing more", a
   }
 });
 
+test("engine: a snapshot carries the state, the views' memories and a timeline window", async () => {
+  const { s } = engine();
+  await s.launch({ program: FIXTURE, stopOnEntry: true });
+  s.setBreakpoints({ file: FIXTURE, lines: [at("after")] });
+  await s.continue();
+  const lanes = s.lanes();
+  assert(lanes.includes("Audio"), `lanes ${lanes}`);
+  const snap = s.snapshot({ views: ["gpu", "spu", "pad"], timeline: { from: 0, to: 2000, width: 100, lanes } });
+  assertEqual(snap.memories.gpu.length, 1024 * 1024);
+  assertEqual(snap.memories.spu.length, 512 * 1024);
+  assert(!("pad" in snap.memories), "a view without a memory gets none");
+  assert(Array.isArray(snap.timeline.events.runs), "events");
+  assertEqual(snap.timeline.peaks.length, 100 * 4);
+  assertEqual(snap.state.cycle, s.status().cycle);
+});
+
+test("engine: seeking is a stop the debugger views follow; buttons are recorded", async () => {
+  const { s, stops } = engine();
+  await s.launch({ program: FIXTURE, stopOnEntry: true });
+  s.setBreakpoints({ file: FIXTURE, lines: [at("after")] });
+  await s.continue();
+  await s.seek({ cycle: 10 });
+  assertEqual(stops().at(-1).reason, "goto");
+  assertEqual(s.status().cycle, 10);
+  s.setButtons({ buttons: 0x4000 });
+  s.stepIn();
+  assertEqual(s.snapshot({}).state.pad, 16384, "the pad holds what was set");
+  s.setBreakpoints({ file: FIXTURE, lines: [] });
+  const running = s.continue(); // the program loops: let it make some sound, then pause
+  await new Promise((r) => setTimeout(r, 100));
+  s.pause();
+  await running;
+  const a = s.audio({ from: 0, to: s.status().cycle });
+  assert(a.length > 0 && a.length % 2 === 0, `audio ${a.length}`);
+});
+
+test("engine: seek while running pauses first", async () => {
+  const { s, stops } = engine();
+  await s.launch({ program: FIXTURE, stopOnEntry: true });
+  const running = s.continue();
+  await new Promise((r) => setTimeout(r, 50));
+  await s.seek({ cycle: 5 });
+  await running;
+  assertEqual(stops().at(-1).reason, "goto");
+  assertEqual(s.status().cycle, 5);
+});
+
 const failed = await runTests();
 process.exit(failed ? 1 : 0);
