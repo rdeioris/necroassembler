@@ -13,6 +13,7 @@ macro_rules! per_size {
 
 pub mod arith;
 pub mod bcd;
+pub mod flow;
 pub mod logic;
 pub mod moves;
 pub mod muldiv;
@@ -36,7 +37,8 @@ pub fn decode(op: u16) -> Vec<Op> {
         // Line 1010 and line 1111 emulators: exceptions 10 and 11.
         0xA000..=0xAFFF => vec![Op::Do(|c| c.raise(10))],
         0xF000..=0xFFFF => vec![Op::Do(|c| c.raise(11))],
-        _ => moves::decode(op)
+        _ => flow::decode(op)
+            .or_else(|| moves::decode(op))
             .or_else(|| arith::decode(op))
             .or_else(|| logic::decode(op))
             .or_else(|| shift::decode(op))

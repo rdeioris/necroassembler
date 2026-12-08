@@ -127,22 +127,59 @@ const MUST_PASS: &[&str] = &[
     "ABCD",
     "SBCD",
     "NBCD",
+    // Task 13: program flow
+    "Bcc",
+    "BSR",
+    "DBcc",
+    "JMP",
+    "JSR",
+    "RTS",
+    "RTR",
+    "RTE",
+    "TRAP",
+    "TRAPV",
+    "CHK",
+    "RESET",
 ];
 
 /// Tests skipped because they need exceptions (Task 14 empties this): (file, test name).
 const NEEDS_EXCEPTIONS: &[(&str, &str)] = &[];
 
 /// The exceptions whose processing is Task 14's that the rule below skips tests for: (vector, the
-/// addresses its two words are read at). An address error, and a division by zero.
-const PENDING_EXCEPTIONS: &[(u8, u32, u32)] = &[(3, 0xC, 0xE), (5, 0x14, 0x16)];
+/// addresses its two words are read at, whether its processing starts with idle clocks). An address
+/// error, a division by zero, CHK, TRAPV, a privilege violation and TRAP #0-#15. TRAPV's alone
+/// starts at once with the stack frame: in its vectors the prefetch is followed by a write.
+const PENDING_EXCEPTIONS: &[(u8, u32, u32, bool)] = &[
+    (3, 0xC, 0xE, true),
+    (5, 0x14, 0x16, true),
+    (6, 0x18, 0x1A, true),
+    (7, 0x1C, 0x1E, false),
+    (8, 0x20, 0x22, true),
+    (32, 0x80, 0x82, true),
+    (33, 0x84, 0x86, true),
+    (34, 0x88, 0x8A, true),
+    (35, 0x8C, 0x8E, true),
+    (36, 0x90, 0x92, true),
+    (37, 0x94, 0x96, true),
+    (38, 0x98, 0x9A, true),
+    (39, 0x9C, 0x9E, true),
+    (40, 0xA0, 0xA2, true),
+    (41, 0xA4, 0xA6, true),
+    (42, 0xA8, 0xAA, true),
+    (43, 0xAC, 0xAE, true),
+    (44, 0xB0, 0xB2, true),
+    (45, 0xB4, 0xB6, true),
+    (46, 0xB8, 0xBA, true),
+    (47, 0xBC, 0xBE, true),
+];
 
 /// The other tests that need exceptions, by rule rather than by name (there are tens of thousands):
 /// the vectors expect one of `PENDING_EXCEPTIONS` (they read its vector), the 68000 raised that
 /// same exception, whose processing is Task 14's, and it got there at the same point: the bus
 /// cycles it ran (`done`) are exactly the vectors' up to the exception, whose first entry is its
-/// idle clocks. Task 14 removes the rule.
+/// idle clocks (TRAPV's: its first stack write). Task 14 removes the rule.
 fn needs_exception(t: &Test, cpu: &M68k, done: &[(Tx, bool)]) -> bool {
-    let pending = PENDING_EXCEPTIONS.iter().any(|&(v, hi, lo)| {
+    let pending = PENDING_EXCEPTIONS.iter().find(|&&(v, hi, lo, _)| {
         let reads_vector = |w: &[Tx]| match (&w[0], &w[1]) {
             (Tx::Bus('r', _, _, a, false, _), Tx::Bus('r', _, _, b, false, _)) => *a == hi && *b == lo,
             _ => false,
@@ -150,14 +187,15 @@ fn needs_exception(t: &Test, cpu: &M68k, done: &[(Tx, bool)]) -> bool {
         let halted = format!("exception {v} is not emulated yet");
         t.tx.windows(2).any(reads_vector) && cpu.halted.as_deref() == Some(halted.as_str())
     });
-    if !pending {
+    let Some(&(_, _, _, idle_first)) = pending else {
         return false;
-    }
+    };
     let mut done = merge_rmw(done.to_vec());
-    if let Some(Tx::Idle(_)) = done.last() {
+    if let (true, Some(Tx::Idle(_))) = (idle_first, done.last()) {
         done.pop();
     }
-    t.tx.len() > done.len() && t.tx.starts_with(&done) && matches!(t.tx[done.len()], Tx::Idle(_))
+    let first = |x: &Tx| if idle_first { matches!(x, Tx::Idle(_)) } else { matches!(x, Tx::Bus('w', ..)) };
+    t.tx.len() > done.len() && t.tx.starts_with(&done) && first(&t.tx[done.len()])
 }
 
 /// Tests whose data is wrong (github.com/SingleStepTests/680x0/issues/4): (file, test name).
@@ -192,7 +230,7 @@ const PLANNED: &[(&str, u8)] = &[
     ("BSR", 13),
     ("BTST", 10),
     ("Bcc", 13),
-    ("CHK", 14),
+    ("CHK", 13),
     ("CLR.b", 8),
     ("CLR.l", 8),
     ("CLR.w", 8),
@@ -256,7 +294,7 @@ const PLANNED: &[(&str, u8)] = &[
     ("ORItoCCR", 10),
     ("ORItoSR", 10),
     ("PEA", 8),
-    ("RESET", 14),
+    ("RESET", 13),
     ("ROL.b", 11),
     ("ROL.l", 11),
     ("ROL.w", 11),
@@ -284,8 +322,8 @@ const PLANNED: &[(&str, u8)] = &[
     ("SWAP", 8),
     ("Scc", 10),
     ("TAS", 10),
-    ("TRAP", 14),
-    ("TRAPV", 14),
+    ("TRAP", 13),
+    ("TRAPV", 13),
     ("TST.b", 8),
     ("TST.l", 8),
     ("TST.w", 8),

@@ -251,6 +251,28 @@ fn address_(ops: &mut Vec<Op>, mode: Mode, size: Size, read: bool) {
     }
 }
 
+/// Pushes the ops that compute the target of JMP or JSR (a control mode) into `t.ea`. Unlike
+/// `address`, there is no prefetch past the last extension word, which stays in IRC: the queue is
+/// refilled from the target. In its place the vectors show idle clocks: 2 with a displacement or
+/// an absolute word, 6 with an index; an absolute long fetches its low word and takes none.
+pub fn jump_address(ops: &mut Vec<Op>, mode: Mode) {
+    match mode {
+        Mode::Ind(n) => ops.push(Op::Do(IND[n as usize])),
+        Mode::Disp(n) => ops.extend([Op::Idle(2), Op::Do(DISP[n as usize])]),
+        Mode::Index(n) => ops.extend([Op::Idle(6), Op::Do(INDEXED[n as usize])]),
+        Mode::AbsW => ops.extend([Op::Idle(2), Op::Do(|c| c.t.ea = sext16(c.irc))]),
+        Mode::AbsL => {
+            abs_l_high(ops);
+            ops.push(Op::Do(|c| c.t.ea |= c.irc as u32));
+        }
+        Mode::PcDisp => {
+            ops.extend([Op::Idle(2), Op::Do(|c| c.t.ea = c.pc.wrapping_sub(2).wrapping_add(sext16(c.irc)))])
+        }
+        Mode::PcIndex => ops.extend([Op::Idle(6), Op::Do(|c| c.t.ea = c.pc.wrapping_sub(2).wrapping_add(index(c)))]),
+        _ => unreachable!("{mode:?} is not a control mode"),
+    }
+}
+
 /// The first half of an absolute long address: the high word from IRC, then the prefetch that
 /// brings the low word in.
 pub fn abs_l_high(ops: &mut Vec<Op>) {

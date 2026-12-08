@@ -164,6 +164,8 @@ pub struct M68k {
     /// The last wait's cause, while waiting.
     pub waiting: Option<&'static str>,
     pub halted: Option<String>,
+    /// STOP ran: no instruction runs until an interrupt (Task 14) or a reset.
+    pub stopped: bool,
     pub t: Temps,
     /// The program running, the op it is on and the clocks spent in that op.
     prog: Program,
@@ -202,6 +204,7 @@ impl M68k {
             current: None,
             waiting: None,
             halted: None,
+            stopped: false,
             t: Temps::default(),
             prog: Program::Reset,
             op: 0,
@@ -217,6 +220,7 @@ impl M68k {
     /// Starts the reset program: SSP from $000000, PC from $000004, then two prefetches.
     pub fn reset(&mut self) {
         self.halted = None;
+        self.stopped = false;
         self.start(Program::Reset);
     }
 
@@ -275,7 +279,7 @@ impl M68k {
     /// One clock.
     pub fn tick(&mut self, bus: &mut impl CpuBus, trace: &mut Trace, cycle: u64) {
         self.retired = None;
-        if self.halted.is_some() {
+        if self.halted.is_some() || self.stopped {
             return;
         }
         if self.fresh {
@@ -327,7 +331,7 @@ impl M68k {
                 Op::Jump(cond, to) => self.op = if cond(self) { to as usize } else { self.op + 1 },
                 Op::Ir => {
                     self.ird = self.irc;
-                    self.ird_pc = self.pc.wrapping_sub(2) & 0xFF_FFFF;
+                    self.ird_pc = self.pc.wrapping_sub(2);
                     self.op += 1;
                 }
                 Op::Idle(0) => self.op += 1,
@@ -344,10 +348,14 @@ impl M68k {
         self.start(Program::Exception(vector));
     }
 
-    /// The last op of the program ended: an instruction retires, and the one in IRD starts.
+    /// The last op of the program ended: an instruction retires, and the one in IRD starts, unless
+    /// it was a STOP.
     fn finish(&mut self) {
         if let Program::Instr(_) = self.prog {
             self.retired = Some(self.instr_pc);
+        }
+        if self.stopped {
+            return;
         }
         // Task 14 checks trace, pending interrupts and STOP here.
         self.start(Program::Instr(self.ird));
@@ -458,7 +466,8 @@ impl M68k {
         match op {
             Op::Np => {
                 self.irc = v;
-                self.pc = self.pc.wrapping_add(2) & 0xFF_FFFF;
+                // PC has 32 bits; only A23-A1 go out (the vectors keep the high byte)
+                self.pc = self.pc.wrapping_add(2);
             }
             Op::Read { sz: Sz::Byte, .. } | Op::RmwRead { .. } => {
                 self.t.data = (self.t.data & !0xFF) | (v & 0xFF) as u32
@@ -504,6 +513,7 @@ impl Component for M68k {
         w.opt_u32(self.retired);
         w.bool(self.halted.is_some());
         w.bytes(self.halted.as_deref().unwrap_or("").as_bytes());
+        w.bool(self.stopped);
         match self.prog {
             Program::Reset => w.u8(0),
             Program::Instr(op) => {
@@ -554,6 +564,7 @@ impl Component for M68k {
         let halted = r.bool();
         let text = String::from_utf8_lossy(r.bytes()).into_owned();
         self.halted = halted.then_some(text);
+        self.stopped = r.bool();
         self.prog = match r.u8() {
             0 => Program::Reset,
             1 => Program::Instr(r.u16()),

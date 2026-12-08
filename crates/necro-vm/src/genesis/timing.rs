@@ -14,3 +14,6 @@ pub const BUS_CYCLE: u8 = 4;
 pub const DTACK_CLOCK: u8 = 2;
 /// Idle clocks before reset reads its vectors. ESTIMATE: settled against BlastEm in Task 26.
 pub const RESET_IDLE: u8 = 0;
+/// Clocks the RESET instruction holds the RESET line asserted (MC68000 user's manual). The Mega
+/// Drive wires the line to nothing the CPU sees, so they are idle clocks.
+pub const RESET_LINE: u8 = 124;
