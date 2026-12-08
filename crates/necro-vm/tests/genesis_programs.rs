@@ -52,3 +52,18 @@ fn z80_bus() {
     assert_eq!(g.sys.sound.psg[0], 0x1AC);
     assert_eq!(g.sys.sound.psg[4..6], [15, 15]);
 }
+
+#[test]
+fn vdp_ports() {
+    let g = run("tests/vm/genesis/vdp_ports.s", 4, |_| {});
+    assert_eq!(be16(&g.sys.ram, 0) as u32, PASS);
+    assert_eq!(be16(&g.sys.ram, 0x10), 1, "one VINT taken");
+    assert!(be16(&g.sys.ram, 0x12) >= 1, "a HINT taken");
+    let v = &g.sys.vdp;
+    // check 7's data write went to 0000h, the address of the pending first word
+    assert_eq!(v.vram.bytes()[0..4], [0x00, 0x00, 0x56, 0x78]);
+    assert_eq!(v.vram.bytes()[0x10..0x12], [0xDD, 0xCC]);
+    assert_eq!(v.cram.bytes()[0..4], [0x0E, 0x24, 0x0E, 0xEE]);
+    assert_eq!(v.vsram.bytes()[0..4], [0x01, 0x23, 0x02, 0xF0]);
+    assert_eq!((v.regs[0], v.regs[1], v.regs[12], v.regs[15]), (0x04, 0x44, 0x81, 0x02));
+}

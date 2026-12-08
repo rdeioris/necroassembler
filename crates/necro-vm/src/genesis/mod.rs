@@ -2,7 +2,7 @@
 //! One timeline cycle is one 68000 clock.
 //!
 //! The machine owns the 68000 and the system (`bus.rs`: the ROM, work RAM, I/O, TMSS and the
-//! chips still to come) and ticks them once a cycle: the VDP first (Task 18), then the 68000,
+//! chips still to come) and ticks them once a cycle: the VDP first, 7 master clocks, then the 68000,
 //! whose bus cycles reach the system through `CpuBus`. After the tick the breakpoints look at what
 //! the cycle did. It starts at reset: the 68000 reads its SSP and PC from the cartridge's vectors.
 //!
@@ -16,6 +16,7 @@ pub mod lanes;
 pub mod m68k;
 pub mod sound;
 pub mod timing;
+pub mod vdp;
 pub mod z80;
 
 pub use self::breakpoint::Breakpoint;
@@ -61,8 +62,15 @@ impl Genesis {
             stop: None,
             halted: None,
         };
-        g.cpu.reset();
+        g.reset();
         Ok(g)
+    }
+
+    /// Resets the 68000 (the console's reset line; the VDP and the rest keep their state), and
+    /// abandons a bus cycle it had in progress.
+    pub fn reset(&mut self) {
+        self.cpu.reset();
+        self.sys.cpu_reset();
     }
 
     /// The 68000's view of memory without side effects (VDP ports and I/O read as 0).
@@ -81,7 +89,7 @@ impl Machine for Genesis {
             return;
         }
         self.sys.happened = Happened::default();
-        // the VDP ticks here (Task 18)
+        self.sys.vdp.tick(timing::MCLK_PER_CPU, trace, self.cycle);
         self.sys.io.trace_pad(trace, self.cycle);
         self.cpu.tick(&mut self.sys, trace, self.cycle);
         self.cycle += 1;
@@ -125,10 +133,11 @@ impl Machine for Genesis {
         self.stop = None;
     }
 
-    /// Work RAM and the Z80's RAM; VRAM, CRAM, VSRAM (Task 18) and the frame buffer (Task 21) are
-    /// added after them, so earlier snapshots stay valid.
+    /// Work RAM, the Z80's RAM, VRAM, CRAM and VSRAM, in the order they were added; the frame
+    /// buffer (Task 21) comes after them.
     fn memories(&self) -> Vec<&PagedMem> {
-        vec![&self.sys.ram, &self.sys.z80.ram]
+        let v = &self.sys.vdp;
+        vec![&self.sys.ram, &self.sys.z80.ram, &v.vram, &v.cram, &v.vsram]
     }
 
     /// Port 0 is the pad in port 1: its buttons, 1 = pressed, bit 0 Up, 1 Down, 2 Left, 3 Right,
@@ -140,7 +149,8 @@ impl Machine for Genesis {
     }
 
     fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
-        vec![&mut self.sys.ram, &mut self.sys.z80.ram]
+        let v = &mut self.sys.vdp;
+        vec![&mut self.sys.ram, &mut self.sys.z80.ram, &mut v.vram, &mut v.cram, &mut v.vsram]
     }
 }
 
@@ -224,6 +234,100 @@ mod tests {
         }
         assert_eq!(a.cycle(), b.cycle());
         assert_eq!(a.state_hash(), b.state_hash());
+    }
+
+    /// Vectors SSP FFFE00h, PC 200h, level 6 autovector 300h. At 200h: unlock TMSS, turn VINT on,
+    /// unmask interrupts and loop; at 300h the handler counts VINTs at FF0000h.
+    fn vint_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x400];
+        rom[0..8].copy_from_slice(&[0x00, 0xFF, 0xFE, 0x00, 0x00, 0x00, 0x02, 0x00]);
+        rom[0x78..0x7C].copy_from_slice(&[0x00, 0x00, 0x03, 0x00]);
+        let code = [
+            0x23, 0xFC, 0x53, 0x45, 0x47, 0x41, 0x00, 0xA1, 0x40, 0x00, // move.l #'SEGA',$A14000
+            0x33, 0xFC, 0x81, 0x64, 0x00, 0xC0, 0x00, 0x04, // move.w #$8164,$C00004
+            0x46, 0xFC, 0x20, 0x00, // move.w #$2000,sr
+            0x60, 0xFE, // bra.s *
+        ];
+        rom[0x200..0x200 + code.len()].copy_from_slice(&code);
+        // addq.w #1,$FF0000 ; rte
+        rom[0x300..0x308].copy_from_slice(&[0x52, 0x79, 0x00, 0xFF, 0x00, 0x00, 0x4E, 0x73]);
+        rom
+    }
+
+    #[test]
+    fn vint_reaches_the_68000_and_is_acknowledged() {
+        let mut g = Genesis::new(&vint_rom()).unwrap();
+        let mut t = Trace::on();
+        for _ in 0..3 * timing::CPU_PER_FRAME {
+            g.tick(&mut t);
+            assert!(g.take_stop().is_none());
+        }
+        assert_eq!(be16(&g.sys.ram, 0), 3, "one VINT a frame");
+        assert!(!g.sys.vdp.vint_pending);
+        let irq: Vec<&str> = t.points.iter().filter(|p| p.lane == Lane::Irq).map(|p| p.text.as_str()).collect();
+        assert_eq!(irq[..2], ["VINT raised (level 6)", "level 6 acknowledged"]);
+    }
+
+    #[test]
+    fn a_snapshot_in_the_middle_of_an_iack_continues_identically() {
+        let rom = vint_rom();
+        let mut a = Genesis::new(&rom).unwrap();
+        let mut t = Trace::default();
+        // into the IACK's VPA wait, a few clocks in
+        let mut waits = 0;
+        while waits < 3 {
+            a.tick(&mut t);
+            assert!(a.cycle() < 2 * timing::CPU_PER_FRAME, "no IACK");
+            waits = if a.cpu.waiting == Some(m68k::VPA) { waits + 1 } else { 0 };
+        }
+        let mut w = Writer::new();
+        a.save(&mut w);
+        let mut b = Genesis::new(&rom).unwrap();
+        let mut r = Reader::new(&w.buf);
+        b.restore(&mut r);
+        assert!(r.done());
+        for (mb, ma) in b.memories_mut().into_iter().zip(a.memories()) {
+            mb.write_slice(0, ma.bytes());
+        }
+        assert_eq!(a.state_hash(), b.state_hash());
+        let (mut ta, mut tb) = (Trace::on(), Trace::on());
+        for _ in 0..2_000 {
+            a.tick(&mut ta);
+            b.tick(&mut tb);
+        }
+        assert_eq!(a.cycle(), b.cycle());
+        assert_eq!(a.state_hash(), b.state_hash());
+        let log = |t: &Trace| -> Vec<(u64, u64, String)> {
+            t.runs.iter().filter(|r| r.lane == Lane::Bus).map(|r| (r.from, r.to, r.text.clone())).collect()
+        };
+        assert!(log(&ta).iter().any(|(_, _, s)| s.contains("FF0000")), "the handler ran: {:?}", log(&ta));
+        assert_eq!(log(&ta), log(&tb));
+        assert_eq!(be16(&b.sys.ram, 0), 1);
+    }
+
+    #[test]
+    fn a_reset_abandons_an_iack_in_progress() {
+        let mut g = Genesis::new(&vint_rom()).unwrap();
+        let mut t = Trace::default();
+        while g.cpu.waiting != Some(m68k::VPA) {
+            g.tick(&mut t);
+        }
+        g.reset();
+        // VINT is still pending: the next IACK waits its full count again
+        let mut waits = 0;
+        while g.cpu.waiting != Some(m68k::VPA) {
+            g.tick(&mut t);
+            assert!(g.cycle() < timing::CPU_PER_FRAME, "no IACK after the reset");
+        }
+        while g.cpu.waiting == Some(m68k::VPA) {
+            waits += 1;
+            g.tick(&mut t);
+        }
+        assert_eq!(waits, timing::IACK_VPA_WAIT);
+        for _ in 0..200 {
+            g.tick(&mut t);
+        }
+        assert_eq!(be16(&g.sys.ram, 0), 1, "the handler ran once");
     }
 
     #[test]

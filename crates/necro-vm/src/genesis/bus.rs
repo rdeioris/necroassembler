@@ -7,7 +7,7 @@
 //! | $A10000-$A1001F     | the I/O chip: the version register, the ports                        |
 //! | $A11100, $A11200    | the Z80's BUSREQ and RESET                                           |
 //! | $A14000-$A14003     | TMSS                                                                 |
-//! | $C00000-$C0001F     | the VDP (Task 18) and the PSG at $C00011, locked until TMSS sees `'SEGA'` |
+//! | $C00000-$C0001F     | the VDP: data $C00000/2, control $C00004/6, HV counter $C00008-$C0000F; the PSG at $C00011/3; locked until TMSS sees `'SEGA'` |
 //! | $E00000-$FFFFFF     | 64 KB of work RAM, mirrored every 64 KB                              |
 //!
 //! Nothing else answers: on the console the 68000 waits for a DTACK that never comes and hangs.
@@ -15,8 +15,13 @@
 //! the `unmapped` breakpoint (always on) turns into a stop. Open bus is the last word a read
 //! carried.
 //!
-//! The VDP answers the interrupt acknowledge with VPA, so the 68000 takes the autovector: the
-//! IACK cycle answers `FFFFh` after `IACK_VPA_WAIT` wait clocks, the E clock's synchronisation.
+//! The VDP drives IPL (VINT at 6, HINT at 4) and answers the interrupt acknowledge with VPA, so the
+//! 68000 takes the autovector: the IACK cycle answers `FFFFh` after `IACK_VPA_WAIT` wait clocks,
+//! the E clock's synchronisation, and the VDP clears the pending interrupt of the level on A3-A1.
+//!
+//! A byte written to the VDP's data or control port is written to both halves of the word; a byte
+//! read takes its half of the word. A long access is two word accesses, the high word first (the
+//! 68000 makes them).
 //!
 //! ROM and RAM answer at once; DRAM refresh (`REFRESH_EVERY`, `REFRESH_CLOCKS`) is applied here
 //! once Task 26 has measured it.
@@ -26,13 +31,10 @@ use super::m68k::bus::{Access, CpuBus, Kind, Reply};
 use super::m68k::VPA;
 use super::sound::Sound;
 use super::timing::IACK_VPA_WAIT;
+use super::vdp::Vdp;
 use super::z80::{RAM_SIZE as Z80_RAM_SIZE, Z80};
 use super::{be16, set_be16};
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
-
-/// The VDP: a placeholder until Task 18. Reads give 0, writes are dropped.
-#[derive(Default)]
-pub struct Vdp;
 
 /// What the last cycle did that breakpoints look at. Cleared at the start of every tick.
 #[derive(Default, Clone, Debug, PartialEq)]
@@ -44,9 +46,9 @@ pub struct Happened {
     pub unmapped: Option<String>,
     /// The VDP touched before TMSS was unlocked.
     pub tmss: Option<String>,
-    /// A VDP register written (Task 18).
+    /// A VDP register written.
     pub vdp_reg: Option<u8>,
-    /// A VDP DMA started (Task 18).
+    /// A VDP DMA started (Task 20).
     pub dma: bool,
 }
 
@@ -87,7 +89,7 @@ impl System {
             ram: PagedMem::new(RAM_SIZE),
             io: Io::new(),
             z80: Z80::default(),
-            vdp: Vdp,
+            vdp: Vdp::new(),
             sound: Sound::default(),
             happened: Happened::default(),
             open_bus: 0,
@@ -108,6 +110,11 @@ impl System {
             0xE0_0000..=0xFF_FFFF => self.ram.read8(addr as usize & (RAM_SIZE - 1)),
             _ => 0,
         }
+    }
+
+    /// The 68000 was reset: an IACK cycle in progress is abandoned.
+    pub fn cpu_reset(&mut self) {
+        self.waited = 0;
     }
 
     fn unmapped(&mut self, kind: Kind, addr: u32, what: &str) {
@@ -176,7 +183,14 @@ impl System {
             0xA1_4000..=0xA1_4003 => self.open_bus,
             0xC0_0000..=0xC0_001F => {
                 self.vdp_access();
-                0
+                match addr & 0x1F {
+                    0x00 | 0x02 => self.vdp.read_data(),
+                    // bits 15-10 are not driven: open bus
+                    0x04 | 0x06 => self.open_bus & 0xFC00 | self.vdp.read_status(),
+                    0x08..=0x0E => self.vdp.hv(),
+                    // UNVERIFIED: the PSG and the test registers read as 0
+                    _ => 0,
+                }
             }
             0xE0_0000..=0xFF_FFFF => be16(&self.ram, addr as usize & (RAM_SIZE - 1)),
             _ => {
@@ -255,11 +269,19 @@ impl System {
             }
             0xC0_0000..=0xC0_001F => {
                 self.vdp_access();
-                // the PSG: a byte at $C00011 or $C00013, or a word whose low byte lands there
-                let psg =
-                    if byte { matches!(addr, 0xC0_0011 | 0xC0_0013) } else { matches!(addr, 0xC0_0010 | 0xC0_0012) };
-                if psg {
-                    self.sound.psg_write(value as u8, trace, cycle);
+                // a byte reaches the VDP's ports on both halves of the bus
+                let word = if byte { (value & 0xFF) * 0x0101 } else { value };
+                match addr & 0x1F {
+                    0x00..=0x03 => self.vdp.write_data(word, trace, cycle),
+                    0x04..=0x07 => {
+                        self.vdp.write_control(word, trace, cycle);
+                        self.happened.vdp_reg = self.vdp.last_reg.take();
+                    }
+                    // the PSG: a byte at $C00011 or $C00013, or a word whose low byte lands there
+                    0x11 | 0x13 if byte => self.sound.psg_write(value as u8, trace, cycle),
+                    0x10 | 0x12 if !byte => self.sound.psg_write(value as u8, trace, cycle),
+                    // the HV counter is read-only; the test registers do nothing here
+                    _ => {}
                 }
             }
             0xE0_0000..=0xFF_FFFF if byte => self.ram.write8(addr as usize & (RAM_SIZE - 1), value as u8),
@@ -277,6 +299,9 @@ impl CpuBus for System {
                 return Reply::Wait(VPA);
             }
             self.waited = 0;
+            let level = (a.addr >> 1 & 7) as u8;
+            self.vdp.acknowledge(level);
+            trace.point(Lane::Irq, cycle, "iack", || format!("level {level} acknowledged"));
             return Reply::Ready(0xFFFF);
         }
         let addr = a.addr & 0xFF_FFFF;
@@ -308,12 +333,12 @@ impl CpuBus for System {
         }
     }
 
-    /// No interrupt sources until the VDP (Task 18).
+    /// The VDP's VINT (6) and HINT (4).
     fn ipl(&self) -> u8 {
-        0
+        self.vdp.ipl()
     }
 
-    /// No other bus master until the VDP's DMA (Task 18).
+    /// No other bus master until the VDP's DMA (Task 20).
     fn bus_requested(&self) -> bool {
         false
     }
@@ -332,6 +357,7 @@ impl Component for System {
         self.sound.save(w);
         w.u16(self.open_bus);
         w.u8(self.waited);
+        self.vdp.save(w);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -340,6 +366,7 @@ impl Component for System {
         self.sound.restore(r);
         self.open_bus = r.u16();
         self.waited = r.u8();
+        self.vdp.restore(r);
         self.happened = Happened::default();
     }
 }
@@ -422,6 +449,55 @@ mod tests {
         }
         assert_eq!(sys.access(&a, &mut Trace::default(), 0), Reply::Ready(0xFFFF), "the autovector");
         assert_eq!(sys.access(&a, &mut Trace::default(), 0), Reply::Wait(VPA), "the next IACK waits again");
+    }
+
+    #[test]
+    fn iack_acknowledges_the_vdp_s_interrupt_of_its_level() {
+        let mut sys = System::new(&[0; 0x200]);
+        sys.vdp.regs[0] = 0x10;
+        sys.vdp.regs[1] = 0x20;
+        sys.vdp.vint_pending = true;
+        sys.vdp.hint_pending = true;
+        assert_eq!(sys.ipl(), 6);
+        let mut t = Trace::on();
+        let a = Access { kind: Kind::Iack, addr: 0xFF_FFF1 | 6 << 1, byte: true, fc: 7, value: 0, rmw: false };
+        while sys.access(&a, &mut t, 0) != Reply::Ready(0xFFFF) {}
+        assert_eq!(sys.ipl(), 4, "VINT acknowledged, HINT still pending");
+        assert_eq!(t.points.last().unwrap().text, "level 6 acknowledged");
+        sys.cpu_reset();
+        assert_eq!(sys.access(&a, &mut t, 0), Reply::Wait(VPA));
+        sys.cpu_reset();
+        assert_eq!(sys.waited, 0, "a 68000 reset abandons the IACK");
+    }
+
+    #[test]
+    fn the_vdp_s_ports_on_the_bus() {
+        let mut sys = System::new(&[0; 0x200]);
+        sys.io.tmss_unlocked = true;
+        let mut t = Trace::on();
+        write(&mut sys, 0xC0_0004, false, 0x8F02, &mut t);
+        assert_eq!(sys.happened.vdp_reg, Some(15));
+        assert!(sys.vdp.last_reg.is_none(), "the bus took it");
+        write(&mut sys, 0xC0_0006, true, 0x81, &mut t); // a byte on both halves: 8181h, reg 1 = 81h
+        assert_eq!(sys.vdp.regs[1], 0x81);
+        // a long write is two word writes (the 68000 makes them): VRAM write at 0
+        write(&mut sys, 0xC0_0004, false, 0x4000, &mut t);
+        write(&mut sys, 0xC0_0006, false, 0x0000, &mut t);
+        write(&mut sys, 0xC0_0000, false, 0x1234, &mut t);
+        write(&mut sys, 0xC0_0002, true, 0x56, &mut t);
+        assert_eq!(sys.vdp.vram.bytes()[0..4], [0x12, 0x34, 0x56, 0x56]);
+        write(&mut sys, 0xC0_0004, false, 0x0000, &mut t);
+        write(&mut sys, 0xC0_0004, false, 0x0000, &mut t);
+        assert_eq!(read(&mut sys, 0xC0_0000, false), 0x1234);
+        assert_eq!(read(&mut sys, 0xC0_0003, true), 0x56, "a byte read takes its half and moves on");
+        sys.open_bus = 0xFFFF;
+        assert_eq!(read(&mut sys, 0xC0_0004, false), 0xFE08, "open bus above the status's 10 bits");
+        sys.vdp.tick(3420 * 3 + 100, &mut t, 0);
+        assert_eq!(read(&mut sys, 0xC0_0008, false), sys.vdp.hv());
+        assert_eq!(read(&mut sys, 0xC0_0008, true), 3, "the V counter");
+        assert_eq!(read(&mut sys, 0xC0_0009, true), 5, "the H counter: 100 master clocks are 10 pixels");
+        assert_eq!(sys.peek(0xC0_0008), Some(0), "peek leaves the VDP alone");
+        assert!(sys.happened.tmss.is_none() && sys.happened.unmapped.is_none());
     }
 
     #[test]
