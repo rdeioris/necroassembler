@@ -59,6 +59,7 @@ impl Psx {
             ("op", if g.busy() > 0 { str(&describe(g.op())) } else { "null".into() }),
         ]);
         obj(&[
+            ("machine", str("psx")),
             ("cycle", sys.cycle.to_string()),
             ("frame", sys.video.frame.to_string()),
             ("scanline", sys.video.line.to_string()),
@@ -110,7 +111,7 @@ mod tests {
             p.tick(&mut t);
         }
         let s = p.state_json(&|pc| (pc == 0x8001_0000).then(|| ("main.s".to_string(), 3)));
-        assert!(s.starts_with('{') && s.ends_with('}'));
+        assert!(s.starts_with("{\"machine\":\"psx\",") && s.ends_with('}'), "the view picks its panels by it");
         assert!(s.contains("\"regs\":[\"00000000\",\"00000000\""), "{s}");
         assert!(s.contains("\"t0\":\"00000005\""), "{s}");
         assert!(s.contains("\"stage\":\"IF\""));

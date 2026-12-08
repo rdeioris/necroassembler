@@ -7,6 +7,7 @@ pub mod genesis;
 pub mod json;
 pub mod mem;
 pub mod psx;
+pub mod session;
 pub mod timeline;
 pub mod trace;
 
@@ -61,6 +62,32 @@ pub trait Machine {
         }
         h
     }
+}
+
+/// What a session needs from a machine, beyond running it.
+pub trait Debuggable: Machine + Sized {
+    /// The playground target name: "psx", "genesis".
+    const TARGET: &'static str;
+    /// Bytes per step when the listing's lines are spread over addresses (an instruction word).
+    const CODE_STEP: u32;
+    /// Cycles between snapshots.
+    const SNAPSHOT_EVERY: u64 = 100_000;
+    /// The widest range `events` replays.
+    const EVENTS_MAX: u64 = 500_000;
+    /// Cycles between two audio samples.
+    const SAMPLE_CYCLES: u64;
+    /// The largest `memory` read.
+    const MEMORY_MAX: u32;
+    fn lanes() -> Vec<Lane>;
+    /// The address the line table is keyed by (physical on the PSX, 24-bit on the 68000).
+    fn line_key(addr: u32) -> u32;
+    /// The memory spaces `memory` knows, the first being the CPU's.
+    fn spaces() -> &'static [&'static str];
+    /// Bytes of `space` without side effects; addresses with nothing read 0.
+    fn peek(&self, space: &str, addr: u32) -> u8;
+    /// The machine's state as a JSON object (the session appends `frontier`).
+    fn state_json(&self, line_of: &dyn Fn(u32) -> Option<(String, u32)>) -> String;
+    fn set_breakpoints(&mut self, list: &[String]) -> Result<(), String>;
 }
 
 pub const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;

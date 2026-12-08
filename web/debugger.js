@@ -15,7 +15,7 @@ import { padHtml, drawPad, padInput, heldNames, bit } from "./pad.js";
 export const STAGES = ["IF", "RD", "ALU", "MEM", "WB"];
 /** Cycles per animation frame while running (about 15 ms of PlayStation time). */
 export const RUN_CHUNK = 500_000;
-/** The widest view the timeline draws (necro_vm::psx::session::EVENTS_MAX). */
+/** The widest view the timeline draws (necro_vm::session::EVENTS_MAX). */
 export const EVENTS_MAX = 500_000;
 const LANE_H = 12, LABEL_W = 64, RULER_H = 18;
 const laneH = (l) => (l === "Audio" ? 2 * LANE_H : LANE_H);

@@ -21,7 +21,7 @@ pub mod memctrl;
 pub mod bus;
 pub mod cpu;
 pub mod breakpoint;
-pub mod session;
+mod debuggable;
 mod state;
 
 use self::bus::System;

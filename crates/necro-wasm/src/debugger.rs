@@ -1,6 +1,6 @@
 //! The debugger behind the playground's Debug button (web/debugger.js): a session on a
 //! PlayStation program, cycle by cycle, with snapshots for going back. Cycles are numbers;
-//! state, run results and events are JSON text (JSON.parse them). See necro_vm::psx::session.
+//! state, run results and events are JSON text (JSON.parse them). See necro_vm::session.
 //!
 //! ```js
 //! const r = assemble(source, "psx", {});
@@ -14,9 +14,9 @@
 //! ```
 
 use js_sys::{Array, Reflect, Uint8Array};
-use necro_vm::psx::session::{Line, Session};
+use necro_vm::session::{Line, Session};
 use necro_vm::psx::symbols::Symbols;
-use necro_vm::psx::Bios;
+use necro_vm::psx::{Bios, Psx};
 use necro_vm::timeline::Found;
 use wasm_bindgen::prelude::*;
 
@@ -26,7 +26,7 @@ fn get(o: &JsValue, key: &str) -> JsValue {
 
 #[wasm_bindgen]
 pub struct Debugger {
-    s: Session,
+    s: Session<Psx>,
     /// Where the last search stopped short, to go on from.
     resume: Option<u64>,
 }
@@ -59,7 +59,8 @@ impl Debugger {
             rom: Uint8Array::new(&get(&b, "rom")).to_vec(),
             symbols: Symbols::parse(&get(&b, "symbols").as_string().unwrap_or_default()),
         });
-        Session::new(exe, bios, &lines).map(|s| Debugger { s, resume: None }).map_err(|e| JsValue::from_str(&e))
+        let psx = Psx::new(exe, bios).map_err(|e| JsValue::from_str(&e))?;
+        Ok(Debugger { s: Session::new(psx, &lines), resume: None })
     }
 
     /// The timeline's lane names, in display order.
@@ -85,7 +86,7 @@ impl Debugger {
     /// Port 1's pad from the cursor on: its buttons, 1 = pressed (bit 0 Select ... 15 Square).
     /// The press is recorded, so replays see it; whatever was recorded after the cursor is gone.
     pub fn set_buttons(&mut self, buttons: u32) {
-        self.s.t.set_input(0, buttons & 0xFFFF)
+        self.s.set_input(0, buttons & 0xFFFF)
     }
 
     pub fn seek(&mut self, cycle: f64) {
