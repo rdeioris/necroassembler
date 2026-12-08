@@ -78,6 +78,9 @@ pub trait Debuggable: Machine + Sized {
     const SAMPLE_CYCLES: u64;
     /// The largest `memory` read.
     const MEMORY_MAX: u32;
+    /// How the VS Code debugger shows the machine, as JSON (`Debugger.describe`; see
+    /// docs/superpowers/specs/2026-12-08-vscode-debugger-design.md), or None if it has no description yet.
+    const DESCRIPTION: Option<&'static str> = None;
     fn lanes() -> Vec<Lane>;
     /// The address the line table is keyed by (physical on the PSX, 24-bit on the 68000).
     fn line_key(addr: u32) -> u32;

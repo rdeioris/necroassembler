@@ -160,7 +160,11 @@ for (const cpu of Object.keys(CPUS)) {
 const manifest = JSON.parse(readFileSync(join(ext, "package.json"), "utf8"));
 manifest.contributes.languages = languages;
 manifest.contributes.grammars = grammars;
-manifest.activationEvents = languages.map((l) => `onLanguage:${l.id}`);
+manifest.activationEvents = [...languages.map((l) => `onLanguage:${l.id}`), "onDebugResolve:necro", "onDebugDynamicConfigurations:necro"];
+// gutter breakpoints in every necro language (launching says which targets the debugger knows)
+manifest.contributes.breakpoints = languages.map((l) => ({ language: l.id }));
+// the debugger is chosen for F5 in those same languages
+manifest.contributes.debuggers[0].languages = languages.map((l) => l.id);
 write("package.json", json(manifest));
 
 if (check) {
@@ -178,12 +182,26 @@ if (check) {
   writeFileSync(join(lib, "package.json"), json({ type: "module" }));
   for (const f of ["necro_wasm.js", "necro_wasm_bg.wasm"]) copyFileSync(join(pkg, f), join(lib, f));
   for (const f of ["refsearch.js", "cycles.js"]) copyFileSync(join(root, "web", "tools", f), join(lib, f));
+  // lib/views/: the Machine panel's webview scripts, the playground's views and the panel's own
+  // (machine.html stays in panel/: debug.js fills it in, with lib/views/ as its <base href>)
+  mkdirSync(join(lib, "views"), { recursive: true });
+  for (const f of ["gpu-view.js", "spu-view.js", "pad.js", "timeline-view.js"]) copyFileSync(join(root, "web", f), join(lib, "views", f));
+  // protocol.mjs (.mjs for the Node tests) is served as protocol.js: a webview's loader may not
+  // give .mjs a JavaScript MIME type, which module scripts require
+  copyFileSync(join(ext, "panel", "machine.js"), join(lib, "views", "machine.js"));
+  copyFileSync(join(ext, "panel", "protocol.mjs"), join(lib, "views", "protocol.js"));
   for (const f of readdirSync(join(root, "docs", "reference")).filter((f) => f.endsWith(".md"))) copyFileSync(join(root, "docs", "reference", f), join(lib, "reference", f));
   writeFileSync(join(lib, "languages.json"), json(Object.fromEntries(Object.keys(CPUS).map((cpu) => [`necro-${cpu}`, { targets: CPUS[cpu].targets, comment: CPUS[cpu].comment }]))));
   for (const f of ["index.json", "cycles.json"]) {
     const from = join(root, "web", "reference", f);
     if (!existsSync(from)) throw new Error(`web/reference/${f} is missing: run node tools/docs/build.mjs first`);
     copyFileSync(from, join(lib, f));
+  }
+  // OpenBIOS for the debugger's "bios": "openbios" (tools/build-web.sh copies it into web/bios)
+  const bios = join(root, "web", "bios");
+  if (existsSync(join(bios, "openbios.bin"))) {
+    mkdirSync(join(lib, "bios"), { recursive: true });
+    for (const f of ["openbios.bin", "openbios.sym", "LICENSE"]) if (existsSync(join(bios, f))) copyFileSync(join(bios, f), join(lib, "bios", f));
   }
   console.log(`wrote editors/vscode: ${languages.length} languages`);
 }

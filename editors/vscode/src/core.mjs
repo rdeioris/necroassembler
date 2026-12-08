@@ -11,6 +11,8 @@ import { mnemonicOf, matchForm, formCycles, sumCycles } from "../lib/cycles.js";
 
 const lib = join(dirname(fileURLToPath(import.meta.url)), "..", "lib");
 await init({ module_or_path: readFileSync(join(lib, "necro_wasm_bg.wasm")) });
+/** The WASM module itself, for the debugger (Debugger.load, Debugger.describe). */
+export { necro };
 
 /** language id -> { targets, comment } */
 export const languages = JSON.parse(readFileSync(join(lib, "languages.json"), "utf8"));

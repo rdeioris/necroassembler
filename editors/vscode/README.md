@@ -46,6 +46,45 @@ in your settings, and set the target:
 "necro.target": "nes"
 ```
 
+## Debugging
+
+Press F5 on a PlayStation source to debug it in the necro-vm, with VS Code's own debugger and
+no emulator needed. The file is built first; a failed build shows in Problems and doesn't start.
+
+* Gutter breakpoints work in every necro language. Step Over treats a call and its delay slot as
+  one step.
+* Step Back and Reverse Continue go backwards through the timeline.
+* The Call Stack shows the pipeline, WB first.
+* The Variables view shows the CPU, COP0, GTE, interrupts and DMA, timers, GPU and SPU.
+* The Breakpoints view's checkboxes break on unmapped accesses, SPU IRQs, key on, voice end, a
+  full GPU FIFO, or an interrupt by number.
+* `"bios"` in a launch configuration takes the path of a BIOS ROM to boot through; the program
+  stops when it is side-loaded. `"bios": "openbios"` works only in a build of the extension made
+  after building OpenBIOS with `tools/bios/build-openbios.sh`; the published VSIX does not carry it.
+* The status bar shows the cycle, frame, scanline and the cycles since the last stop.
+
+Other editors can run `node dap/necro-dap.mjs --target psx` as a debug adapter.
+
+### The Machine panel
+
+The Machine panel opens beside the editor when a session starts, or from the debug toolbar's
+button (**necroassembler: Show the Machine**). It follows every stop, and refreshes a few times a
+second while the program runs:
+
+* **GPU**: VRAM, or only the display area, with the GPU's FIFO.
+* **SPU**: the voices, sound RAM and a playback of the timeline's visible range or from the cursor on.
+* **The timeline**: the mouse wheel zooms (so the lanes scroll with the scrollbar), dragging pans,
+  and a click goes to that cycle, which the Call Stack, Variables and the highlighted line follow.
+  While paused, dragging the ruler scrubs through time; the view follows the cursor while running.
+* **Pad 1**: the keyboard and gamepads while running; paused, a click on a button holds or lets
+  go of it from the cursor on. What the pad does is recorded on the timeline. The keys are the
+  playground's: the arrows, Z X A S (Cross, Circle, Square, Triangle), Q W E R (L1, R1, L2, R2),
+  Enter (Start) and Backspace (Select).
+
+Closing the panel doesn't end the session; when the session ends the panel dims, and the
+next session (a restart too) takes it over. Turn
+`necro.debug.showMachine` off to open it only from the button.
+
 ## Settings
 
 | Setting | |
@@ -60,6 +99,7 @@ in your settings, and set the target:
 | `necro.lineInfo` | `full` (address, bytes and cycles), `cycles`, or `off`. **necroassembler: Toggle Line Addresses, Bytes and Cycles** cycles through them. |
 | `necro.lineInfoColumn` | The column that information is lined up at (60), or further right if a line is longer. |
 | `necro.liveCheck`, `necro.liveCheckDelay` | Assemble while typing, and how long after the last key. |
+| `necro.debug.showMachine` | Open the Machine panel when a debug session starts (on by default). |
 
 For example, in `.vscode/settings.json`:
 

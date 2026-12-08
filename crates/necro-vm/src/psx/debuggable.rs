@@ -11,6 +11,16 @@ impl Debuggable for Psx {
     const SAMPLE_CYCLES: u64 = super::spu::SAMPLE_CYCLES;
     /// VRAM's size, the largest space.
     const MEMORY_MAX: u32 = 1024 * 1024;
+    /// Call Stack entries (`frames`: the key of state()'s pipeline stages, shown last stage first),
+    /// Variables scopes (the keys of state() each shows; an object or array among them is spread
+    /// into its members), the breakpoint checkboxes, the status line's keys, how a call looks (for
+    /// Step Over) and where it returns, and how many cycles one chunk of Continue runs (about a
+    /// frame). `entry` is the breakpoint that marks the program's entry when booting a BIOS (the
+    /// program is side-loaded there). `views`: the panels a front end may show; `memories`: for a
+    /// view, the `memory()` space and size it draws from.
+    const DESCRIPTION: Option<&'static str> = Some(
+        r#"{"machine":"psx","frames":"stages","status":{"cycle":"cycle","frame":"frame","line":"scanline"},"scopes":[{"name":"CPU","keys":["pc","named","hi","lo"]},{"name":"COP0","keys":["cop0"]},{"name":"GTE","keys":["gte"]},{"name":"Interrupts and DMA","keys":["irq","dma"]},{"name":"Timers","keys":["timers"]},{"name":"GPU","keys":["gpustat","gpu"]},{"name":"SPU","keys":["spu"]}],"breakpoints":[{"id":"unmapped","label":"Unmapped access","default":true},{"id":"spuirq","label":"SPU IRQ"},{"id":"keyon","label":"SPU key on"},{"id":"voiceend","label":"SPU voice end"},{"id":"gpufull","label":"GPU FIFO full"},{"id":"irq","label":"Interrupt","condition":"IRQ number, 0-10"}],"step":{"call":"^(jalr?|bltzal|bgezal) ","returnAfter":8,"returnRegister":"named.ra"},"memory":"cpu","chunk":564480,"entry":"sideload","views":["gpu","spu","pad","timeline"],"memories":{"gpu":["vram",1048576],"spu":["spu",524288]}}"#,
+    );
     fn lanes() -> Vec<Lane> {
         super::lanes()
     }

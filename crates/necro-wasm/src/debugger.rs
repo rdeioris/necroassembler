@@ -33,6 +33,7 @@ fn get(o: &JsValue, key: &str) -> JsValue {
 /// What the bindings need from a session, whatever the machine.
 trait DebugSession {
     fn run(&mut self, max: u64) -> String;
+    fn run_back(&mut self) -> String;
     fn step_cycle(&mut self, n: i64) -> u64;
     fn step_instr(&mut self, n: i64) -> u64;
     fn seek(&mut self, c: u64);
@@ -50,6 +51,7 @@ trait DebugSession {
 
 impl<M: Debuggable> DebugSession for Session<M> {
     fn run(&mut self, max: u64) -> String { Session::run(self, max) }
+    fn run_back(&mut self) -> String { Session::run_back(self) }
     fn step_cycle(&mut self, n: i64) -> u64 { Session::step_cycle(self, n) }
     fn step_instr(&mut self, n: i64) -> u64 { Session::step_instr(self, n) }
     fn seek(&mut self, c: u64) { Session::seek(self, c) }
@@ -65,6 +67,28 @@ impl<M: Debuggable> DebugSession for Session<M> {
     fn frontier(&self) -> u64 { self.t.frontier() }
 }
 
+thread_local! {
+    static LAST_PANIC: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Keeps the text of a panic, which reaches JS only as `RuntimeError: unreachable`, for `last_panic`.
+fn install_panic_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            let text = info.to_string();
+            LAST_PANIC.with(|p| *p.borrow_mut() = Some(text));
+        }));
+    });
+}
+
+/// The message of the last panic in the module, if any: after a call throws
+/// `WebAssembly.RuntimeError`, this says why. The debugger cannot go on after one.
+#[wasm_bindgen]
+pub fn last_panic() -> Option<String> {
+    LAST_PANIC.with(|p| p.borrow().clone())
+}
+
 #[wasm_bindgen]
 pub struct Debugger {
     s: Box<dyn DebugSession>,
@@ -78,6 +102,7 @@ impl Debugger {
     /// assemble()'s, for source lines. For "psx", `options.bios`, `{ rom: Uint8Array, symbols:
     /// string }`, boots OpenBIOS first.
     pub fn load(target: &str, exe: &[u8], listing: JsValue, options: JsValue) -> Result<Debugger, JsValue> {
+        install_panic_hook();
         if target != "psx" && target != "genesis" {
             return Err(JsValue::from_str(&format!("the debugger knows psx and genesis, not '{target}'")));
         }
@@ -125,6 +150,23 @@ impl Debugger {
             "genesis" => <Genesis as Debuggable>::spaces().iter().map(|s| s.to_string()).collect(),
             _ => vec![],
         }
+    }
+
+    /// Back to the last breakpoint hit before the cursor (JSON like run()); with none, the start.
+    pub fn run_back(&mut self) -> String {
+        self.s.run_back()
+    }
+
+    /// The machine description for `target`, as JSON (see `Debuggable::DESCRIPTION`): what the
+    /// VS Code debugger shows and how it steps. The Mega Drive has none yet.
+    pub fn describe(target: &str) -> Result<String, JsValue> {
+        let d = match target {
+            "psx" => <Psx as Debuggable>::DESCRIPTION,
+            "genesis" => <Genesis as Debuggable>::DESCRIPTION,
+            _ => return Err(JsValue::from_str(&format!("the debugger knows psx and genesis, not '{target}'"))),
+        };
+        d.map(str::to_string)
+            .ok_or_else(|| JsValue::from_str(&format!("the VS Code debugger does not describe '{target}' yet")))
     }
 
     /// Runs up to `max_cycles`; JSON `{ cycle, stop }`.

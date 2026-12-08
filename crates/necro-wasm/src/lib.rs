@@ -19,7 +19,7 @@
 //! breakpoints, state, memory and event queries (see `debugger.rs`).
 
 mod debugger;
-pub use debugger::Debugger;
+pub use debugger::{last_panic, Debugger};
 
 use necroassembler::source::{FileProvider, MemoryFs};
 use necroassembler::{assembler_for, Diagnostic, Severity};

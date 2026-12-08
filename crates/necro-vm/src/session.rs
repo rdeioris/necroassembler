@@ -23,6 +23,15 @@ pub struct Line {
     pub length: u32,
 }
 
+fn stop_json(cycle: u64, stop: Option<Stop>) -> String {
+    let stop = match stop {
+        None => "null".to_string(),
+        Some(Stop::Breakpoint(w)) => obj(&[("kind", str("breakpoint")), ("text", str(&w))]),
+        Some(Stop::Error(w)) => obj(&[("kind", str("error")), ("text", str(&w))]),
+    };
+    obj(&[("cycle", cycle.to_string()), ("stop", stop)])
+}
+
 pub struct Session<M: Debuggable> {
     pub t: Timeline<M>,
     /// The line key (`Debuggable::line_key`) of each word of code or data -> (file, line).
@@ -47,12 +56,14 @@ impl<M: Debuggable> Session<M> {
     }
 
     pub fn run(&mut self, max: u64) -> String {
-        let stop = match self.t.run(max) {
-            None => "null".to_string(),
-            Some(Stop::Breakpoint(w)) => obj(&[("kind", str("breakpoint")), ("text", str(&w))]),
-            Some(Stop::Error(w)) => obj(&[("kind", str("error")), ("text", str(&w))]),
-        };
-        obj(&[("cycle", self.t.cycle().to_string()), ("stop", stop)])
+        let stop = self.t.run(max);
+        stop_json(self.t.cycle(), stop)
+    }
+
+    /// Back to the last breakpoint hit (or error) before the cursor; with none, to the start.
+    pub fn run_back(&mut self) -> String {
+        let stop = self.t.run_back();
+        stop_json(self.t.cycle(), stop)
     }
 
     /// Forwards (stopping at a breakpoint) or backwards by `n` cycles.
@@ -201,6 +212,23 @@ mod tests {
             Line { file: "main.s".into(), line: 2, address: 0x8001_0000, length: 0 }, // a label
         ];
         Session::new(Psx::new(&exe_bytes(0x8001_0000, 0x8001_0000, &words(&code)), None).unwrap(), &listing)
+    }
+
+    #[test]
+    fn run_back_returns_to_the_previous_breakpoint_as_json() {
+        let mut s = session();
+        s.set_breakpoints(&["pc:80010008".into()]).unwrap();
+        let first = s.run(1_000_000);
+        assert!(first.contains("80010008"), "{first}");
+        let hit = s.step_cycle(0);
+        // the program loops through that address: the next hit is a later cycle
+        let second = s.run(1_000_000);
+        assert!(second.contains("80010008"), "{second}");
+        assert!(s.step_cycle(0) > hit);
+        let back = s.run_back();
+        assert!(back.contains("\"kind\":\"breakpoint\"") && back.contains("80010008"), "{back}");
+        assert_eq!(s.step_cycle(0), hit);
+        assert!(Psx::DESCRIPTION.unwrap().contains("\"machine\":\"psx\""));
     }
 
     #[test]
