@@ -4,6 +4,8 @@
 //! with the memory-attribute flags (bits 30-31 of the size) masked off. The assembler's listing gives
 //! each statement's hunk and its address inside it.
 
+use super::timing::CHIP_RAM;
+
 /// Where the stand-in ROM puts each hunk: one after the other from LOAD.
 pub const LOAD: u32 = 0x20000;
 
@@ -18,7 +20,8 @@ pub struct Hunks {
 
 impl Hunks {
     /// Parses a HUNK_HEADER as the ROM does. Errors on anything the ROM refuses (not a header,
-    /// resident library names, a size with the extended memory-attribute flag).
+    /// resident library names, a size with the extended memory-attribute flag), and on hunks that
+    /// do not fit in chip RAM.
     pub fn parse(exe: &[u8]) -> Result<Hunks, String> {
         let long = |i: usize| -> Result<u32, String> {
             exe.get(i * 4..i * 4 + 4)
@@ -42,7 +45,10 @@ impl Hunks {
             let size = (word & 0x3FFF_FFFF) * 4;
             bases.push(at);
             sizes.push(size);
-            at += size;
+            at = at
+                .checked_add(size)
+                .filter(|&end| end as usize <= CHIP_RAM)
+                .ok_or_else(|| format!("hunk {n} ({size} bytes at {at:06X}) does not fit in chip RAM"))?;
         }
         Ok(Hunks { bases, sizes })
     }
@@ -78,5 +84,16 @@ mod tests {
         assert!(Hunks::parse(&header(&[0x3F3, 4, 1, 0, 0, 1])).is_err(), "library names");
         assert!(Hunks::parse(&header(&[0x3F3, 0, 1, 0, 0, 3 << 30 | 1])).is_err(), "extended flag");
         assert!(Hunks::parse(&header(&[0x3F3, 0, 2, 0, 1, 1])).is_err(), "truncated");
+    }
+
+    #[test]
+    fn hunks_past_chip_ram_are_an_error() {
+        // the last hunk ends exactly at the end of chip RAM
+        let fits = (0x8_0000 - LOAD) / 4;
+        assert!(Hunks::parse(&header(&[0x3F3, 0, 1, 0, 0, fits])).is_ok());
+        assert!(Hunks::parse(&header(&[0x3F3, 0, 1, 0, 0, fits + 1])).is_err(), "one long too many");
+        // two huge hunks would overflow the load address
+        let huge = 0x3FFF_FFFF;
+        assert!(Hunks::parse(&header(&[0x3F3, 0, 2, 0, 1, huge, huge])).is_err(), "overflow");
     }
 }
