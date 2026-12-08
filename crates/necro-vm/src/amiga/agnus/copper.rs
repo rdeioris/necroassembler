@@ -243,7 +243,7 @@ mod tests {
         let mut out = vec![];
         for _ in 0..n {
             let mut e = Events::default();
-            a.cck(false, chip, &mut e);
+            a.cck(false, 0, chip, &mut e);
             if let Some((reg, value)) = e.copper_move {
                 out.push((a.v, a.h, reg, value));
             }

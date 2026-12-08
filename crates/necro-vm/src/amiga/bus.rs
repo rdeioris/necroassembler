@@ -138,7 +138,8 @@ impl System {
     /// Agnus, Denise, Paula and the CIAs, once a tick before the 68000's clock: the CIAs' E clock;
     /// Agnus on the first tick of each colour clock, whose beam gives the CIAs' TOD pulses (CIA-A's
     /// at each new frame, CIA-B's at each new line) and requests VERTB, and whose bitplane fetch
-    /// goes to Denise's BPLxDAT; Denise, one pixel a tick after Agnus (and after the copper's
+    /// goes to Denise's BPLxDAT, and whose audio slot's word to Paula's channel, whose state
+    /// machines then run; Denise, one pixel a tick after Agnus (and after the copper's
     /// MOVE, which it sees on the tick it lands); and Paula, which takes the
     /// CIAs' /IRQ lines. The line is traced on every tick; the slot's owner is traced by
     /// `trace_slot`, after the 68000's clock, which may take a free CCK.
@@ -153,8 +154,14 @@ impl System {
         }
         if self.cycle % TICKS_PER_CCK == 0 {
             let mut ev = Events::default();
-            self.agnus.cck(cpu_wants, &mut self.chip, &mut ev);
+            self.agnus.cck(cpu_wants, self.paula.audio_wants(), &mut self.chip, &mut ev);
             self.paula.request(ev.request);
+            // an audio slot's word goes straight to Paula's latch, not through `custom[]`
+            if let Owner::Audio(n) = self.agnus.owner {
+                let word = be16(&self.chip, self.paula.ch[n as usize].pt as usize);
+                self.paula.audio_word(n as usize, word);
+            }
+            self.audio(trace);
             if ev.new_frame {
                 self.cia_a.tod_tick();
             }
@@ -183,6 +190,22 @@ impl System {
         trace.span(Lane::Line, c, Agnus::line_kind(a.v), a.v as u64, || format!("line {}", a.v));
         self.paula.tick(self.cia_a.irq(), self.cia_b.irq());
         self.int_changed(before);
+    }
+
+    /// Paula's channels for this CCK, after Agnus's audio slot: their state machines, the AUDx
+    /// requests, and a point on the audio lane for each block that starts.
+    fn audio(&mut self, trace: &mut Trace) {
+        let mut req = 0;
+        self.paula.audio_cck(self.agnus.dmacon, &mut req);
+        self.paula.request(req);
+        let blocks = std::mem::take(&mut self.paula.blocks);
+        for n in (0..4).filter(|n| blocks >> n & 1 != 0) {
+            let c = &self.paula.ch[n];
+            let words = if c.len == 0 { 0x1_0000 } else { c.len as u32 };
+            trace.point(Lane::Audio, self.cycle, "block", || {
+                format!("ch{n} block {:06X}, {words} words, period {}", c.pt, c.per)
+            });
+        }
     }
 
     /// The CCK's owner on the slots lane, once the 68000 has had its clock: one run a CCK.
@@ -249,6 +272,7 @@ impl System {
             Some(r) if r.dir == Dir::R && r.name == "VPOSR" => self.agnus.vposr(),
             Some(r) if r.dir == Dir::R && r.name == "VHPOSR" => self.agnus.vhposr(),
             Some(r) if r.dir == Dir::R && r.name == "CLXDAT" => self.denise.clx,
+            Some(r) if r.dir == Dir::R && r.name == "ADKCONR" => self.paula.adkcon,
             // the chips that drive the read registers come in later tasks
             Some(r) if r.dir == Dir::R => 0,
             _ => self.open_bus,
@@ -437,6 +461,9 @@ impl System {
             0x060..=0x067 => self.agnus.blitter.modulo[[2, 1, 0, 3][(offset - 0x060) as usize / 2]] = v as i16,
             // BLTCDAT, BLTBDAT, BLTADAT
             0x070..=0x075 => self.agnus.blitter.dat[2 - (offset - 0x070) as usize / 2] = v,
+            0x09E => self.paula.write_adkcon(v),
+            // AUDxLCH, AUDxLCL, AUDxLEN, AUDxPER, AUDxVOL, AUDxDAT: 16 bytes a channel
+            0x0A0..=0x0DF => self.paula.write_audio((offset - 0x0A0) as usize / 16, (offset & 15) / 2, v),
             _ => {}
         }
         self.int_changed(before);
@@ -1076,5 +1103,33 @@ mod tests {
         let mut t = System::new(&rom());
         t.restore(&mut Reader::new(&w.buf));
         assert_eq!(t.paula, sys.paula);
+    }
+
+    #[test]
+    fn audio_registers_reach_paula_and_its_dma_fetches_from_chip_ram_in_its_slot() {
+        let mut sys = System::new(&rom());
+        for (k, w) in [0x0102u16, 0x0304, 0x0506, 0x0708].iter().enumerate() {
+            set_be16(&mut sys.chip, 0x12000 + 2 * k, *w);
+        }
+        for (reg, v) in [(0x0B0, 0x0001), (0x0B2, 0x2000), (0x0B4, 4), (0x0B6, 428), (0x0B8, 0x50), (0x09E, 0x8022)] {
+            sys.write_custom(reg, v, false);
+        }
+        let c = &sys.paula.ch[1];
+        assert_eq!((c.lc, c.len, c.per, c.vol), (0x12000, 4, 428, 64), "AUD1VOL bit 6 is 64");
+        assert_eq!(sys.custom_value(0x010), 0x0022, "ADKCONR");
+        sys.write_custom(0x09E, 0x00FF, true);
+        assert_eq!(sys.paula.adkcon, 0);
+        sys.write_custom(0x096, 0x8202, false); // SET | DMAEN | AUD1EN
+        let mut t = Trace::on();
+        for c in 0..2 * 227 * 3 {
+            sys.cycle = c;
+            sys.chipset(&mut t);
+        }
+        let fetched = (0..3 * 227).filter(|&i| sys.agnus.slots.read8(i) == Owner::Audio(1).code()).collect::<Vec<_>>();
+        assert_eq!(fetched, [0x0F, 227 + 0x0F, 2 * 227 + 0x0F], "one word a line, in channel 1's slot");
+        assert_eq!((sys.paula.ch[1].pt, sys.paula.ch[1].dat), (0x12006, 0x0506));
+        assert_eq!(sys.paula.intreq, int::AUD1, "the block started");
+        let points: Vec<_> = t.points.iter().filter(|p| p.lane == Lane::Audio).map(|p| p.text.clone()).collect();
+        assert_eq!(points, ["ch1 block 012000, 4 words, period 428"]);
     }
 }

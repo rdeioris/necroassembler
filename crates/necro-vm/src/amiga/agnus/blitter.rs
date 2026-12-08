@@ -757,13 +757,13 @@ mod tests {
         a.blitter.start(1 << 6 | 1);
         assert_eq!(a.dmaconr() & dmacon::BBUSY, 0, "not yet: the HRM's reason to test it twice");
         let mut e = Events::default();
-        a.cck(false, &mut chip, &mut e);
+        a.cck(false, 0, &mut chip, &mut e);
         assert_eq!(a.dmaconr() & dmacon::BBUSY, dmacon::BBUSY);
         assert_eq!(a.owner, Owner::Blitter, "the blit starts with BBUSY: A");
         let mut owners = vec![a.owner];
         while e.request & int::BLIT == 0 {
             e = Events::default();
-            a.cck(false, &mut chip, &mut e);
+            a.cck(false, 0, &mut chip, &mut e);
             owners.push(a.owner);
         }
         assert_eq!(owners, [Owner::Blitter, Owner::Free, Owner::Blitter], "A, the first D idle, the last D");
@@ -779,7 +779,7 @@ mod tests {
         a.blitter.start(1 << 6 | 1);
         a.write_dmacon(dmacon::BLTEN);
         for _ in 0..10 {
-            a.cck(false, &mut chip, &mut Events::default());
+            a.cck(false, 0, &mut chip, &mut Events::default());
             assert_ne!(a.owner, Owner::Blitter);
         }
         assert!(a.blitter.busy);
@@ -799,7 +799,7 @@ mod tests {
         let mut owners = vec![];
         while a.blitter.busy {
             let wanted = a.blitter.wants();
-            a.cck(true, &mut chip, &mut Events::default());
+            a.cck(true, 0, &mut chip, &mut Events::default());
             if wanted && a.h & 1 == 0 && !REFRESH_SLOTS.contains(&a.h) {
                 owners.push(a.owner);
                 if a.owner == Owner::Blitter {
@@ -835,7 +835,7 @@ mod tests {
         a.blitter.start(1 << 6 | 4);
         let mut owners = vec![];
         while a.blitter.busy {
-            a.cck(true, &mut chip, &mut Events::default());
+            a.cck(true, 0, &mut chip, &mut Events::default());
             owners.push(a.owner);
         }
         let b = Owner::Blitter;
@@ -1070,7 +1070,7 @@ mod tests {
         let mut writes = 0;
         while a.blitter.busy {
             let mut e = Events::default();
-            a.cck(true, &mut chip, &mut e);
+            a.cck(true, 0, &mut chip, &mut e);
             owners.push(a.owner);
             writes += e.dma_write.is_some() as usize;
         }

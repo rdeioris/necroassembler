@@ -213,12 +213,14 @@ impl Agnus {
     }
 
     /// Called on the first tick of each CCK: advances the beam, decides the owner, runs the DMA.
-    /// `cpu_wants` (the 68000 is waiting for the chip bus) is for the blitter's BLTPRI rule.
-    pub fn cck(&mut self, cpu_wants: bool, chip: &mut PagedMem, events: &mut Events) {
+    /// `cpu_wants` (the 68000 is waiting for the chip bus) is for the blitter's BLTPRI rule;
+    /// `audio` has bit n set while Paula's channel n waits for a word. An audio slot's fetch is
+    /// the bus's: the pointer is Paula's (`Paula::audio_word`).
+    pub fn cck(&mut self, cpu_wants: bool, audio: u8, chip: &mut PagedMem, events: &mut Events) {
         self.advance(events);
         self.blitter.step();
         self.copper.step(self.v, self.h, self.blitter.busy);
-        self.owner = self.decide(cpu_wants);
+        self.owner = self.decide(cpu_wants, audio);
         self.record();
         match self.owner {
             Owner::Bitplane(plane) => {
@@ -296,9 +298,9 @@ impl Agnus {
     }
 
     /// The owner of the CCK at the beam, in priority order, `Free` if no DMA channel takes it.
-    /// Each DMA channel's check is false until the task that builds the channel. `cpu_wants`:
-    /// the 68000 is waiting for the chip bus, for the blitter's BLTPRI rule.
-    fn decide(&mut self, cpu_wants: bool) -> Owner {
+    /// `cpu_wants`: the 68000 is waiting for the chip bus, for the blitter's BLTPRI rule;
+    /// `audio`: the channels waiting for a word.
+    fn decide(&mut self, cpu_wants: bool, audio: u8) -> Owner {
         let h = self.h;
         let even = h & 1 == 0;
         if even && !cpu_wants {
@@ -311,7 +313,7 @@ impl Agnus {
             return Owner::Disk;
         }
         if let Some(n) = AUDIO_SLOTS.iter().position(|&s| s == h) {
-            if self.audio_wants(n as u8) {
+            if audio >> n & 1 != 0 && self.dma(dmacon::AUD0EN << n) {
                 return Owner::Audio(n as u8);
             }
         }
@@ -339,11 +341,6 @@ impl Agnus {
 
     /// Disk DMA comes with the floppy drive (milestone 2): its slots stay free.
     fn disk_wants(&self) -> bool {
-        false
-    }
-
-    /// Audio channel `n` wants a word (Task 13).
-    fn audio_wants(&self, _n: u8) -> bool {
         false
     }
 
@@ -455,7 +452,7 @@ mod tests {
         let (mut vertb, mut lines, mut frames) = (vec![], 0, 0);
         for _ in 0..n {
             let mut e = Events::default();
-            a.cck(false, &mut chip, &mut e);
+            a.cck(false, 0, &mut chip, &mut e);
             if e.request & int::VERTB != 0 {
                 vertb.push((a.v, a.h));
             }
@@ -529,6 +526,18 @@ mod tests {
         assert_eq!(owner_at(&mut a, 10, 0x07), Owner::Free, "no disk DMA in this milestone");
         a.write_dmacon(0x8000 | dmacon::AUD0EN);
         assert_eq!(owner_at(&mut a, 10, 0x0D), Owner::Free, "audio is idle");
+        // channels 0 and 2 wait for a word: channel 0 has its DMA on, channel 2 not
+        let mut chip = PagedMem::new(CHIP_RAM);
+        before(&mut a, 10, 0x0D);
+        a.cck(false, 0b0101, &mut chip, &mut Events::default());
+        assert_eq!(a.owner, Owner::Audio(0));
+        before(&mut a, 10, 0x11);
+        a.cck(false, 0b0101, &mut chip, &mut Events::default());
+        assert_eq!(a.owner, Owner::Free, "AUD2EN is off");
+        a.write_dmacon(0x8000 | dmacon::AUD2EN);
+        before(&mut a, 10, 0x11);
+        a.cck(false, 0b0101, &mut chip, &mut Events::default());
+        assert_eq!(a.owner, Owner::Audio(2));
     }
 
     #[test]
@@ -542,7 +551,7 @@ mod tests {
         }
         let mut chip = PagedMem::new(CHIP_RAM);
         before(&mut a, 44, 0x40);
-        a.cck(true, &mut chip, &mut Events::default());
+        a.cck(true, 0, &mut chip, &mut Events::default());
         assert_eq!(a.slots.read8(44 * 227 + 0x40), Owner::Free.code(), "free until the 68000 takes it");
     }
 
@@ -557,13 +566,13 @@ mod tests {
         a.bpl.pt[0] = 0x3000;
         before(&mut a, 0x2C, 0x3F);
         let mut e = Events::default();
-        a.cck(false, &mut chip, &mut e);
+        a.cck(false, 0, &mut chip, &mut e);
         assert_eq!(a.owner, Owner::Bitplane(1));
         assert_eq!(e.bpl, Some(Fetched { plane: 1, word: 0x1234 }));
         assert_eq!(a.bpl.pt[0], 0x3002);
         assert_eq!(a.slots.read8(0x2C * 227 + 0x3F), Owner::Bitplane(1).code());
         let mut e = Events::default();
-        a.cck(false, &mut chip, &mut e);
+        a.cck(false, 0, &mut chip, &mut e);
         assert_eq!((a.owner, e.bpl), (Owner::Free, None), "plane 6's slot, with 4 planes");
         a.write_dmacon(dmacon::BPLEN);
         assert_eq!(owner_at(&mut a, 0x2C, 0x3F), Owner::Free, "bitplane DMA off");
@@ -575,7 +584,7 @@ mod tests {
         let mut got = vec![];
         while !(a.v == v && a.h == CCKS_PER_LINE - 1) {
             let mut e = Events::default();
-            a.cck(false, chip, &mut e);
+            a.cck(false, 0, chip, &mut e);
             if let Some((n, reg, word)) = e.spr {
                 assert_eq!(a.owner, Owner::Sprite(n));
                 got.push((a.v, a.h, n, reg, word));
@@ -658,7 +667,7 @@ mod tests {
         let mut a = Agnus::new();
         let mut chip = PagedMem::new(CHIP_RAM);
         before(&mut a, 44, 0x40);
-        a.cck(false, &mut chip, &mut Events::default());
+        a.cck(false, 0, &mut chip, &mut Events::default());
         assert_eq!(a.owner, Owner::Free);
         a.grant_cpu();
         assert_eq!(a.owner, Owner::Cpu);

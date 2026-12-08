@@ -26,6 +26,8 @@ pub const COPPER_WAKE: u8 = 2;
 /// CCKs after a BLTSIZE write before DMACONR's BBUSY reads set and the blit starts (the HRM
 /// advises testing BBUSY twice: the first test can come too early). ESTIMATE: vAmiga.
 pub const BBUSY_DELAY: u8 = 1;
+/// Ticks per output sample: 7,093,790 / 161 = 44,061 Hz.
+pub const SAMPLE_TICKS: u64 = 161;
 /// Chip RAM.
 pub const CHIP_RAM: usize = 512 * 1024;
 /// The slot map: one byte per CCK of a long frame.
@@ -77,6 +79,7 @@ mod tests {
         assert_eq!(TICKS_PER_LINE, CCKS_PER_LINE as u64 * TICKS_PER_CCK);
         assert_eq!(TICKS_PER_FRAME, LINES_LONG as u64 * TICKS_PER_LINE);
         assert_eq!(CPU_HZ / E_DIV, 709_379);
+        assert_eq!((CPU_HZ + SAMPLE_TICKS / 2) / SAMPLE_TICKS, 44_061, "rounded");
         assert_eq!(SLOT_MAP, 227 * 313);
         // the high-res formula, HSTART = 2 * DDFSTRT + 9, from plane 1's place in a high-res unit
         assert_eq!(2 * 3 + BPLDAT_TO_PIXEL, 9);

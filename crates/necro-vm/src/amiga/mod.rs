@@ -18,6 +18,7 @@ pub use self::breakpoint::Breakpoint;
 pub use self::bus::{Happened, System};
 
 use self::paula::int::NAMES;
+use self::timing::SAMPLE_TICKS;
 use crate::genesis::m68k::M68k;
 use crate::{Component, Lane, Machine, PagedMem, Reader, Stop, Trace, Writer};
 
@@ -41,6 +42,9 @@ pub struct Amiga {
     stop: Option<Stop>,
     /// An instruction's program was running at the end of the last tick (to see one start).
     was_instr: bool,
+    /// The audio sample the last tick made, if it made one: not saved (`take_sample` takes it
+    /// on the tick that made it).
+    sample: Option<(i16, i16)>,
 }
 
 impl Amiga {
@@ -51,7 +55,15 @@ impl Amiga {
         }
         let mut cpu = M68k::new();
         cpu.reset();
-        Ok(Amiga { cpu, sys: System::new(rom), breakpoints: vec![], cycle: 0, stop: None, was_instr: false })
+        Ok(Amiga {
+            cpu,
+            sys: System::new(rom),
+            breakpoints: vec![],
+            cycle: 0,
+            stop: None,
+            was_instr: false,
+            sample: None,
+        })
     }
 
     /// An instruction's program started on this tick: one is running now and, on the last tick,
@@ -95,6 +107,7 @@ impl Machine for Amiga {
         self.sys.happened = Happened::default();
         // Agnus, Denise, Paula, the CIAs: grows task by task
         self.sys.chipset(trace);
+        self.sample = self.sys.paula.sample_tick();
         self.cpu.tick(&mut self.sys, trace, c);
         self.sys.trace_slot(trace);
         self.int_points(trace, c);
@@ -104,6 +117,14 @@ impl Machine for Amiga {
 
     fn retired(&self) -> Option<u32> {
         self.cpu.retired
+    }
+
+    fn take_sample(&mut self) -> Option<(i16, i16)> {
+        self.sample.take()
+    }
+
+    fn samples_before(&self, cycle: u64) -> usize {
+        (cycle / SAMPLE_TICKS) as usize
     }
 
     fn take_stop(&mut self) -> Option<Stop> {
@@ -127,6 +148,7 @@ impl Machine for Amiga {
         self.sys.restore(r);
         self.was_instr = r.bool();
         self.stop = None;
+        self.sample = None;
     }
 
     /// Chip RAM, Agnus's slot map, then Denise's frame buffer.

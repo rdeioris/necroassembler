@@ -314,3 +314,70 @@ fn sprites_show_in_a_row_attached_reused_and_behind_the_playfield_and_collide() 
     println!("frame buffer hash: {hash:016X}");
     assert_eq!(hash, 0x977721423DB6A085, "the samples above say where a changed hash went wrong");
 }
+
+#[test]
+fn paula_plays_four_channels_by_dma_and_requests_aud0_at_each_block() {
+    use necro_vm::amiga::timing::{SAMPLE_TICKS, TICKS_PER_FRAME};
+    let path = "tests/vm/amiga/audio.s";
+    let mut m = Amiga::new(&boot_rom(&assemble_amiga(path))).unwrap();
+    let mut t = Trace::default();
+    let mut samples = vec![];
+    for _ in 0..TICKS_PER_FRAME * 10 {
+        m.tick(&mut t);
+        if let Some((l, r)) = m.take_sample() {
+            samples.extend([l, r]);
+        }
+    }
+    let word = |at: usize| necro_vm::amiga::be16(&m.sys.chip, 0x10000 + at);
+    let (blocks, frames) = (word(2), word(4));
+    assert_eq!(word(0), 0x600D, "check {} failed; {blocks} blocks in {frames} frames", word(0));
+    assert_eq!(samples.len() / 2, m.samples_before(m.cycle()));
+    assert_eq!(m.cycle() / SAMPLE_TICKS, (TICKS_PER_FRAME * 10) / SAMPLE_TICKS);
+    // one block is 32 bytes at period 214: 6848 CCKs; five frames are 355,255
+    println!("{blocks} blocks of channel 0 in {frames} frames");
+    assert_eq!(blocks, 52);
+    // the loudest a side can be: channels 0 and 3 at 64 and 16, 1 and 2 at 48 and 32, on 127 or -128
+    let (left, right): (Vec<i16>, Vec<i16>) = samples.chunks(2).map(|s| (s[0], s[1])).unzip();
+    let range = |v: &[i16]| (*v.iter().min().unwrap(), *v.iter().max().unwrap());
+    println!("left {:?}, right {:?}", range(&left), range(&right));
+    assert!(range(&left).0 >= -2 * 128 * 80 && range(&left).1 <= 2 * 127 * 80);
+    assert!(range(&right).0 >= -2 * 128 * 80 && range(&right).1 <= 2 * 127 * 80);
+    let loud = samples.iter().filter(|&&s| s != 0).count();
+    assert!(loud > samples.len() / 3, "{loud} of {} sample values are not 0", samples.len());
+    let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let hash = fnv1a(&bytes);
+    println!("{} samples, hash {hash:016X}", samples.len() / 2);
+    assert_eq!(hash, 0xC7046BFE84DD2E32, "the samples' hash");
+}
+
+#[test]
+fn a_snapshot_taken_while_paula_plays_runs_on_to_the_same_samples() {
+    use necro_vm::amiga::timing::TICKS_PER_FRAME;
+    use necro_vm::{Reader, Writer};
+    let rom = boot_rom(&assemble_amiga("tests/vm/amiga/audio.s"));
+    let mut m = Amiga::new(&rom).unwrap();
+    let mut t = Trace::default();
+    // the boot takes about two frames: by four, every channel plays
+    for _ in 0..TICKS_PER_FRAME * 4 + 1234 {
+        m.tick(&mut t);
+    }
+    assert!(m.sys.paula.ch.iter().all(|c| c.state == 2 || c.state == 3), "playing");
+    let mut w = Writer::new();
+    m.save(&mut w);
+    let mems: Vec<_> = m.memories().into_iter().cloned().collect();
+    let mut run = |m: &mut Amiga| {
+        let mut out = vec![];
+        for _ in 0..TICKS_PER_FRAME {
+            m.tick(&mut t);
+            out.extend(m.take_sample());
+        }
+        (out, m.state_hash())
+    };
+    let first = run(&mut m);
+    let mut n = Amiga::new(&rom).unwrap();
+    n.restore(&mut Reader::new(&w.buf));
+    for (dst, src) in n.memories_mut().into_iter().zip(mems) {
+        *dst = src;
+    }
+    assert_eq!(run(&mut n), first);
+}
