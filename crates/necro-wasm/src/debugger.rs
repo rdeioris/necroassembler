@@ -18,7 +18,6 @@ use necro_vm::psx::session::{Line, Session};
 use necro_vm::psx::symbols::Symbols;
 use necro_vm::psx::Bios;
 use necro_vm::timeline::Found;
-use necro_vm::Lane;
 use wasm_bindgen::prelude::*;
 
 fn get(o: &JsValue, key: &str) -> JsValue {
@@ -65,7 +64,7 @@ impl Debugger {
 
     /// The timeline's lane names, in display order.
     pub fn lanes() -> Vec<String> {
-        Lane::all().iter().map(|l| l.name()).collect()
+        necro_vm::psx::lanes().iter().map(|l| l.name()).collect()
     }
 
     /// Runs up to `max_cycles`; JSON `{ cycle, stop }`.

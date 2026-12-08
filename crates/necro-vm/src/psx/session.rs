@@ -154,7 +154,8 @@ impl Session {
         if to <= from {
             return empty(false);
         }
-        let want: Vec<Lane> = lanes.iter().filter_map(|l| Lane::parse(l)).collect();
+        let all = super::lanes();
+        let want: Vec<Lane> = lanes.iter().filter_map(|l| Lane::parse(l, &all)).collect();
         let trace = self.t.events(from, to);
         let runs = trace.runs.iter().filter(|r| want.contains(&r.lane));
         let runs = arr(merge(runs, from, to - 1, width).iter().map(|r| {
@@ -242,7 +243,7 @@ mod tests {
         assert_eq!(s.audio(768 * 2, 768 * 5).len(), 6);
         assert_eq!(s.audio(768 * 8, 768 * 20).len(), 4, "only what the log has");
         assert_eq!(s.audio_peaks(0, 768 * 10, 5).len(), 20);
-        assert!(Lane::all().contains(&Lane::Audio));
+        assert!(crate::psx::lanes().contains(&Lane::Audio));
     }
 
     #[test]

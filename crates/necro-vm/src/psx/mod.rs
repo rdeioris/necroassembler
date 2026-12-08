@@ -33,6 +33,16 @@ use self::exe::{parse_exe, Exe};
 use self::symbols::Symbols;
 use crate::{Component, Lane, Machine, PagedMem, Reader, Stop, Trace, Writer};
 
+/// The PlayStation's lanes, in display order.
+pub fn lanes() -> Vec<Lane> {
+    let mut v = vec![Lane::If, Lane::Rd, Lane::Alu, Lane::Mem, Lane::Wb, Lane::Gte, Lane::Stall, Lane::Bus];
+    v.extend((0..7).map(Lane::Dma));
+    v.push(Lane::Irq);
+    v.extend((0..3).map(Lane::Timer));
+    v.extend([Lane::Gpu, Lane::GpuFifo, Lane::Spu, Lane::Audio, Lane::Mdec, Lane::Cd, Lane::Pad, Lane::Bios]);
+    v
+}
+
 pub const SHELL: u32 = 0x8003_0000;
 const BIOS_SIZE: usize = 512 * 1024;
 /// The kernel's function tables (A0h, B0h, C0h), in RAM.
