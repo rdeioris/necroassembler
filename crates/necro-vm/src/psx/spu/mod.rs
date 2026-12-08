@@ -6,6 +6,12 @@
 use super::irq::Irq;
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
+// The voices (a later task) use the decoder and the table; until then they are only tested.
+#[allow(dead_code)]
+pub mod adpcm;
+#[allow(dead_code)]
+mod gauss;
+
 /// CPU cycles per sample: 33 868 800 Hz / 44 100 Hz.
 pub const SAMPLE_CYCLES: u64 = 768;
 
