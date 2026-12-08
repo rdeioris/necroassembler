@@ -262,6 +262,9 @@ impl Paula {
             return 0;
         }
         let live = self.intreq & self.intena & SOURCES;
+        if live == 0 {
+            return 0;
+        }
         (0..14).filter(|i| live >> i & 1 != 0).map(|i| LEVELS[i]).max().unwrap_or(0)
     }
 
