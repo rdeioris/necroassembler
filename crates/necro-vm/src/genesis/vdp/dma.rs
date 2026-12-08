@@ -9,8 +9,9 @@
 //! bit 1 reads 1 while a DMA runs.
 //!
 //! - **From the 68000's bus.** The source is registers 21-23 × 2. The VDP asserts BR from the
-//!   start until the last word is in the FIFO (`wants_bus`); the 68000 gives up its bus before its
-//!   next bus cycle and waits ("bus granted to DMA"). While it has the bus the system reads each
+//!   start until the last word is in the FIFO (`wants_bus`); the 68000 grants it as soon as no bus
+//!   cycle of its own runs, goes on with its internal clocks, and waits ("bus granted to DMA") at
+//!   its next bus cycle. While the VDP has the bus the system reads each
 //!   word the VDP asks for (`dma_source`) and hands it over (`dma_word`); the word goes into the
 //!   FIFO with the command's access code and address, as a data port write would, and the
 //!   external slots drain it at their usual rate, so the transfer runs at the documented
@@ -28,9 +29,9 @@
 //! fill or a copy writes is a point on the `slots` lane. Where the timing is not documented (when
 //! the transfer starts and ends, how fast the source is read), `timing.rs` says what is assumed.
 
+use super::fifo::Mems;
 use super::ports::code_name;
-use super::{Vdp, CRAM_SIZE, VSRAM_SIZE};
-use crate::genesis::set_be16;
+use super::Vdp;
 use crate::{Lane, Reader, Trace, Writer};
 
 /// What a DMA does.
@@ -197,25 +198,17 @@ impl Vdp {
             (DmaKind::Fill, Some(v), _) => {
                 self.addr = self.addr.wrapping_add(inc);
                 let a = self.addr;
-                match d.code & 0xF {
-                    1 => {
-                        let (a, b) = (a ^ 1, (v >> 8) as u8);
-                        self.vram.write8(a as usize, b);
-                        trace.point(Lane::Slots, cycle, "fill", || format!("fill VRAM {a:04X}h = {b:02X}h"));
-                    }
+                if d.code & 0xF == 1 {
+                    let (a, b) = (a ^ 1, (v >> 8) as u8);
+                    self.vram.write8(a as usize, b);
+                    trace.point(Lane::Slots, cycle, "fill", || format!("fill VRAM {a:04X}h = {b:02X}h"));
+                } else {
                     // UNVERIFIED: a fill of CRAM or VSRAM writes the whole word
-                    3 => {
-                        let a = a as usize & (CRAM_SIZE - 2);
-                        set_be16(&mut self.cram, a, v & 0x0EEE);
-                        trace.point(Lane::Slots, cycle, "fill", || format!("fill CRAM {a:02X}h = {:04X}h", v & 0x0EEE));
+                    let mut m = Mems { vram: &mut self.vram, cram: &mut self.cram, vsram: &mut self.vsram };
+                    if let Some((a, w)) = m.write_word(d.code, a, v) {
+                        let to = target(d.code);
+                        trace.point(Lane::Slots, cycle, "fill", || format!("fill {to} {a:02X}h = {w:04X}h"));
                     }
-                    5 if (a as usize & 0x7E) < VSRAM_SIZE => {
-                        let a = a as usize & 0x7E;
-                        set_be16(&mut self.vsram, a, v & 0x03FF);
-                        trace
-                            .point(Lane::Slots, cycle, "fill", || format!("fill VSRAM {a:02X}h = {:04X}h", v & 0x03FF));
-                    }
-                    _ => {}
                 }
                 d.left -= 1;
             }
@@ -273,13 +266,15 @@ pub(super) fn restore(r: &mut Reader) -> Option<Dma> {
     if !r.bool() {
         return None;
     }
-    let kind = [DmaKind::FromBus, DmaKind::Fill, DmaKind::Copy][r.u8() as usize];
+    let kind = r.u8();
     let (left, source) = (r.u32(), r.u32());
     let some = r.bool();
     let fill = r.u16();
     let (length, from, dest, code) = (r.u32(), r.u32(), r.u16(), r.u8());
     let some_byte = r.bool();
     let byte = r.u8();
+    // a corrupt kind restores as no DMA, after every field has been read
+    let kind = [DmaKind::FromBus, DmaKind::Fill, DmaKind::Copy].get(kind as usize).copied()?;
     Some(Dma {
         kind,
         left,
@@ -395,7 +390,7 @@ mod tests {
             v.write_control(0x8000 | r << 8 | b, &mut t, 0);
         }
         v.write_control(0x4000, &mut t, 0);
-        v.write_control(0x00C0, &mut t, 0); // copy to 0000h (code 110000)
+        v.write_control(0x00C0, &mut t, 0); // copy to 0000h (code 110001: 31h)
         run_dma(&mut v, &mut t, |_| 0);
         assert_eq!(&v.vram.bytes()[0..4], &[0x10, 0x11, 0x12, 0x13]);
     }
@@ -415,6 +410,59 @@ mod tests {
             }
         }
         assert_eq!(seen, [0x01_FFFE, 0x00_0000]);
+        // the high bits stay: the last word of RAM wraps to the start of its block, FE0000h
+        dma_regs(&mut v, &mut t, 2, 0xFF_FFFE);
+        v.write_control(0x4000, &mut t, 0);
+        v.write_control(0x0080, &mut t, 0);
+        let mut seen = vec![];
+        while v.dma.is_some() {
+            v.tick(7, &mut t, 0);
+            if let Some(a) = v.dma_source() {
+                seen.push(a);
+                v.dma_word(0, &mut t, 0);
+            }
+        }
+        assert_eq!(seen, [0xFF_FFFE, 0xFE_0000]);
+        assert_eq!(v.regs[21..24], [0x01, 0x00, 0x7F], "FE0002h / 2 = 7F0001h: register 23 untouched");
+    }
+
+    #[test]
+    fn a_data_write_lost_to_a_full_fifo_does_not_start_a_fill() {
+        let mut v = Vdp::new();
+        let mut t = Trace::default();
+        v.regs[1] = 0x54;
+        v.write_control(0x4000, &mut t, 0);
+        v.write_control(0x0000, &mut t, 0);
+        for k in 0..4 {
+            v.write_data(k, &mut t, 0);
+        }
+        for (r, b) in [(19u16, 4u16), (20, 0), (23, 0x80)] {
+            v.write_control(0x8000 | r << 8 | b, &mut t, 0);
+        }
+        v.write_control(0x4100, &mut t, 0);
+        v.write_control(0x0080, &mut t, 0); // fill at 0100h
+        assert!(v.fifo.is_full());
+        v.write_data(0xAB55, &mut t, 0); // lost
+        assert_eq!(v.dma.as_ref().map(|d| d.fill), Some(None));
+        v.settle();
+        assert_eq!(v.dma.as_ref().map(|d| (d.fill, d.left)), Some((None, 4)), "still waiting for its data");
+        v.write_data(0x7700, &mut t, 0);
+        assert_eq!(v.dma.as_ref().and_then(|d| d.fill), Some(0x7700));
+    }
+
+    #[test]
+    fn a_corrupt_dma_kind_restores_as_no_dma() {
+        let (mut v, mut t) = vdp_in_vblank();
+        dma_regs(&mut v, &mut t, 4, 0xFF_0000);
+        v.write_control(0x4000, &mut t, 0);
+        v.write_control(0x0080, &mut t, 0);
+        let mut w = Writer::new();
+        super::save(&v.dma, &mut w);
+        w.buf[1] = 9; // the kind
+        w.u8(0x5A);
+        let mut r = Reader::new(&w.buf);
+        assert_eq!(super::restore(&mut r), None);
+        assert_eq!(r.u8(), 0x5A, "every field was read");
     }
 
     #[test]

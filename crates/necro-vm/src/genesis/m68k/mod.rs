@@ -2,9 +2,10 @@
 //! processing) is a program: a list of bus cycles, idle clocks and computations the sequencer
 //! steps through one clock a tick. A bus cycle takes `BUS_CYCLE` clocks: the address goes out on
 //! the first, DTACK is sampled on `DTACK_CLOCK` and on every wait clock after it, and the cycle
-//! ends on the clock after the bus answered. Before starting a bus cycle the 68000 checks BR: when
-//! another master (the VDP's DMA) wants the bus it is granted, and the 68000 waits on the first
-//! clock of the cycle until it comes back. TAS's read-modify-write is the exception: the 68000
+//! ends on the clock after the bus answered. Another master (the VDP's DMA) that asserts BR gets
+//! the bus as soon as no bus cycle runs (`bus_granted`); the 68000 goes on with its internal
+//! clocks, and before starting a bus cycle it checks BR and waits on the cycle's first clock
+//! until the bus comes back. TAS's read-modify-write is the exception: the 68000
 //! keeps the bus from its read to its write (AS stays asserted), so the write never yields to BR,
 //! and the bus lane shows the pair as one span.
 //!
@@ -283,12 +284,21 @@ impl M68k {
         self.start(Program::Instr(ird));
     }
 
-    /// Another master may use the bus now: the 68000 has given it up for a bus request (it waits
-    /// with `BUS_GRANTED`), or STOP has it waiting with no bus cycle to run. ESTIMATE: while it
-    /// runs idle clocks it keeps the bus until its next bus cycle, rather than granting it at
-    /// once; between TAS's read and write it never grants it.
+    /// Another master may use the bus now (BG). As in the MC68000 manual's bus arbitration, the
+    /// 68000 grants a bus request as soon as no bus cycle of its own is running, and goes on with
+    /// its internal clocks (idle clocks, a division's steps) while the other master has the bus;
+    /// it stops only when it reaches a bus cycle (`BUS_GRANTED`). The exception is TAS: from its
+    /// read to its write the bus stays the 68000's. ESTIMATE: no latency between BR and BG
+    /// (`timing.rs`).
     pub fn bus_granted(&self) -> bool {
-        matches!(self.waiting, Some(BUS_GRANTED) | Some(STOPPED))
+        if self.current.is_some() {
+            return false;
+        }
+        let ops = program(self.prog);
+        let (done, ahead) = ops.split_at(self.op.min(ops.len()));
+        let in_tas = done.iter().any(|o| matches!(o, Op::RmwRead { .. }))
+            && ahead.iter().any(|o| matches!(o, Op::RmwWrite { .. }));
+        !in_tas
     }
 
     /// STOP is waiting for an interrupt.

@@ -214,11 +214,13 @@ impl Vdp {
         }
         if self.fifo.push(code, addr, v) {
             trace.point(Lane::Fifo, cycle, "push", || format!("{} {addr:04X}h <- {v:04X}h", code_name(code)));
+            // a fill waiting for its data starts with this word; a word lost to a full FIFO
+            // starts nothing
+            self.dma_data_written(v);
         } else {
             trace.point(Lane::Fifo, cycle, "push", || format!("{v:04X}h written into a full FIFO (lost)"));
         }
         self.addr = self.addr.wrapping_add(self.regs[15] as u16);
-        self.dma_data_written(v);
         // UNVERIFIED: a write invalidates the read-ahead, so a later read doesn't return a word
         // read at the address before it
         self.read_buf = None;

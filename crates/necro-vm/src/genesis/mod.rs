@@ -463,6 +463,57 @@ mod tests {
     }
 
     #[test]
+    fn a_division_runs_on_while_a_dma_has_the_68000s_bus() {
+        // vectors SSP FFFE00h, PC 200h; at 200h: unlock TMSS, display off and DMA on, H40, a DMA
+        // of 100h words from the ROM's start to VRAM; its second control word goes out from
+        // `move.w d2,-(a1)`, which prefetches before it writes, so the DIVS after it is already
+        // in IRD and starts with the DMA running
+        let mut rom = vec![0u8; 0x400];
+        rom[0..8].copy_from_slice(&[0x00, 0xFF, 0xFE, 0x00, 0x00, 0x00, 0x02, 0x00]);
+        // move.l #'SEGA',$A14000
+        let mut code = vec![0x23, 0xFC, 0x53, 0x45, 0x47, 0x41, 0x00, 0xA1, 0x40, 0x00];
+        for reg in [0x8114u16, 0x8C81, 0x8F02, 0x9300, 0x9401, 0x9500, 0x9600, 0x9700, 0x4000] {
+            let [h, l] = reg.to_be_bytes();
+            code.extend([0x33, 0xFC, h, l, 0x00, 0xC0, 0x00, 0x04]); // move.w #reg,$C00004
+        }
+        code.extend([
+            0x43, 0xF9, 0x00, 0xC0, 0x00, 0x06, // lea $C00006,a1
+            0x34, 0x3C, 0x00, 0x80, // move.w #$0080,d2
+            0x20, 0x3C, 0xEC, 0x55, 0x13, 0xDD, // move.l #$EC5513DD,d0
+            0x32, 0x3C, 0x9B, 0xB9, // move.w #$9BB9,d1
+            0x33, 0x02, // move.w d2,-(a1): the DMA starts
+            0x81, 0xC1, // divs.w d1,d0
+            0x60, 0xFE, // bra.s *
+        ]);
+        let divs = 0x200 + code.len() as u32 - 4;
+        rom[0x200..0x200 + code.len()].copy_from_slice(&code);
+        let mut g = Genesis::new(&rom).unwrap();
+        let mut t = Trace::default();
+        let (mut clocks, mut waited, mut words_meanwhile) = (0, 0, 0);
+        loop {
+            let in_divs = g.cpu.opcode() == Some(0x81C1);
+            let left = g.sys.vdp.dma.as_ref().map_or(0, |d| d.left);
+            g.tick(&mut t);
+            if in_divs {
+                clocks += 1;
+                if g.cpu.waiting == Some(m68k::BUS_GRANTED) {
+                    waited += 1;
+                } else if g.sys.vdp.dma.as_ref().map_or(0, |d| d.left) < left {
+                    words_meanwhile += 1;
+                }
+            }
+            if g.cpu.retired == Some(divs) {
+                break;
+            }
+            assert!(g.cycle() < timing::CPU_PER_FRAME, "the DIVS never ended");
+        }
+        assert!(words_meanwhile > 20, "the DMA ran during the division: {words_meanwhile} words");
+        assert!(waited > 0, "its closing prefetch waited for the DMA");
+        assert_eq!(clocks - waited, m68k::exec::muldiv::divs_clocks(0xEC55_13DD, 0x9BB9) as u64, "its own clocks");
+        assert_eq!(g.cpu.d[0] & 0xFFFF, (0xEC55_13DDu32 as i32 / 0x9BB9u16 as i16 as i32) as u32 & 0xFFFF);
+    }
+
+    #[test]
     fn a_snapshot_during_a_dma_from_the_68000s_bus_continues_identically() {
         let rom = dma_rom();
         let mut a = Genesis::new(&rom).unwrap();

@@ -26,6 +26,28 @@ pub struct Mems<'a> {
     pub vsram: &'a mut PagedMem,
 }
 
+impl Mems<'_> {
+    /// A CRAM or VSRAM word (access code 3 or 5) written at `addr`: CRAM wraps at 128 bytes and
+    /// keeps 9 bits of colour, VSRAM keeps 10 bits and has nothing past its 40 words. Returns the
+    /// byte address and the value written, or None when nothing was (past VSRAM's 40 words, or
+    /// another code).
+    pub fn write_word(&mut self, code: u8, addr: u16, v: u16) -> Option<(usize, u16)> {
+        match code & 0xF {
+            3 => {
+                let (a, v) = (addr as usize & (CRAM_SIZE - 2), v & 0x0EEE);
+                set_be16(self.cram, a, v);
+                Some((a, v))
+            }
+            5 if (addr as usize & 0x7E) < VSRAM_SIZE => {
+                let (a, v) = (addr as usize & 0x7E, v & 0x03FF);
+                set_be16(self.vsram, a, v);
+                Some((a, v))
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct Entry {
     code: u8,
@@ -90,19 +112,14 @@ impl Fifo {
                 }
                 return;
             }
-            3 => {
-                let (a, v) = (addr as usize & (CRAM_SIZE - 2), value & 0x0EEE);
-                set_be16(vdp_mem.cram, a, v);
-                trace.point(Lane::Fifo, cycle, "drain", || format!("CRAM {a:02X}h = {v:04X}h"));
-            }
-            5 => {
-                let (a, v) = (addr as usize & 0x7E, value & 0x03FF);
-                // past VSRAM's 40 words: nothing there
-                if a < VSRAM_SIZE {
-                    set_be16(vdp_mem.vsram, a, v);
-                    trace.point(Lane::Fifo, cycle, "drain", || format!("VSRAM {a:02X}h = {v:04X}h"));
-                } else {
-                    trace.point(Lane::Fifo, cycle, "drain", || format!("VSRAM {a:02X}h: past its 40 words (dropped)"));
+            3 | 5 => {
+                let name = if code & 0xF == 3 { "CRAM" } else { "VSRAM" };
+                match vdp_mem.write_word(code, addr, value) {
+                    Some((a, v)) => trace.point(Lane::Fifo, cycle, "drain", || format!("{name} {a:02X}h = {v:04X}h")),
+                    // past VSRAM's 40 words: nothing there
+                    None => trace.point(Lane::Fifo, cycle, "drain", || {
+                        format!("{name} {:02X}h: past its 40 words (dropped)", addr & 0x7E)
+                    }),
                 }
             }
             _ => trace.point(Lane::Fifo, cycle, "drain", || format!("{value:04X}h with code {code:X}h (dropped)")),

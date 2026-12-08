@@ -107,9 +107,11 @@ pub const VINT_LINE: [u16; 2] = [224, 240];
 // table the bandwidth (the external slots: a VRAM byte, or a CRAM or VSRAM word, each); the
 // timing around the words is not in a public document. ESTIMATE, all of it to be compared with
 // BlastEm in Task 26:
-// - Start: BR is asserted on the clock the second control word is written; the 68000 grants it
-//   before its next bus cycle (`M68k::bus_granted`), not during idle clocks, and the first word
-//   is read on the next clock with the bus granted. No extra start latency.
+// - Start: BR is asserted on the clock the second control word is written. The 68000 grants it
+//   whenever no bus cycle of its own runs (the MC68000 manual's arbitration; `M68k::bus_granted`)
+//   and its internal clocks go on meanwhile. No latency between BR and BG, and the first word is
+//   read on the next clock with the bus granted: the chip's arbitration takes a clock or so that
+//   no document here pins down for the Mega Drive.
 // - Source reads: one word a 68000 clock at most, whenever the FIFO has room, so the external
 //   slots alone set the rate (a slot comes every 2.3 clocks at best, in H40 blanking). A read
 //   takes no bus cycle's 4 clocks, and no word is read ahead of the FIFO.
