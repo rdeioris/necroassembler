@@ -412,7 +412,7 @@ impl CpuBus for System {
                 return Reply::Wait(cause);
             }
         }
-        if (addr < 0x40_0000 || addr >= 0xE0_0000) && self.refresh_wait(cycle) {
+        if !(0x40_0000..0xE0_0000).contains(&addr) && self.refresh_wait(cycle) {
             return Reply::Wait(REFRESH);
         }
         let range = Some((addr, if a.byte { addr } else { addr + 1 }));
