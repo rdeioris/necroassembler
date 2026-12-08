@@ -347,7 +347,7 @@ fn paula_plays_four_channels_by_dma_and_requests_aud0_at_each_block() {
     let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
     let hash = fnv1a(&bytes);
     println!("{} samples, hash {hash:016X}", samples.len() / 2);
-    assert_eq!(hash, 0xC7046BFE84DD2E32, "the samples' hash");
+    assert_eq!(hash, 0x8DBE8998258DE392, "the samples' hash");
 }
 
 #[test]

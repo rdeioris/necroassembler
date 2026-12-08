@@ -29,8 +29,9 @@
 //!   channel goes to 101.
 //! - 101: the second word comes, into the output buffer; the period counter loads, the next word
 //!   is asked for, and the channel goes to 010. The first word, overwritten in the latch by the
-//!   second, is never played: the HRM's diagram loads the buffer only here. ESTIMATE: vAmiga
-//!   (Task 24).
+//!   second, is never played: the HRM's diagram loads the buffer only here. With one holding
+//!   latch a word is lost at start-up either way: the other reading of the diagram only moves the
+//!   loss to the second word. ESTIMATE: vAmiga (Task 24).
 //! - 010: the buffer's high byte is on the DAC for PER colour clocks, then 011.
 //! - 011: the low byte, for PER colour clocks. Then, with DMA on, or with it off and the
 //!   channel's AUDx no longer pending (the program wrote the next word and cleared it), the latch
@@ -40,8 +41,15 @@
 //! audio slot `AUDIO_SLOTS[n]` of a line when it has asked; the word goes to the latch and the
 //! pointer moves on by 2, until LEN words have been fetched: then the pointer reloads from the
 //! location and the counter from AUDxLEN, and the new block's first word requests AUDx as it is
-//! loaded into the buffer (the HRM's intreq2). LEN 0 is 65,536 words. With DMA off in 001 or 101 the channel
-//! goes back to 000.
+//! loaded into the buffer (the HRM's intreq2). LEN 0 is 65,536 words. With LEN 1 the first fetch
+//! already reloads: its block start is the one 000 marked, so it is not traced again, but the
+//! second word, the next block's first, still requests AUDx as it loads. With DMA off in 001 or
+//! 101 the channel goes back to 000.
+//!
+//! "AUDxDAT written" is a strobe: it lasts the colour clock the write is seen on (a DMA word
+//! arrives before the state machine runs in its CCK; a 68000 or copper write lands after it and
+//! is seen on the next). A word DMA prefetched before it was turned off therefore does not start
+//! direct mode from 000.
 //!
 //! The period counter counts down once a colour clock, from PER loaded as the byte starts, so a
 //! byte lasts PER colour clocks (PER 0: 65,536). The HRM gives 124 as the shortest period DMA can
@@ -49,8 +57,9 @@
 //! vAmiga (Task 24): the colour clock the counter starts on, and what PER below 124 does.
 //!
 //! The volume multiplies the byte on the DAC, a new AUDxVOL at once (bit 6 set is 64). The HRM's
-//! volume counter is a pulse-width modulator reloaded with each word; this takes its average.
-//! ESTIMATE: vAmiga (Task 24). A channel that is not playing keeps its last byte on the DAC.
+//! volume counter is a pulse-width modulator reloaded with each word; this takes its average,
+//! though the HRM's volcntrld loads the volume only as a byte starts, so a real AUDxVOL write may
+//! wait for the next byte. ESTIMATE: vAmiga (Task 24). A channel that is not playing keeps its last byte on the DAC.
 //!
 //! ADKCON's USExVy and USExPy (bits 0-3 and 4-7) attach channel x to channel x+1 (channel 3 to
 //! nothing): x is silent and its words go to x+1's AUDxVOL or AUDxPER instead. With the period
@@ -314,7 +323,10 @@ impl Paula {
         c.intreq2 = std::mem::take(&mut c.restart);
         if c.left == 1 {
             (c.pt, c.left, c.restart) = (c.lc, c.len, true);
-            self.blocks |= 1 << ch;
+            // with LEN 1 the first fetch reloads: 000 has already marked that block's start
+            if c.state != state::START {
+                self.blocks |= 1 << ch;
+            }
         } else {
             c.left = c.left.wrapping_sub(1);
             c.pt = c.pt.wrapping_add(2) & PT_MASK;
@@ -395,6 +407,8 @@ impl Paula {
         }
         let (av, ap) = self.attached(n);
         let c = &mut self.ch[n];
+        // AUDxDAT written is a strobe, taken or lost on this CCK
+        c.written = false;
         if av || ap {
             c.output = 0;
         } else if c.state == state::HIGH {
@@ -658,6 +672,38 @@ mod tests {
         assert_eq!(sim.cck(0), (0x20, 0));
         assert_eq!(sim.p.ch[0].state, state::IDLE);
         assert!(!sim.p.ch[0].wants_dma);
+    }
+
+    #[test]
+    fn dma_turned_off_with_aud0_pending_stops_without_playing_the_prefetched_word() {
+        let mut sim = Sim::new(&[0x1111, 0x2222, 0x3333, 0x4444]);
+        let c = &mut sim.p.ch[0];
+        (c.lc, c.len, c.per, c.vol) = (0x1000, 4, 150, 64);
+        sim.until(DMA0, state::HIGH, 1000);
+        assert_eq!(sim.p.ch[0].output, 0x22);
+        // the next word is prefetched into the latch while 0x2222 plays
+        while sim.p.ch[0].wants_dma {
+            sim.cck(DMA0);
+        }
+        assert_eq!(sim.p.ch[0].dat, 0x3333);
+        assert_ne!(sim.p.intreq & int::AUD0, 0, "AUD0 pending: never cleared");
+        sim.until(0, state::IDLE, 1000);
+        assert_eq!(sim.p.ch[0].output, 0x22, "the last byte stays on the DAC");
+        for _ in 0..1000 {
+            assert_eq!(sim.cck(0), (0x22, 0), "no direct mode from the prefetched word");
+        }
+        assert_eq!(sim.p.ch[0].state, state::IDLE);
+    }
+
+    #[test]
+    fn len_1_marks_one_block_start_on_the_first_fetch() {
+        let mut sim = Sim::new(&[0x1111]);
+        let c = &mut sim.p.ch[0];
+        (c.lc, c.len, c.per, c.vol) = (0x1000, 1, 200, 64);
+        sim.cck(DMA0);
+        assert_eq!(std::mem::take(&mut sim.p.blocks), 1);
+        sim.until(DMA0, state::SECOND, 1000);
+        assert_eq!(sim.p.blocks, 0, "the reload on the first fetch is the block 000 marked");
     }
 
     #[test]
