@@ -152,7 +152,8 @@ system's state and memory (RAM, scratchpad, VRAM, sound RAM), the column beside 
 the GPU's VRAM or display and the GTE's registers, and the bottom strip is a
 timeline of the pipeline, the bus, DMA, interrupts, timers, the GPU, SPU, MDEC, CD-ROM and
 controller ports. ←/→ step by instruction and Shift+←/→ by cycle, both ways (the machine keeps
-snapshots and replays from them); F5 runs to a breakpoint, set with F9 on a line. The GTE is
+snapshots and replays from them); clicking the timeline jumps to a cycle and dragging its ruler
+scrubs through time; F5 runs to a breakpoint, set with F9 on a line. The GTE is
 emulated bit for bit, checked against ps1-tests' 1,150 hardware cases and MAME: a GTE lane shows
 each command for as long as it keeps the GTE busy, and the GTE panel shows its registers.
 

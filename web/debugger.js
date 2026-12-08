@@ -494,9 +494,35 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     view = zoom(view, cycleAt(e.clientX - r.left), e.deltaY > 0 ? 1.25 : 0.8, Math.max(dbg.frontier(), view[1]));
     if (!running) redrawTimeline();
   }, { passive: false });
-  on(canvas, "mousedown", (e) => { drag = { x: e.clientX, view: [...view], moved: false }; });
+  // dragging the ruler scrubs: the cursor follows the mouse and every panel with it, one seek a
+  // frame at most; dragging the lanes scrolls the view, and a click anywhere seeks
+  const onRuler = (e) => e.clientY - canvas.getBoundingClientRect().top < RULER_H;
+  let scrubTo = null;
+  const scrub = (clientX) => {
+    const r = canvas.getBoundingClientRect();
+    const c = Math.round(cycleAt(clientX - r.left));
+    const first = scrubTo === null;
+    scrubTo = Math.max(0, Math.max(view[0], Math.min(c, view[1], dbg.frontier())));
+    if (first) requestAnimationFrame(() => {
+      if (scrubTo === null || !dbg) return;
+      if (scrubTo !== dbg.cycle()) dbg.seek(scrubTo);
+      scrubTo = null;
+      refresh();
+    });
+  };
+  on(canvas, "mousedown", (e) => {
+    const ruler = onRuler(e) && dbg && !running;
+    drag = { x: e.clientX, view: [...view], moved: false, ruler };
+    if (ruler) {
+      e.preventDefault();
+      scrub(e.clientX);
+    }
+  });
   on(window, "mousemove", (e) => {
-    if (drag) {
+    if (drag?.ruler) {
+      drag.moved = true;
+      scrub(e.clientX);
+    } else if (drag) {
       const dx = e.clientX - drag.x;
       if (Math.abs(dx) > 3) drag.moved = true;
       if (!drag.moved) return;
@@ -508,11 +534,12 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
       const r = canvas.getBoundingClientRect();
       const px = e.clientX - r.left, py = e.clientY - r.top;
       const h = hits.find((t) => px >= t.x0 && px <= t.x1 && py >= t.y && py < t.y + LANE_H);
-      canvas.title = h ? h.text : "";
+      canvas.title = h ? h.text : onRuler(e) ? "Drag to scrub through time" : "";
+      canvas.style.cursor = onRuler(e) ? "ew-resize" : "";
     }
   });
   on(window, "mouseup", (e) => {
-    if (dbg && drag && !drag.moved && e.target === canvas && !running) {
+    if (dbg && drag && !drag.ruler && !drag.moved && e.target === canvas && !running) {
       const r = canvas.getBoundingClientRect();
       const c = Math.round(cycleAt(e.clientX - r.left));
       if (c >= 0 && c <= dbg.frontier()) {

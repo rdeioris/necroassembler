@@ -5,6 +5,22 @@
 
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
 
+/** The outlines over VRAM: their colours, and what the legend under the canvas calls them. */
+export const OUTLINES = {
+  display: ["#7dff4f", "display area"],
+  area: ["#ffd24f", "drawing area"],
+  page: ["#4fc3ff", "texture page"],
+  clut: ["#ff4fd8", "CLUT"],
+  drawing: ["#ffffff", "being drawn"],
+};
+
+/** The legend's HTML: a swatch and a name for each outline. */
+export function legendHtml() {
+  return Object.values(OUTLINES)
+    .map(([colour, name]) => `<span><i style="border-color:${colour}"></i>${esc(name)}</span>`)
+    .join("");
+}
+
 export function vramImage(bytes) {
   const out = new Uint8ClampedArray(1024 * 512 * 4);
   for (let i = 0; i < 1024 * 512; i++) {
@@ -64,6 +80,8 @@ export function textureBoxes([px, py], clut, depth) {
 export function mountGpuView($, signal) {
   const canvas = $("dbggpucanvas"), mode = $("dbggpumode"), info = $("dbggpuinfo"), list = $("dbgfifo");
   const ctx = canvas.getContext("2d");
+  const legend = $("dbggpulegend");
+  legend.innerHTML = legendHtml();
   const size = (w, h) => { if (canvas.width !== w) canvas.width = w; if (canvas.height !== h) canvas.height = h; };
   let last = null; // { s, bytes } of the last draw, for hovering
 
@@ -81,6 +99,7 @@ export function mountGpuView($, signal) {
     const gpu = s.gpu;
     const bytes = dbg.memory(0, 1024 * 512 * 2, "vram");
     last = { s, bytes };
+    legend.hidden = mode.value === "display";
     if (mode.value === "display") {
       const d = displayImage(bytes, gpu.display);
       size(d.width, d.height);
@@ -89,12 +108,12 @@ export function mountGpuView($, signal) {
       size(1024, 512);
       ctx.putImageData(new ImageData(vramImage(bytes), 1024, 512), 0, 0);
       const [dx, dy] = gpu.display.start;
-      outline(ctx, rect([dx, dy, dx + (gpu.display.depth24 ? (gpu.display.width * 3) >> 1 : gpu.display.width), dy + gpu.display.height]), "#7dff4f");
-      outline(ctx, rect(gpu.env.area.map((v, k) => v + (k > 1 ? 1 : 0))), "#ffd24f");
+      outline(ctx, rect([dx, dy, dx + (gpu.display.depth24 ? (gpu.display.width * 3) >> 1 : gpu.display.width), dy + gpu.display.height]), OUTLINES.display[0]);
+      outline(ctx, rect(gpu.env.area.map((v, k) => v + (k > 1 ? 1 : 0))), OUTLINES.area[0]);
       const t = textureBoxes(gpu.drawing?.page ?? gpu.env.page, gpu.drawing?.clut, gpu.env.depth);
-      outline(ctx, rect(t.page), "#4fc3ff");
-      if (t.clut) outline(ctx, rect(t.clut), "#ff4fd8");
-      if (gpu.drawing) outline(ctx, gpu.drawing.outline, "#ffffff");
+      outline(ctx, rect(t.page), OUTLINES.page[0]);
+      if (t.clut) outline(ctx, rect(t.clut), OUTLINES.clut[0]);
+      if (gpu.drawing) outline(ctx, gpu.drawing.outline, OUTLINES.drawing[0]);
     }
     list.innerHTML = fifoRows(gpu).map((r) => `<li class="${r.cls}">${esc(r.text)}</li>`).join("");
   }

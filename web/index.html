@@ -136,6 +136,9 @@
   #dbgsys, #dbgmem { margin:0; white-space:pre; }
   #dbggpu canvas { width:100%; image-rendering:pixelated; background:#000; display:block; }
   #dbggpu.big { position:fixed; inset:40px; z-index:20; background:var(--bg); border:1px solid var(--line); padding:8px; overflow:auto; }
+  #dbggpulegend { display:flex; flex-wrap:wrap; gap:2px 12px; margin:4px 0 2px; color:var(--dim); }
+  #dbggpulegend[hidden] { display:none; }
+  #dbggpulegend i { display:inline-block; width:10px; height:8px; border:2px solid; margin-right:5px; vertical-align:-1px; }
   #dbgfifo { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:6.5em; overflow:auto; }
   #dbgfifo .head { color:var(--dim); } #dbgfifo .full { color:var(--err); } #dbgfifo .cmd { color:var(--glow); }
   #dbgfifo .now { color:var(--warn); } #dbgfifo .word { padding-left:12px; }
@@ -214,7 +217,7 @@
      <div id="dbgcop">
       <h3>GPU <select id="dbggpumode"><option value="vram">VRAM</option><option value="display">display</option></select>
         <button id="dbggpubig" title="Enlarge">⤢</button></h3>
-      <div id="dbggpu"><canvas id="dbggpucanvas" width="1024" height="512"></canvas><div id="dbggpuinfo" class="t-dim"></div><ul id="dbgfifo"></ul></div>
+      <div id="dbggpu"><canvas id="dbggpucanvas" width="1024" height="512"></canvas><div id="dbggpulegend"></div><div id="dbggpuinfo" class="t-dim"></div><ul id="dbgfifo"></ul></div>
       <h3>GTE</h3><pre id="dbggte"></pre>
      </div>
     </div>

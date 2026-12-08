@@ -1,6 +1,6 @@
 // web/gpu-view.js: VRAM and display decoding, and the FIFO list.
 import { test, assertEqual } from "../harness.mjs";
-import { vramImage, displayImage, fifoRows, textureBoxes } from "../../../web/gpu-view.js";
+import { vramImage, displayImage, fifoRows, textureBoxes, legendHtml, OUTLINES } from "../../../web/gpu-view.js";
 
 test("gpu view: VRAM pixels become RGBA", () => {
   const bytes = new Uint8Array(1024 * 512 * 2);
@@ -67,4 +67,13 @@ test("gpu view: the texture page and CLUT outlines follow the depth", () => {
   assertEqual(b15.page.join(","), "768,0,1024,256", "15-bit page is 256 wide");
   assertEqual(String(b15.clut), "null", "no CLUT");
   assertEqual(String(textureBoxes([0, 0], null, "4-bit").clut), "null", "no CLUT without a textured drawing");
+});
+
+test("gpu view: the legend names every outline in its colour", () => {
+  const html = legendHtml();
+  for (const [colour, name] of Object.values(OUTLINES)) {
+    assertEqual(html.includes(`border-color:${colour}"></i>${name}</span>`), true, name);
+  }
+  assertEqual(OUTLINES.display[0], "#7dff4f", "the display area is green");
+  assertEqual(OUTLINES.page[0], "#4fc3ff", "the texture page is blue");
 });
