@@ -25,6 +25,11 @@ const FRAMES: u64 = 31;
 const EXPECTED: &[(&str, u64)] = &[
     // checked against MAME's snapshot, 2026-12-08: every pixel agrees
     ("audio.s", 18266952661985324481),
+    // checked against MAME's snapshot, 2026-12-08: all but 129 pixels agree, MAME's ball being one
+    // step ahead (its sprite entry at F000h has y BAh and x E0h, B9h and DEh here), as for
+    // sprites.s. Checked against BlastEm 1.0, 2026-12-08: work RAM, VRAM, CRAM and VSRAM agree
+    // word for word after 31 frames (tools/vm/compare.py --target genesis --picture)
+    ("bounce.s", 16021838586983096735),
     // checked against MAME's snapshot, 2026-12-08: every pixel agrees with MAME's frame 29, not
     // 30. MAME does the start-up's 64 KB VRAM fill at once; here it takes one external slot a
     // byte (about 321 lines), so the program reaches its main loop a frame later and the
