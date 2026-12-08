@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod snapshots;
+
 use necro_vm::psx::Psx;
 use necroassembler::assembler_for;
 use necroassembler::source::StdFs;
