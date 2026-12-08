@@ -165,5 +165,27 @@ test("engine: a run that throws after launch is reported, not left unhandled", a
   assert(stop && stop.body.reason === "exception" && stop.body.text === "boom", JSON.stringify(stop));
 });
 
+test("worker: the same engine in a worker thread, through the client", async () => {
+  const { Worker } = await import("node:worker_threads");
+  const { connectWorker } = await import(dap("client.mjs"));
+  const worker = new Worker(new URL(dap("worker.mjs")));
+  const c = connectWorker(worker);
+  const stops = [];
+  c.onEvent((event, body) => event === "stopped" && stops.push(body));
+  try {
+    await c.call("launch", { program: FIXTURE, stopOnEntry: true });
+    await c.call("setBreakpoints", { file: FIXTURE, lines: [at("after")] });
+    await c.call("continue");
+    const frames = await c.call("frames");
+    assertEqual(frames[0].line, at("after"));
+    assertEqual(stops.map((s) => s.reason), ["entry", "breakpoint"]);
+    let err = "";
+    try { await c.call("nonsense"); } catch (e) { err = e.message; }
+    assert(err.includes("nonsense"), err);
+  } finally {
+    c.close();
+  }
+});
+
 const failed = await runTests();
 process.exit(failed ? 1 : 0);
