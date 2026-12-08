@@ -586,6 +586,21 @@ mod tests {
     }
 
     #[test]
+    fn a_released_voice_still_raises_irq_9_passing_the_irq_address() {
+        let (mut s, mut irq, mut t) = playing(0, 1);
+        s.write(0x188, 1, 0, &mut t);
+        samples(&mut s, &mut irq, &mut t, 10);
+        s.write(0x18C, 1, 0, &mut t);
+        samples(&mut s, &mut irq, &mut t, 200);
+        assert_eq!(s.voices[0].adsr.phase, Phase::Off, "the release has ended");
+        assert_eq!(s.read(12), 0, "ENVX 0");
+        s.write(0x1A4, 0x1000 / 8, 0, &mut t);
+        s.write(CNT, 0xC040, 0, &mut t);
+        samples(&mut s, &mut irq, &mut t, 30);
+        assert_ne!(irq.stat & (1 << 9), 0, "the silent voice fetched its block again");
+    }
+
+    #[test]
     fn the_main_volume_scales_the_mix() {
         let (mut s, mut irq, mut t) = playing(0, 1);
         s.write(0x188, 1, 0, &mut t);

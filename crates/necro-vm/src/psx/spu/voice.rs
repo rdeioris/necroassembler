@@ -7,10 +7,12 @@
 //! level 0. With its noise bit, the voice plays the noise level instead (blocks still advance).
 //! The result is scaled by the ADSR level, then by the left and right volumes (which may sweep).
 //!
-//! Known gap: once its release has ended (phase off, level 0) a voice stops reading sound RAM and
-//! stepping its pitch counter, while psx-spx ("SPU Interrupt") says every voice keeps reading
-//! permanently. So a silent voice passing the IRQ address raises no SPU IRQ, and a finished
-//! one-shot (its end block jumps to LSAX and keeps playing on hardware) stops updating ENDX.
+//! A voice never stops: psx-spx ("SPU Interrupt") says every voice keeps reading sound RAM
+//! permanently. Once its release has ended (phase off, level 0) it is silent, but it still steps
+//! its pitch counter, fetches blocks and follows their flags. So a finished one-shot goes on
+//! looping at LSAX, setting ENDX each time round, and a silent voice passing the IRQ address
+//! raises the SPU IRQ. From reset every voice sits at address 0 with pitch 0: it fetches block 0
+//! once and stays there.
 
 use super::adpcm::{decode_block, interpolate, FLAG_END, FLAG_REPEAT, FLAG_START};
 use super::envelope::{Adsr, Phase, Sweep};
@@ -108,12 +110,6 @@ impl Voice {
     /// happened to the block (ENDX, a new LSAX, the block fetched for the IRQ check).
     pub fn tick(&mut self, r: &Regs, ram: &PagedMem, fm: Option<i16>, noise: Option<i16>) -> ((i32, i32), Fetched) {
         let mut f = Fetched::default();
-        if self.adsr.phase == Phase::Off && self.adsr.level == 0 {
-            self.out = 0;
-            self.vol[0].tick(r.vol[0]); // idle voices still follow their volume registers
-            self.vol[1].tick(r.vol[1]);
-            return ((0, 0), f);
-        }
         if !self.fetched {
             self.fetch(ram, &mut f);
         }
@@ -251,6 +247,30 @@ mod tests {
         }
         assert_eq!(v.adsr.phase, Phase::Release);
         assert_eq!(v.adsr.level, 0);
+    }
+
+    #[test]
+    fn a_finished_voice_keeps_reading_sound_ram_in_silence() {
+        // a one-shot: its end block jumps to LSAX (here the block itself) and releases at level 0;
+        // psx-spx: every voice keeps reading sound RAM, so it goes on looping there, unheard
+        let ram = ram_with(&[(0x1000, 1, FLAG_END)]);
+        let mut v = Voice::default();
+        let mut r = regs(0x1000);
+        r.repeat = 0x1000 / 8;
+        v.key_on(&r);
+        for _ in 0..30 {
+            v.tick(&r, &ram, None, None);
+        }
+        assert_eq!(v.adsr.phase, Phase::Off, "released and finished");
+        let (mut endx, mut fetched) = (0, 0);
+        for _ in 0..56 {
+            let (lr, f) = v.tick(&r, &ram, None, None);
+            assert_eq!(lr, (0, 0), "silent");
+            endx += f.endx as u32;
+            fetched += f.irq_block.is_some() as u32;
+        }
+        assert_eq!(v.out, 0);
+        assert_eq!((endx, fetched), (2, 2), "it still reaches its end block and fetches the next");
     }
 
     #[test]
