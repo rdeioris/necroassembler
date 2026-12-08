@@ -63,6 +63,8 @@ pub struct Happened {
     pub new_line: bool,
     /// The copper read an instruction's first word here.
     pub copper_fetch: Option<u32>,
+    /// BLTSIZE was written, by the 68000 or the copper: a blit starts with this size.
+    pub blit: Option<u16>,
 }
 
 /// Everything outside the 68000.
@@ -379,6 +381,23 @@ impl System {
             }
             0x108 => self.agnus.bpl.mod1 = v as i16,
             0x10A => self.agnus.bpl.mod2 = v as i16,
+            0x040 => self.agnus.blitter.con0 = v,
+            0x042 => self.agnus.blitter.con1 = v,
+            0x044 => self.agnus.blitter.afwm = v,
+            0x046 => self.agnus.blitter.alwm = v,
+            // BLTCPT, BLTBPT, BLTAPT, BLTDPT
+            0x048..=0x057 => {
+                let channel = [2, 1, 0, 3][(offset - 0x048) as usize / 4];
+                self.agnus.blitter.write_pt(channel, offset & 2 != 0, v);
+            }
+            0x058 => {
+                self.agnus.blitter.start(v);
+                self.happened.blit = Some(v);
+            }
+            // BLTCMOD, BLTBMOD, BLTAMOD, BLTDMOD
+            0x060..=0x067 => self.agnus.blitter.modulo[[2, 1, 0, 3][(offset - 0x060) as usize / 2]] = v as i16,
+            // BLTCDAT, BLTBDAT, BLTADAT
+            0x070..=0x075 => self.agnus.blitter.dat[2 - (offset - 0x070) as usize / 2] = v,
             _ => {}
         }
         self.int_changed(before);
@@ -812,6 +831,70 @@ mod tests {
         let mut sys = chip_system(0);
         sys.write_custom(0x006, 0, true);
         assert!(sys.happened.unmapped.as_deref().unwrap().contains("by the copper to read-only VHPOSR"));
+    }
+
+    #[test]
+    fn the_blitter_registers_reach_it_and_bltsize_starts_a_blit() {
+        let mut sys = chip_system(0);
+        #[rustfmt::skip]
+        let writes = [
+            (0x040, 0x49F0), (0x042, 0x3002), (0x044, 0xFFF0), (0x046, 0x0FFF),
+            (0x048, 0x0001), (0x04A, 0x2000), (0x04C, 0x0000), (0x04E, 0x3000), // C, B
+            (0x050, 0x0000), (0x052, 0x4000), (0x054, 0x0008), (0x056, 0x5001), // A, D
+            (0x060, 2), (0x062, 4), (0x064, 6), (0x066, 0xFFF8),                // C, B, A, D
+            (0x070, 1), (0x072, 2), (0x074, 3),                                 // C, B, A
+        ];
+        for (reg, v) in writes {
+            sys.write_custom(reg, v, false);
+        }
+        let b = &sys.agnus.blitter;
+        assert_eq!((b.con0, b.con1, b.afwm, b.alwm), (0x49F0, 0x3002, 0xFFF0, 0x0FFF));
+        assert_eq!(b.pt, [0x4000, 0x3000, 0x1_2000, 0x5000], "19 bits, even");
+        assert_eq!(b.modulo, [6, 4, 2, -8]);
+        assert_eq!(b.dat, [3, 2, 1]);
+        assert!(!b.busy);
+        assert_eq!(sys.happened.blit, None);
+        sys.write_custom(0x058, 3 << 6 | 2, false);
+        assert_eq!(sys.happened.blit, Some(3 << 6 | 2));
+        assert!(sys.agnus.blitter.busy);
+        assert_eq!((sys.agnus.blitter.width, sys.agnus.blitter.height), (2, 3));
+    }
+
+    /// A system with the blitter's DMA on (BLTPRI as given), a 10-word clear running from the
+    /// next CCK and the 68000 about to read DMACONR: the tick the read completed on, the wait
+    /// causes, and the tick the blit ended on.
+    fn read_during_a_blit(nasty: bool) -> (u64, Vec<&'static str>, u64) {
+        let mut sys = chip_system(0);
+        sys.write_custom(0x096, if nasty { 0x8640 } else { 0x8240 }, false);
+        (sys.agnus.v, sys.agnus.h) = (100, 0x3F);
+        sys.cycle = 99;
+        sys.write_custom(0x040, 0x0100, false); // D only, LF 0
+        sys.write_custom(0x054, 0x0000, false);
+        sys.write_custom(0x056, 0x1000, false);
+        sys.write_custom(0x058, 1 << 6 | 10, false);
+        let (done, causes) = timed(&mut sys, Kind::Read, 0xDFF002);
+        assert_eq!(sys.open_bus & 0x4000, if sys.agnus.blitter.busy { 0x4000 } else { 0 }, "BBUSY");
+        let mut end = done;
+        while sys.agnus.blitter.busy {
+            end += 1;
+            sys.cycle = end;
+            sys.chipset(&mut Trace::default());
+        }
+        (done, causes, end)
+    }
+
+    #[test]
+    fn the_68000_waits_for_the_blitter_and_gets_a_cck_after_three_unless_bltpri() {
+        let (done, causes, end) = read_during_a_blit(false);
+        assert!(causes.contains(&"blitter"), "{causes:?}");
+        assert!(done < end, "the read went in during the blit");
+        // the read starts on the blit's first CCK, which Agnus gave away before the 68000 asked:
+        // that one is not counted, then three are, and the fifth even CCK is the 68000's
+        assert_eq!(causes.iter().filter(|&&c| c == "blitter").count(), 4 * 2, "four even CCKs of two ticks");
+        let (done, causes, end) = read_during_a_blit(true);
+        assert!(causes.contains(&"blitter"));
+        assert_eq!(done, end, "blitter nasty: the blit had ended when the read went in");
+        assert!(causes.len() >= 2 * 21 - 1, "it waited through the 21 CCKs of the blit: {} ticks", causes.len());
     }
 
     #[test]

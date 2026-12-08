@@ -152,3 +152,12 @@ fn the_copper_writes_colour_0_at_its_waits_and_interrupts_once_a_frame() {
     let counts: Vec<u16> = (0..7).map(|i| word(2 + 2 * i)).collect();
     assert_eq!(word(0), 0x600D, "check {} failed; frames, COPERs, at each VBL: {counts:?}", word(0));
 }
+
+#[test]
+fn the_blitter_copies_cuts_shifts_and_descends_and_shares_the_bus_by_bltpri() {
+    let m = run_frames("tests/vm/amiga/blitter.s", 10);
+    let word = |at: usize| necro_vm::amiga::be16(&m.sys.chip, 0x10000 + at);
+    let (polls, nasty) = (word(2), word(4));
+    println!("DMACONR polls until BBUSY cleared, 64 x 32 word clear: BLTPRI clear {polls}, BLTPRI set {nasty}");
+    assert_eq!(word(0), 0x600D, "check {} failed; polls {polls}, {nasty}", word(0));
+}

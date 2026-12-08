@@ -23,6 +23,9 @@ pub const E_MIN_WAIT: u64 = 4;
 pub const IPL_DELAY: u8 = 2;
 /// CCKs between a WAIT matching and the copper's next fetch. ESTIMATE: vAmiga.
 pub const COPPER_WAKE: u8 = 2;
+/// CCKs after a BLTSIZE write before DMACONR's BBUSY reads set and the blit starts (the HRM
+/// advises testing BBUSY twice: the first test can come too early). ESTIMATE: vAmiga.
+pub const BBUSY_DELAY: u8 = 1;
 /// Chip RAM.
 pub const CHIP_RAM: usize = 512 * 1024;
 /// The slot map: one byte per CCK of a long frame.

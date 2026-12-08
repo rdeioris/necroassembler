@@ -10,7 +10,12 @@
 //! 2. bitplanes, in their fetch window (an early DDFSTRT steals sprite slots: the bitplane wins);
 //! 3. sprites, at their fixed slots;
 //! 4. the copper, on even CCKs (`copper.rs`);
-//! 5. the blitter, on any CCK left;
+//! 5. the blitter, on any CCK left (`blitter.rs`), except that with DMACON's BLTPRI clear, once
+//!    it has taken three even CCKs in a row that the 68000 was waiting for, it leaves it the
+//!    fourth (HRM, "blitter nasty"; with BLTPRI set the 68000 waits until the blit ends). Agnus
+//!    decides a CCK before the 68000's access on its first tick, so a CCK counts only if the
+//!    68000 was already waiting on the tick before: the one its access starts on is not counted
+//!    (ESTIMATE: vAmiga, Task 24);
 //! 6. the 68000, on even CCKs left: a free even CCK is the 68000's if it uses it, and the bus
 //!    records it as `Cpu` when it does (`grant_cpu`).
 //!
@@ -26,6 +31,7 @@
 //! with `t % 4 == 2`.
 
 pub mod bitplanes;
+pub mod blitter;
 pub mod copper;
 
 use super::paula::int;
@@ -34,6 +40,7 @@ use super::timing::{
 };
 use crate::{Component, PagedMem, Reader, Writer};
 use bitplanes::Bitplanes;
+use blitter::Blitter;
 use copper::{CopState, Copper};
 
 /// DMACON's bits.
@@ -167,6 +174,9 @@ pub struct Agnus {
     /// The bitplane registers and pointers.
     pub bpl: Bitplanes,
     pub copper: Copper,
+    pub blitter: Blitter,
+    /// Even CCKs in a row the blitter took while the 68000 was waiting for the bus (BLTPRI).
+    pub cpu_denied: u8,
 }
 
 impl Default for Agnus {
@@ -188,6 +198,8 @@ impl Agnus {
             slots: PagedMem::new(SLOT_MAP),
             bpl: Bitplanes::default(),
             copper: Copper::new(),
+            blitter: Blitter::new(),
+            cpu_denied: 0,
         }
     }
 
@@ -195,7 +207,8 @@ impl Agnus {
     /// `cpu_wants` (the 68000 is waiting for the chip bus) is for the blitter's BLTPRI rule.
     pub fn cck(&mut self, cpu_wants: bool, chip: &mut PagedMem, events: &mut Events) {
         self.advance(events);
-        self.copper.step(self.v, self.h, self.blitter_busy());
+        self.blitter.step();
+        self.copper.step(self.v, self.h, self.blitter.busy);
         self.owner = self.decide(cpu_wants);
         self.record();
         match self.owner {
@@ -207,7 +220,12 @@ impl Agnus {
                 if self.copper.state == CopState::Fetch1 {
                     events.copper_fetch = Some(self.copper.pc);
                 }
-                events.copper_move = self.copper.cycle(chip, self.v, self.h, self.blitter_busy());
+                events.copper_move = self.copper.cycle(chip, self.v, self.h, self.blitter.busy);
+            }
+            Owner::Blitter => {
+                if self.blitter.cycle(chip) {
+                    events.request |= int::BLIT;
+                }
             }
             _ => {}
         }
@@ -253,9 +271,14 @@ impl Agnus {
     }
 
     /// The owner of the CCK at the beam, in priority order, `Free` if no DMA channel takes it.
-    /// Each DMA channel's check is false until the task that builds the channel.
-    fn decide(&self, _cpu_wants: bool) -> Owner {
+    /// Each DMA channel's check is false until the task that builds the channel. `cpu_wants`:
+    /// the 68000 is waiting for the chip bus, for the blitter's BLTPRI rule.
+    fn decide(&mut self, cpu_wants: bool) -> Owner {
         let h = self.h;
+        let even = h & 1 == 0;
+        if even && !cpu_wants {
+            self.cpu_denied = 0;
+        }
         if REFRESH_SLOTS.contains(&h) {
             return Owner::Refresh;
         }
@@ -273,12 +296,21 @@ impl Agnus {
         if let Some(n) = self.sprite_fetch() {
             return Owner::Sprite(n);
         }
-        let even = h & 1 == 0;
         if even && self.dma(dmacon::COPEN) && self.copper.wants(h) {
             return Owner::Copper;
         }
-        if self.blitter_wants() {
+        if self.dma(dmacon::BLTEN) && self.blitter.wants() {
+            if even && cpu_wants {
+                if self.dmacon & dmacon::BLTPRI == 0 && self.cpu_denied >= 3 {
+                    self.cpu_denied = 0;
+                    return Owner::Free;
+                }
+                self.cpu_denied = self.cpu_denied.saturating_add(1);
+            }
             return Owner::Blitter;
+        }
+        if even {
+            self.cpu_denied = 0;
         }
         Owner::Free
     }
@@ -306,16 +338,6 @@ impl Agnus {
         self.bpl.fetch_at(self.v, self.h)
     }
 
-    /// The blitter wants this slot (Task 9).
-    fn blitter_wants(&self) -> bool {
-        false
-    }
-
-    /// A blit is running, for the copper's WAIT with BFD clear (Task 9).
-    fn blitter_busy(&self) -> bool {
-        false
-    }
-
     /// DMAEN and `bit` are both set.
     pub fn dma(&self, bit: u16) -> bool {
         self.dmacon & dmacon::DMAEN != 0 && self.dmacon & bit != 0
@@ -330,9 +352,9 @@ impl Agnus {
         }
     }
 
-    /// DMACONR: DMACON with the blitter's BBUSY and BZERO (both 0 until the blitter, Task 9).
+    /// DMACONR: DMACON with the blitter's BBUSY and BZERO.
     pub fn dmaconr(&self) -> u16 {
-        self.dmacon
+        self.dmacon | (self.blitter.bbusy() as u16) << 14 | (self.blitter.zero as u16) << 13
     }
 
     /// LOF | Agnus ID 0 (OCS, PAL) | V8.
@@ -377,6 +399,8 @@ impl Component for Agnus {
         w.u8(self.owner.code());
         self.bpl.save(w);
         self.copper.save(w);
+        self.blitter.save(w);
+        w.u8(self.cpu_denied);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -388,6 +412,8 @@ impl Component for Agnus {
         self.owner = Owner::from_code(r.u8());
         self.bpl.restore(r);
         self.copper.restore(r);
+        self.blitter.restore(r);
+        self.cpu_denied = r.u8();
     }
 }
 
@@ -566,7 +592,7 @@ mod tests {
         assert!(!a.dma(dmacon::BPLEN));
         assert_eq!(a.dmaconr(), 0x0200);
         a.write_dmacon(0xFFFF);
-        assert_eq!(a.dmaconr() & (dmacon::BBUSY | dmacon::BZERO), 0, "no blitter yet");
+        assert_eq!(a.dmaconr() & (dmacon::BBUSY | dmacon::BZERO), 0, "no blit yet");
         a.write_dmacon(0x8000 | dmacon::BPLEN);
         a.write_dmacon(dmacon::DMAEN);
         assert!(!a.dma(dmacon::BPLEN), "DMAEN is the master switch");
@@ -582,6 +608,8 @@ mod tests {
         a.copper.lc1 = 0x4000;
         a.write_dmacon(0x8000 | dmacon::COPEN);
         run(&mut a, 227 * 313 + 1234);
+        a.blitter.start(5 << 6 | 7);
+        a.cpu_denied = 2;
         let mut w = Writer::new();
         a.save(&mut w);
         let mut b = Agnus::new();
@@ -591,5 +619,6 @@ mod tests {
         assert_eq!((b.v, b.h, b.lof, b.lace, b.dmacon, b.owner), (a.v, a.h, a.lof, a.lace, a.dmacon, a.owner));
         assert_eq!(b.bpl, a.bpl);
         assert_eq!(b.copper, a.copper);
+        assert_eq!((b.blitter.clone(), b.cpu_denied), (a.blitter.clone(), a.cpu_denied));
     }
 }

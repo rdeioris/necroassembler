@@ -116,8 +116,14 @@ impl Breakpoint {
             Breakpoint::Copper(a) => {
                 (h.copper_fetch == Some(a & 0x7_FFFE)).then(|| format!("copper instruction at {:06X}", a & 0x7_FFFE))
             }
-            // matched by the task that produces its events
-            Breakpoint::Blit => None,
+            Breakpoint::Blit => h.blit.map(|size| {
+                let (w, rows) = (size & 63, size >> 6);
+                format!(
+                    "blit started: BLTSIZE {size:04X} ({} x {} words)",
+                    if w == 0 { 64 } else { w },
+                    if rows == 0 { 1024 } else { rows }
+                )
+            }),
         }
     }
 }
@@ -217,6 +223,17 @@ mod tests {
         assert_eq!(why, "copper instruction at 001004");
         assert_eq!(t.m.sys.custom[0x180 / 2], 0x0F00, "the MOVE before it ran");
         assert_eq!(t.m.sys.agnus.v, 0, "the copper started at the frame's start");
+    }
+
+    #[test]
+    fn a_blit_breakpoint_stops_where_bltsize_is_written() {
+        // move.w #$00C2,$DFF058 ; bra.s *
+        let code = [0x33, 0xFC, 0x00, 0xC2, 0x00, 0xDF, 0xF0, 0x58, 0x60, 0xFE];
+        let mut t = Timeline::new(machine(&code));
+        t.m.breakpoints = vec![Breakpoint::Blit];
+        let Some(Stop::Breakpoint(why)) = t.run(1000) else { panic!("no blit") };
+        assert_eq!(why, "blit started: BLTSIZE 00C2 (2 x 3 words)");
+        assert!(t.m.sys.agnus.blitter.busy);
     }
 
     #[test]
