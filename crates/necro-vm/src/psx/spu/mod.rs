@@ -19,12 +19,14 @@ use super::irq::Irq;
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 use envelope::Sweep;
 use noise::Noise;
+use reverb::Reverb;
 use voice::{Regs, Voice};
 
 pub mod adpcm;
 pub mod envelope;
 mod gauss;
 pub mod noise;
+mod reverb;
 pub mod voice;
 
 /// CPU cycles per sample: 33 868 800 Hz / 44 100 Hz.
@@ -97,6 +99,10 @@ pub struct Spu {
     pub irq_flag: bool,
     /// The last stereo sample.
     pub out: (i16, i16),
+    /// The reverb unit.
+    pub reverb: Reverb,
+    /// Scratch: addresses the reverb touched this sample (not saved).
+    touched: Vec<u32>,
     kon: u32,
     koff: u32,
 }
@@ -121,6 +127,8 @@ impl Spu {
             capture: 0,
             irq_flag: false,
             out: (0, 0),
+            reverb: Reverb::default(),
+            touched: Vec::new(),
             kon: 0,
             koff: 0,
         }
@@ -185,6 +193,7 @@ impl Spu {
                     }
                 }
             }
+            REVERB_BASE => self.reverb.cur = v as u32 * 8,
             0x1A6 => self.addr = v as u32 * 8,
             0x1A8 => {
                 self.ram.write16((self.addr & 0x7_FFFE) as usize, v);
@@ -301,9 +310,17 @@ impl Spu {
         self.capture = (self.capture + 1) & 0x1FF;
     }
 
-    /// Task 6 replaces this.
-    fn reverb_step(&mut self, _wet: (i32, i32), _c: u64, _irq: &mut Irq, _t: &mut Trace) -> (i32, i32) {
-        (0, 0)
+    /// Runs the reverb on the wet mix, checking its sound RAM accesses against the SPU IRQ address.
+    fn reverb_step(&mut self, wet: (i32, i32), c: u64, irq: &mut Irq, trace: &mut Trace) -> (i32, i32) {
+        let mut touched = std::mem::take(&mut self.touched);
+        touched.clear();
+        let writes = self.cnt() & 0x80 != 0;
+        self.reverb.step(&self.regs, &mut self.ram, wet, writes, &mut touched);
+        for &a in &touched {
+            self.hit_irq(a, 2, c, irq, trace);
+        }
+        self.touched = touched;
+        self.reverb.out
     }
 
     pub fn dma_write(&mut self, w: u32) {
@@ -336,6 +353,7 @@ impl Component for Spu {
         self.main[0].save(w);
         self.main[1].save(w);
         self.noise.save(w);
+        self.reverb.save(w);
     }
     fn restore(&mut self, r: &mut Reader) {
         for v in &mut self.regs {
@@ -354,6 +372,7 @@ impl Component for Spu {
         self.main[0].restore(r);
         self.main[1].restore(r);
         self.noise.restore(r);
+        self.reverb.restore(r);
     }
 }
 
