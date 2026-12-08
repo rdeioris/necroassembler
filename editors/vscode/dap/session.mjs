@@ -21,6 +21,10 @@ export class Session {
     this.code = new Map();
     this.sourceBps = new Map(); // normalised file -> ["pc:..."]
     this.filterBps = [];
+    /** Breakpoints of the run in flight (Step Over's return address, the sideload), kept across _apply. */
+    this.temp = [];
+    /** While set, only `temp` is armed: the launch's run to the sideload hears nothing else. */
+    this.isolate = false;
     this.paused = false;
     this.lastStop = 0;
     this.refs = [];
@@ -52,15 +56,21 @@ export class Session {
       this.emit("status", this.status());
     };
     if (p.bios && args.stopOnEntry !== false) {
-      this._apply(["sideload"]);
-      const stop = await this._run();
+      this.temp = ["sideload"];
+      this.isolate = true;
       this._apply();
+      let stop;
+      try { stop = await this._run(); } finally { this.temp = []; this.isolate = false; this._apply(); }
       if (stop.kind === "breakpoint") entry();
       else this._reportStop(stop);
     } else if (args.stopOnEntry !== false) {
       entry();
     } else {
-      this.continue();
+      this.continue().catch((e) => {
+        const text = String((e && e.message) || e);
+        this.emit("output", { text: text + "\n" });
+        this._stopped("exception", text);
+      });
     }
     return { description: this.desc };
   }
@@ -97,10 +107,10 @@ export class Session {
     return out;
   }
 
-  /** The VM's breakpoints: the gutter's, the filters', and `extra` (Step Over's return address). */
-  _apply(extra = []) {
+  /** The VM's breakpoints: the gutter's, the filters', and the temporary ones of the run in flight. */
+  _apply() {
     if (!this.d) return;
-    this.d.set_breakpoints([...[...this.sourceBps.values()].flat(), ...this.filterBps, ...extra]);
+    this.d.set_breakpoints(this.isolate ? [...this.temp] : [...[...this.sourceBps.values()].flat(), ...this.filterBps, ...this.temp]);
   }
 
   // ---------------------------------------------------------------- running and stepping
@@ -158,13 +168,15 @@ export class Session {
    *  (a breakpoint, an error or Pause), which is then reported. */
   async _runTo(addr) {
     const target = "pc:" + hex8(addr);
-    this._apply([target]);
+    this.temp = [target];
+    this._apply();
     try {
       const stop = await this._run();
       if (stop && stop.kind === "breakpoint" && this.frames()[0]?.pc === (addr >>> 0) && !this._userBreakAt(addr)) return false;
       if (stop) this._reportStop(stop);
       return !!stop;
     } finally {
+      this.temp = [];
       this._apply();
     }
   }

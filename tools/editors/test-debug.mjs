@@ -127,5 +127,43 @@ test("engine: a launch that does not assemble throws with the error's line", asy
   assert(msg.includes("missing.psx.s"), msg);
 });
 
+/** An engine whose Debugger.load hands `wrap` the real debugger, to spy on or break it. */
+function wrapped(wrap) {
+  const events = [];
+  const necro = { Debugger: { describe: (t) => host.necro.Debugger.describe(t), load: (...a) => wrap(host.necro.Debugger.load(...a)) } };
+  const s = new Session({ necro, prepare: host.prepare, emit: (event, body) => events.push({ event, body }) });
+  return { s, events };
+}
+
+test("engine: changing breakpoints during a step keeps the step's own breakpoint armed", async () => {
+  const calls = [];
+  const { s } = wrapped((d) => new Proxy(d, { get: (t, k) => (k === "set_breakpoints" ? (l) => { calls.push([...l]); return t.set_breakpoints(l); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) }));
+  await s.launch({ program: FIXTURE, stopOnEntry: true });
+  s.temp = ["pc:00000000"]; // as _runTo does while it runs
+  s.setBreakpoints({ file: FIXTURE, lines: [at("after")] });
+  assert(calls.at(-1).includes("pc:00000000"), `after setBreakpoints: ${calls.at(-1)}`);
+  s.setFilters({ filters: ["unmapped"] });
+  assert(calls.at(-1).includes("pc:00000000"), `after setFilters: ${calls.at(-1)}`);
+  s.temp = [];
+});
+
+test("engine: with a BIOS the run to the entry hears only the sideload", async () => {
+  const calls = [];
+  const { s, events } = wrapped((d) => new Proxy(d, { get: (t, k) => (k === "set_breakpoints" ? (l) => { calls.push([...l]); return t.set_breakpoints(l); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) }));
+  await s.launch({ program: FIXTURE, bios: "openbios", stopOnEntry: true });
+  assertEqual(calls.find((c) => c.includes("sideload")), ["sideload"], "nothing else armed during the run to the sideload");
+  assertEqual(events.filter((e) => e.event === "stopped").map((e) => e.body.reason), ["entry"]);
+  assert(!s.isolate && s.temp.length === 0, "isolation ends with the run");
+});
+
+test("engine: a run that throws after launch is reported, not left unhandled", async () => {
+  const { s, events } = wrapped((d) => new Proxy(d, { get: (t, k) => (k === "run" ? () => { throw new Error("boom"); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) }));
+  await s.launch({ program: FIXTURE, stopOnEntry: false });
+  await new Promise((r) => setTimeout(r, 20));
+  assert(events.some((e) => e.event === "output" && e.body.text.includes("boom")), "output");
+  const stop = events.find((e) => e.event === "stopped");
+  assert(stop && stop.body.reason === "exception" && stop.body.text === "boom", JSON.stringify(stop));
+});
+
 const failed = await runTests();
 process.exit(failed ? 1 : 0);
