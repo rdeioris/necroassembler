@@ -55,3 +55,8 @@ fn gpu_dma() {
 fn gte() {
     check("gte");
 }
+
+#[test]
+fn spu() {
+    check("spu");
+}
