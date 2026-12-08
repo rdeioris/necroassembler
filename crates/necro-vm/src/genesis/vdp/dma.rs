@@ -85,6 +85,15 @@ impl Dma {
         }
     }
 
+    /// Its kind and target, for the panels: `68000→VRAM`, `VRAM fill`, `VRAM copy`.
+    pub fn kind_text(&self) -> String {
+        match self.kind {
+            DmaKind::FromBus => format!("68000→{}", target(self.code)),
+            DmaKind::Fill => format!("{} fill", target(self.code)),
+            DmaKind::Copy => "VRAM copy".to_string(),
+        }
+    }
+
     /// What it does, in words.
     pub fn text(&self) -> String {
         let (n, from, dest, to) = (self.length, self.from, self.dest, target(self.code));

@@ -1,6 +1,6 @@
 //! The debugger behind the playground's Debug button (web/debugger.js): a session on a
-//! PlayStation program, cycle by cycle, with snapshots for going back. Cycles are numbers;
-//! state, run results and events are JSON text (JSON.parse them). See necro_vm::session.
+//! PlayStation or Mega Drive program, cycle by cycle, with snapshots for going back. Cycles are
+//! numbers; state, run results and events are JSON text (JSON.parse them). See necro_vm::session.
 //!
 //! ```js
 //! const r = assemble(source, "psx", {});
@@ -17,6 +17,7 @@
 use js_sys::{Array, Reflect, Uint8Array};
 use necro_vm::session::{Line, Session};
 use necro_vm::Debuggable;
+use necro_vm::genesis::Genesis;
 use necro_vm::psx::symbols::Symbols;
 use necro_vm::psx::{Bios, Psx};
 use necro_vm::timeline::Found;
@@ -70,13 +71,11 @@ pub struct Debugger {
 
 #[wasm_bindgen]
 impl Debugger {
-    /// A session on `exe` (a PS-X EXE). `listing` is assemble()'s, for source lines.
-    /// `options.bios`, `{ rom: Uint8Array, symbols: string }`, boots OpenBIOS first.
+    /// A session on `exe`: a PS-X EXE for "psx", a cartridge ROM for "genesis". `listing` is
+    /// assemble()'s, for source lines. For "psx", `options.bios`, `{ rom: Uint8Array, symbols: string }`, boots OpenBIOS first.
     pub fn load(target: &str, exe: &[u8], listing: JsValue, options: JsValue) -> Result<Debugger, JsValue> {
-        if target != "psx" {
-            return Err(JsValue::from_str(&format!(
-                "the debugger knows psx (and genesis, soon), not '{target}'"
-            )));
+        if target != "psx" && target != "genesis" {
+            return Err(JsValue::from_str(&format!("the debugger knows psx and genesis, not '{target}'")));
         }
         let lines: Vec<Line> = if Array::is_array(&listing) {
             Array::from(&listing)
@@ -93,6 +92,10 @@ impl Debugger {
         } else {
             vec![]
         };
+        if target == "genesis" {
+            let md = Genesis::new(exe).map_err(|e| JsValue::from_str(&e))?;
+            return Ok(Debugger { s: Box::new(Session::new(md, &lines)), resume: None });
+        }
         let b = if options.is_object() { get(&options, "bios") } else { JsValue::UNDEFINED };
         let bios = b.is_object().then(|| Bios {
             rom: Uint8Array::new(&get(&b, "rom")).to_vec(),
@@ -106,6 +109,7 @@ impl Debugger {
     pub fn lanes(target: &str) -> Vec<String> {
         match target {
             "psx" => <Psx as Debuggable>::lanes().iter().map(|l| l.name()).collect(),
+            "genesis" => <Genesis as Debuggable>::lanes().iter().map(|l| l.name()).collect(),
             _ => vec![],
         }
     }
@@ -114,6 +118,7 @@ impl Debugger {
     pub fn spaces(target: &str) -> Vec<String> {
         match target {
             "psx" => <Psx as Debuggable>::spaces().iter().map(|s| s.to_string()).collect(),
+            "genesis" => <Genesis as Debuggable>::spaces().iter().map(|s| s.to_string()).collect(),
             _ => vec![],
         }
     }

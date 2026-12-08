@@ -11,11 +11,13 @@
 //! little-endian, so 68000 words go through `be16` and `set_be16`.
 
 pub mod breakpoint;
+mod debuggable;
 pub mod bus;
 pub mod io;
 pub mod lanes;
 pub mod m68k;
 pub mod sound;
+mod state;
 pub mod timing;
 pub mod vdp;
 pub mod z80;

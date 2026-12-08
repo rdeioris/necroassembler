@@ -50,6 +50,11 @@ fn on(v: u8, bit: u8) -> &'static str {
 }
 
 impl Vdp {
+    /// The 24 registers in words, for the panels: `reg 1 = 74h: display on, ...`.
+    pub fn decoded(&self) -> Vec<String> {
+        (0..24).map(|n| self.reg_text(n, self.regs[n])).collect()
+    }
+
     /// Register `n` just written, in words.
     fn reg_text(&self, n: usize, v: u8) -> String {
         let r = &self.regs;

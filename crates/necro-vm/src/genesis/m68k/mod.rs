@@ -316,6 +316,21 @@ impl M68k {
         }
     }
 
+    /// The address of the instruction whose program is running (while `opcode()` is Some), 32 bits.
+    pub fn instr_pc(&self) -> u32 {
+        self.instr_pc
+    }
+
+    /// The processing running, for the panels: "reset", an exception's or an interrupt's name
+    /// ("level 6 interrupt"); None while an instruction runs.
+    pub fn processing(&self) -> Option<String> {
+        match self.prog {
+            Program::Instr(_) => None,
+            Program::Reset => Some("reset".to_string()),
+            _ => Some(self.program_name()),
+        }
+    }
+
     pub fn supervisor(&self) -> bool {
         self.sr & SR_S != 0
     }
@@ -717,7 +732,8 @@ impl M68k {
     }
 }
 
-fn kind_name(k: Kind) -> &'static str {
+/// A bus cycle's kind in words: fetch, read, write, iack.
+pub fn kind_name(k: Kind) -> &'static str {
     match k {
         Kind::Fetch => "fetch",
         Kind::Read => "read",

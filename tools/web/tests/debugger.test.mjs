@@ -186,3 +186,44 @@ test("debugger: the audio log has a stereo sample every 768 cycles", () => {
   assertEqual(s.spu.voices.length, 24, "voices");
   d.free();
 });
+
+function mdSession(example = "sprites") {
+  const r = check("genesis", readFileSync(join(root, `examples/genesis/${example}.s`), "utf8"));
+  return { r, d: necro.Debugger.load("genesis", r.bytes, r.listing, {}) };
+}
+
+test("debugger (Mega Drive): runs to the vblank handler, steps back, reads memory and events", () => {
+  const { r, d } = mdSession();
+  assertEqual(necro.Debugger.lanes("genesis")[0], "68k", "lanes");
+  assertEqual(necro.Debugger.spaces("genesis").join(), "cpu,vram,cram,vsram,z80,frame", "spaces");
+  d.set_breakpoints(["unmapped", "tmss", "pc:" + r.symbols.vblank.toString(16).toUpperCase().padStart(6, "0")]);
+  // the first entry is the VINT left pending while the setup ran, taken as soon as `move.w #$8174`
+  // enables it; the second is a frame's own vblank
+  const first = JSON.parse(d.run(2_000_000));
+  assertEqual(first.stop?.kind, "breakpoint", "stopped at the handler");
+  const res = JSON.parse(d.run(2_000_000));
+  assertEqual(res.stop?.kind, "breakpoint", "stopped at the handler again");
+  const s = JSON.parse(d.state());
+  assertEqual(s.machine, "genesis", "machine");
+  assertEqual(s.cpu.instr.file, "main.s", "source file");
+  assert(s.scanline >= 224, "in vblank: line " + s.scanline);
+  const back = d.step_instr(-1);
+  assert(back < res.cycle, "stepped back");
+  assertEqual(d.memory(0, 4, "cram").length, 4, "CRAM");
+  const ev = JSON.parse(d.events(back - 200, back, ["68k", "bus", "VDP"], 200));
+  assert(ev.runs.some((x) => x.lane === "bus"), "bus cycles on the timeline");
+  d.free();
+});
+
+test("debugger (Mega Drive): the pad is recorded and replayed", () => {
+  const { d } = mdSession("input");
+  d.run(200_000);
+  d.input(0, 0x40); // A
+  d.run(300_000);
+  const s1 = JSON.parse(d.state());
+  d.seek(250_000);
+  d.seek(500_000);
+  assertEqual(JSON.parse(d.state()).cpu.d, s1.cpu.d, "the same registers after replaying the press");
+  assertEqual(s1.pad, 0x40, "the pad's state");
+  d.free();
+});
