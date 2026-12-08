@@ -185,5 +185,11 @@ if (check) {
     if (!existsSync(from)) throw new Error(`web/reference/${f} is missing: run node tools/docs/build.mjs first`);
     copyFileSync(from, join(lib, f));
   }
+  // OpenBIOS for the debugger's "bios": "openbios" (tools/build-web.sh copies it into web/bios)
+  const bios = join(root, "web", "bios");
+  if (existsSync(join(bios, "openbios.bin"))) {
+    mkdirSync(join(lib, "bios"), { recursive: true });
+    for (const f of ["openbios.bin", "openbios.sym", "LICENSE"]) if (existsSync(join(bios, f))) copyFileSync(join(bios, f), join(lib, "bios", f));
+  }
   console.log(`wrote editors/vscode: ${languages.length} languages`);
 }

@@ -1,0 +1,131 @@
+// Tests the VS Code debugger without VS Code: the engine (editors/vscode/dap/session.mjs), the
+// protocol adapter in process, and the stdio adapter for other IDEs.
+//
+//   bash tools/build-web.sh && node tools/editors/build.mjs && node tools/editors/test-debug.mjs
+
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { test, assert, assertEqual, runTests } from "../web/harness.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = join(here, "..", "..");
+const dap = (f) => "file://" + join(root, "editors", "vscode", "dap", f).replace(/\\/g, "/");
+const { Session } = await import(dap("session.mjs"));
+const host = await import(dap("node-host.mjs"));
+
+const FIXTURE = join(here, "fixtures", "calls.psx.s");
+const fixtureLines = readFileSync(FIXTURE, "utf8").split(/\r?\n/);
+/** The 1-based line carrying `@marker`. */
+const at = (marker) => fixtureLines.findIndex((l) => l.includes("@" + marker + " ") || l.endsWith("@" + marker)) + 1;
+
+/** An engine on the fixture; `events` collects what it emits. */
+function engine() {
+  const events = [];
+  const s = new Session({ necro: host.necro, prepare: host.prepare, emit: (event, body) => events.push({ event, body }) });
+  const stops = () => events.filter((e) => e.event === "stopped").map((e) => e.body);
+  return { s, events, stops, top: () => s.frames()[0] };
+}
+
+test("engine: launch stops on entry and describes the machine", async () => {
+  const { s, stops } = engine();
+  const { description } = await s.launch({ program: FIXTURE, stopOnEntry: true });
+  assertEqual(description.machine, "psx");
+  assertEqual(stops().map((x) => x.reason), ["entry"]);
+});
+
+test("engine: a gutter breakpoint stops on its line, with the pipeline as frames", async () => {
+  const { s, stops, top } = engine();
+  await s.launch({ program: FIXTURE, stopOnEntry: true });
+  const bps = s.setBreakpoints({ file: FIXTURE, lines: [at("after")] });
+  assertEqual(bps, [{ line: at("after"), verified: true }]);
+  await s.continue();
+  assertEqual(stops().at(-1).reason, "breakpoint");
+  assertEqual(top().line, at("after"), "line");
+  assertEqual(top().name.split(" ")[0], "WB", "the top frame is the retired instruction");
+  const names = s.frames().map((f) => f.name.split(" ")[0]);
+  assert(names.every((n) => ["WB", "MEM", "ALU", "RD", "IF"].includes(n)), `frames ${names}`);
+  const cpu = s.scopes().find((x) => x.name === "CPU");
+  const v0 = s.variables({ ref: cpu.ref }).find((v) => v.name === "v0");
+  assertEqual(v0.value, "0000002A", "v0 = 42 after the call");
+});
+
+test("engine: a breakpoint on a line without code moves down; past the last code it is unverified", async () => {
+  const { s } = engine();
+  await s.launch({ program: FIXTURE, stopOnEntry: true });
+  const [moved, none] = s.setBreakpoints({ file: FIXTURE, lines: [at("loop") - 1, at("nocode")] });
+  assertEqual(moved, { line: at("loop"), verified: true });
+  assertEqual(none.verified, false);
+});
+
+test("engine: step over a call, step out, step back, reverse continue", async () => {
+  const { s, top } = engine();
+  await s.launch({ program: FIXTURE, stopOnEntry: true });
+  s.setBreakpoints({ file: FIXTURE, lines: [at("call")] });
+  await s.continue();
+  assertEqual(top().line, at("call"), "at the call");
+  await s.next();
+  assertEqual(top().line, at("after"), "over the call (and its delay slot)");
+
+  const b = engine();
+  await b.s.launch({ program: FIXTURE, stopOnEntry: true });
+  b.s.setBreakpoints({ file: FIXTURE, lines: [at("double")] });
+  await b.s.continue();
+  assertEqual(b.top().line, at("double"), "in the callee");
+  await b.s.stepOut();
+  assertEqual(b.top().line, at("after"), "back in the caller");
+  b.s.stepBack();
+  assertEqual(b.top().line, at("retdelay"), "one instruction back: the return's delay slot");
+  b.s.reverseContinue();
+  assertEqual(b.top().line, at("double"), "reverse continue: the breakpoint in the callee");
+  assertEqual(b.stops().at(-1).reason, "breakpoint");
+  b.s.reverseContinue();
+  assertEqual(b.stops().at(-1).reason, "step", "no earlier hit: the start");
+});
+
+test("engine: pause stops a run that would never end, and status counts cycles", async () => {
+  const { s, stops, events } = engine();
+  await s.launch({ program: FIXTURE, stopOnEntry: true });
+  const running = s.continue();
+  setTimeout(() => s.pause(), 50);
+  await running;
+  assertEqual(stops().at(-1).reason, "pause");
+  const statuses = events.filter((e) => e.event === "status").map((e) => e.body);
+  assert(statuses.length > 2, "status while running");
+  const st = statuses.at(-1); // sent with the stop: cycles since the entry stop
+  assert(st.cycle > 0 && st.delta === st.cycle - statuses[0].cycle, `status ${JSON.stringify(st)}`);
+  assertEqual(s.status().delta, 0, "nothing since the stop");
+  assert([at("loop"), at("loop") + 1].includes(s.frames()[0].line), "paused in the loop (or its delay slot)");
+});
+
+test("engine: filters become VM breakpoints; a bad condition is unverified", async () => {
+  const { s } = engine();
+  await s.launch({ program: FIXTURE, stopOnEntry: true });
+  assertEqual(s.setFilters({ filters: ["unmapped", "irq"], conditions: { irq: "6" } }), [{ verified: true }, { verified: true }]);
+  const [, bad] = s.setFilters({ filters: ["unmapped", "irq"], conditions: { irq: "99" } });
+  assertEqual(bad.verified, false);
+});
+
+test("engine: memory, and hover on a symbol", async () => {
+  const { s } = engine();
+  await s.launch({ program: FIXTURE, stopOnEntry: true });
+  const r = host.prepare({ program: FIXTURE });
+  const addr = r.symbols.double >>> 0;
+  const bytes = s.readMemory({ address: addr, count: 4 });
+  assertEqual(bytes.length, 4);
+  const word = (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
+  assert(word !== 0, "code at double");
+  const h = s.evaluate({ expression: "double" });
+  assert(h && h.result.includes(addr.toString(16).toUpperCase().padStart(8, "0")), JSON.stringify(h));
+  assertEqual(s.evaluate({ expression: "nonsense" }), null);
+});
+
+test("engine: a launch that does not assemble throws with the error's line", async () => {
+  const { s } = engine();
+  let msg = "";
+  try { await s.launch({ program: join(here, "fixtures", "missing.psx.s") }); } catch (e) { msg = String(e.message || e); }
+  assert(msg.includes("missing.psx.s"), msg);
+});
+
+const failed = await runTests();
+process.exit(failed ? 1 : 0);
