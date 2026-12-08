@@ -25,6 +25,8 @@ within +-4096 samples (at most half the recording) is printed, for information o
 """
 
 import argparse
+import collections
+import contextlib
 import os
 import re
 import shutil
@@ -307,8 +309,15 @@ def main():
     ap.add_argument("--frames", type=int, default=2)
     ap.add_argument("--bios", help="OpenBIOS's openbios.bin (with openbios.sym next to it)")
     ap.add_argument("--wav", action="store_true", help="also record both sides' audio and report their correlation")
+    ap.add_argument("--target", choices=["psx", "genesis"], default="psx")
+    ap.add_argument("--picture", action="store_true", help="genesis: also compare MAME's picture with necro-vm's")
+    ap.add_argument("--out", help="genesis: where --picture writes its PNGs (default: next to nothing, a temporary "
+                    "directory)")
+    ap.add_argument("--keep", help="genesis: work in this directory and keep it (the ROM, the traces, the scripts)")
     ap.add_argument("program")
     args = ap.parse_args()
+    if args.target == "genesis":
+        sys.exit(genesis_main(args))
     strict_ram = "tests/vm/" in os.path.abspath(args.program).replace("\\", "/")
     frames = args.frames + (BOOT_FRAMES if args.bios else 0)
     with tempfile.TemporaryDirectory() as tmp:
@@ -429,6 +438,477 @@ def report_audio(vm_wav, mame_wav):
     a, b = wav_left(vm_wav), wav_left(mame_wav)
     c, lag = correlation(a, b)
     print(f"audio correlation: {c:.2f} at lag {lag} (report only; necro-vm {len(a)} samples, MAME {len(b)})")
+
+
+# --- The Mega Drive (--target genesis) --------------------------------------------------------
+#
+#     python3 tools/vm/compare.py --target genesis --necro target/release/necro \
+#         --vm target/release/necro-vm [--frames 2] [--picture --out DIR] tests/vm/genesis/cpu.s
+#
+# Runs the ROM for --frames frames of time from reset in necro-vm (`necro-vm --target genesis`),
+# MAME's genesis driver (tools/vm/genesis_mame.lua) and BlastEm 1.0's debugger
+# (tools/vm/genesis_blastem.txt, run as a console with TMSS: tests/emulator/support/genesis_tmss.s
+# stands in for its boot ROM). Compares the instruction traces (loops folded as for the
+# PlayStation; BlastEm's only lists the PCs necro-vm reached, see the script) and the memories at
+# the end: work RAM, VRAM, CRAM and VSRAM. Cycles are reported, not compared. A memory that
+# differs fails for a tests/vm program, except in the KNOWN_*_DIFFERENCES; an example's are
+# reported. Where BlastEm and MAME disagree on the VDP's timing, BlastEm is followed (the spec's
+# rule), and MAME's difference is a KNOWN_MAME_DIFFERENCES entry.
+
+GENESIS_MCLK = 53693175
+GENESIS_FRAME_MCLK = 262 * 3420
+GENESIS_MEMORIES = [("ram", 0xFF0000), ("vram", 0), ("cram", 0), ("vsram", 0)]
+
+# Memory where MAME or BlastEm is known to differ from necro-vm, by program: (source file name,
+# memory, ranges of addresses (end excluded), the number of 16-bit words that differ there, why
+# and the reference that decides it). As for the PlayStation: listed, not a failure, but a
+# different number of words is.
+STACKED_PC = ("the PC a division by zero and an address error stack: the instruction's own here, as "
+              "SingleStepTests' vectors have it; {} stacks the next one (+2)")
+VINT_HV = ("the HV counter around the VINT: the polling loop reads it every 38 clocks and each "
+           "machine's beam starts a little off the others' (BlastEm's after the TMSS stand-in)")
+KNOWN_GENESIS_MAME_DIFFERENCES = [
+    ("exceptions.s", "ram", [(0xFF002C, 0xFF002E), (0xFF0048, 0xFF004E)], 4, STACKED_PC.format("MAME 0.276")),
+    ("exceptions.s", "ram", [(0xFF0040, 0xFF0044)], 2, VINT_HV),
+    ("refresh.s", "ram", [(0xFF0010, 0xFF0020), (0xFF0100, 0xFF0300)], 264,
+     "MAME 0.276 has no DRAM refresh wait and its beam starts elsewhere: the loops' HV readings and the "
+     "sweeps differ (BlastEm's loop times are followed)"),
+    ("vdp_dma.s", "ram", [(0xFF0000, 0xFF0002), (0xFFFDFE, 0xFFFE00)], 2,
+     "MAME 0.276 fails check 4, the VRAM fill's bytes (BlastEm 1.0's pattern is followed, Ruling 16)"),
+    ("vdp_dma.s", "vram", [(0x2000, 0x2002), (0x3000, 0x3010)], 9,
+     "MAME 0.276 fills VRAM with the data word's bytes as they are, and stops before check 5's copy"),
+    ("vdp_dma.s", "cram", [(0, 0x80)], 64, "MAME 0.276 keeps CRAM's unused bits, from its start-up"),
+    ("vdp_dma.s", "vsram", [(0, 0x50)], 39, "MAME 0.276 keeps VSRAM's unused bits, from its start-up"),
+    ("vdp_fifo.s", "ram", [(0xFF0000, 0xFF0002), (0xFF0010, 0xFF0020)], 9,
+     "MAME 0.276 has no FIFO timing: its active and vblank bursts take the same time, so check 3 fails "
+     "(BlastEm 1.0 passes it)"),
+    ("vdp_ports.s", "ram", [(0xFF0000, 0xFF0002), (0xFF0010, 0xFF0014), (0xFFFDFA, 0xFFFE00)], 5,
+     "MAME 0.276 fails check 6: reading the status doesn't clear a pending first word there (BlastEm 1.0 "
+     "and necro-vm clear it, Ruling 15); the program stops before the interrupts"),
+    ("vdp_ports.s", "vram", [(0, 2), (0x42, 0x46)], 3, "MAME 0.276 stops at check 6, before check 7's write"),
+    ("vdp_ports.s", "cram", [(2, 4)], 1, "MAME 0.276 keeps CRAM's unused bits"),
+    ("z80_bus.s", "ram", [(0xFF0000, 0xFF0002)], 1,
+     "MAME 0.276 fails check 3, the Z80's RAM written and read back (BlastEm 1.0 passes it)"),
+]
+KNOWN_GENESIS_BLASTEM_DIFFERENCES = [
+    ("exceptions.s", "ram", [(0xFF002C, 0xFF002E), (0xFF0048, 0xFF004E)], 4, STACKED_PC.format("BlastEm 1.0")),
+    ("exceptions.s", "ram", [(0xFF0040, 0xFF0044)], 2, VINT_HV),
+    ("exceptions.s", "ram", [(0xFF0000, 0xFF0002), (0xFF0034, 0xFF003C), (0xFFFDFA, 0xFFFE00)], 5,
+     "BlastEm 1.0 fails check 9, the trace exception: its second and third traced PCs are 03E0h and 0424h, "
+     "not 03DEh and 03E0h (it skips an instruction); necro-vm follows the vectors"),
+    ("refresh.s", "ram", [(0xFF0010, 0xFF0020), (0xFF0100, 0xFF0300)], 264,
+     "the loops take the same clocks in both traces (44720, 36594, 44756/44758, 69102), but BlastEm's beam "
+     "starts a few clocks off necro-vm's, so the HV readings and the sweeps' phase differ"),
+    ("vdp_fifo.s", "ram", [(0xFF0010, 0xFF001A)], 5,
+     "the bursts start 5 H counter steps apart (each machine's beam starts off the other's) and take 193 and "
+     "104 clocks there to 185 and 106 here: the slot positions are not settled"),
+    ("vdp_ports.s", "ram", [(0xFF0012, 0xFF0014), (0xFFFDFE, 0xFFFE00)], 2,
+     "HINTs taken while waiting for the first: 1 there, 2 here, as the beam's phase against the program "
+     "differs by a few clocks"),
+]
+
+# Traces known to part, by (reference, source file name): why. An example's trace may part anyway
+# (it polls the beam, and the references' beams start a little off necro-vm's); a tests/vm
+# program's may not, unless it is here.
+KNOWN_GENESIS_TRACE_DIFFERENCES = {
+    ("MAME", "exceptions.s"): "MAME 0.276 stacks other PCs for the division by zero and the address error, "
+                              "and its VINT comes at another point of the polling loop",
+    ("MAME", "refresh.s"): "the sync loops run other counts: MAME 0.276 has no refresh and its beam starts elsewhere",
+    ("MAME", "vdp_dma.s"): "MAME 0.276 fails check 4 (the VRAM fill)",
+    ("MAME", "vdp_fifo.s"): "MAME 0.276 fails check 3 (no FIFO timing)",
+    ("MAME", "vdp_ports.s"): "MAME 0.276 fails check 6 (a status read doesn't clear a pending first word)",
+    ("MAME", "z80_bus.s"): "MAME 0.276 fails check 3 (the Z80's RAM)",
+    ("BlastEm", "z80_bus.s"): "BlastEm 1.0's YM2612 reads busy for a while after a write, so its trace goes "
+                              "round check 4's wait; here the YM2612 is a stub and never busy",
+    ("BlastEm", "vdp_ports.s"): "BlastEm 1.0 takes no interrupt while its debugger has a breakpoint on every "
+                                "instruction, so its traced run never enters the VINT handler",
+}
+
+DIRECTIVES = {"dc.b", "dc.w", "dc.l", "dcb.b", "dcb.w", "dcb.l", "ds.b", "ds.w", "ds.l", "incbin", "equ"}
+
+
+def code_addresses(listing, root):
+    """The address of every instruction of a ROM, from necro's --listing ("ADDR  BYTES  file:line"
+    for each line that made bytes): lines whose source is a directive (dc, dcb, ds, incbin, or
+    one starting with a dot) are data. Source paths are taken from `root`."""
+    sources, out = {}, set()
+    for line in listing:
+        m = re.match(r"([0-9A-F]{6})  ([0-9A-F]{2}(?: [0-9A-F]{2})*)\s+(\S+):(\d+)$", line.strip())
+        if not m:
+            continue
+        path = m.group(3)
+        if path not in sources:
+            full = path if os.path.isabs(path) else os.path.join(root, path)
+            sources[path] = []
+            if os.path.exists(full):
+                sources[path] = open(full, encoding="utf8", errors="replace").read().splitlines()
+        text = sources[path][int(m.group(4)) - 1] if int(m.group(4)) <= len(sources[path]) else ""
+        text = re.sub(r"^\s*[A-Za-z_.][\w.]*:", "", text.split(";")[0]).split()
+        if text and not text[0].startswith(".") and text[0].lower() not in DIRECTIVES and \
+                (len(text) < 2 or text[1].lower() != "equ"):
+            out.add(int(m.group(1), 16))
+    return out
+
+
+def parse_genesis_mame_trace(lines):
+    """MAME's 68000 trace: "CYCLES PPPPPP: disassembly" (6-digit PCs), the cycle count from tracelog
+    on the same line or the one before, as parse_mame_trace."""
+    out, pending = [], None
+    for line in lines:
+        m = re.match(r"\s*(?:(\d+)\s+)?([0-9A-Fa-f]{6}):", line)
+        if m:
+            out.append((int(m.group(1)) if m.group(1) else pending, int(m.group(2), 16)))
+            pending = None
+        elif re.fullmatch(r"\s*\d+\s*", line):
+            pending = int(line)
+    return out
+
+
+def parse_blastem_trace(lines):
+    """The "T PC CYCLE" lines of the BlastEm script's breakpoints: (68000 clock, pc). CYCLE is
+    master clocks, printed as a signed 32-bit number at the instruction's start: it is unwrapped,
+    turned into 68000 clocks, and moved to the instruction's end (the next one's start), as
+    necro-vm counts; the last line, with no end, is dropped."""
+    starts, base, last = [], 0, None
+    for line in lines:
+        # the debugger's prompts ("> ") may come first on the line
+        m = re.search(r"(?:^|\s)T ([0-9A-Fa-f]+) (-?\d+)\s*$", line)
+        if not m:
+            continue
+        pc, c = int(m.group(1), 16), int(m.group(2)) & 0xFFFFFFFF
+        if last is not None and c + base < last:
+            base += 1 << 32
+        last = c + base
+        starts.append((last // 7, pc))
+    return [(starts[k + 1][0], pc) for k, (_, pc) in enumerate(starts[:-1])]
+
+
+def swap_words(b):
+    """Bytes of 16-bit words swapped in pairs (little-endian words to address order)."""
+    out = bytearray(b)
+    out[0::2], out[1::2] = b[1::2], b[0::2]
+    return bytes(out)
+
+
+def word_differences(a, b):
+    """Byte offsets of the 16-bit words where a and b differ (over the shorter of the two)."""
+    return [i for i in range(0, min(len(a), len(b)) - 1, 2) if a[i:i + 2] != b[i:i + 2]]
+
+
+def blastem_sections(template):
+    """The template's sections (see tools/vm/genesis_blastem.txt), comments dropped."""
+    sec, cur = {}, None
+    for line in template.splitlines():
+        if line.startswith("#"):
+            continue
+        if line.startswith("@"):
+            cur = line[1:].strip()
+            sec[cur] = []
+        elif cur:
+            sec[cur].append(line)
+    return sec
+
+
+def blastem_filler(sec, **values):
+    """A function that fills a section's lines in, a {clear} line standing for the @clear section."""
+    def fill(lines, **kw):
+        out = []
+        for line in lines:
+            out += fill(sec.get("clear", [])) if line == "{clear}" else [line.format(**values, **kw)]
+        return out
+    return fill
+
+
+def blastem_script(template, pcs, entry, frames, offset, out):
+    """The traced run's BlastEm debugger script: a breakpoint on each of `pcs`."""
+    sec = blastem_sections(template)
+    fill = blastem_filler(sec, frames=frames, limit=frames * GENESIS_FRAME_MCLK - offset, out=out)
+    script = fill(sec["start"])
+    for n, pc in enumerate(pcs):
+        script += fill(sec["each"], n=n, pc=f"{pc:X}")
+        if pc == entry:
+            script += fill(sec["entry"])
+        script += fill(sec["stop"]) + fill(sec["save"]) + fill(sec["next"])
+    return "\n".join(script + fill(sec["end"])) + "\n"
+
+
+def blastem_memory_script(template, entry, frames, out):
+    """The second run's script: no trace, the memories saved after `frames` frames."""
+    sec = blastem_sections(template)
+    return "\n".join(blastem_filler(sec, frames=frames, entry=f"{entry:X}", out=out)(sec["memory"])) + "\n"
+
+
+def compare_traces(name, vm, other):
+    """Prints how `other`'s instruction trace compares with necro-vm's; returns True when they match."""
+    vm = align(vm, other)
+    a, b = collapse([pc for _, pc in vm]), collapse([pc for _, pc in other])
+    k = first_difference(a, b)
+    ended = k is not None and next((n for n, x in [("necro-vm", a), (name, b)] if ends_mid_loop(x, k)), None)
+    if not other:
+        print(f"{name}: no trace")
+        return False
+    if ended or k is None:
+        print(f"{name}: instructions match: {k if ended else min(len(a), len(b))} after folding loops "
+              f"(necro-vm ran {len(vm)}, {name} {len(other)})")
+        ok = True
+    else:
+        print(f"{name}: instructions differ at {k} (after folding loops):")
+        for j in range(max(0, k - 5), min(k + 6, len(a), len(b))):
+            print(f"  {'>' if j == k else ' '} necro-vm {a[j]:06X}   {name} {b[j]:06X}")
+        ok = False
+    print(f"  cycles to reach the same instructions (68000 clocks), necro-vm vs {name}:")
+    print("\n".join(l.replace("MAME", name) for l in drift(vm, other)))
+    return ok
+
+
+def trace_ok(name, program, same, strict):
+    """Whether a trace comparison passes: it fails only for a tests/vm program, and not when the
+    difference is a KNOWN_GENESIS_TRACE_DIFFERENCES entry."""
+    why = KNOWN_GENESIS_TRACE_DIFFERENCES.get((name, program))
+    if not same and why:
+        print(f"{name}: known trace difference (not a failure): {why}")
+    return same or bool(why) or not strict
+
+
+def compare_memories(name, program, vm_dir, other_dir, known, strict):
+    """Compares the four memories; prints the differences, returns False on an unexcused one when strict."""
+    ok = True
+    for mem, base in GENESIS_MEMORIES:
+        pa, pb = os.path.join(vm_dir, mem + ".bin"), os.path.join(other_dir, mem + ".bin")
+        if not os.path.exists(pb):
+            print(f"{name}: no {mem} dump")
+            ok = ok and not strict
+            continue
+        a, b = open(pa, "rb").read(), open(pb, "rb").read()
+        diffs = word_differences(a, b)
+        found = set()
+        for p, m, ranges, count, why in known:
+            if p != program or m != mem:
+                continue
+            words = [i for i in diffs if any(s <= base + i < e for s, e in ranges)]
+            found.update(words)
+            if len(words) == count:
+                words = f"{count} word{'s' if count != 1 else ''}"
+                print(f"{name}: known difference in {mem} (not a failure): {words}: {why}")
+            else:
+                ok = False
+                print(f"{name}: known difference in {mem} changed: expected {count}, got {len(words)}: {why}")
+        diffs = [i for i in diffs if i not in found]
+        if diffs:
+            print(f"{name}: {mem} differs in {len(diffs)} words: " + ", ".join(
+                f"{base + i:06X} {a[i:i + 2].hex().upper()}/{b[i:i + 2].hex().upper()}" for i in diffs[:8]))
+            ok = ok and not strict
+        else:
+            print(f"{name}: {mem} matches")
+    return ok
+
+
+def png_read(path):
+    """(width, height, rows of (r, g, b)) of an 8-bit RGB or RGBA PNG, as MAME writes its snapshots."""
+    import struct
+    import zlib
+    data = open(path, "rb").read()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG"
+    pos, idat = 8, b""
+    while pos < len(data):
+        n, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + n]
+        if kind == b"IHDR":
+            w, h, depth, ctype, _, _, interlace = struct.unpack(">IIBBBBB", body)
+            assert depth == 8 and ctype in (2, 6) and not interlace, "only 8-bit RGB(A), not interlaced"
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + n
+    bpp = 3 if ctype == 2 else 4
+    raw, stride, prev, rows, i = zlib.decompress(idat), w * bpp, bytearray(w * bpp), [], 0
+    for _ in range(h):
+        f, line = raw[i], bytearray(raw[i + 1:i + 1 + stride])
+        i += 1 + stride
+        for x in range(stride):
+            a = line[x - bpp] if x >= bpp else 0
+            b, c = prev[x], prev[x - bpp] if x >= bpp else 0
+            if f == 1:
+                line[x] = (line[x] + a) & 255
+            elif f == 2:
+                line[x] = (line[x] + b) & 255
+            elif f == 3:
+                line[x] = (line[x] + (a + b) // 2) & 255
+            elif f == 4:
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                line[x] = (line[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append([tuple(line[x:x + 3]) for x in range(0, stride, bpp)])
+        prev = line
+    return w, h, rows
+
+
+def png_write(path, rows):
+    """Writes rows of (r, g, b) as an 8-bit RGB PNG."""
+    import struct
+    import zlib
+    h, w = len(rows), len(rows[0])
+    chunk = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    raw = b"".join(b"\0" + bytes(v for p in row for v in p) for row in rows)
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def md_level(v, shade=0):
+    """A 3-bit colour component as 0-255, shaded, as web/md-view.js's level()."""
+    return v * 18 if shade == 1 else 126 + v * 18 if shade == 2 else v * 36
+
+
+def frame_rows(fb, w, h):
+    """necro-vm's frame buffer (320x240 big-endian words: bits 8-0 BGR, bits 10-9 the shade) as
+    rows of (r, g, b), with md-view.js's colour levels."""
+    rows = []
+    for y in range(h):
+        row = []
+        for x in range(w):
+            p = fb[(y * 320 + x) * 2] << 8 | fb[(y * 320 + x) * 2 + 1]
+            sh = (p >> 9) & 3
+            sh = 0 if sh == 3 else sh
+            row.append((md_level(p & 7, sh), md_level(p >> 3 & 7, sh), md_level(p >> 6 & 7, sh)))
+        rows.append(row)
+    return rows
+
+
+def compare_pictures(ours, mame):
+    """The number of pixels that differ between two pictures of the same size, and a difference image.
+    MAME's colour levels are not md-view.js's (its DAC isn't linear), so colours are not compared by
+    value: each of necro-vm's colours is matched with the MAME colour most of its pixels have, and a
+    pixel differs when MAME has another colour there (or when two of ours share one of MAME's)."""
+    pairs = collections.Counter((pa, pb) for ra, rb in zip(ours, mame) for pa, pb in zip(ra, rb))
+    match, taken = {}, set()
+    for (pa, pb), _ in pairs.most_common():
+        if pa not in match and pb not in taken:
+            match[pa] = pb
+            taken.add(pb)
+    diff, n = [], 0
+    for ra, rb in zip(ours, mame):
+        row = []
+        for pa, pb in zip(ra, rb):
+            same = match.get(pa) == pb
+            n += not same
+            row.append((40, 40, 40) if same else (255, 0, 255))
+        diff.append(row)
+    return n, diff
+
+
+def pad_rom(rom):
+    """MAME takes a cartridge whose size is a power of two (at least 128 KB): padded with FFh."""
+    n = 1 << 17
+    while n < len(rom):
+        n *= 2
+    return rom + b"\xff" * (n - len(rom))
+
+
+def genesis_main(args):
+    program = os.path.basename(args.program)
+    strict = "tests/vm/" in os.path.abspath(args.program).replace("\\", "/")
+    if args.keep:
+        os.makedirs(args.keep, exist_ok=True)
+    with (contextlib.nullcontext(args.keep) if args.keep else tempfile.TemporaryDirectory()) as tmp:
+        tmp = os.path.abspath(tmp)
+        rom = os.path.join(tmp, "program.bin")
+        listing = os.path.join(tmp, "program.lst")
+        run([os.path.abspath(args.necro), "-t", "genesis", "-o", rom, "--listing", listing, args.program])
+        data = pad_rom(open(rom, "rb").read())
+        open(rom, "wb").write(data)
+        entry = int.from_bytes(data[4:8], "big")
+
+        vm_dir, vm_trace = os.path.join(tmp, "vm"), os.path.join(tmp, "vm.txt")
+        r = run([os.path.abspath(args.vm), "--target", "genesis", rom, "--frames", str(args.frames),
+                 "--trace", vm_trace, "--dump", vm_dir])
+        if r.stderr:
+            print(r.stderr.strip())
+        vm = parse_vm_trace(open(vm_trace).read().splitlines())
+
+        # MAME
+        mame_dir, mame_trace = os.path.join(tmp, "mame"), os.path.join(tmp, "mame.txt")
+        os.makedirs(mame_dir, exist_ok=True)
+        lua = os.path.join(tmp, "genesis.lua")
+        snap = os.path.join(tmp, "snap")
+        script = open(os.path.join(HERE, "genesis_mame.lua")).read()
+        script = (script.replace("{ENTRY}", f"{entry:X}").replace("{TRACE}", mame_trace)
+                  .replace("{CLOCK}", str(GENESIS_MCLK / 7)).replace("{OUT}", mame_dir)
+                  .replace("{CYCLES}", str(args.frames * GENESIS_FRAME_MCLK / 7))
+                  .replace("{SNAPSHOT}", "true" if args.picture else "false"))
+        open(lua, "w").write(script)
+        subprocess.run(["mame", "genesis", "-cart", rom, "-debug", "-debugger", "none", "-video", "none",
+                        "-sound", "none", "-nothrottle", "-skip_gameinfo", "-seconds_to_run",
+                        str(args.frames // 60 + 30), "-snapshot_directory", snap, "-autoboot_script", lua],
+                       capture_output=True, text=True, timeout=1800)
+        mame = parse_genesis_mame_trace(open(mame_trace).read().splitlines()) if os.path.exists(mame_trace) else []
+
+        # BlastEm, as a console with TMSS (genesis_tmss.s for its boot ROM)
+        bl_dir = os.path.join(tmp, "blastem")
+        home = os.path.join(tmp, "home")
+        os.makedirs(bl_dir, exist_ok=True)
+        os.makedirs(os.path.join(home, ".config", "blastem"), exist_ok=True)
+        tmss = os.path.join(tmp, "tmss.md")
+        run([os.path.abspath(args.necro), "-t", "68000", "-o", tmss,
+             os.path.join(ROOT, "tests", "emulator", "support", "genesis_tmss.s")])
+        cfg = open(os.path.join(os.path.dirname(shutil.which("blastem")), "default.cfg")).read()
+        cfg = cfg.replace("\tmodel md1va3\n}", f"\tmodel md1va6\n\ttmss_path {tmss}\n}}", 1)
+        # a 3-button pad in port 1 and nothing in port 2, as necro-vm's machine has
+        cfg = cfg.replace("\t\t1 gamepad6.1\n\t\t2 gamepad6.2\n", "\t\t1 gamepad3.1\n\t\t2 none\n", 1)
+        open(os.path.join(home, ".config", "blastem", "blastem.cfg"), "w").write(cfg)
+        offset = (vm[0][0] if vm else 0) * 7
+        # a breakpoint on every instruction of the ROM, and on every PC necro-vm ran (RAM too)
+        pcs = sorted({pc for _, pc in vm} | code_addresses(open(listing).read().splitlines(), os.getcwd()))
+        bl_script = os.path.join(tmp, "blastem.txt")
+        open(bl_script, "w").write(blastem_script(open(os.path.join(HERE, "genesis_blastem.txt")).read(), pcs,
+                                                  entry, args.frames, offset, bl_dir))
+        bl_memory = os.path.join(tmp, "blastem-memory.txt")
+        open(bl_memory, "w").write(blastem_memory_script(open(os.path.join(HERE, "genesis_blastem.txt")).read(),
+                                                         entry, args.frames, bl_dir))
+        bl_log, bl_memory_log = os.path.join(tmp, "blastem.log"), os.path.join(tmp, "blastem-memory.log")
+        for script_path, log_path in ((bl_script, bl_log), (bl_memory, bl_memory_log)):
+            with open(script_path) as stdin, open(log_path, "w") as log:
+                try:
+                    subprocess.run(["xvfb-run", "-a", "blastem", "-t", "-d", rom], stdin=stdin, stdout=log,
+                                   stderr=subprocess.STDOUT, timeout=120 + 30 * args.frames,
+                                   env=dict(os.environ, HOME=home, SDL_AUDIODRIVER="dummy"))
+                except subprocess.TimeoutExpired:
+                    print(f"BlastEm: timed out ({os.path.basename(script_path)})")
+        for mem in ("cram", "vsram"):    # BlastEm's save/w writes the host's little-endian words
+            p = os.path.join(bl_dir, mem + ".bin")
+            if os.path.exists(p):
+                open(p, "wb").write(swap_words(open(p, "rb").read()))
+        bl_lines = open(bl_log, errors="replace").read().splitlines()
+        blastem = parse_blastem_trace(bl_lines)
+        bl_memory_lines = open(bl_memory_log, errors="replace").read().splitlines()
+        regs = [l for l in bl_memory_lines if re.match(r"^>?\s*(d[0-7]|a[0-7]|sr|pc): ", l)]
+        if regs:
+            print("BlastEm's registers at the end: " + " ".join(l.lstrip("> ").replace(": ", "=") for l in regs))
+
+        ok = True
+        if not mame:
+            print("MAME wrote no trace: check tools/vm/genesis_mame.lua with `mame genesis -debug`")
+            ok = False
+        else:
+            ok &= trace_ok("MAME", program, compare_traces("MAME", vm, mame), strict)
+        ok &= trace_ok("BlastEm", program, compare_traces("BlastEm", vm, blastem), strict)
+        ok &= compare_memories("MAME", program, vm_dir, mame_dir, KNOWN_GENESIS_MAME_DIFFERENCES, strict)
+        ok &= compare_memories("BlastEm", program, vm_dir, bl_dir, KNOWN_GENESIS_BLASTEM_DIFFERENCES, strict)
+
+        if args.picture:
+            out = args.out or tmp
+            os.makedirs(out, exist_ok=True)
+            shots = sorted(os.path.join(dp, f) for dp, _, fs in os.walk(snap) for f in fs if f.endswith(".png"))
+            if not shots:
+                print("picture: MAME wrote no snapshot")
+            else:
+                w, h, theirs = png_read(shots[-1])
+                ours = frame_rows(open(os.path.join(vm_dir, "frame.bin"), "rb").read(), min(w, 320), min(h, 240))
+                n, diff = compare_pictures(ours, theirs)
+                png_write(os.path.join(out, "necro-vm.png"), ours)
+                png_write(os.path.join(out, "mame.png"), theirs)
+                png_write(os.path.join(out, "difference.png"), diff)
+                print(f"picture: {n} of {len(ours) * len(ours[0])} pixels differ from MAME's {w}x{h} snapshot "
+                      f"(report only; PNGs in {out})")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

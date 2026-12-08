@@ -27,3 +27,31 @@ fn traces_from_the_entry_and_dumps_ram() {
     assert_eq!(u32::from_le_bytes(ram[r..r + 4].try_into().unwrap()), common::PASS);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn genesis_traces_from_reset_and_dumps_the_memories() {
+    let dir = std::env::temp_dir().join(format!("necro-vm-cli-genesis-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rom = dir.join("cpu.bin");
+    std::fs::write(&rom, common::assemble_for("genesis", "tests/vm/genesis/cpu.s")).unwrap();
+    let (trace, dump) = (dir.join("pcs.txt"), dir.join("dump"));
+    let out = Command::new(env!("CARGO_BIN_EXE_necro-vm"))
+        .args(["--target", "genesis", rom.to_str().unwrap(), "--frames", "2"])
+        .args(["--trace", trace.to_str().unwrap(), "--dump", dump.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = std::fs::read_to_string(&trace).unwrap();
+    let (cycle, pc) = text.lines().next().unwrap().split_once(' ').unwrap();
+    assert!(cycle.parse::<u64>().is_ok());
+    let rom = std::fs::read(&rom).unwrap();
+    assert_eq!(u32::from_str_radix(pc, 16).unwrap(), u32::from_be_bytes(rom[4..8].try_into().unwrap()), "reset's PC");
+    let size = |n: &str| std::fs::metadata(dump.join(n)).unwrap().len();
+    assert_eq!(
+        [size("ram.bin"), size("vram.bin"), size("cram.bin"), size("vsram.bin"), size("frame.bin")],
+        [65536, 65536, 128, 80, 320 * 240 * 2]
+    );
+    let ram = std::fs::read(dump.join("ram.bin")).unwrap();
+    assert_eq!(u16::from_be_bytes([ram[0], ram[1]]) as u32, common::PASS);
+    std::fs::remove_dir_all(&dir).ok();
+}

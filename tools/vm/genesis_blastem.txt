@@ -1,0 +1,90 @@
+# tools/vm/compare.py --target genesis: BlastEm 1.0's half, a script for its debugger. compare.py
+# drops these comment lines, fills in the {placeholders} and feeds the rest to
+# `blastem -t -d ROM` on standard input (-t: the debugger reads the commands from stdin instead of
+# a terminal window it would open; BlastEm runs under xvfb-run, since -b's headless mode crashes
+# in the debugger). The commands each line relies on:
+#
+#   breakpoint ADDR / commands N ... end    a breakpoint and the commands it runs when hit
+#                                           (breakpoints are numbered from 0 in the order set)
+#   printf "T %X %d\n" pc cycle             one trace line: the PC and `cycle`, the master clocks
+#                                           so far (a signed 32-bit number; compare.py unwraps it)
+#   variable NAME VALUE / set NAME VALUE    a variable, and setting it
+#   set [ADDR].l VALUE                      a long word of the 68000's memory ([ADDR] alone: a word)
+#   if EXPR ... end                         a block run when EXPR is true
+#   print/x EXPR...                         the 68000's registers (d0-d7, a0-a7, sr, pc)
+#   save[/w] "FILE" ARRAY [COUNT]           a memory to a file: [0xFF0000] is the 68000's address
+#                                           space from FF0000h, a byte each; vdp:vram (bytes),
+#                                           vdp:cram and vdp:vsram (words, written in the host's
+#                                           little-endian order: compare.py swaps them)
+#   continue / quit
+#
+# BlastEm has no instruction trace: (d) is done with a breakpoint on every instruction of the ROM
+# (from necro's listing) and on every other PC necro-vm's trace reached (code run from RAM); code
+# BlastEm runs from RAM that necro-vm never ran is missing from its trace, and the run's end is
+# only checked at a breakpoint. Stepping in a loop would list every instruction,
+# but `step` doesn't run inside `while`, and a script of single steps runs about 130 a second.
+# `frames N` (a) runs N frames, but counts them at vertical blanking from where it is entered;
+# the run stops instead when `cycle`, counted from the cartridge's first instruction, reaches
+# {limit}: {frames} frames of 896,040 master clocks less necro-vm's master clocks before that
+# first instruction (its reset), so both stop at the same time from power on. compare.py works
+# {limit} out: the debugger's expressions have no operator precedence (`a - b >= c * d` is
+# evaluated left to right), so the script keeps them to one operator and parentheses.
+#
+# At the cartridge's first instruction the script clears FFFF00h-FFFF1Fh, where the stand-in TMSS
+# ROM (tests/emulator/support/genesis_tmss.s) left the stub it ran from, so work RAM starts as
+# necro-vm's does.
+#
+# Two runs. The traced one: @start once, @each once per PC ({n} the breakpoint, {pc} in hex),
+# @entry once more inside the block of the cartridge's first PC, then @stop, @save and @next
+# inside every block, @end once. BlastEm takes no interrupt while a breakpoint sits on every
+# instruction (exceptions.s's VINT never comes in that run, and does without the breakpoints), so
+# the memories and registers come from a second run, @memory: one breakpoint on the cartridge's
+# first instruction ({entry}), then `frames {frames}` and the saves. Its end is {frames}
+# vertical blankings from there, close to necro-vm's end but not exact; the programs compared end
+# in a loop that no longer writes. A line {clear} stands for the @clear section.
+@start
+variable start 0
+variable started 0
+@each
+breakpoint 0x{pc}
+commands {n}
+printf "T %X %d\n" pc cycle
+@entry
+if started = 0
+set start cycle
+set started 1
+{clear}
+end
+@stop
+if (cycle - start) >= {limit}
+@save
+quit
+@next
+end
+continue
+end
+@end
+continue
+@clear
+set [0xFFFF00].l 0
+set [0xFFFF04].l 0
+set [0xFFFF08].l 0
+set [0xFFFF0C].l 0
+set [0xFFFF10].l 0
+set [0xFFFF14].l 0
+set [0xFFFF18].l 0
+set [0xFFFF1C].l 0
+@memory
+breakpoint 0x{entry}
+commands 0
+{clear}
+end
+continue
+frames {frames}
+print/x d0 d1 d2 d3 d4 d5 d6 d7
+print/x a0 a1 a2 a3 a4 a5 a6 a7 sr pc
+save "{out}/ram.bin" [0xFF0000] 65536
+save "{out}/vram.bin" vdp:vram
+save/w "{out}/cram.bin" vdp:cram
+save/w "{out}/vsram.bin" vdp:vsram
+quit

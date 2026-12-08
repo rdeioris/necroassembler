@@ -127,5 +127,74 @@ class Correlation(unittest.TestCase):
         self.assertEqual(compare.correlation([0] * 100, self.SINE[:100]), (0.0, 0))
 
 
+class Genesis(unittest.TestCase):
+    def test_mame_trace_with_six_digit_pcs(self):
+        lines = ["1234", "000200: move.w  #$2700, sr", "1250 000204: nop", "junk"]
+        self.assertEqual(compare.parse_genesis_mame_trace(lines), [(1234, 0x200), (1250, 0x204)])
+
+    def test_blastem_trace_in_68000_clocks_at_each_instructions_end(self):
+        # master clocks at the starts; the last instruction has no end and is dropped
+        lines = ["> T 200 70", "T 204 182", "noise", "T 20A 294"]
+        self.assertEqual(compare.parse_blastem_trace(lines), [(26, 0x200), (42, 0x204)])
+
+    def test_blastem_cycles_wrap_at_32_bits(self):
+        lines = ["T 200 2147483646", "T 202 -2147483641", "T 204 -2147483634"]
+        start = 2147483646
+        self.assertEqual(compare.parse_blastem_trace(lines),
+                         [((start + 7) // 7, 0x200), ((start + 14) // 7, 0x202)])
+
+    def test_words_swapped_and_compared(self):
+        self.assertEqual(compare.swap_words(bytes([1, 2, 3, 4])), bytes([2, 1, 4, 3]))
+        self.assertEqual(compare.word_differences(bytes([1, 2, 3, 4, 5, 6]), bytes([1, 2, 3, 0, 5, 6])), [2])
+
+    def test_code_addresses_skip_data(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "a.s"), "w") as f:
+                f.write("\n".join(["        dc.l    $00FFFE00, start", "start:  nop", "X equ 1",
+                                    "        bra.s   start", ""]))
+            listing = ["000000  00 FF FE 00 00 00 02 00  a.s:1", "000200  4E 71  a.s:2", "000202  60 FC  a.s:4"]
+            self.assertEqual(compare.code_addresses(listing, d), {0x200, 0x202})
+
+    def test_blastem_script_has_a_breakpoint_a_pc_and_the_entry_once(self):
+        template = "\n".join(["# comment", "@start", "S", "@each", "B {pc} {n}", "@entry", "E", "{clear}", "@stop",
+                              "IF {limit}", "@save", "SAVE {out}", "@next", "N", "@end", "C", "@clear", "Z",
+                              "@memory", "M {entry}", "{clear}", "F {frames}", ""])
+        script = compare.blastem_script(template, [0x200, 0x204], 0x200, 1, 100, "o").splitlines()
+        limit = compare.GENESIS_FRAME_MCLK - 100
+        self.assertEqual(script, ["S", "B 200 0", "E", "Z", f"IF {limit}", "SAVE o", "N", "B 204 1",
+                                  f"IF {limit}", "SAVE o", "N", "C"])
+        self.assertEqual(compare.blastem_memory_script(template, 0x200, 3, "o").splitlines(), ["M 200", "Z", "F 3"])
+
+    def test_rom_padded_to_a_power_of_two(self):
+        self.assertEqual(len(compare.pad_rom(b"\0" * 1000)), 1 << 17)
+        self.assertEqual(len(compare.pad_rom(b"\0" * ((1 << 17) + 1))), 1 << 18)
+        self.assertEqual(compare.pad_rom(b"\0")[-1], 0xFF)
+
+    def test_pictures_compare_colour_for_colour(self):
+        black, red, mame_red = (0, 0, 0), (36, 0, 0), (52, 0, 0)
+        ours = [[black, red, red, red], [black, black, red, black]]
+        self.assertEqual(compare.compare_pictures(ours, [[black, mame_red, mame_red, mame_red],
+                                                         [black, black, mame_red, black]])[0], 0)
+        self.assertEqual(compare.compare_pictures(ours, [[black, mame_red, black, mame_red],
+                                                         [black, black, mame_red, black]])[0], 1)
+        # two of necro-vm's colours can't both be one of MAME's
+        self.assertEqual(compare.compare_pictures([[red, red, black]], [[mame_red, mame_red, mame_red]])[0], 1)
+
+
+class GenesisVerdicts(unittest.TestCase):
+    def test_a_trace_difference_fails_a_test_program_only(self):
+        self.assertTrue(compare.trace_ok("MAME", "x.s", True, True))
+        self.assertFalse(compare.trace_ok("MAME", "x.s", False, True))
+        self.assertTrue(compare.trace_ok("MAME", "x.s", False, False))
+
+    def test_a_known_trace_difference_passes(self):
+        compare.KNOWN_GENESIS_TRACE_DIFFERENCES[("MAME", "known.s")] = "why"
+        try:
+            self.assertTrue(compare.trace_ok("MAME", "known.s", False, True))
+        finally:
+            del compare.KNOWN_GENESIS_TRACE_DIFFERENCES[("MAME", "known.s")]
+
+
 if __name__ == "__main__":
     unittest.main()
