@@ -4,7 +4,9 @@
 //! the first, DTACK is sampled on `DTACK_CLOCK` and on every wait clock after it, and the cycle
 //! ends on the clock after the bus answered. Before starting a bus cycle the 68000 checks BR: when
 //! another master (the VDP's DMA) wants the bus it is granted, and the 68000 waits on the first
-//! clock of the cycle until it comes back.
+//! clock of the cycle until it comes back. TAS's read-modify-write is the exception: the 68000
+//! keeps the bus from its read to its write (AS stays asserted), so the write never yields to BR,
+//! and the bus lane shows the pair as one span.
 //!
 //! The prefetch queue is IRD (the opcode being executed) and IRC (the word after it). `Np`
 //! fetches the word at PC into IRC; `Ir` moves IRC into IRD, which is how the next instruction's
@@ -394,12 +396,16 @@ impl M68k {
                 self.raise(3);
                 return false;
             }
-            if bus.bus_requested() {
+            // the write of a read-modify-write keeps the bus, and its span starts at the read
+            let rmw_write = matches!(op, Op::RmwWrite { .. });
+            if !rmw_write && bus.bus_requested() {
                 self.wait(BUS_GRANTED, trace, cycle);
                 return false;
             }
             self.waiting = None;
-            self.bus_start = cycle;
+            if !rmw_write {
+                self.bus_start = cycle;
+            }
             self.current = Some((acc, 0));
         }
         let (acc, _) = self.current.expect("a bus cycle in progress");
@@ -414,7 +420,12 @@ impl M68k {
                 _ => self.t.data as u16,
             };
             let start = self.bus_start;
-            trace.span(Lane::Bus, cycle, kind_name(acc.kind), start, || bus_text(&acc, value));
+            match op {
+                // TAS's read shows with its write, as one span
+                Op::RmwRead { .. } => return true,
+                Op::RmwWrite { .. } => trace.span(Lane::Bus, cycle, "tas", start, || format!("tas {:06X}", acc.addr)),
+                _ => trace.span(Lane::Bus, cycle, kind_name(acc.kind), start, || bus_text(&acc, value)),
+            }
             // The run was opened on this clock (its key is new): it spans the whole cycle.
             if trace.enabled {
                 if let Some(r) = trace.runs.last_mut() {

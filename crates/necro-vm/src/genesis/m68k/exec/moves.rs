@@ -3,7 +3,7 @@
 //! prefetches in the order the 68000 runs them, which SingleStepTests' vectors give cycle by
 //! cycle; where the order departs from "operands, then the closing prefetch" a comment says so.
 
-use super::{opcode, reg_x, reg_y, set_logic, FLAGS_LOGIC};
+use super::{opcode, privileged, refill, reg_x, reg_y, set_logic, FLAGS_LOGIC};
 use crate::genesis::m68k::ea::{self, Mode, Size, DISP, STORE_A, STORE_D};
 use crate::genesis::m68k::{At, M68k, Op, Sz};
 
@@ -244,15 +244,6 @@ fn move_from_sr(ops: &mut Vec<Op>, ea: Mode) {
     ea::write(ops, ea, Size::W);
 }
 
-/// A privileged instruction in user mode raises a privilege violation (vector 8) before anything.
-fn privileged(ops: &mut Vec<Op>) {
-    ops.push(Op::Do(|c| {
-        if !c.supervisor() {
-            c.raise(8);
-        }
-    }));
-}
-
 /// MOVE <ea>,CCR and (privileged) MOVE <ea>,SR: the word, four idle clocks, then the prefetch
 /// queue is refilled from the next instruction's address, under the new SR's function codes.
 fn move_to_ccr(ops: &mut Vec<Op>, ea: Mode, sr: bool) {
@@ -267,7 +258,7 @@ fn move_to_ccr(ops: &mut Vec<Op>, ea: Mode, sr: bool) {
     } else {
         |c| c.set_sr((c.sr & 0xFF00) | (c.t.data as u16 & 0xFF))
     }));
-    ops.extend([Op::Do(|c| c.pc = c.pc.wrapping_sub(2)), Op::Np, Op::Ir, Op::Np]);
+    refill(ops);
 }
 
 /// MOVE An,USP and MOVE USP,An, privileged.

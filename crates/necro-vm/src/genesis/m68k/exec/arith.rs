@@ -9,7 +9,7 @@
 //! closing prefetch, then its write: a long low word first), and the 68000 spends idle clocks
 //! after the prefetch on a long to a register: SingleStepTests' vectors give each count.
 
-use super::{reg_x, reg_y};
+use super::{reg_x, reg_y, PerSize};
 pub use super::{C, N, V, X, Z};
 use crate::genesis::m68k::ea::{self, Mode, Size, LOAD_D, STORE_D};
 use crate::genesis::m68k::{At, M68k, Op, Sz};
@@ -102,7 +102,7 @@ macro_rules! per_size {
     };
 }
 
-const ALU: [[fn(&mut M68k); 3]; 7] =
+const ALU: [PerSize; 7] =
     [per_size!(ADD), per_size!(SUB), per_size!(CMP), per_size!(ADDX), per_size!(SUBX), per_size!(NEG), per_size!(NEGX)];
 
 /// ADDA, SUBA and CMPA on the An in bits 11-9, with `t.src` (a word sign-extended).
@@ -151,7 +151,7 @@ pub fn decode(op: u16) -> Option<Vec<Op>> {
             if !ea.is_data_alterable() {
                 return None;
             }
-            immediate(&mut ops, kind, size, ea);
+            immediate(&mut ops, ALU[kind as usize], kind == CMP, size, ea);
         }
         // ADDQ, SUBQ (size 11 is Scc and DBcc)
         5 => {
@@ -173,7 +173,7 @@ pub fn decode(op: u16) -> Option<Vec<Op>> {
             if !ea.is_data_alterable() {
                 return None;
             }
-            negate(&mut ops, kind, size, ea);
+            unary(&mut ops, ALU[kind as usize], size, ea);
         }
         0xD | 0x9 | 0xB => {
             let opmode = op >> 6 & 7;
@@ -191,11 +191,11 @@ pub fn decode(op: u16) -> Option<Vec<Op>> {
                     if size == Size::B && matches!(ea, Mode::A(_)) {
                         return None;
                     }
-                    to_register(&mut ops, kind, size, ea, x);
+                    to_register(&mut ops, ALU[kind as usize], kind == CMP, size, ea, x);
                 }
                 // ADDA, SUBA, CMPA
                 3 | 7 => to_address(&mut ops, kind, if opmode == 3 { Size::W } else { Size::L }, ea),
-                // CMPM (Ay)+,(Ax)+; the rest of line B is EOR (Task 10)
+                // CMPM (Ay)+,(Ax)+; the rest of line B is EOR (logic.rs)
                 _ if kind == CMP => match ea {
                     Mode::A(y) => cmpm(&mut ops, SIZES[opmode as usize - 4], y, x),
                     _ => return None,
@@ -207,7 +207,9 @@ pub fn decode(op: u16) -> Option<Vec<Op>> {
                     match ea {
                         Mode::D(y) => extended_registers(&mut ops, extended, size, y, x),
                         Mode::A(y) => extended_memory(&mut ops, extended, size, y, x),
-                        _ if ea.is_memory() && ea.is_data_alterable() => from_register(&mut ops, kind, size, ea),
+                        _ if ea.is_memory() && ea.is_data_alterable() => {
+                            from_register(&mut ops, ALU[kind as usize], size, ea)
+                        }
                         _ => return None,
                     }
                 }
@@ -219,24 +221,25 @@ pub fn decode(op: u16) -> Option<Vec<Op>> {
 }
 
 /// The closing prefetch of an operation on a data register, then the idle clocks a long takes.
-fn prefetch_then_idle(ops: &mut Vec<Op>, size: Size, idle: u8) {
+pub(super) fn prefetch_then_idle(ops: &mut Vec<Op>, size: Size, idle: u8) {
     ops.extend([Op::Ir, Op::Np]);
     if size == Size::L {
         ops.push(Op::Idle(idle));
     }
 }
 
-/// ADD, SUB, CMP <ea>,Dn: the source into `t.src`, Dn into `t.data`. A long takes four idle
-/// clocks after the prefetch from a register or an immediate, two from memory; CMP two from any.
-fn to_register(ops: &mut Vec<Op>, kind: u8, size: Size, src: Mode, x: u8) {
+/// ADD, SUB, CMP (`compare`), AND, OR <ea>,Dn: the source into `t.src`, Dn into `t.data`, then
+/// `alu`. A long takes four idle clocks after the prefetch from a register or an immediate, two
+/// from memory; CMP two from any.
+pub(super) fn to_register(ops: &mut Vec<Op>, alu: PerSize, compare: bool, size: Size, src: Mode, x: u8) {
     let s = size as usize;
     ea::address(ops, src, size);
     ea::read(ops, src, size, true);
-    ops.extend([Op::Do(LOAD_D[x as usize][s]), Op::Do(ALU[kind as usize][s])]);
-    if kind != CMP {
+    ops.extend([Op::Do(LOAD_D[x as usize][s]), Op::Do(alu[s])]);
+    if !compare {
         ops.push(Op::Do(STORE_D[x as usize][s]));
     }
-    let idle = if kind == CMP || src.is_memory() { 2 } else { 4 };
+    let idle = if compare || src.is_memory() { 2 } else { 4 };
     prefetch_then_idle(ops, size, idle);
 }
 
@@ -250,40 +253,40 @@ fn to_address(ops: &mut Vec<Op>, kind: u8, size: Size, src: Mode) {
     ops.extend([Op::Ir, Op::Np, Op::Idle(idle)]);
 }
 
-/// A read-modify-write of `dst` with `t.src`: the operand, the operation, the closing prefetch,
-/// then the write (a long low word first).
-fn modify(ops: &mut Vec<Op>, kind: u8, size: Size, dst: Mode) {
+/// A read-modify-write of `dst` with `t.src`: the operand, `alu`, the closing prefetch, then the
+/// write (a long low word first).
+fn modify(ops: &mut Vec<Op>, alu: PerSize, size: Size, dst: Mode) {
     ea::address(ops, dst, size);
     ea::read(ops, dst, size, false);
-    ops.extend([Op::Do(ALU[kind as usize][size as usize]), Op::Ir, Op::Np]);
+    ops.extend([Op::Do(alu[size as usize]), Op::Ir, Op::Np]);
     ea::write_back(ops, dst, size);
 }
 
-/// ADD, SUB Dn,<ea> (memory).
-fn from_register(ops: &mut Vec<Op>, kind: u8, size: Size, dst: Mode) {
+/// ADD, SUB, AND, OR, EOR Dn,<ea> (memory).
+pub(super) fn from_register(ops: &mut Vec<Op>, alu: PerSize, size: Size, dst: Mode) {
     ops.push(Op::Do(|c| c.t.src = c.d[reg_x(c)]));
-    modify(ops, kind, size, dst);
+    modify(ops, alu, size, dst);
 }
 
-/// ADDI, SUBI, CMPI #<data>,<ea>: the immediate first, then the operand. To Dn a long takes
-/// four idle clocks after the prefetch (CMPI two).
-fn immediate(ops: &mut Vec<Op>, kind: u8, size: Size, dst: Mode) {
+/// ADDI, SUBI, CMPI (`compare`), ANDI, ORI, EORI #<data>,<ea>: the immediate first, then the
+/// operand. To Dn a long takes four idle clocks after the prefetch (CMPI two).
+pub(super) fn immediate(ops: &mut Vec<Op>, alu: PerSize, compare: bool, size: Size, dst: Mode) {
     ea::read(ops, Mode::Imm, size, true);
     match dst {
         Mode::D(n) => {
             let s = size as usize;
-            ops.extend([Op::Do(LOAD_D[n as usize][s]), Op::Do(ALU[kind as usize][s])]);
-            if kind != CMP {
+            ops.extend([Op::Do(LOAD_D[n as usize][s]), Op::Do(alu[s])]);
+            if !compare {
                 ops.push(Op::Do(STORE_D[n as usize][s]));
             }
-            prefetch_then_idle(ops, size, if kind == CMP { 2 } else { 4 });
+            prefetch_then_idle(ops, size, if compare { 2 } else { 4 });
         }
-        _ if kind == CMP => {
+        _ if compare => {
             ea::address(ops, dst, size);
             ea::read(ops, dst, size, false);
-            ops.extend([Op::Do(ALU[CMP as usize][size as usize]), Op::Ir, Op::Np]);
+            ops.extend([Op::Do(alu[size as usize]), Op::Ir, Op::Np]);
         }
-        _ => modify(ops, kind, size, dst),
+        _ => modify(ops, alu, size, dst),
     }
 }
 
@@ -308,20 +311,21 @@ fn add_quick(ops: &mut Vec<Op>, kind: u8, size: Size, dst: Mode) {
         }
         _ => {
             ops.push(q);
-            modify(ops, kind, size, dst);
+            modify(ops, ALU[kind as usize], size, dst);
         }
     }
 }
 
-/// NEG, NEGX <ea>: 0 - the operand (- X). Dn.L takes two idle clocks after the prefetch.
-fn negate(ops: &mut Vec<Op>, kind: u8, size: Size, dst: Mode) {
+/// NEG, NEGX (0 - the operand (- X)) and NOT <ea>: `alu` on the operand alone. Dn.L takes two
+/// idle clocks after the prefetch.
+pub(super) fn unary(ops: &mut Vec<Op>, alu: PerSize, size: Size, dst: Mode) {
     match dst {
         Mode::D(n) => {
             let s = size as usize;
-            ops.extend([Op::Do(LOAD_D[n as usize][s]), Op::Do(ALU[kind as usize][s]), Op::Do(STORE_D[n as usize][s])]);
+            ops.extend([Op::Do(LOAD_D[n as usize][s]), Op::Do(alu[s]), Op::Do(STORE_D[n as usize][s])]);
             prefetch_then_idle(ops, size, 2);
         }
-        _ => modify(ops, kind, size, dst),
+        _ => modify(ops, alu, size, dst),
     }
 }
 
