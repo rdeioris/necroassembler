@@ -12,8 +12,10 @@ macro_rules! per_size {
 }
 
 pub mod arith;
+pub mod bcd;
 pub mod logic;
 pub mod moves;
+pub mod muldiv;
 pub mod shift;
 
 use super::ea::Size;
@@ -38,9 +40,11 @@ pub fn decode(op: u16) -> Vec<Op> {
             .or_else(|| arith::decode(op))
             .or_else(|| logic::decode(op))
             .or_else(|| shift::decode(op))
+            .or_else(|| muldiv::decode(op))
+            .or_else(|| bcd::decode(op))
             .unwrap_or_else(|| {
-            vec![Op::Do(|c| c.halted = Some(format!("{:04X} at {:06X} is not emulated yet", opcode(c), c.ird_pc)))]
-        }),
+                vec![Op::Do(|c| c.halted = Some(format!("{:04X} at {:06X} is not emulated yet", opcode(c), c.ird_pc)))]
+            }),
     }
 }
 

@@ -119,20 +119,36 @@ const MUST_PASS: &[&str] = &[
     "ROXR.b",
     "ROXR.w",
     "ROXR.l",
+    // Task 12: multiply, divide and BCD
+    "MULU",
+    "MULS",
+    "DIVU",
+    "DIVS",
+    "ABCD",
+    "SBCD",
+    "NBCD",
 ];
 
 /// Tests skipped because they need exceptions (Task 14 empties this): (file, test name).
 const NEEDS_EXCEPTIONS: &[(&str, &str)] = &[];
 
+/// The exceptions whose processing is Task 14's that the rule below skips tests for: (vector, the
+/// addresses its two words are read at). An address error, and a division by zero.
+const PENDING_EXCEPTIONS: &[(u8, u32, u32)] = &[(3, 0xC, 0xE), (5, 0x14, 0x16)];
+
 /// The other tests that need exceptions, by rule rather than by name (there are tens of thousands):
-/// the vectors expect an address error (they read vector 3, at $00C and $00E), the 68000 raised
-/// exception 3, whose processing is Task 14's, and it faulted at the same point: the bus cycles it
-/// ran (`done`) are exactly the vectors' up to the exception, whose first entry is its idle clocks.
-/// Task 14 removes the rule.
-fn needs_address_error(t: &Test, cpu: &M68k, done: &[(Tx, bool)]) -> bool {
-    let vector_3 =
-        |w: &[Tx]| matches!((&w[0], &w[1]), (Tx::Bus('r', _, _, 0xC, false, _), Tx::Bus('r', _, _, 0xE, false, _)));
-    if !t.tx.windows(2).any(vector_3) || cpu.halted.as_deref() != Some("exception 3 is not emulated yet") {
+/// the vectors expect one of `PENDING_EXCEPTIONS` (they read its vector), the 68000 raised that
+/// same exception, whose processing is Task 14's, and it got there at the same point: the bus
+/// cycles it ran (`done`) are exactly the vectors' up to the exception, whose first entry is its
+/// idle clocks. Task 14 removes the rule.
+fn needs_exception(t: &Test, cpu: &M68k, done: &[(Tx, bool)]) -> bool {
+    let pending = PENDING_EXCEPTIONS.iter().any(|&(v, hi, lo)| {
+        let reads_vector = |w: &[Tx]| {
+            matches!((&w[0], &w[1]), (Tx::Bus('r', _, _, a, false, _), Tx::Bus('r', _, _, b, false, _)) if *a == hi && *b == lo)
+        };
+        t.tx.windows(2).any(reads_vector) && cpu.halted.as_deref() == Some(format!("exception {v} is not emulated yet").as_str())
+    });
+    if !pending {
         return false;
     }
     let mut done = merge_rmw(done.to_vec());
@@ -474,7 +490,7 @@ fn run_(t: &Test) -> Result<(), Option<String>> {
             return Err(Some("never finished".into()));
         }
     }
-    if needs_address_error(t, &cpu, &bus.tx) {
+    if needs_exception(t, &cpu, &bus.tx) {
         return Err(None);
     }
     if let Some(h) = &cpu.halted {
