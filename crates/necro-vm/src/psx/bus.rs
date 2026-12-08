@@ -76,6 +76,7 @@ enum Region {
     Exp1,
     Io(u32),
     Exp2(u32),
+    Exp3,
     Bios(usize),
     CacheCtrl,
     Unmapped,
@@ -87,6 +88,7 @@ fn region(p: u32) -> Region {
         0x1F00_0000..=0x1F7F_FFFF => Region::Exp1,
         0x1F80_1000..=0x1F80_1FFF => Region::Io(p - 0x1F80_1000),
         0x1F80_2000..=0x1F80_3FFF => Region::Exp2(p - 0x1F80_2000),
+        0x1FA0_0000..=0x1FBF_FFFF => Region::Exp3,
         0x1FC0_0000..=0x1FC7_FFFF => Region::Bios((p & 0x7_FFFF) as usize),
         0xFFFE_0130 => Region::CacheCtrl,
         _ => Region::Unmapped,
@@ -137,10 +139,11 @@ impl System {
                 for k in 0..size as usize {
                     v |= (self.bios.get(a + k).copied().unwrap_or(0) as u32) << (8 * k);
                 }
-                (v, timing::device_access(self.memctrl.delay(memctrl::BIOS), size))
+                (v, self.device_read(memctrl::BIOS, size, false))
             }
-            Region::Exp1 => (ones(size), timing::device_access(self.memctrl.delay(memctrl::EXP1), size)),
-            Region::Exp2(_) => (ones(size), timing::device_access(self.memctrl.delay(memctrl::EXP2), size)),
+            Region::Exp1 => (ones(size), self.device_read(memctrl::EXP1, size, false)),
+            Region::Exp2(_) => (ones(size), self.device_read(memctrl::EXP2, size, false)),
+            Region::Exp3 => (ones(size), self.device_read(memctrl::EXP3, size, false)),
             Region::Io(off) => self.io_read(off, size, trace),
             Region::CacheCtrl => (self.cache_ctrl, 1),
             Region::Unmapped => {
@@ -172,14 +175,15 @@ impl System {
                 }
                 timing::RAM_WRITE
             }
-            Region::Bios(_) => timing::device_access(self.memctrl.delay(memctrl::BIOS), size),
-            Region::Exp1 => timing::device_access(self.memctrl.delay(memctrl::EXP1), size),
+            Region::Bios(_) => timing::device_write(self.memctrl.delay(memctrl::BIOS), size),
+            Region::Exp1 => timing::device_write(self.memctrl.delay(memctrl::EXP1), size),
+            Region::Exp3 => timing::device_write(self.memctrl.delay(memctrl::EXP3), size),
             Region::Exp2(off) => {
                 if off == 0x41 {
                     let c = self.cycle;
                     trace.point(Lane::Bios, c, "post", || format!("POST display {:X}h", value & 0xF));
                 }
-                timing::device_access(self.memctrl.delay(memctrl::EXP2), size)
+                timing::device_write(self.memctrl.delay(memctrl::EXP2), size)
             }
             Region::Io(off) => self.io_write(off, size, value, trace),
             Region::CacheCtrl => {
@@ -201,23 +205,28 @@ impl System {
         });
     }
 
+    /// A load from the device whose memory-control delay register is `i`.
+    fn device_read(&self, i: usize, size: u32, io: bool) -> u32 {
+        timing::device_read(self.memctrl.delay(i), self.memctrl.delay(memctrl::COM), size, io)
+    }
+
     fn io_read(&mut self, off: u32, size: u32, trace: &mut Trace) -> (u32, u32) {
         let shift = (off & 3) * 8;
         let reg = off & !3;
-        let io = timing::IO_ACCESS;
+        let io = timing::IO_READ;
         match off {
             0x000..=0x023 | 0x060..=0x063 => (self.memctrl.read(reg) >> shift, io),
             0x040..=0x05F => (self.pad.read(off - 0x40), io),
             0x070..=0x077 => (self.irq.read(reg - 0x70) >> shift, io),
             0x080..=0x0FF => (self.dma.read(reg - 0x80) >> shift, io),
             0x100..=0x12F => (self.timers.read(reg - 0x100) >> shift, io),
-            0x800..=0x803 => (self.cd.read(off - 0x800) as u32, timing::device_access(self.memctrl.delay(memctrl::CDROM), size)),
+            0x800..=0x803 => (self.cd.read(off - 0x800) as u32, self.device_read(memctrl::CDROM, size, true)),
             0x810..=0x817 => (self.gpu.read(reg - 0x810, &self.video) >> shift, io),
             0x820..=0x827 => (self.mdec.read(reg - 0x820) >> shift, io),
             0xC00..=0xFFF => {
                 let o = off - 0xC00;
                 let v = self.spu.read(o) as u32 | if size == 4 { (self.spu.read(o + 2) as u32) << 16 } else { 0 };
-                (v, timing::device_access(self.memctrl.delay(memctrl::SPU), size))
+                (v, self.device_read(memctrl::SPU, size, true))
             }
             _ => {
                 self.flag_unmapped(0x1F80_1000 + off, false, trace);
@@ -230,7 +239,7 @@ impl System {
         let c = self.cycle;
         let v = value << ((off & 3) * 8);
         let reg = off & !3;
-        let io = timing::IO_ACCESS;
+        let io = timing::IO_WRITE;
         match off {
             0x000..=0x023 | 0x060..=0x063 => self.memctrl.write(reg, v),
             0x040..=0x05F => self.pad.write(off - 0x40, value, c, trace),
@@ -239,7 +248,7 @@ impl System {
             0x100..=0x12F => self.timers.write(reg - 0x100, v),
             0x800..=0x803 => {
                 self.cd.write(off - 0x800, value as u8, c, trace);
-                return timing::device_access(self.memctrl.delay(memctrl::CDROM), size);
+                return timing::device_write(self.memctrl.delay(memctrl::CDROM), size);
             }
             0x810..=0x817 => self.gpu.write(reg - 0x810, v, c, trace),
             0x820..=0x827 => self.mdec.write(reg - 0x820, v, c, trace),
@@ -249,7 +258,7 @@ impl System {
                 if size == 4 {
                     self.spu.write(o + 2, (value >> 16) as u16, c, trace);
                 }
-                return timing::device_access(self.memctrl.delay(memctrl::SPU), size);
+                return timing::device_write(self.memctrl.delay(memctrl::SPU), size);
             }
             _ => self.flag_unmapped(0x1F80_1000 + off, true, trace),
         }

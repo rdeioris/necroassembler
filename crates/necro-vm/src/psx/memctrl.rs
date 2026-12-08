@@ -2,7 +2,7 @@
 //! delay and size registers of expansion 1, expansion 3, the BIOS ROM, the SPU, the CD-ROM and
 //! expansion 2, and the common delay; and RAM_SIZE (1F801060h). They start as the BIOS leaves
 //! them, so a program loaded without a BIOS sees the usual values. Only the delays are used
-//! (timing::device_access).
+//! (timing::device_read and device_write).
 
 use crate::{Component, Reader, Writer};
 
@@ -12,6 +12,7 @@ pub const BIOS: usize = 4;
 pub const SPU: usize = 5;
 pub const CDROM: usize = 6;
 pub const EXP2: usize = 7;
+pub const COM: usize = 8;
 
 #[derive(Clone)]
 pub struct MemCtrl {

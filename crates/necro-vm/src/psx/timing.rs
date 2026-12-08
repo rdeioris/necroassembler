@@ -8,8 +8,11 @@ pub const RAM_READ: u32 = 5; // ESTIMATE
 pub const RAM_WRITE: u32 = 1; // ESTIMATE
 /// Each further word of an instruction cache line fill.
 pub const LINE_FILL_NEXT: u32 = 1; // ESTIMATE
-/// A register of the devices inside the CPU's I/O area (interrupts, DMA, timers, GPU, MDEC).
-pub const IO_ACCESS: u32 = 2; // ESTIMATE
+/// A load from a register of the devices inside the CPU's I/O area (memory control, pads,
+/// interrupts, DMA, timers, GPU, MDEC): 3 cycles on a console (ps1-tests cpu/access-time).
+pub const IO_READ: u32 = 3;
+/// A store to one of them.
+pub const IO_WRITE: u32 = 2; // ESTIMATE
 /// One word moved by DMA.
 pub const DMA_WORD: u32 = 1; // ESTIMATE
 /// DIV and DIVU, whatever the operands (psx-spx).
@@ -31,11 +34,40 @@ pub fn mult(rs: u32, signed: bool) -> u32 {
     }
 }
 
-/// An access of `size` bytes to a device on the external bus (BIOS ROM, expansion areas, SPU,
-/// CD-ROM), from its memory-control delay register: bit 12 selects a 16-bit bus (else 8-bit),
-/// bits 4-7 are the access delay; each bus unit takes delay + 2 cycles. ESTIMATE: psx-spx's full
-/// formula also counts the common delays (COM_DELAY), left out here.
-pub fn device_access(delay: u32, size: u32) -> u32 {
+/// A load of `size` bytes from a device on the external bus (BIOS ROM, expansion areas, SPU,
+/// CD-ROM), from its memory-control delay register and COM_DELAY, `io` for the SPU and the CD-ROM
+/// (inside the I/O area). psx-spx's formula: a first access and, when the bus (8 or 16 bits, bit
+/// 12) is narrower than the load, sequential ones; bits 4-7 are the access time, bits 8, 10 and
+/// 11 add COM0, COM2 and COM3. Two changes fit it to the console's times (ps1-tests
+/// cpu/access-time, crates/necro-vm/tests/access_time.rs): COM0, the recovery period, comes
+/// between the accesses of one load and not before the first (psx-spx adds COM0-1 to both), and
+/// the SPU and CD-ROM take a cycle more on the first access, as the I/O area's registers do.
+pub fn device_read(delay: u32, com: u32, size: u32, io: bool) -> u32 {
+    let com = |n: u32| (com >> (4 * n)) & 0xF;
+    let time = (delay >> 4) & 0xF;
+    let (mut first, mut seq, mut min) = (0, 0, 0);
+    if delay & (1 << 8) != 0 {
+        seq += com(0);
+    }
+    if delay & (1 << 10) != 0 {
+        first += com(2);
+        seq += com(2);
+    }
+    if delay & (1 << 11) != 0 {
+        min = com(3);
+    }
+    if first < 6 {
+        first += 1;
+    }
+    first = (first + time + 2).max(min + 6) + io as u32;
+    seq = (seq + time + 2).max(min + 2);
+    let unit = if delay & (1 << 12) != 0 { 2 } else { 1 };
+    first + (size.div_ceil(unit) - 1) * seq
+}
+
+/// A store of `size` bytes to a device on the external bus: each bus unit takes the access time
+/// (delay register bits 4-7) + 2 cycles. ESTIMATE: no reference times stores.
+pub fn device_write(delay: u32, size: u32) -> u32 {
     let unit = if delay & (1 << 12) != 0 { 2 } else { 1 };
     size.div_ceil(unit) * (((delay >> 4) & 0xF) + 2)
 }
@@ -129,10 +161,26 @@ mod tests {
     }
 
     #[test]
-    fn device_access_counts_bus_units() {
-        // the BIOS ROM as the BIOS sets it (13243Fh): 8-bit bus, access delay 3
-        assert_eq!(device_access(0x0013_243F, 4), 4 * 5);
-        assert_eq!(device_access(0x0013_243F | (1 << 12), 4), 2 * 5);
+    fn device_reads_take_the_consoles_times() {
+        // the delays as the BIOS leaves them, COM_DELAY 31125h; the console's times for
+        // 8/16/32-bit loads, from ps1-tests cpu/access-time
+        let cases = [
+            ("BIOS", 0x0013_243F, false, [7, 13, 25]),
+            ("expansion 3", 0x0000_3022, false, [6, 6, 10]),
+            ("SPU", 0x2009_31E1, true, [18, 18, 39]),
+            ("CD-ROM", 0x0002_0843, true, [8, 14, 26]),
+            ("expansion 2", 0x0007_0777, false, [11, 26, 56]),
+        ];
+        for (name, delay, io, want) in cases {
+            let got = [1, 2, 4].map(|size| device_read(delay, 0x0003_1125, size, io));
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
+    #[test]
+    fn device_writes_count_bus_units() {
+        assert_eq!(device_write(0x0013_243F, 4), 4 * 5);
+        assert_eq!(device_write(0x0013_243F | (1 << 12), 4), 2 * 5);
     }
 
     #[test]
