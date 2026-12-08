@@ -18,8 +18,10 @@ export { STAGES, gteLines } from "./psx-view.js";
 /** The view module of each target the debugger knows; each exports mountView (see psx-view.js). */
 const VIEWS = {
   psx: () => import("./psx-view.js"),
+  genesis: () => import("./md-view.js"),
 };
-/** Cycles per animation frame while running (about 15 ms of PlayStation time). */
+/** Machine cycles per animation frame while running: about 15 ms of PlayStation time (33.87 MHz),
+ * 65 ms of Mega Drive time (the 68000's 7.67 MHz). */
 export const RUN_CHUNK = 500_000;
 /** The widest view the timeline draws (necro_vm::session::EVENTS_MAX). */
 export const EVENTS_MAX = 500_000;
@@ -120,10 +122,16 @@ export async function openDebugger({ Debugger, $, exe, listing, target = "psx" }
   } finally {
     opening = false;
   }
-  const space = $("dbgspace"), was = space.value;
+  // the memory view keeps its space and address when the same machine opens again
+  const space = $("dbgspace"), was = space.value, sameMachine = space.dataset.target === target;
   space.innerHTML = machine.spaces.map((sp) => `<option value="${sp}">${esc(machine.labels?.[sp] ?? sp)}</option>`).join("");
-  if (machine.spaces.includes(was)) space.value = was;
+  space.dataset.target = target;
+  if (sameMachine && machine.spaces.includes(was)) space.value = was;
   else $("dbgaddr").value = machine.spaceAddress(space.value);
+  // the search's event kinds: [kind, label] from the view, the empty kind meaning any
+  const kind = $("dbgkind"), kindWas = kind.value, kinds = machine.kinds ?? [["", "any event"]];
+  kind.innerHTML = kinds.map(([k, label]) => `<option value="${esc(k)}">${esc(label)}</option>`).join("");
+  if (kinds.some(([k]) => k === kindWas)) kind.value = kindWas;
 
   function message(text, cls = "") {
     $("dbgstop").textContent = text;
@@ -162,7 +170,7 @@ export async function openDebugger({ Debugger, $, exe, listing, target = "psx" }
     if (!dbg) return;
     const s = JSON.parse(dbg.state());
     $("dbgpos").textContent = `cycle ${s.cycle.toLocaleString()} · ${machine.position(s)}`;
-    machine.draw(s, prev, dbg);
+    machine.draw(s, prev, dbg, { light });
     drawPad($("dbgpad"), padAt?.cycle === s.cycle ? padAt.held : s.pad, target);
     drawMemory();
     drawLines(s, !running);

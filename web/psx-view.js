@@ -7,6 +7,15 @@ import { mountSpuView } from "./spu-view.js";
 
 export const STAGES = ["IF", "RD", "ALU", "MEM", "WB"];
 
+/** The search's event kinds: [kind, label], the empty kind meaning any. */
+export const KINDS = [
+  ["", "any event"], ["irq", "IRQ raised"], ["interrupt", "interrupt taken"], ["exception", "exception"],
+  ["kcall", "BIOS call"], ["gp0", "GP0"], ["gp1", "GP1"], ["start", "DMA start"], ["stall", "stall"],
+  ["draw", "GPU drawing"], ["lost", "GP0 write lost"], ["unmapped", "unmapped access"], ["instr", "instruction"],
+  ["gte", "GTE command"], ["keyon", "key on"], ["endx", "voice loop end"], ["spuirq", "SPU IRQ"],
+  ["transfer", "sound RAM transfer"],
+];
+
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
 
 /** The GTE panel, from the state's `gte` object: whether it is busy and with
@@ -102,6 +111,7 @@ export async function mountView({ $, signal, refresh, applyBreakpoints, play, re
   return {
     target: "psx",
     spaces: ["cpu", "vram", "spu"],
+    kinds: KINDS,
     /** The memory view's name for each space. */
     labels: { cpu: "CPU (RAM, scratchpad, BIOS)", vram: "VRAM", spu: "sound RAM" },
     /** Where the memory view starts when its space is chosen. */
