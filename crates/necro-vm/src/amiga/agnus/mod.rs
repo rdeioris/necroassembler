@@ -67,6 +67,39 @@ pub mod dmacon {
     pub const WRITABLE: u16 = 0x07FF;
 }
 
+/// A fixed slot (`timing.rs`): what holds the horizontal position, if anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fixed {
+    None,
+    Refresh,
+    Disk,
+    /// A channel, 0-3.
+    Audio(u8),
+}
+
+/// The fixed slot at each horizontal position, built once from `REFRESH_SLOTS`, `DISK_SLOTS`
+/// and `AUDIO_SLOTS`, so that `decide` looks one up instead of scanning the lists every CCK.
+const FIXED: [Fixed; CCKS_PER_LINE as usize] = {
+    let mut t = [Fixed::None; CCKS_PER_LINE as usize];
+    let mut i = 0;
+    while i < AUDIO_SLOTS.len() {
+        t[AUDIO_SLOTS[i] as usize] = Fixed::Audio(i as u8);
+        i += 1;
+    }
+    let mut i = 0;
+    while i < DISK_SLOTS.len() {
+        t[DISK_SLOTS[i] as usize] = Fixed::Disk;
+        i += 1;
+    }
+    // refresh comes first in `decide`, so it is written last
+    let mut i = 0;
+    while i < REFRESH_SLOTS.len() {
+        t[REFRESH_SLOTS[i] as usize] = Fixed::Refresh;
+        i += 1;
+    }
+    t
+};
+
 /// Who a colour clock's slot went to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
@@ -306,16 +339,12 @@ impl Agnus {
         if even && !cpu_wants {
             self.cpu_denied = 0;
         }
-        if REFRESH_SLOTS.contains(&h) {
-            return Owner::Refresh;
-        }
-        if DISK_SLOTS.contains(&h) && self.disk_wants() {
-            return Owner::Disk;
-        }
-        if let Some(n) = AUDIO_SLOTS.iter().position(|&s| s == h) {
-            if audio >> n & 1 != 0 && self.dma(dmacon::AUD0EN << n) {
-                return Owner::Audio(n as u8);
-            }
+        // the beam is always on the line here (`advance` wraps it), but VHPOSW is the guest's
+        match FIXED.get(h as usize).copied().unwrap_or(Fixed::None) {
+            Fixed::Refresh => return Owner::Refresh,
+            Fixed::Disk if self.disk_wants() => return Owner::Disk,
+            Fixed::Audio(n) if audio >> n & 1 != 0 && self.dma(dmacon::AUD0EN << n) => return Owner::Audio(n),
+            _ => {}
         }
         if let Some(n) = self.bitplane_fetch() {
             return Owner::Bitplane(n);
@@ -445,6 +474,22 @@ impl Component for Agnus {
 mod tests {
     use super::*;
     use crate::amiga::timing::CHIP_RAM;
+
+    #[test]
+    fn the_fixed_slot_table_matches_the_slot_lists() {
+        for h in 0..CCKS_PER_LINE {
+            let want = if REFRESH_SLOTS.contains(&h) {
+                Fixed::Refresh
+            } else if DISK_SLOTS.contains(&h) {
+                Fixed::Disk
+            } else if let Some(n) = AUDIO_SLOTS.iter().position(|&s| s == h) {
+                Fixed::Audio(n as u8)
+            } else {
+                Fixed::None
+            };
+            assert_eq!(FIXED[h as usize], want, "h {h:02X}");
+        }
+    }
 
     /// Runs `n` CCKs, gathering what they raised: (VERTB positions, new lines, new frames).
     fn run(a: &mut Agnus, n: usize) -> (Vec<(u16, u16)>, usize, usize) {
