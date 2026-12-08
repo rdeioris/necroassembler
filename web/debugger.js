@@ -311,7 +311,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     const ay = row.get("Audio");
     if (ay !== undefined) {
       const w = Math.max(1, Math.round(W - LABEL_W));
-      drawPeaks(g, dbg.audio_peaks(a, Math.min(b, s.frontier), w), LABEL_W, ay, w, 2 * LANE_H);
+      drawPeaks(g, dbg.audio_peaks(a, b, w), LABEL_W, ay, w, 2 * LANE_H);
     }
     hits = [];
     const ev = JSON.parse(dbg.events(a, Math.min(b, s.frontier), lanes, Math.max(1, Math.round(W - LABEL_W))));

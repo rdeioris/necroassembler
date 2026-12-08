@@ -88,8 +88,10 @@ export function playSamples(samples) {
   src.buffer = buf;
   src.connect(ctx.destination);
   src.start();
-  src.onended = () => ctx.close();
-  return { stop: () => { try { src.stop(); } catch {} ctx.close(); } };
+  // stopping fires onended too: close the context once, whichever comes first
+  const close = () => { if (ctx.state !== "closed") ctx.close().catch(() => {}); };
+  src.onended = close;
+  return { stop: () => { try { src.stop(); } catch {} close(); } };
 }
 
 export function mountSpuView($, signal, { onBreakpoints, onPlay, onMemory }) {
