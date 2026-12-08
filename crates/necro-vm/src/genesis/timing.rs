@@ -103,6 +103,23 @@ pub const VINT_LINE: [u16; 2] = [224, 240];
 // word (Sega's manual, genvdp). ESTIMATE: the read-ahead takes one external slot to read a word
 // from any of the three memories; BlastEm's figure is compared in Task 26.
 
+// The VDP's DMA (`vdp::dma`). Sega's manual and genvdp give what each kind does and Sega Retro's
+// table the bandwidth (the external slots: a VRAM byte, or a CRAM or VSRAM word, each); the
+// timing around the words is not in a public document. ESTIMATE, all of it to be compared with
+// BlastEm in Task 26:
+// - Start: BR is asserted on the clock the second control word is written; the 68000 grants it
+//   before its next bus cycle (`M68k::bus_granted`), not during idle clocks, and the first word
+//   is read on the next clock with the bus granted. No extra start latency.
+// - Source reads: one word a 68000 clock at most, whenever the FIFO has room, so the external
+//   slots alone set the rate (a slot comes every 2.3 clocks at best, in H40 blanking). A read
+//   takes no bus cycle's 4 clocks, and no word is read ahead of the FIFO.
+// - The first words: nothing special happens to them (no repeated or lost first word).
+// - End: BR is released on the clock the last word enters the FIFO, and status bit 1 clears
+//   when the FIFO has drained it.
+// - Fill: its first byte is written in the first external slot after the FIFO has drained the
+//   data port write; a fill and a copy hold status bit 1 from the command to their last byte.
+// - Copy: two external slots a byte, the read and then the write.
+
 /// H32, display on, an active line: 16 columns of 2 cells (slots 0-127, pixels 0-255), the sprite
 /// patterns and the H-scroll fetch in horizontal blanking, then the column the fine scroll brings
 /// in. ESTIMATE (positions), see above.

@@ -164,7 +164,7 @@ impl Vdp {
         let (code, addr) = (self.code, self.addr);
         trace.point(Lane::Vdp, cycle, "command", || format!("{} at {addr:04X}h", code_name(code)));
         if code & 0x20 != 0 && self.regs[1] & 0x10 != 0 {
-            trace.point(Lane::Vdp, cycle, "command", || "DMA requested (not yet emulated)".to_string());
+            self.start_dma(trace, cycle);
         }
     }
 
@@ -188,6 +188,9 @@ impl Vdp {
         }
         if self.in_hblank() {
             s |= 0x0004;
+        }
+        if self.dma.is_some() {
+            s |= 0x0002;
         }
         s
     }
@@ -215,6 +218,7 @@ impl Vdp {
             trace.point(Lane::Fifo, cycle, "push", || format!("{v:04X}h written into a full FIFO (lost)"));
         }
         self.addr = self.addr.wrapping_add(self.regs[15] as u16);
+        self.dma_data_written(v);
         // UNVERIFIED: a write invalidates the read-ahead, so a later read doesn't return a word
         // read at the address before it
         self.read_buf = None;
@@ -354,7 +358,7 @@ mod tests {
         v.write_control(0x8114, &mut t, 0);
         v.write_control(0x4000, &mut t, 0);
         v.write_control(0x0080, &mut t, 0);
-        assert!(t.points.iter().any(|p| p.text == "DMA requested (not yet emulated)"));
+        assert!(t.points.iter().any(|p| p.text == "DMA: 68000→VRAM 000000h→0000h, 65536 words"), "length 0: 64K");
     }
 
     #[test]

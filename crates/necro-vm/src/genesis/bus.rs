@@ -30,6 +30,10 @@
 //! read takes its half of the word. A long access is two word accesses, the high word first (the
 //! 68000 makes them).
 //!
+//! The VDP's DMA from the 68000's bus asserts BR (`bus_requested`); once the 68000 has granted
+//! it, the system reads a word for the VDP each clock the VDP asks for one (`dma_cycle`), from
+//! ROM or work RAM. The read is the VDP's bus cycle, on the `bus` lane as "VDP DMA".
+//!
 //! ROM and RAM answer at once; DRAM refresh (`REFRESH_EVERY`, `REFRESH_CLOCKS`) is applied here
 //! once Task 26 has measured it.
 
@@ -55,7 +59,7 @@ pub struct Happened {
     pub tmss: Option<String>,
     /// A VDP register written.
     pub vdp_reg: Option<u8>,
-    /// A VDP DMA started (Task 20).
+    /// A VDP DMA started.
     pub dma: bool,
 }
 
@@ -117,6 +121,39 @@ impl System {
             0xE0_0000..=0xFF_FFFF => self.ram.read8(addr as usize & (RAM_SIZE - 1)),
             _ => 0,
         }
+    }
+
+    /// The VDP's DMA from the 68000's bus, once a clock while the 68000 has granted its bus
+    /// (`granted`): reads the word the VDP asks for and hands it over.
+    pub fn dma_cycle(&mut self, granted: bool, trace: &mut Trace, cycle: u64) {
+        if !granted {
+            return;
+        }
+        let Some(addr) = self.vdp.dma_source() else { return };
+        let word = self.dma_read(addr);
+        trace.span(Lane::Bus, cycle, "dma", cycle, || format!("VDP DMA read.w {addr:06X} = {word:04X}"));
+        self.vdp.dma_word(word, trace, cycle);
+    }
+
+    /// A DMA source word: ROM or work RAM, the word carried on the data bus. UNVERIFIED: a source
+    /// anywhere else (the Z80's space, I/O, the VDP itself, nothing) reads the open bus here, with
+    /// no side effect and no `unmapped` flag; on the console the VDP would drive a real read there.
+    fn dma_read(&mut self, addr: u32) -> u16 {
+        let addr = addr & 0xFF_FFFE;
+        let word = match addr {
+            0..=0x3F_FFFF => {
+                let a = addr as usize;
+                match (self.rom.get(a), self.rom.get(a + 1)) {
+                    (Some(&h), Some(&l)) => u16::from_be_bytes([h, l]),
+                    (Some(&h), None) => (h as u16) << 8 | (self.open_bus & 0xFF),
+                    _ => self.open_bus,
+                }
+            }
+            0xE0_0000..=0xFF_FFFF => be16(&self.ram, addr as usize & (RAM_SIZE - 1)),
+            _ => self.open_bus,
+        };
+        self.open_bus = word;
+        word
     }
 
     /// The 68000 was reset: an IACK cycle in progress is abandoned.
@@ -283,6 +320,7 @@ impl System {
                     0x04..=0x07 => {
                         self.vdp.write_control(word, trace, cycle);
                         self.happened.vdp_reg = self.vdp.last_reg.take();
+                        self.happened.dma |= std::mem::take(&mut self.vdp.dma_started);
                     }
                     // the PSG: a byte at $C00011 or $C00013, or a word whose low byte lands there
                     0x11 | 0x13 if byte => self.sound.psg_write(value as u8, trace, cycle),
@@ -356,9 +394,9 @@ impl CpuBus for System {
         self.vdp.ipl()
     }
 
-    /// No other bus master until the VDP's DMA (Task 20).
+    /// The VDP's DMA from the 68000's bus.
     fn bus_requested(&self) -> bool {
-        false
+        self.vdp.wants_bus()
     }
 
     fn peek(&self, addr: u32) -> Option<u16> {

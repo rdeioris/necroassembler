@@ -26,12 +26,18 @@
 //!   The `slots` lane shows each slot's kind, the `FIFO` lane each entry taken and drained, each
 //!   read-ahead, and a span while the FIFO is full.
 //!
-//! DMA (Task 20) and drawing (Task 21) come later.
+//! - **DMA** (`dma.rs`): transfers from the 68000's bus, which go through the FIFO while the VDP
+//!   holds the 68000's bus, and VRAM fills and copies, which use the external slots the FIFO
+//!   leaves.
+//!
+//! Drawing (Task 21) comes later.
 
+pub mod dma;
 pub mod fifo;
 pub mod ports;
 pub mod slots;
 
+use self::dma::Dma;
 use self::fifo::{Fifo, Mems};
 use self::slots::Slot;
 use super::timing::{
@@ -90,6 +96,11 @@ pub struct Vdp {
     /// The register the last control port write set, for `happened.vdp_reg`; the bus takes it
     /// straight away, so it is never set between cycles and isn't saved.
     pub last_reg: Option<u8>,
+    /// The DMA in progress.
+    pub dma: Option<Dma>,
+    /// The last control port write started a DMA, for `happened.dma`; like `last_reg`, the bus
+    /// takes it straight away and it isn't saved.
+    pub dma_started: bool,
 }
 
 impl Default for Vdp {
@@ -122,6 +133,8 @@ impl Vdp {
             fifo: Fifo::default(),
             read_buf: None,
             last_reg: None,
+            dma: None,
+            dma_started: false,
         }
     }
 
@@ -176,6 +189,7 @@ impl Vdp {
             }
         }
         if trace.enabled {
+            self.trace_dma(trace, cycle);
             let slot = self.slot_now();
             trace.span(Lane::Slots, cycle, slot.name(), slot as u64, || format!("{} slot", slot.name()));
             if self.fifo.is_full() {
@@ -217,12 +231,13 @@ impl Vdp {
         self.slot_table().get(self.pixel as usize / 2).copied().unwrap_or(Slot::Idle)
     }
 
-    /// An external slot: drains the FIFO, or with the FIFO empty, reads ahead.
+    /// An external slot: drains the FIFO; with the FIFO empty, a fill or a copy takes it, or the
+    /// read-ahead reads.
     fn external_slot(&mut self, trace: &mut Trace, cycle: u64) {
         if !self.fifo.is_empty() {
             let mut m = Mems { vram: &mut self.vram, cram: &mut self.cram, vsram: &mut self.vsram };
             self.fifo.drain(&mut m, trace, cycle);
-        } else if self.read_buf.is_none() && ports::is_read_code(self.code) {
+        } else if !self.dma_slot(trace, cycle) && self.read_buf.is_none() && ports::is_read_code(self.code) {
             let v = self.read_memory();
             self.read_buf = Some(v);
             let (code, addr) = (self.code, self.addr);
@@ -230,6 +245,7 @@ impl Vdp {
                 format!("read-ahead: {} {addr:04X}h = {v:04X}h", ports::code_name(code))
             });
         }
+        self.dma_done();
     }
 
     /// A data port write now would be taken (the FIFO has room); the bus answers
@@ -354,8 +370,8 @@ impl Vdp {
 }
 
 impl Component for Vdp {
-    /// The memories are kept as pages (`Genesis::memories`); `last_reg` is never set between
-    /// cycles.
+    /// The memories are kept as pages (`Genesis::memories`); `last_reg` and `dma_started` are
+    /// never set between cycles.
     fn save(&self, w: &mut Writer) {
         w.bytes(&self.regs);
         w.bool(self.pending);
@@ -376,6 +392,7 @@ impl Component for Vdp {
         self.fifo.save(w);
         w.bool(self.read_buf.is_some());
         w.u16(self.read_buf.unwrap_or(0));
+        dma::save(&self.dma, w);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -400,7 +417,9 @@ impl Component for Vdp {
         let read = r.bool();
         let buf = r.u16();
         self.read_buf = read.then_some(buf);
+        self.dma = dma::restore(r);
         self.last_reg = None;
+        self.dma_started = false;
     }
 }
 

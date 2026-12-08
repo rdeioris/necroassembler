@@ -127,7 +127,7 @@ pub const VDP_FIFO_FULL: &str = "VDP FIFO full";
 pub const VDP_READ: &str = "VDP read";
 
 /// The cause shown while another master holds the bus.
-const BUS_GRANTED: &str = "bus granted to DMA";
+pub const BUS_GRANTED: &str = "bus granted to DMA";
 
 /// SR's bits the 68000 has: T, S, I2-I0, X, N, Z, V, C.
 const SR_MASK: u16 = 0xA71F;
@@ -281,6 +281,14 @@ impl M68k {
         self.ird_pc = pc;
         self.pc = pc.wrapping_add(4);
         self.start(Program::Instr(ird));
+    }
+
+    /// Another master may use the bus now: the 68000 has given it up for a bus request (it waits
+    /// with `BUS_GRANTED`), or STOP has it waiting with no bus cycle to run. ESTIMATE: while it
+    /// runs idle clocks it keeps the bus until its next bus cycle, rather than granting it at
+    /// once; between TAS's read and write it never grants it.
+    pub fn bus_granted(&self) -> bool {
+        matches!(self.waiting, Some(BUS_GRANTED) | Some(STOPPED))
     }
 
     /// STOP is waiting for an interrupt.

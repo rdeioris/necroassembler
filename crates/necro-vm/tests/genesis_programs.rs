@@ -84,3 +84,16 @@ fn vdp_fifo() {
     assert_eq!(v.vram.bytes()[0..4], [0, 1, 0, 2]);
     assert_eq!(v.vram.bytes()[0x1E..0x20], [0, 8]);
 }
+
+#[test]
+fn vdp_dma() {
+    let g = run("tests/vm/genesis/vdp_dma.s", 2, |_| {});
+    assert_eq!(be16(&g.sys.ram, 0) as u32, PASS);
+    let v = &g.sys.vdp;
+    assert!(v.dma.is_none());
+    assert_eq!(v.vram.bytes()[0x1000..0x1004], [0x10, 0x20, 0x1B, 0x67]);
+    assert_eq!(v.vram.bytes()[0x2000..0x2013], [[0xAB, 0x55].as_slice(), &[0xAB; 16], &[0]].concat()[..]);
+    assert_eq!(v.vram.bytes()[0x3000..0x3010], v.vram.bytes()[0x1000..0x1010]);
+    // the copy left its source in registers 21-22, the length 0
+    assert_eq!(v.regs[19..23], [0, 0, 0x10, 0x10]);
+}
