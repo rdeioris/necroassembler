@@ -9,17 +9,14 @@
 // reaches the machine, so going back and running again replays it.
 
 import { mountGpuView } from "./gpu-view.js";
-import { mountSpuView, drawPeaks, playSamples } from "./spu-view.js";
+import { mountSpuView, playSamples } from "./spu-view.js";
+import { EVENTS_MAX, LANE_H, LABEL_W, RULER_H, colourOf, drawTimeline as paintTimeline, cycleAt as cycleAtView } from "./timeline-view.js";
 import { padHtml, drawPad, padInput, heldNames, bit } from "./pad.js";
 
 export const STAGES = ["IF", "RD", "ALU", "MEM", "WB"];
 /** Cycles per animation frame while running (about 15 ms of PlayStation time). */
 export const RUN_CHUNK = 500_000;
-/** The widest view the timeline draws (necro_vm::psx::session::EVENTS_MAX). */
-export const EVENTS_MAX = 500_000;
-const LANE_H = 12, LABEL_W = 64, RULER_H = 18;
-const laneH = (l) => (l === "Audio" ? 2 * LANE_H : LANE_H);
-const PALETTE = ["#6fc3ff", "#f2c14e", "#b9a3ff", "#ffb86c", "#c3e88d", "#ff9fd8"];
+export { EVENTS_MAX, colourOf };
 
 export const hex8 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(8, "0");
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
@@ -49,16 +46,6 @@ export function dumpLines(base, bytes) {
     out.push(`${hex8(base + i)}  ${hex}  ${text}`);
   }
   return out;
-}
-
-/** A run's colour on the timeline, by its kind. */
-export function colourOf(kind) {
-  if (kind === "stall") return "#ff6b5b";
-  if (kind === "many") return "#8a8f86";
-  if (kind === "instr") return "#7dff4f";
-  let h = 0;
-  for (const ch of kind) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return PALETTE[h % PALETTE.length];
 }
 
 /** The GTE panel, from the state's `gte` object: whether it is busy and with
@@ -290,73 +277,13 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     canvas.height = H * dpr;
     const g = canvas.getContext("2d");
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.fillStyle = "#10140f";
-    g.fillRect(0, 0, W, H);
-    g.font = "11px ui-monospace, Consolas, monospace";
-    g.textBaseline = "middle";
     const [a, b] = view;
-    const x = (c) => LABEL_W + ((c - a) / (b - a)) * (W - LABEL_W);
-    g.fillStyle = "#8a8f86";
-    for (let k = 0; k <= 4; k++) {
-      const c = Math.round(a + ((b - a) * k) / 4);
-      g.fillText(c.toLocaleString(), Math.min(x(c), W - 80), RULER_H / 2);
-    }
-    const row = new Map();
-    let ly = RULER_H;
-    lanes.forEach((l, i) => {
-      const y = ly, lh = laneH(l);
-      ly += lh;
-      row.set(l, y);
-      g.fillStyle = i % 2 ? "#181d16" : "#141913";
-      g.fillRect(0, y, W, lh);
-      g.fillStyle = "#8a8f86";
-      g.fillText(l, 4, y + LANE_H / 2);
-    });
-    const ay = row.get("Audio");
-    if (ay !== undefined) {
-      const w = Math.max(1, Math.round(W - LABEL_W));
-      drawPeaks(g, dbg.audio_peaks(a, b, w), LABEL_W, ay, w, 2 * LANE_H);
-    }
-    hits = [];
-    const ev = JSON.parse(dbg.events(a, Math.min(b, s.frontier), lanes, Math.max(1, Math.round(W - LABEL_W))));
-    if (ev.too_wide) {
-      g.fillStyle = "#f2c14e";
-      g.fillText(`zoom in to see events (${EVENTS_MAX.toLocaleString("en-US")} cycles at most)`, LABEL_W + 8, RULER_H + LANE_H / 2);
-    }
-    for (const r of ev.runs) {
-      const y = row.get(r.lane);
-      if (y === undefined) continue;
-      const x0 = Math.max(LABEL_W, x(r.from)), x1 = Math.min(W, x(r.to + 1));
-      g.fillStyle = colourOf(r.kind);
-      g.fillRect(x0, y + 2, Math.max(1, x1 - x0 - 1), LANE_H - 4);
-      if (x1 - x0 > 30) {
-        g.save();
-        g.beginPath();
-        g.rect(x0, y, x1 - x0 - 2, LANE_H);
-        g.clip();
-        g.fillStyle = "#10140f";
-        g.fillText(r.text, x0 + 3, y + LANE_H / 2);
-        g.restore();
-      }
-      hits.push({ x0, x1, y, text: `${r.lane} ${r.from === r.to ? r.from : `${r.from}–${r.to}`}: ${r.text}` });
-    }
-    for (const p of ev.points) {
-      const y = row.get(p.lane);
-      if (y === undefined) continue;
-      const px = x(p.cycle);
-      g.fillStyle = "#ff9fd8";
-      g.fillRect(px, y + 1, 2, LANE_H - 2);
-      hits.push({ x0: px - 2, x1: px + 4, y, text: `${p.lane} ${p.cycle}: ${p.text}` });
-    }
-    if (s.frontier < b) {
-      g.fillStyle = "#00000099";
-      g.fillRect(x(s.frontier), RULER_H, W - x(s.frontier), H);
-    }
-    g.fillStyle = "#7dff4f";
-    g.fillRect(x(s.cycle) - 1, RULER_H, 2, H);
+    const events = JSON.parse(dbg.events(a, Math.min(b, s.frontier), lanes, Math.max(1, Math.round(W - LABEL_W))));
+    const peaks = lanes.includes("Audio") ? dbg.audio_peaks(a, b, Math.max(1, Math.round(W - LABEL_W))) : null;
+    hits = paintTimeline(g, W, H, { view, lanes, state: s, events, peaks });
   }
   const redrawTimeline = () => dbg && prev && drawTimeline(prev);
-  const cycleAt = (px) => view[0] + ((px - LABEL_W) / (canvas.clientWidth - LABEL_W)) * (view[1] - view[0]);
+  const cycleAt = (px) => cycleAtView(px, view, canvas.clientWidth);
 
   // Steps are applied together on the next animation frame, one refresh for all of them, so a held
   // key (many repeats a second) can't pile up more redraws of the timeline than the page can do.
