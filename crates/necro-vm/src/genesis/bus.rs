@@ -313,15 +313,25 @@ impl System {
                 }
                 .to_string()
             });
-        } else if self.z80.write_reset(word) {
-            trace.point(Lane::Z80, cycle, "z80", || {
-                "Z80 released from reset: the Z80 isn't emulated yet, it stays stopped".to_string()
-            });
         } else {
-            let held = self.z80.reset;
-            trace.point(Lane::Z80, cycle, "z80", || {
-                if held { "RESET: the Z80 is held in reset" } else { "RESET: released again" }.to_string()
-            });
+            let was_granted = self.z80.granted;
+            if self.z80.write_reset(word) {
+                // a BUSREQ asked while in reset is granted now
+                let grants = !was_granted && self.z80.granted;
+                trace.point(Lane::Z80, cycle, "z80", || {
+                    let text = "Z80 released from reset: the Z80 isn't emulated yet, it stays stopped";
+                    if grants {
+                        format!("{text}; the pending bus request is granted")
+                    } else {
+                        text.to_string()
+                    }
+                });
+            } else {
+                let held = self.z80.reset;
+                trace.point(Lane::Z80, cycle, "z80", || {
+                    if held { "RESET: the Z80 is held in reset" } else { "RESET: released again" }.to_string()
+                });
+            }
         }
     }
 
@@ -726,7 +736,22 @@ mod tests {
         assert_eq!(texts[0], "key off ch2");
         assert!(texts.contains(&"bank FC0000h"), "{texts:?}");
         assert!(texts.last().unwrap().starts_with("Z80 released from reset"), "{texts:?}");
+        assert!(!texts.last().unwrap().contains("granted"), "no bus request was pending: {texts:?}");
         assert!(t.points.iter().filter(|p| p.lane == Lane::Z80).count() == 10);
+    }
+
+    #[test]
+    fn a_release_from_reset_says_when_it_grants_a_pending_bus_request() {
+        let mut sys = System::new(&[0; 0x200]);
+        let mut t = Trace::on();
+        write(&mut sys, 0xA1_1100, false, 0x0100, &mut t);
+        assert!(sys.z80.busreq && !sys.z80.granted, "held in reset: not granted");
+        write(&mut sys, 0xA1_1200, false, 0x0100, &mut t);
+        assert!(sys.z80.granted);
+        assert_eq!(
+            t.points.last().unwrap().text,
+            "Z80 released from reset: the Z80 isn't emulated yet, it stays stopped; the pending bus request is granted"
+        );
     }
 
     #[test]
