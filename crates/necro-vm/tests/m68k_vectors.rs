@@ -12,6 +12,19 @@ use std::path::PathBuf;
 /// The two ASL.b tests, numbers 1583 and 1761 of the file.
 const BAD_DATA: &[(&str, &str)] = &[("ASL.b", "e502 [ASL.b Q, D2] 1583"), ("ASL.b", "e502 [ASL.b Q, D2] 1761")];
 
+/// Extra clocks the hardware takes over a test's figures: ADDQ.L and SUBQ.L #q,An take 8 clocks
+/// (the manual, Yacht, BlastEm 1.0 measured in Task 26), the vectors 6. Their final idle clocks
+/// and length are expected 2 longer.
+fn extra_clocks(file: &str, name: &str) -> u32 {
+    let op = name.split_whitespace().next().and_then(|o| u16::from_str_radix(o, 16).ok()).unwrap_or(0);
+    // in the ADD.l and SUB.l files, 0101 qqq d 10 001 rrr: ADDQ or SUBQ, the long size, An direct
+    if (file == "ADD.l" || file == "SUB.l") && op & 0xF0F8 == 0x5088 {
+        2
+    } else {
+        0
+    }
+}
+
 /// Every file, with the task of the plan that makes it pass.
 const PLANNED: &[(&str, u8)] = &[
     ("ABCD", 12),
@@ -296,7 +309,7 @@ fn merge_rmw(raw: Vec<(Tx, bool)>) -> Vec<Tx> {
 }
 
 /// Runs one test; the error names the first difference.
-fn run(t: &Test) -> Result<(), String> {
+fn run(t: &Test, extra: u32) -> Result<(), String> {
     let mut bus = Bus::default();
     for &(a, b) in &t.ram_i {
         bus.mem.insert(a, b);
@@ -352,11 +365,18 @@ fn run(t: &Test) -> Result<(), String> {
             return Err(format!("RAM {a:06X} is {:02X}, expected {b:02X}", bus.byte(a)));
         }
     }
-    if tx != t.tx {
-        return Err(format!("bus: {tx:?}\nexpected {:?}", t.tx));
+    let mut expected = t.tx.clone();
+    if extra > 0 {
+        match expected.last_mut() {
+            Some(Tx::Idle(n)) => *n += extra,
+            _ => expected.push(Tx::Idle(extra)),
+        }
     }
-    if clocks as u32 != t.length {
-        return Err(format!("{clocks} clocks, expected {}", t.length));
+    if tx != expected {
+        return Err(format!("bus: {tx:?}\nexpected {expected:?}"));
+    }
+    if clocks as u32 != t.length + extra {
+        return Err(format!("{clocks} clocks, expected {}", t.length + extra));
     }
     Ok(())
 }
@@ -426,7 +446,7 @@ fn vectors() {
                 skips += 1;
                 continue;
             }
-            match run(t) {
+            match run(t, extra_clocks(&name, &t.name)) {
                 Ok(()) => {}
                 Err(e) => {
                     fails += 1;
