@@ -125,7 +125,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     $("dbgspu").hidden = name !== "spu";
   };
   on($("dbgtabgte"), "click", () => tab("gte"));
-  on($("dbgtabspu"), "click", () => tab("spu"));
+  on($("dbgtabspu"), "click", () => { tab("spu"); refresh({ light: true }); });
   const lineAddr = lineAddresses(listing);
   const breakpoints = new Map(); // line -> address
   const lanes = Debugger.lanes();
@@ -190,7 +190,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     drawRegs(s);
     drawSystem(s);
     if (s.gpu) gpuView.draw(s, dbg);
-    if (s.spu) spuView.draw(s, dbg);
+    if (s.spu && !$("dbgspu").hidden) spuView.draw(s, dbg); // the strip copies all of sound RAM
     drawMemory();
     drawLines(s, !running);
     if (!light) {

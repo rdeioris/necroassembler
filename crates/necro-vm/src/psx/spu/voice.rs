@@ -6,6 +6,11 @@
 //! fetched; loop end jumps to LSAX and sets ENDX, and without repeat also releases the voice at
 //! level 0. With its noise bit, the voice plays the noise level instead (blocks still advance).
 //! The result is scaled by the ADSR level, then by the left and right volumes (which may sweep).
+//!
+//! Known gap: once its release has ended (phase off, level 0) a voice stops reading sound RAM and
+//! stepping its pitch counter, while psx-spx ("SPU Interrupt") says every voice keeps reading
+//! permanently. So a silent voice passing the IRQ address raises no SPU IRQ, and a finished
+//! one-shot (its end block jumps to LSAX and keeps playing on hardware) stops updating ENDX.
 
 use super::adpcm::{decode_block, interpolate, FLAG_END, FLAG_REPEAT, FLAG_START};
 use super::envelope::{Adsr, Phase, Sweep};
