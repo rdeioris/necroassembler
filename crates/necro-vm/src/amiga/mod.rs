@@ -129,7 +129,6 @@ impl Machine for Amiga {
         let c = self.cycle;
         self.sys.cycle = c;
         self.sys.happened = Happened::default();
-        // Agnus, Denise, Paula, the CIAs: grows task by task
         for note in self.pad_notes.drain(..) {
             trace.point(Lane::Pad, c, "input", || note);
         }
