@@ -1,16 +1,13 @@
 // A worker thread serving one debugging engine: { id, method, params } in, { id, result | error }
-// and { event, body } out. A long run here never blocks the editor's own thread.
+// and { event, body } out. A long run here never blocks the editor's own thread. A panic in the
+// WASM ends the worker (see serve.mjs), which the client reports as the debugger having stopped.
 
 import { parentPort } from "node:worker_threads";
 import { Session } from "./session.mjs";
 import { necro, prepare } from "./node-host.mjs";
+import { serve } from "./serve.mjs";
 
-const session = new Session({ necro, prepare, emit: (event, body) => parentPort.postMessage({ event, body }) });
+const post = (m) => parentPort.postMessage(m);
+const session = new Session({ necro, prepare, emit: (event, body) => post({ event, body }) });
 
-parentPort.on("message", async ({ id, method, params }) => {
-  try {
-    parentPort.postMessage({ id, result: await session.call(method, params) });
-  } catch (e) {
-    parentPort.postMessage({ id, error: String(e && e.message ? e.message : e) });
-  }
-});
+parentPort.on("message", serve({ session, necro, post, exit: (code) => process.exit(code) }));

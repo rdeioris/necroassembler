@@ -1,11 +1,25 @@
 // One interface to a debugging engine wherever it runs: call(method, params) -> Promise, and
 // onEvent(fn) for "stopped", "status" and "output". The adapter only ever sees this.
 
-/** An engine in this thread. */
-export function local(session, listeners = []) {
+import { panicText } from "./serve.mjs";
+
+/** An engine in this thread. A panic of the WASM (`necro` says why) cannot be recovered from: it
+ *  is reported as output and the end of the session, and the calls after it fail. */
+export function local(session, listeners = [], necro = null) {
+  let dead = null;
   return {
     async call(method, params) {
-      return session.call(method, params);
+      if (dead) throw new Error(dead);
+      try {
+        return await session.call(method, params);
+      } catch (e) {
+        const panic = necro && panicText(necro, e);
+        if (!panic) throw e;
+        dead = panic;
+        listeners.forEach((f) => f("output", { text: panic + "\n" }));
+        listeners.forEach((f) => f("terminated", {}));
+        throw new Error(panic);
+      }
     },
     onEvent(fn) { listeners.push(fn); },
     close() {},
@@ -18,7 +32,7 @@ export async function newLocalSession() {
   const { necro, prepare } = await import("./node-host.mjs");
   const listeners = [];
   const session = new Session({ necro, prepare, emit: (event, body) => listeners.forEach((f) => f(event, body)) });
-  return local(session, listeners);
+  return local(session, listeners, necro);
 }
 
 /** An engine in a worker thread running worker.mjs. */

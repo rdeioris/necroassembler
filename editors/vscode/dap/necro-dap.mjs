@@ -19,6 +19,8 @@ const send = (m) => {
   process.stdout.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
 };
 const adapter = new Adapter({ client, send, description });
+// a panic of the engine ends the session: its output and "terminated" are out, so exit
+client.onEvent((event) => event === "terminated" && process.stdout.write("", () => process.exit(1)));
 
 let buf = Buffer.alloc(0);
 process.stdin.on("data", (d) => {
