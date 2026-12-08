@@ -265,3 +265,52 @@ fn denise_draws_bars_ehb_ham_dual_playfield_and_a_copper_split_into_the_frame_bu
         [0x3628C0C4D623E0C5, 0x905FBD9CAC916F25, 0x2EE246079CCDB825, 0xDBBA8AD721D533A5, 0x64FF3AA688536D65]
     );
 }
+
+#[test]
+fn sprites_show_in_a_row_attached_reused_and_behind_the_playfield_and_collide() {
+    use necro_vm::amiga::timing::{FRAME_W, FRAME_X0, FRAME_Y0, SPRITE_TO_PIXEL};
+    let m = run_frames("tests/vm/amiga/sprites.s", 10);
+    let word = |at: usize| necro_vm::amiga::be16(&m.sys.chip, 0x10000 + at);
+    let clx: Vec<u16> = (1..4).map(|i| word(2 * i)).collect();
+    println!("CLXDAT with CLXCON $00C3, with CLXCON 0, read again: {clx:04X?}");
+    assert_eq!(word(0), 0x600D, "the program did not finish");
+    // $00C3: sprite 0 and sprite 2 over plane 1 (bits 1, 2), sprites 0 and 2 overlap (bit 9)
+    // 0: every group in the window with both playfields (bits 0-8), and bit 9
+    assert_eq!(clx, [0x0206, 0x03FF, 0]);
+    let frame = m.sys.denise.frame.bytes();
+    // the colour of low-res pixel x (DIW units) on line v, from its first high-res column
+    let px = |x: u16, v: u16| {
+        let at = (((v - FRAME_Y0) as usize * 2) * FRAME_W + (x - FRAME_X0) as usize * 2) * 2;
+        u16::from_le_bytes([frame[at], frame[at + 1]])
+    };
+    let first = |hstart: u16| hstart + SPRITE_TO_PIXEL;
+    // the row: sprite n at $A0 + 24n in its pair's colour 1 (17, 21, 25, 29)
+    let row: Vec<u16> = (0..8).map(|n| px(first(0xA0 + 24 * n), 0x40)).collect();
+    assert_eq!(row, [0xF00, 0xF00, 0xFF0, 0xFF0, 0xF80, 0xF80, 0xFFF, 0xFFF]);
+    assert_eq!(px(first(0xA0) - 1, 0x40), 0x112, "the border colour before sprite 0");
+    assert_eq!(px(first(0xA0) + 15, 0x40), 0xF00, "sprite 0's 16th pixel");
+    assert_eq!(px(first(0xA0) + 16, 0x40), 0x112, "and no 17th");
+    assert_eq!(px(first(0xA0) + 1, 0x47), 0x112, "a transparent pixel");
+    assert_eq!(px(first(0xA0 + 24) + 4, 0x42), 0x0F0, "sprite 1's colour 2");
+    assert_eq!(px(first(0xA0 + 72) + 4, 0x44), 0xF0F, "sprite 3's colour 3");
+    assert_eq!(px(first(0xA0), 0x48), 0x112, "the row ends at VSTOP");
+    // sprite 0 again, in front of the rectangle, and of sprite 2
+    assert_eq!(px(0xE1, 0x80), 0xF00, "sprite 0 over the playfield");
+    assert_eq!(px(0xE9, 0x80), 0x468, "the playfield past sprite 0");
+    assert_eq!(px(0xDA, 0x7F), 0x112, "above sprite 0's second use");
+    assert_eq!(px(0xDA, 0x88), 0xF00, "sprite 0 over sprite 2");
+    assert_eq!(px(0xD5, 0x88), 0x0FF, "sprite 2 beside sprite 0");
+    // sprite 2 behind the playfield: BPLCON2's PF2P = 1
+    assert_eq!(px(0xE0, 0x90), 0x0FF, "sprite 2");
+    assert_eq!(px(0xE1, 0x90), 0x468, "the playfield in front of sprite 2");
+    // the attached pair: column c in colour 16 + c
+    let pair: Vec<u16> = (0..16).map(|c| px(first(0x140) + c, 0xB0)).collect();
+    let mut want = vec![0x112];
+    want.extend([
+        0xF00, 0x0F0, 0x00F, 0x0C0, 0xFF0, 0x0FF, 0xF0F, 0x00C, 0xF80, 0x8F0, 0x08F, 0xCC0, 0xFFF, 0x888, 0x444,
+    ]);
+    assert_eq!(pair, want);
+    let hash = fnv1a(frame);
+    println!("frame buffer hash: {hash:016X}");
+    assert_eq!(hash, 0x977721423DB6A085, "the samples above say where a changed hash went wrong");
+}

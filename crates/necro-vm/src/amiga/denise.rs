@@ -36,8 +36,34 @@
 //! row (ESTIMATE: which field goes on which row; Task 24 settles it with a two-field interlace
 //! scene); without, a line fills both. A line ends at pixel $1C5 (h $E2, its second tick), so the
 //! buffer's last 6 low-res columns ($1C6-$1CB) are never drawn.
+//!
+//! Sprites (HRM, "Sprites"): eight, 16 low-res pixels wide, in any resolution. Denise sees only
+//! their horizontal side: Agnus's sprite DMA (or the 68000, or the copper) writes SPRxPOS,
+//! SPRxCTL, SPRxDATA and SPRxDATB, and Agnus decides the lines. A write to DATA arms the sprite,
+//! one to CTL disarms it. An armed sprite loads DATA and DATB into its shifters when the pixel
+//! counter reaches its HSTART (POS bits 7-0 as HSTART's bits 8-1, CTL bit 0 as bit 0, in low-res
+//! pixels) plus `SPRITE_TO_PIXEL` (an ESTIMATE), every line until it is disarmed, and shows 16
+//! pixels, MSB first: DATA gives each pixel's bit 0, DATB its bit 1. Value 0 is transparent; 1-3
+//! are COLOR17-19 for sprites 0 and 1, 21-23 for 2 and 3, 25-27 for 4 and 5, 29-31 for 6 and 7.
+//! An odd sprite whose CTL has ATT (bit 7) is attached to the even one before it: the pair's four
+//! bits (the odd sprite's in bits 3-2) make one 15-colour sprite, COLOR17-31.
+//!
+//! Priorities: a lower-numbered sprite is in front of a higher one. BPLCON2's PF1P (bits 2-0) and
+//! PF2P (bits 5-3) put each playfield behind that many sprite pairs (0: in front of every sprite,
+//! 4: behind all; 5-7 act as 4 here, an ESTIMATE); a playfield's pixel of colour 0 is
+//! transparent. A single playfield takes PF2P (an ESTIMATE: the HRM leaves it open; Task 24).
+//! Sprites show only inside the display window.
+//!
+//! Collisions: CLXDAT collects, until a read clears it, the collisions CLXCON enables. A
+//! playfield "matches" at a pixel when each of its planes that CLXCON's ENBP1-6 (bits 11-6)
+//! enables has the value of its MVBP1-6 bit (bits 5-0); with no plane enabled it always matches.
+//! The odd planes are one playfield, the even planes the other, in either mode. A sprite group is
+//! the even sprite, and the odd one too if CLXCON's ENSP1/3/5/7 (bits 12-15) includes it. Bit 0:
+//! the odd and even planes match together; bits 1-4: the odd planes and group 0, 2, 4, 6; bits
+//! 5-8: the even planes and each group; bits 9-14: groups 0-2, 0-4, 0-6, 2-4, 2-6, 4-6. Denise
+//! checks collisions inside the display window only (an ESTIMATE; Task 24).
 
-use super::timing::{BPLDAT_TO_PIXEL, FRAME_H, FRAME_LINES, FRAME_LORES, FRAME_W, FRAME_X0, FRAME_Y0};
+use super::timing::{BPLDAT_TO_PIXEL, FRAME_H, FRAME_LINES, FRAME_LORES, FRAME_W, FRAME_X0, FRAME_Y0, SPRITE_TO_PIXEL};
 use crate::{Component, PagedMem, Reader, Writer};
 
 /// BPLCON0's bits Denise uses.
@@ -54,6 +80,27 @@ pub mod bplcon0 {
 /// BPLCON2's playfield 2 priority bit.
 pub const PF2PRI: u16 = 1 << 6;
 
+/// A sprite's registers as Denise holds them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sprite {
+    pub pos: u16,
+    pub ctl: u16,
+    pub data: u16,
+    pub datb: u16,
+    /// DATA was written since CTL: the sprite shows at HSTART.
+    pub armed: bool,
+}
+
+impl Sprite {
+    /// HSTART, 9 bits, in low-res pixels.
+    pub fn hstart(&self) -> u16 {
+        (self.pos & 0xFF) << 1 | self.ctl & 1
+    }
+}
+
+/// CLXDAT's bits 9-14: the sprite groups that collide with each other.
+const GROUP_PAIRS: [(u16, u16); 6] = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+
 pub struct Denise {
     pub bplcon0: u16,
     pub bplcon1: u16,
@@ -64,6 +111,12 @@ pub struct Denise {
     pub color: [u16; 32],
     pub diwstrt: u16,
     pub diwstop: u16,
+    /// SPR0-SPR7's registers.
+    pub sprites: [Sprite; 8],
+    /// CLXCON.
+    pub clxcon: u16,
+    /// The collisions since CLXDAT was last read.
+    pub clx: u16,
     /// FRAME_W * FRAME_H 12-bit colours, little-endian.
     pub frame: PagedMem,
     /// The planes' shift registers.
@@ -75,6 +128,15 @@ pub struct Denise {
     hold: u16,
     /// The low-res pixel counter of the last tick (DIW units).
     pub x: u16,
+    /// The sprites' shift registers: DATA's and DATB's.
+    spr_a: [u16; 8],
+    spr_b: [u16; 8],
+    /// Each sprite's pixels left to shift out.
+    spr_left: [u8; 8],
+    /// The sprites shifting out pixels, one bit each.
+    spr_live: u8,
+    /// The armed sprites, one bit each (`Sprite::armed`).
+    spr_armed: u8,
 }
 
 impl Default for Denise {
@@ -94,11 +156,138 @@ impl Denise {
             color: [0; 32],
             diwstrt: 0,
             diwstop: 0,
+            sprites: [Sprite::default(); 8],
+            clxcon: 0,
+            clx: 0,
             frame: PagedMem::new(FRAME_W * FRAME_H * 2),
             shifter: [0; 6],
             delay: [0; 6],
             hold: 0,
             x: 0,
+            spr_a: [0; 8],
+            spr_b: [0; 8],
+            spr_left: [0; 8],
+            spr_live: 0,
+            spr_armed: 0,
+        }
+    }
+
+    /// A write to sprite `n`'s register `reg`: 0 POS, 1 CTL (disarms), 2 DATA (arms), 3 DATB.
+    pub fn write_sprite(&mut self, n: u8, reg: u8, v: u16) {
+        let s = &mut self.sprites[n as usize];
+        match reg {
+            0 => s.pos = v,
+            1 => (s.ctl, s.armed) = (v, false),
+            2 => (s.data, s.armed) = (v, true),
+            _ => s.datb = v,
+        }
+        self.spr_armed = self.spr_armed & !(1 << n) | (s.armed as u8) << n;
+    }
+
+    /// A CLXDAT read: the collisions since the last read, which it clears.
+    pub fn clxdat(&mut self) -> u16 {
+        std::mem::take(&mut self.clx)
+    }
+
+    /// The sprites' pixels at counter `x`: sprite n's 2-bit value in bits 2n+1-2n. An armed
+    /// sprite whose HSTART comes up loads its shifters first.
+    fn sprite_pixels(&mut self, x: u16) -> u16 {
+        let mut armed = self.spr_armed;
+        while armed != 0 {
+            let n = armed.trailing_zeros() as usize;
+            armed &= armed - 1;
+            let s = &self.sprites[n];
+            if s.hstart() + SPRITE_TO_PIXEL == x {
+                (self.spr_a[n], self.spr_b[n], self.spr_left[n]) = (s.data, s.datb, 16);
+                self.spr_live |= 1 << n;
+            }
+        }
+        let mut out = 0u16;
+        let mut live = self.spr_live;
+        while live != 0 {
+            let n = live.trailing_zeros() as usize;
+            live &= live - 1;
+            let (a, b) = (self.spr_a[n], self.spr_b[n]);
+            out |= (a >> 15 | b >> 15 << 1) << (2 * n);
+            (self.spr_a[n], self.spr_b[n]) = (a << 1, b << 1);
+            self.spr_left[n] -= 1;
+            if self.spr_left[n] == 0 {
+                self.spr_live &= !(1 << n);
+            }
+        }
+        out
+    }
+
+    /// The front sprite among `spr`'s pixels (as `sprite_pixels` gives them): its pair (0-3)
+    /// and its colour, if any is not transparent.
+    fn front_sprite(&self, spr: u16) -> Option<(u16, u16)> {
+        (0..4).find_map(|p| {
+            let (even, odd) = (spr >> (4 * p) & 3, spr >> (4 * p + 2) & 3);
+            let colour = if self.sprites[2 * p as usize + 1].ctl & 0x80 != 0 {
+                (even | odd << 2 != 0).then_some(16 + (even | odd << 2))
+            } else if even != 0 {
+                Some(16 + 4 * p + even)
+            } else {
+                (odd != 0).then_some(16 + 4 * p + odd)
+            };
+            colour.map(|c| (p, self.color[c as usize]))
+        })
+    }
+
+    /// The playfield pixel of index `i` (masked to the planes shown) is in front of sprite pair
+    /// `pair`.
+    fn playfield_in_front(&self, i: u8, pair: u16) -> bool {
+        if i == 0 {
+            return false;
+        }
+        let (pf1p, pf2p) = (self.bplcon2 & 7, self.bplcon2 >> 3 & 7);
+        let code = if self.bplcon0 & bplcon0::DBLPF != 0 {
+            let (pf1, pf2) = (i & 0x15 != 0, i & 0x2A != 0);
+            if pf2 && (!pf1 || self.bplcon2 & PF2PRI != 0) {
+                pf2p
+            } else {
+                pf1p
+            }
+        } else {
+            pf2p
+        };
+        pair >= code
+    }
+
+    /// The odd and the even planes of index `i` match CLXCON's enabled planes.
+    fn planes_match(&self, i: u8) -> (bool, bool) {
+        let (enbp, mvbp) = ((self.clxcon >> 6 & 0x3F) as u8, (self.clxcon & 0x3F) as u8);
+        let m = (i ^ mvbp) & enbp;
+        (m & 0x15 == 0, m & 0x2A == 0)
+    }
+
+    /// Collects the collisions of a pixel inside the window: playfield indexes `i0` and `i1`
+    /// (the two high-res halves; equal in low-res), sprite pixels `spr`.
+    fn collide(&mut self, i0: u8, i1: u8, spr: u16) {
+        let (o0, e0) = self.planes_match(i0);
+        let (odd, even) = if i1 == i0 {
+            (o0, e0)
+        } else {
+            let (o1, e1) = self.planes_match(i1);
+            self.clx |= (o1 && e1) as u16;
+            (o0 || o1, e0 || e1)
+        };
+        self.clx |= (o0 && e0) as u16;
+        if spr == 0 {
+            return;
+        }
+        let mut hit = [false; 4];
+        for (g, h) in hit.iter_mut().enumerate() {
+            let odd_on = self.clxcon >> (12 + g) & 1 != 0;
+            *h = spr >> (4 * g) & 3 != 0 || odd_on && spr >> (4 * g + 2) & 3 != 0;
+            if *h {
+                self.clx |= (odd as u16) << (1 + g) | (even as u16) << (5 + g);
+            }
+        }
+        for (k, &(a, b)) in GROUP_PAIRS.iter().enumerate() {
+            if hit[a as usize] && hit[b as usize] {
+                self.clx |= 1 << (9 + k);
+            }
         }
     }
 
@@ -191,13 +380,25 @@ impl Denise {
                 i1 |= (pair & 1) << p;
             }
         }
+        // the sprites shift whether or not the window shows them
+        let spr = if self.spr_armed | self.spr_live != 0 { self.sprite_pixels(x) } else { 0 };
         let (c0, c1) = if self.in_lines(v) && self.in_columns(x) {
             let planes = self.planes();
             let mask = ((1u16 << planes) - 1) as u8;
             let (i0, i1) = (i0 & mask, i1 & mask);
-            let c0 = self.colour(i0, planes);
+            let mut c0 = self.colour(i0, planes);
             // low-res pixels have i0 == i1; HAM's second pass would give the same colour
-            (c0, if i1 == i0 { c0 } else { self.colour(i1, planes) })
+            let mut c1 = if i1 == i0 { c0 } else { self.colour(i1, planes) };
+            self.collide(i0, i1, spr);
+            if let Some((pair, colour)) = self.front_sprite(spr) {
+                if !self.playfield_in_front(i0, pair) {
+                    c0 = colour;
+                }
+                if !self.playfield_in_front(i1, pair) {
+                    c1 = colour;
+                }
+            }
+            (c0, c1)
         } else {
             // a choice the HRM does not settle: HAM's held colour is COLOR00 outside the window
             self.hold = self.color[0];
@@ -242,6 +443,20 @@ impl Component for Denise {
         }
         w.u16(self.hold);
         w.u16(self.x);
+        for s in &self.sprites {
+            for v in [s.pos, s.ctl, s.data, s.datb] {
+                w.u16(v);
+            }
+            w.bool(s.armed);
+        }
+        w.u16(self.clxcon);
+        w.u16(self.clx);
+        for n in 0..8 {
+            w.u16(self.spr_a[n]);
+            w.u16(self.spr_b[n]);
+            w.u8(self.spr_left[n]);
+        }
+        w.u8(self.spr_live);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -258,6 +473,20 @@ impl Component for Denise {
         }
         self.hold = r.u16();
         self.x = r.u16();
+        self.spr_armed = 0;
+        for (n, s) in self.sprites.iter_mut().enumerate() {
+            (s.pos, s.ctl, s.data, s.datb) = (r.u16(), r.u16(), r.u16(), r.u16());
+            s.armed = r.bool();
+            self.spr_armed |= (s.armed as u8) << n;
+        }
+        self.clxcon = r.u16();
+        self.clx = r.u16();
+        for n in 0..8 {
+            self.spr_a[n] = r.u16();
+            self.spr_b[n] = r.u16();
+            self.spr_left[n] = r.u8();
+        }
+        self.spr_live = r.u8();
     }
 }
 
@@ -484,9 +713,158 @@ mod tests {
         assert_eq!(d.frame.bytes().len(), FRAME_W * FRAME_H * 2);
     }
 
+    /// Sets sprite `n` at HSTART `hstart` with `data` and `datb`, armed.
+    fn sprite(d: &mut Denise, n: u8, hstart: u16, data: u16, datb: u16) {
+        d.write_sprite(n, 0, 0x3000 | hstart >> 1);
+        d.write_sprite(n, 1, 0x4000 | hstart & 1 | d.sprites[n as usize].ctl & 0x80);
+        d.write_sprite(n, 3, datb);
+        d.write_sprite(n, 2, data);
+    }
+
+    /// Sprite colours: COLOR16 + k = $A00 + k.
+    fn sprite_colours(d: &mut Denise) {
+        for k in 0..16 {
+            d.color[16 + k] = 0xA00 + k as u16;
+        }
+    }
+
+    #[test]
+    fn an_armed_sprite_shows_16_pixels_from_hstart_every_line_until_ctl_disarms_it() {
+        let mut d = denise(0x0200);
+        sprite_colours(&mut d);
+        // pixels: 1, 2, 3, then 0 (transparent) x 12, then 3
+        sprite(&mut d, 0, 0x90, 0xA001, 0x6001);
+        assert!(d.sprites[0].armed);
+        assert_eq!(d.sprites[0].hstart(), 0x90);
+        let first = 0x90 + SPRITE_TO_PIXEL;
+        for v in [0x40, 0x41] {
+            line(&mut d, v, &[]);
+            let got: Vec<u16> = (first - 1..first + 17).map(|x| lores(&d, x, v, 0)).collect();
+            let mut want = vec![BLACK; 18];
+            (want[1], want[2], want[3], want[16]) = (0xA01, 0xA02, 0xA03, 0xA03);
+            assert_eq!(got, want, "line {v:#X}");
+        }
+        // HSTART's bit 0 is CTL's bit 0: an odd position
+        sprite(&mut d, 0, 0x91, 0x8000, 0);
+        line(&mut d, 0x42, &[]);
+        assert_eq!((lores(&d, first, 0x42, 0), lores(&d, first + 1, 0x42, 0)), (BLACK, 0xA01));
+        d.write_sprite(0, 1, 0);
+        assert!(!d.sprites[0].armed, "CTL disarms");
+        line(&mut d, 0x43, &[]);
+        assert_eq!(lores(&d, first + 1, 0x43, 0), BLACK);
+        // the sprite pairs' colours: sprite n takes 17 + 4 * (n / 2)
+        for n in 0..8u8 {
+            let mut d = denise(0x0200);
+            sprite_colours(&mut d);
+            sprite(&mut d, n, 0xA0, 0xC000, 0xA000);
+            line(&mut d, 0x40, &[]);
+            let got: Vec<u16> = (0..3).map(|k| lores(&d, 0xA0 + SPRITE_TO_PIXEL + k, 0x40, 0)).collect();
+            let c = 0xA00 + 4 * (n as u16 / 2);
+            assert_eq!(got, [c + 3, c + 1, c + 2], "sprite {n}");
+        }
+        // only inside the window
+        let mut d = denise(0x0200);
+        sprite_colours(&mut d);
+        sprite(&mut d, 3, 0x78, 0xFFFF, 0);
+        line(&mut d, 0x40, &[]);
+        let got: Vec<u16> = (0x7F..0x83).map(|x| lores(&d, x, 0x40, 0)).collect();
+        assert_eq!(got, [BLACK, BLACK, 0xA05, 0xA05]);
+        line(&mut d, 0x2B, &[]);
+        assert_eq!(lores(&d, 0x81, 0x2B, 0), BLACK, "above the window");
+    }
+
+    #[test]
+    fn an_attached_pair_makes_15_colours_from_16_to_31() {
+        let mut d = denise(0x0200);
+        sprite_colours(&mut d);
+        d.write_sprite(3, 1, 0x80); // ATT on sprite 3
+                                    // values 1, 2, 4, 8, 15, 0: sprite 2 has bits 0-1, sprite 3 bits 2-3
+        sprite(&mut d, 2, 0x90, 0b1000_1000_0000_0000, 0b0100_1000_0000_0000);
+        sprite(&mut d, 3, 0x90, 0b0010_1000_0000_0000, 0b0001_1000_0000_0000);
+        assert_eq!(d.sprites[3].ctl & 0x80, 0x80);
+        line(&mut d, 0x40, &[]);
+        let got: Vec<u16> = (0..6).map(|k| lores(&d, 0x90 + SPRITE_TO_PIXEL + k, 0x40, 0)).collect();
+        assert_eq!(got, [0xA01, 0xA02, 0xA04, 0xA08, 0xA0F, BLACK]);
+    }
+
+    #[test]
+    fn lower_sprites_are_in_front_and_bplcon2_puts_playfields_in_front_of_sprite_pairs() {
+        let mut d = denise(0x1200);
+        sprite_colours(&mut d);
+        let x = FIRST;
+        let s = x - SPRITE_TO_PIXEL;
+        // sprites 5 and 2 over pixel x; sprite 5 alone over x + 1 and x + 2; the plane under x
+        // and x + 1
+        sprite(&mut d, 5, s, 0xE000, 0);
+        sprite(&mut d, 2, s, 0x8000, 0);
+        let unit = [(UNIT, [0xC000, 0, 0, 0, 0, 0])];
+        let pixels = |d: &mut Denise| {
+            line(d, 0x40, &unit);
+            [x, x + 1, x + 2].map(|x| lores(d, x, 0x40, 0))
+        };
+        // PF2P (a single playfield) = 4: behind every pair
+        d.bplcon2 = 4 << 3;
+        assert_eq!(pixels(&mut d), [0xA05, 0xA09, 0xA09], "sprite 2 in front of sprite 5");
+        d.bplcon2 = 2 << 3;
+        assert_eq!(pixels(&mut d), [0xA05, RED, 0xA09], "behind pairs 0-1, in front of 2-3");
+        d.bplcon2 = 1 << 3;
+        assert_eq!(pixels(&mut d), [RED, RED, 0xA09], "in front of pair 1 too");
+        d.bplcon2 = 0;
+        assert_eq!(pixels(&mut d), [RED, RED, 0xA09], "colour 0 is transparent");
+        // dual playfield: PF1 (plane 1) behind every pair, PF2 (plane 2) in front of every pair
+        let mut d = denise(0x2600);
+        sprite_colours(&mut d);
+        d.color[9] = 0x0F0;
+        d.bplcon2 = 4;
+        sprite(&mut d, 0, s, 0xF000, 0);
+        line(&mut d, 0x40, &[(UNIT, [0xC000, 0x3000, 0, 0, 0, 0])]);
+        let got: Vec<u16> = (0..5).map(|k| lores(&d, x + k, 0x40, 0)).collect();
+        assert_eq!(got, [0xA01, 0xA01, 0x0F0, 0x0F0, BLACK]);
+    }
+
+    #[test]
+    fn clxdat_collects_the_collisions_clxcon_enables_and_a_read_clears_it() {
+        let mut d = denise(0x2200);
+        let s = FIRST - SPRITE_TO_PIXEL;
+        // ENBP1, MVBP1: plane 1 set matches the odd planes; ENBP2 MVBP2 the even ones
+        d.clxcon = 0x0003 << 6 | 0x0003;
+        let run = |d: &mut Denise, planes: [u16; 6]| {
+            line(d, 0x40, &[(UNIT, planes)]);
+            d.clxdat()
+        };
+        sprite(&mut d, 0, s, 0x8000, 0);
+        assert_eq!(run(&mut d, [0x8000, 0, 0, 0, 0, 0]), 1 << 1, "sprite 0 and the odd planes");
+        assert_eq!(d.clxdat(), 0, "the read cleared it");
+        sprite(&mut d, 0, s, 0x8000, 0);
+        assert_eq!(run(&mut d, [0x8000, 0x8000, 0, 0, 0, 0]), 1 | 1 << 1 | 1 << 5, "both playfields");
+        sprite(&mut d, 0, s, 0x8000, 0);
+        assert_eq!(run(&mut d, [0x4000, 0, 0, 0, 0, 0]), 0, "no overlap");
+        // sprite 1 counts for group 0 only with ENSP1
+        sprite(&mut d, 1, s + 1, 0x8000, 0);
+        assert_eq!(run(&mut d, [0x4000, 0, 0, 0, 0, 0]), 0);
+        d.clxcon |= 1 << 12;
+        sprite(&mut d, 1, s + 1, 0x8000, 0);
+        assert_eq!(run(&mut d, [0x4000, 0, 0, 0, 0, 0]), 1 << 1);
+        // sprites 2 and 6 overlap: groups 1 and 3, CLXDAT bit 13
+        d.clxcon = 0x0003 << 6 | 0x0003;
+        sprite(&mut d, 2, s + 40, 0x8000, 0);
+        sprite(&mut d, 6, s + 40, 0x8000, 0);
+        assert_eq!(run(&mut d, [0; 6]), 1 << 13);
+        // no plane enabled: the playfields always match, even with no planes
+        for n in 0..8 {
+            d.write_sprite(n, 1, 0);
+        }
+        d.clxcon = 0;
+        sprite(&mut d, 4, s + 40, 0x8000, 0);
+        assert_eq!(run(&mut d, [0; 6]), 1 | 1 << 3 | 1 << 7);
+    }
+
     #[test]
     fn save_and_restore_round_trip() {
         let mut d = denise(0x6A04);
+        sprite(&mut d, 6, 0x101, 0x1234, 0x5678);
+        d.clxcon = 0xF0F0;
+        d.clx = 0x0402;
         (d.bplcon1, d.bplcon2) = (0x35, PF2PRI);
         d.color[17] = 0x987;
         line(&mut d, 0x40, &[(UNIT, words(&[0x3F, 7, 0x11]))]);

@@ -43,6 +43,13 @@ pub const DISK_SLOTS: [u16; 3] = [0x07, 0x09, 0x0B];
 pub const AUDIO_SLOTS: [u16; 4] = [0x0D, 0x0F, 0x11, 0x13];
 /// Sprite n fetches its two words at SPRITE_SLOT + 4n and SPRITE_SLOT + 4n + 2.
 pub const SPRITE_SLOT: u16 = 0x15;
+/// The first line on which sprite DMA runs: each sprite fetches its first control words here.
+/// ESTIMATE: vAmiga (Task 24): the line commonly given as the first with sprite DMA.
+pub const SPRITE_FIRST_LINE: u16 = 0x19;
+/// Low-res pixels from a sprite's HSTART to the pixel counter value of its first pixel: HSTART
+/// $80 shows at the standard window's first pixel, $81 (the HRM's "128 + x").
+/// ESTIMATE: vAmiga (Task 24): the exact phase of Denise's horizontal comparison.
+pub const SPRITE_TO_PIXEL: u16 = 1;
 
 /// Low-res pixels from the CCK a fetch unit starts on to the first pixel it shows:
 /// HRM, "DDFSTRT = HSTART / 2 - 8.5" for low-res, so pixel = 2 * DDFSTRT + 17 (in DIW units).

@@ -8,7 +8,7 @@
 //!
 //! 1. the fixed slots: memory refresh, disk and audio (Figure 6-9, "DMA time slot allocation");
 //! 2. bitplanes, in their fetch window (an early DDFSTRT steals sprite slots: the bitplane wins);
-//! 3. sprites, at their fixed slots;
+//! 3. sprites, at their fixed slots, on the lines their lists fetch on (`sprites.rs`);
 //! 4. the copper, on even CCKs (`copper.rs`);
 //! 5. the blitter, on any CCK left that one of its channel cycles needs (`blitter.rs`; its idle
 //!    cycles pass without the bus), except that with DMACON's BLTPRI clear, once the 68000 has
@@ -32,6 +32,7 @@
 pub mod bitplanes;
 pub mod blitter;
 pub mod copper;
+pub mod sprites;
 
 use super::paula::int;
 use super::timing::{
@@ -41,6 +42,7 @@ use crate::{Component, PagedMem, Reader, Writer};
 use bitplanes::Bitplanes;
 use blitter::Blitter;
 use copper::{CopState, Copper};
+use sprites::SpriteDma;
 
 /// DMACON's bits.
 pub mod dmacon {
@@ -151,6 +153,9 @@ pub struct Events {
     pub dma_write: Option<(u32, u16)>,
     /// A bitplane word fetched in this CCK, for Denise.
     pub bpl: Option<Fetched>,
+    /// A sprite word fetched in this CCK, for Denise: the sprite, the register (0 POS, 1 CTL,
+    /// 2 DATA, 3 DATB) and the word.
+    pub spr: Option<(u8, u16, u16)>,
     /// The copper read the first word of an instruction at this address.
     pub copper_fetch: Option<u32>,
     /// The copper's MOVE: the custom register and the value, for the bus to write.
@@ -174,6 +179,8 @@ pub struct Agnus {
     pub slots: PagedMem,
     /// The bitplane registers and pointers.
     pub bpl: Bitplanes,
+    /// The sprites' pointers and list states.
+    pub spr: SpriteDma,
     pub copper: Copper,
     pub blitter: Blitter,
     /// Even CCKs in a row on which the blitter refused the 68000 the bus (BLTPRI).
@@ -198,6 +205,7 @@ impl Agnus {
             owner: Owner::Free,
             slots: PagedMem::new(SLOT_MAP),
             bpl: Bitplanes::default(),
+            spr: SpriteDma::default(),
             copper: Copper::new(),
             blitter: Blitter::new(),
             cpu_denied: 0,
@@ -216,6 +224,11 @@ impl Agnus {
             Owner::Bitplane(plane) => {
                 let word = self.bpl.fetch(chip, plane, self.h);
                 events.bpl = Some(Fetched { plane, word });
+            }
+            Owner::Sprite(n) => {
+                let second = SpriteDma::slot(self.h).is_some_and(|(_, second)| second);
+                let (reg, word) = self.spr.fetch(chip, n, second);
+                events.spr = Some((n, reg, word));
             }
             Owner::Copper => {
                 if self.copper.state == CopState::Fetch1 {
@@ -269,7 +282,9 @@ impl Agnus {
         self.v += 1;
         events.new_line = true;
         let lines = if self.lof { LINES_LONG } else { LINES_SHORT };
-        if self.v >= lines {
+        if self.v < lines {
+            self.spr.new_line(self.v);
+        } else {
             self.v = 0;
             self.lof = !self.lace || !self.lof;
             events.new_frame = true;
@@ -332,9 +347,12 @@ impl Agnus {
         false
     }
 
-    /// The sprite fetching in this slot (Task 12).
+    /// The sprite fetching in this slot.
     fn sprite_fetch(&self) -> Option<u8> {
-        None
+        if !self.dma(dmacon::SPREN) {
+            return None;
+        }
+        self.spr.fetch_at(self.v, self.h)
     }
 
     /// The plane fetching in this slot.
@@ -405,6 +423,7 @@ impl Component for Agnus {
         w.u16(self.dmacon);
         w.u8(self.owner.code());
         self.bpl.save(w);
+        self.spr.save(w);
         self.copper.save(w);
         self.blitter.save(w);
         w.u8(self.cpu_denied);
@@ -418,6 +437,7 @@ impl Component for Agnus {
         self.dmacon = r.u16();
         self.owner = Owner::from_code(r.u8());
         self.bpl.restore(r);
+        self.spr.restore(r);
         self.copper.restore(r);
         self.blitter.restore(r);
         self.cpu_denied = r.u8();
@@ -549,6 +569,90 @@ mod tests {
         assert_eq!(owner_at(&mut a, 0x2C, 0x3F), Owner::Free, "bitplane DMA off");
     }
 
+    /// Runs from the beam's position to the end of line `v`, gathering each sprite fetch:
+    /// (line, CCK, sprite, register, word).
+    fn sprite_fetches(a: &mut Agnus, chip: &mut PagedMem, v: u16) -> Vec<(u16, u16, u8, u16, u16)> {
+        let mut got = vec![];
+        while !(a.v == v && a.h == CCKS_PER_LINE - 1) {
+            let mut e = Events::default();
+            a.cck(false, chip, &mut e);
+            if let Some((n, reg, word)) = e.spr {
+                assert_eq!(a.owner, Owner::Sprite(n));
+                got.push((a.v, a.h, n, reg, word));
+            }
+        }
+        got
+    }
+
+    #[test]
+    fn sprite_dma_fetches_control_words_then_data_from_vstart_and_the_next_control_words_at_vstop() {
+        use crate::amiga::set_be16;
+        use crate::amiga::timing::{SPRITE_FIRST_LINE, SPRITE_SLOT};
+        let mut a = Agnus::new();
+        let mut chip = PagedMem::new(CHIP_RAM);
+        // sprite 0: lines $30-$31, then lines $40-$40, then the end
+        let list = [0x3050, 0x3200, 0xA001, 0xB001, 0xA002, 0xB002, 0x4060, 0x4100, 0xA003, 0xB003, 0, 0];
+        for (k, w) in list.iter().enumerate() {
+            set_be16(&mut chip, 0x5000 + 2 * k, *w);
+        }
+        a.spr.pt[0] = 0x5000;
+        a.write_dmacon(0x8000 | dmacon::DMAEN | dmacon::SPREN);
+        before(&mut a, SPRITE_FIRST_LINE - 1, 0);
+        let got = sprite_fetches(&mut a, &mut chip, 0x42);
+        // sprites 1-7 point at $0, two zero words: each fetches them on the first line, and is done
+        let others: Vec<_> = got.iter().filter(|g| g.2 != 0).collect();
+        assert_eq!(others.len(), 14);
+        assert!(others.iter().all(|g| g.0 == SPRITE_FIRST_LINE && g.4 == 0 && g.3 < 2));
+        let got: Vec<_> = got.into_iter().filter(|g| g.2 == 0).collect();
+        let (s0, s1) = (SPRITE_SLOT, SPRITE_SLOT + 2);
+        let first = SPRITE_FIRST_LINE;
+        assert_eq!(
+            got,
+            vec![
+                (first, s0, 0, 0, 0x3050),
+                (first, s1, 0, 1, 0x3200),
+                (0x30, s0, 0, 2, 0xA001),
+                (0x30, s1, 0, 3, 0xB001),
+                (0x31, s0, 0, 2, 0xA002),
+                (0x31, s1, 0, 3, 0xB002),
+                (0x32, s0, 0, 0, 0x4060),
+                (0x32, s1, 0, 1, 0x4100),
+                (0x40, s0, 0, 2, 0xA003),
+                (0x40, s1, 0, 3, 0xB003),
+                (0x41, s0, 0, 0, 0),
+                (0x41, s1, 0, 1, 0),
+            ]
+        );
+        assert_eq!(a.spr.state[0], sprites::SprState::Done);
+        assert_eq!(a.spr.pt[0], 0x5000 + 2 * list.len() as u32);
+        assert_eq!(a.slots.read8(0x30 * 227 + s1 as usize), Owner::Sprite(0).code());
+        assert_eq!(a.slots.read8(0x30 * 227 + s1 as usize + 2), Owner::Free.code(), "sprite 1 is done");
+        // the next frame starts the list again from wherever the pointer is
+        a.spr.pt[0] = 0x5000;
+        let got = sprite_fetches(&mut a, &mut chip, first);
+        assert_eq!(
+            got.iter().filter(|g| g.2 == 0).map(|g| (g.0, g.1, g.4)).collect::<Vec<_>>(),
+            [(first, s0, 0x3050), (first, s1, 0x3200)]
+        );
+        // sprite 7's slots; no fetches with SPREN clear
+        assert_eq!(owner_at(&mut a, first + 1, SPRITE_SLOT + 30), Owner::Free, "sprite 7 waits");
+        a.write_dmacon(dmacon::SPREN);
+        a.spr.state[0] = sprites::SprState::Control;
+        assert_eq!(owner_at(&mut a, 0x50, SPRITE_SLOT), Owner::Free, "sprite DMA off");
+    }
+
+    #[test]
+    fn an_early_bitplane_fetch_takes_a_sprites_slot() {
+        let mut a = Agnus::new();
+        a.write_dmacon(0x8000 | dmacon::DMAEN | dmacon::SPREN | dmacon::BPLEN);
+        (a.bpl.ddfstrt, a.bpl.ddfstop, a.bpl.diwstrt, a.bpl.diwstop) = (0x28, 0xD0, 0x2C81, 0x2CC1);
+        a.bpl.bpu = 1;
+        // DDFSTRT $28: plane 1 at $2F, sprite 6's second slot
+        a.spr.state[6] = sprites::SprState::Data;
+        assert_eq!(owner_at(&mut a, 0x40, 0x2D), Owner::Sprite(6));
+        assert_eq!(owner_at(&mut a, 0x40, 0x2F), Owner::Bitplane(1));
+    }
+
     #[test]
     fn the_68000_takes_a_free_even_cck_and_the_slot_map_records_it() {
         let mut a = Agnus::new();
@@ -613,7 +717,9 @@ mod tests {
         a.bpl.pt[2] = 0x1234;
         a.bpl.bpu = 3;
         a.copper.lc1 = 0x4000;
-        a.write_dmacon(0x8000 | dmacon::COPEN);
+        a.spr.pt[4] = 0x6000;
+        a.spr.write_ctl(4, 0x2006);
+        a.write_dmacon(0x8000 | dmacon::COPEN | dmacon::SPREN);
         run(&mut a, 227 * 313 + 1234);
         a.blitter.start(5 << 6 | 7);
         a.cpu_denied = 2;
@@ -625,6 +731,7 @@ mod tests {
         assert!(r.done());
         assert_eq!((b.v, b.h, b.lof, b.lace, b.dmacon, b.owner), (a.v, a.h, a.lof, a.lace, a.dmacon, a.owner));
         assert_eq!(b.bpl, a.bpl);
+        assert_eq!(b.spr, a.spr);
         assert_eq!(b.copper, a.copper);
         assert_eq!((b.blitter.clone(), b.cpu_denied), (a.blitter.clone(), a.cpu_denied));
     }

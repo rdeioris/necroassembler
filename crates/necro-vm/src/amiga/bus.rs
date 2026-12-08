@@ -169,6 +169,10 @@ impl System {
             if let Some(f) = ev.bpl {
                 self.denise.write_bpldat(f.plane, f.word);
             }
+            // sprite DMA's writes to SPRxPOS/CTL/DATA/DATB go straight to Denise too
+            if let Some((n, reg, word)) = ev.spr {
+                self.denise.write_sprite(n, reg as u8, word);
+            }
             if let Some((reg, value)) = ev.copper_move {
                 self.write_custom(reg, value, true);
             }
@@ -244,6 +248,7 @@ impl System {
             Some(r) if r.dir == Dir::R && r.name == "DMACONR" => self.agnus.dmaconr(),
             Some(r) if r.dir == Dir::R && r.name == "VPOSR" => self.agnus.vposr(),
             Some(r) if r.dir == Dir::R && r.name == "VHPOSR" => self.agnus.vhposr(),
+            Some(r) if r.dir == Dir::R && r.name == "CLXDAT" => self.denise.clx,
             // the chips that drive the read registers come in later tasks
             Some(r) if r.dir == Dir::R => 0,
             _ => self.open_bus,
@@ -324,6 +329,8 @@ impl System {
         }
         let w = match addr {
             0xA0_0000..=0xBF_FFFF => self.cia_read(addr, byte),
+            // reading CLXDAT clears it
+            0xDF_F00E | 0xDF_F00F => self.denise.clxdat(),
             _ => self.word(addr),
         };
         self.open_bus = w;
@@ -398,6 +405,18 @@ impl System {
             0x102 => self.denise.bplcon1 = v,
             0x104 => self.denise.bplcon2 = v,
             0x110..=0x11B => self.denise.write_bpldat((offset - 0x110) as u8 / 2 + 1, v),
+            0x098 => self.denise.clxcon = v,
+            0x120..=0x13F => self.agnus.spr.write_pt((offset - 0x120) as u8 / 4, offset & 2 != 0, v),
+            // SPRxPOS, SPRxCTL, SPRxDATA, SPRxDATB: Agnus sees POS and CTL too, for VSTART and VSTOP
+            0x140..=0x17F => {
+                let (n, reg) = ((offset - 0x140) as u8 / 8, (offset / 2 & 3) as u8);
+                match reg {
+                    0 => self.agnus.spr.write_pos(n, v),
+                    1 => self.agnus.spr.write_ctl(n, v),
+                    _ => {}
+                }
+                self.denise.write_sprite(n, reg, v);
+            }
             0x180..=0x1BF => self.denise.write_color((offset - 0x180) as usize / 2, v),
             0x108 => self.agnus.bpl.mod1 = v as i16,
             0x10A => self.agnus.bpl.mod2 = v as i16,
@@ -805,6 +824,29 @@ mod tests {
         assert!(t.cpu_wants);
         assert_eq!(t.wait_cause, Some("bitplane DMA"));
         assert_eq!(t.agnus.bpl, sys.agnus.bpl);
+    }
+
+    #[test]
+    fn the_sprite_registers_reach_agnus_and_denise_and_clxdat_clears_when_read() {
+        let mut sys = System::new(&rom());
+        sys.write_custom(0x13C, 0x0001, false); // SPR7PTH
+        sys.write_custom(0x13E, 0x2345, false); // SPR7PTL
+        sys.write_custom(0x150, 0x2C40, false); // SPR2POS
+        sys.write_custom(0x152, 0x3007, false); // SPR2CTL
+        sys.write_custom(0x154, 0xF00F, false); // SPR2DATA
+        sys.write_custom(0x156, 0x0FF0, false); // SPR2DATB
+        sys.write_custom(0x098, 0x1041, false); // CLXCON
+        assert_eq!(sys.agnus.spr.pt[7], 0x1_2344);
+        assert_eq!((sys.agnus.spr.vstart[2], sys.agnus.spr.vstop[2]), (0x12C, 0x130));
+        let s = sys.denise.sprites[2];
+        assert_eq!((s.pos, s.ctl, s.data, s.datb, s.armed), (0x2C40, 0x3007, 0xF00F, 0x0FF0, true));
+        assert_eq!((s.hstart(), sys.denise.clxcon), (0x81, 0x1041));
+        sys.write_custom(0x152, 0x3007, false);
+        assert!(!sys.denise.sprites[2].armed, "a CTL write disarms");
+        sys.denise.clx = 0x0202;
+        assert_eq!(sys.peek(0xDF_F00E), Some(0x0202), "a peek does not clear");
+        assert_eq!(access(&mut sys, Kind::Read, 0xDF_F00E, false, 0), 0x0202);
+        assert_eq!(access(&mut sys, Kind::Read, 0xDF_F00E, false, 0), 0);
     }
 
     #[test]
