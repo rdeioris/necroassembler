@@ -157,7 +157,8 @@ fn the_copper_writes_colour_0_at_its_waits_and_interrupts_once_a_frame() {
 fn the_blitter_copies_cuts_shifts_and_descends_and_shares_the_bus_by_bltpri() {
     let m = run_frames("tests/vm/amiga/blitter.s", 10);
     let word = |at: usize| necro_vm::amiga::be16(&m.sys.chip, 0x10000 + at);
-    let (polls, nasty) = (word(2), word(4));
-    println!("DMACONR polls until BBUSY cleared, 64 x 32 word clear: BLTPRI clear {polls}, BLTPRI set {nasty}");
-    assert_eq!(word(0), 0x600D, "check {} failed; polls {polls}, {nasty}", word(0));
+    let (polls, nasty, copy) = (word(2), word(4), word(6));
+    println!("DMACONR polls until BBUSY cleared (64 x 32 words):");
+    println!("  clear {polls}, clear with BLTPRI {nasty}, copy with BLTPRI {copy}");
+    assert_eq!(word(0), 0x600D, "check {} failed; polls {polls}, {nasty}, {copy}", word(0));
 }

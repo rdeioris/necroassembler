@@ -10,8 +10,9 @@ use super::Amiga;
 pub enum Breakpoint {
     /// An instruction starts here (24 bits).
     Pc(u32),
-    /// The 68000 reads or writes in this inclusive range.
+    /// The 68000 reads in this inclusive range.
     Read(u32, u32),
+    /// The 68000, or the blitter's D channel, writes in this inclusive range.
     Write(u32, u32),
     /// The 68000 takes an interrupt of this level (1-7).
     Irq(u8),
@@ -92,8 +93,9 @@ impl Breakpoint {
                 Some((a, _)) if inside(a, lo, hi) => Some(format!("read at {a:06X}")),
                 _ => None,
             },
-            Breakpoint::Write(lo, hi) => match h.write {
-                Some((a, _)) if inside(a, lo, hi) => Some(format!("write at {a:06X}")),
+            Breakpoint::Write(lo, hi) => match (h.write, h.dma_write) {
+                (Some((a, _)), _) if inside(a, lo, hi) => Some(format!("write at {a:06X}")),
+                (_, Some((a, _))) if inside(a, lo, hi) => Some(format!("blitter write at {a:06X}")),
                 _ => None,
             },
             Breakpoint::Custom(off) => (h.custom_write == Some(off)).then(|| {
@@ -234,6 +236,14 @@ mod tests {
         let Some(Stop::Breakpoint(why)) = t.run(1000) else { panic!("no blit") };
         assert_eq!(why, "blit started: BLTSIZE 00C2 (2 x 3 words)");
         assert!(t.m.sys.agnus.blitter.busy);
+        // the blit clears 2 x 3 words at $1000 (D only): a write breakpoint sees its D writes
+        t.m.sys.agnus.blitter.con0 = 0x0100;
+        t.m.sys.agnus.blitter.pt[3] = 0x1000;
+        t.m.sys.agnus.blitter.start(0x00C2);
+        t.m.sys.agnus.write_dmacon(0x8240);
+        t.m.breakpoints = vec![Breakpoint::Write(0x1004, 0x1005)];
+        let Some(Stop::Breakpoint(why)) = t.run(1000) else { panic!("no blitter write") };
+        assert_eq!(why, "blitter write at 001004");
     }
 
     #[test]

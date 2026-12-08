@@ -2,11 +2,14 @@
 * to D with modulos, a cookie cut (D = A ? B : C, LF = $CA), a copy shifted right by 4 with
 * the extra word masked by BLTALWM, and a descending copy with both masks. Then two clears of
 * a 64 x 32 word block while the 68000 polls DMACONR, counting the polls until BBUSY clears:
-* once with BLTPRI clear, where the blitter leaves the 68000 one even colour clock in four,
-* and once with BLTPRI set ("blitter nasty"), where the 68000 waits for the blit's end.
+* once with BLTPRI clear and once with BLTPRI set ("blitter nasty"). A clear uses D only,
+* one cycle in two idle, and the blitter's idle cycles are free for the 68000 either way.
+* Last, a copy of the block onto itself (A and D, no idle cycle) with BLTPRI set: the 68000
+* waits for the blit's end, where with BLTPRI clear it would get one even colour clock after
+* three the blitter refused it.
 *
 * RESULT holds $600D when every check passes, otherwise the number of the first failing
-* check; the two poll counts follow.
+* check; the three poll counts follow.
 
 RESULT	equ	$10000
 DSTW	equ	16				words in the destination: 4 x 4
@@ -17,6 +20,7 @@ BIGH	equ	32
 res_status	rs.w	1
 res_polls	rs.w	1			polls until BBUSY cleared, BLTPRI clear
 res_nasty	rs.w	1			the same with BLTPRI set
+res_copy	rs.w	1			a copy, no idle cycle, BLTPRI set
 
 	section	main,code_c
 
@@ -112,7 +116,7 @@ start	lea	CUSTOM,a6
 	cmp.w	#2,res_polls(a5)
 	blo	report
 
-* The same with BLTPRI set: the 68000 gets no colour clock until the blit ends.
+* The same with BLTPRI set: the 68000 still runs on the idle cycles.
 	bsr	fill
 	move.w	#$8400,DMACON(a6)		SET | BLTPRI
 	bsr	bigclear
@@ -121,9 +125,21 @@ start	lea	CUSTOM,a6
 	moveq	#10,d6				10: the block is clear
 	bsr	cleared
 	bne	report
-	moveq	#11,d6				11: fewer polls than without BLTPRI
-	move.w	res_nasty(a5),d0
-	cmp.w	res_polls(a5),d0
+	moveq	#11,d6				11: the 68000 polled during the blit
+	cmp.w	#2,res_nasty(a5)
+	blo	report
+
+* A copy with BLTPRI set: every cycle is a channel's, and the 68000 waits for the end.
+	move.w	#$8400,DMACON(a6)		SET | BLTPRI
+	move.l	#$09f00000,BLTCON0(a6)		A and D, D = A
+	move.l	#$ffffffff,BLTAFWM(a6)
+	move.l	#0,BLTAMOD(a6)			BLTAMOD and BLTDMOD
+	move.l	#big,BLTAPTH(a6)
+	bsr	bigblit
+	move.w	#$0400,DMACON(a6)
+	move.w	d0,res_copy(a5)
+	moveq	#12,d6				12: fewer polls than for the clears
+	cmp.w	res_nasty(a5),d0
 	bhs	report
 
 	move.w	#$600d,d6
@@ -163,7 +179,8 @@ fill	lea	big,a1
 bigclear
 	move.l	#$01000000,BLTCON0(a6)
 	move.w	#0,BLTDMOD(a6)
-	move.l	#big,BLTDPTH(a6)
+* Runs the blit set up on the big block (D at its start) and polls as bigclear does.
+bigblit	move.l	#big,BLTDPTH(a6)
 	move.w	#BIGH<<6,BLTSIZE(a6)		width 0: 64 words
 	moveq	#0,d0
 .poll	addq.w	#1,d0

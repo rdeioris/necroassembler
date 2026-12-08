@@ -16,10 +16,12 @@
 //!
 //! Each word takes the cycles of its channel combination (`PATTERN`). D's cycle writes the result
 //! of the word before, so the first word's D is idle and one more D cycle follows the last word.
-//! While busy the blitter wants every CCK, its idle cycles included. It takes any CCK the fixed
-//! slots, the bitplanes, the sprites and the copper leave (Agnus decides), and finishes by
-//! requesting the BLIT interrupt. BBUSY (DMACONR bit 14) reads set from `BBUSY_DELAY` CCKs after
-//! BLTSIZE is written; the blit starts with it.
+//! The channel set is latched when the blit starts: a BLTCON0 write during a blit changes LF and
+//! ASH but not the pattern. The blitter wants the CCKs of its channel cycles; it takes any the
+//! fixed slots, the bitplanes, the sprites and the copper leave (Agnus decides). Its idle cycles
+//! ('-', and a D with nothing to write) pass without the bus, free for the 68000 and the other
+//! DMA even with BLTPRI set. It finishes by requesting the BLIT interrupt. BBUSY (DMACONR bit 14)
+//! reads set from `BBUSY_DELAY` CCKs after BLTSIZE is written; the blit starts with it.
 
 use super::super::timing::BBUSY_DELAY;
 use super::super::{be16, set_be16};
@@ -62,6 +64,8 @@ pub struct Blitter {
     pub zero: bool,
     /// CCKs left before BBUSY reads set and the blit starts.
     pub starting: u8,
+    /// The channels (BLTCON0 bits 11-8), latched when the blit starts.
+    pub chans: u8,
     /// The word in the row and the row.
     pub x: u16,
     pub y: u16,
@@ -100,6 +104,7 @@ impl Blitter {
             busy: false,
             zero: false,
             starting: 0,
+            chans: 0,
             x: 0,
             y: 0,
             step: 0,
@@ -126,6 +131,7 @@ impl Blitter {
         self.busy = true;
         self.zero = true;
         self.starting = BBUSY_DELAY;
+        self.chans = (self.con0 >> 8 & 15) as u8;
         (self.x, self.y, self.step, self.flush) = (0, 0, 0, false);
         (self.prev_a, self.prev_b) = (0, 0);
         (self.d_pending, self.d_row_end) = (false, false);
@@ -141,14 +147,29 @@ impl Blitter {
         self.busy && self.starting == 0
     }
 
-    /// The blitter wants this CCK (it is busy and the pattern's slot is a channel cycle or an idle
-    /// one it still occupies).
+    /// The blitter wants this CCK: it is busy and its next cycle is a channel's (A, B or C, or a D
+    /// with a word to write, as is the last D).
     pub fn wants(&self) -> bool {
         self.bbusy()
+            && (self.flush && self.d_pending
+                || match self.pattern()[self.step as usize] {
+                    b'A' | b'B' | b'C' => true,
+                    b'D' => self.d_pending,
+                    _ => false,
+                })
+    }
+
+    /// Its next cycle needs no bus: Agnus runs it without giving it the CCK.
+    pub fn idle(&self) -> bool {
+        self.bbusy() && !self.wants()
     }
 
     fn pattern(&self) -> &'static [u8] {
-        PATTERN[(self.con0 >> 8 & 15) as usize].as_bytes()
+        PATTERN[self.chans as usize].as_bytes()
+    }
+
+    fn uses(&self, channel: u16) -> bool {
+        (self.chans as u16) << 8 & channel != 0
     }
 
     fn descending(&self) -> bool {
@@ -167,9 +188,11 @@ impl Blitter {
         self.advance(i, 2);
     }
 
-    /// D writes the pending word.
-    fn write_d(&mut self, chip: &mut PagedMem) {
-        set_be16(chip, (self.pt[3] & PT_MASK) as usize, self.d_hold);
+    /// D writes the pending word: its address and value into `wrote`.
+    fn write_d(&mut self, chip: &mut PagedMem, wrote: &mut Option<(u32, u16)>) {
+        let at = self.pt[3] & PT_MASK;
+        set_be16(chip, at as usize, self.d_hold);
+        *wrote = Some((at, self.d_hold));
         self.advance(3, 2);
         if self.d_row_end {
             self.advance(3, self.modulo[3] as i32 & !1);
@@ -179,9 +202,14 @@ impl Blitter {
 
     /// Runs one blitter cycle; a D write goes to chip RAM here. Returns true when the blit ends.
     pub fn cycle(&mut self, chip: &mut PagedMem) -> bool {
+        self.cycle_with(chip, &mut None)
+    }
+
+    /// `cycle`, giving the D write's address and value in `wrote`.
+    pub fn cycle_with(&mut self, chip: &mut PagedMem, wrote: &mut Option<(u32, u16)>) -> bool {
         if self.flush {
             if self.d_pending {
-                self.write_d(chip);
+                self.write_d(chip, wrote);
             }
             return self.finish();
         }
@@ -190,7 +218,7 @@ impl Blitter {
             b'A' => self.read(chip, 0),
             b'B' => self.read(chip, 1),
             b'C' => self.read(chip, 2),
-            b'D' if self.d_pending => self.write_d(chip),
+            b'D' if self.d_pending => self.write_d(chip, wrote),
             _ => {}
         }
         self.step += 1;
@@ -202,7 +230,7 @@ impl Blitter {
         if self.y < self.height {
             return false;
         }
-        if self.con0 & USED != 0 {
+        if self.uses(USED) {
             self.flush = true;
             return false;
         }
@@ -234,7 +262,7 @@ impl Blitter {
         if d != 0 {
             self.zero = false;
         }
-        if self.con0 & USED != 0 {
+        if self.uses(USED) {
             (self.d_pending, self.d_hold, self.d_row_end) = (true, d, last);
         }
         self.x += 1;
@@ -242,7 +270,7 @@ impl Blitter {
             self.x = 0;
             self.y += 1;
             for (i, used) in [USEA, USEB, USEC].into_iter().enumerate() {
-                if self.con0 & used != 0 {
+                if self.uses(used) {
                     self.advance(i, self.modulo[i] as i32 & !1);
                 }
             }
@@ -300,6 +328,7 @@ impl Component for Blitter {
         }
         w.u8(self.starting);
         w.u8(self.step);
+        w.u8(self.chans);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -331,6 +360,7 @@ impl Component for Blitter {
         }
         self.starting = r.u8();
         self.step = r.u8();
+        self.chans = r.u8();
     }
 }
 
@@ -386,7 +416,7 @@ mod tests {
         b.start(bltsize);
         b.starting = 0;
         for n in 1..=100_000 {
-            assert!(b.busy && b.wants());
+            assert!(b.busy);
             if b.cycle(chip) {
                 assert!(!b.busy);
                 return n;
@@ -514,21 +544,22 @@ mod tests {
     fn bbusy_reads_set_from_the_cck_after_bltsize_and_the_blit_ends_with_blit() {
         let mut a = agnus();
         let mut chip = PagedMem::new(CHIP_RAM);
-        a.blitter.con0 = USED;
-        a.blitter.pt[3] = 0x1000;
+        a.blitter.con0 = USEA | USED | 0xF0;
+        (a.blitter.pt[0], a.blitter.pt[3]) = (0x2000, 0x1000);
         a.blitter.start(1 << 6 | 1);
         assert_eq!(a.dmaconr() & dmacon::BBUSY, 0, "not yet: the HRM's reason to test it twice");
         let mut e = Events::default();
         a.cck(false, &mut chip, &mut e);
         assert_eq!(a.dmaconr() & dmacon::BBUSY, dmacon::BBUSY);
-        assert_eq!(a.owner, Owner::Blitter, "the blit starts with BBUSY");
-        let mut ccks = 1;
+        assert_eq!(a.owner, Owner::Blitter, "the blit starts with BBUSY: A");
+        let mut owners = vec![a.owner];
         while e.request & int::BLIT == 0 {
             e = Events::default();
             a.cck(false, &mut chip, &mut e);
-            ccks += 1;
+            owners.push(a.owner);
         }
-        assert_eq!(ccks, 3, "D- and the last D");
+        assert_eq!(owners, [Owner::Blitter, Owner::Free, Owner::Blitter], "A, the first D idle, the last D");
+        assert_eq!(e.dma_write, Some((0x1000, 0)), "the D write, for write breakpoints");
         assert_eq!(a.dmaconr() & (dmacon::BBUSY | dmacon::BZERO), dmacon::BZERO);
     }
 
@@ -554,14 +585,18 @@ mod tests {
             a.write_dmacon(0x8000 | dmacon::BLTPRI);
         }
         let mut chip = PagedMem::new(CHIP_RAM);
-        a.blitter.con0 = USED;
+        a.blitter.con0 = USEA | USEB | USEC | USED; // ABCD: no idle cycle but the first D
         a.blitter.start(10 << 6 | 20);
+        a.blitter.starting = 0;
         let mut owners = vec![];
         while a.blitter.busy {
-            let wanted = a.blitter.starting <= 1;
+            let wanted = a.blitter.wants();
             a.cck(true, &mut chip, &mut Events::default());
             if wanted && a.h & 1 == 0 && !REFRESH_SLOTS.contains(&a.h) {
                 owners.push(a.owner);
+                if a.owner == Owner::Blitter {
+                    a.cpu_refused(); // as the bus does when the 68000 is told to wait
+                }
             }
         }
         owners
@@ -571,12 +606,51 @@ mod tests {
     fn without_bltpri_the_68000_gets_one_even_cck_after_the_blitter_has_taken_three() {
         let owners = even_owners(false);
         assert!(owners.len() > 100);
-        for (i, o) in owners.iter().enumerate() {
-            let want = if i % 4 == 3 { Owner::Free } else { Owner::Blitter };
+        // the first word's idle D is a free even CCK the 68000 takes, so the count restarts there:
+        // from the first CCK left to the 68000 on, every fourth
+        let first = owners.iter().position(|&o| o == Owner::Free).unwrap();
+        assert_eq!(first, 4, "one refusal, the free idle D, then three: {owners:?}");
+        for (i, o) in owners.iter().enumerate().skip(first) {
+            let want = if (i - first) % 4 == 0 { Owner::Free } else { Owner::Blitter };
             assert_eq!(*o, want, "even CCK {i}");
         }
         let owners = even_owners(true);
         assert!(owners.iter().all(|&o| o == Owner::Blitter), "blitter nasty: none for the 68000");
+    }
+
+    #[test]
+    fn idle_cycles_leave_the_bus_free_even_with_bltpri() {
+        let mut a = agnus();
+        a.write_dmacon(0x8000 | dmacon::BLTPRI);
+        let mut chip = PagedMem::new(CHIP_RAM);
+        a.blitter.con0 = USED; // D-: every other cycle idle
+        a.blitter.start(1 << 6 | 4);
+        let mut owners = vec![];
+        while a.blitter.busy {
+            a.cck(true, &mut chip, &mut Events::default());
+            owners.push(a.owner);
+        }
+        let b = Owner::Blitter;
+        let f = Owner::Free;
+        assert_eq!(owners, [f, f, b, f, b, f, b, f, b], "D idle, -, then D - per word, the last D");
+    }
+
+    #[test]
+    fn a_bltcon0_write_during_a_blit_keeps_its_channels() {
+        let mut chip = chip_with(0x1000, &[0x1234; 8]);
+        let mut b = blitter(USEA | USEB | USEC | USED | 0xF0, 0);
+        (b.pt[0], b.pt[3]) = (0x1000, 0x2000);
+        b.start(1 << 6 | 4);
+        b.starting = 0;
+        for _ in 0..7 {
+            assert!(!b.cycle(&mut chip));
+        }
+        b.con0 = USED; // a shorter pattern: the step is past its end
+        let mut n = 7;
+        while !b.cycle(&mut chip) {
+            n += 1;
+        }
+        assert_eq!(n + 1, 4 * 4 + 1, "ABCD to the end");
     }
 
     #[test]

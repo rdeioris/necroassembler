@@ -10,12 +10,11 @@
 //! 2. bitplanes, in their fetch window (an early DDFSTRT steals sprite slots: the bitplane wins);
 //! 3. sprites, at their fixed slots;
 //! 4. the copper, on even CCKs (`copper.rs`);
-//! 5. the blitter, on any CCK left (`blitter.rs`), except that with DMACON's BLTPRI clear, once
-//!    it has taken three even CCKs in a row that the 68000 was waiting for, it leaves it the
-//!    fourth (HRM, "blitter nasty"; with BLTPRI set the 68000 waits until the blit ends). Agnus
-//!    decides a CCK before the 68000's access on its first tick, so a CCK counts only if the
-//!    68000 was already waiting on the tick before: the one its access starts on is not counted
-//!    (ESTIMATE: vAmiga, Task 24);
+//! 5. the blitter, on any CCK left that one of its channel cycles needs (`blitter.rs`; its idle
+//!    cycles pass without the bus), except that with DMACON's BLTPRI clear, once the 68000 has
+//!    been refused three even CCKs in a row by the blitter, the next one it waits for is its own
+//!    (HRM, "blitter nasty"; with BLTPRI set the 68000 waits until the blit ends). The bus counts
+//!    the refusals (`cpu_refused`), as the 68000 is told to wait;
 //! 6. the 68000, on even CCKs left: a free even CCK is the 68000's if it uses it, and the bus
 //!    records it as `Cpu` when it does (`grant_cpu`).
 //!
@@ -148,6 +147,8 @@ pub struct Events {
     pub new_line: bool,
     /// The beam started a frame (CIA-A's TOD).
     pub new_frame: bool,
+    /// The blitter's D write in this CCK: its address and value (for write breakpoints).
+    pub dma_write: Option<(u32, u16)>,
     /// A bitplane word fetched in this CCK, for Denise.
     pub bpl: Option<Fetched>,
     /// The copper read the first word of an instruction at this address.
@@ -175,7 +176,7 @@ pub struct Agnus {
     pub bpl: Bitplanes,
     pub copper: Copper,
     pub blitter: Blitter,
-    /// Even CCKs in a row the blitter took while the 68000 was waiting for the bus (BLTPRI).
+    /// Even CCKs in a row on which the blitter refused the 68000 the bus (BLTPRI).
     pub cpu_denied: u8,
 }
 
@@ -223,12 +224,21 @@ impl Agnus {
                 events.copper_move = self.copper.cycle(chip, self.v, self.h, self.blitter.busy);
             }
             Owner::Blitter => {
-                if self.blitter.cycle(chip) {
+                if self.blitter.cycle_with(chip, &mut events.dma_write) {
                     events.request |= int::BLIT;
                 }
             }
             _ => {}
         }
+        // an idle cycle of a running blit passes without the bus, whoever has it
+        if self.owner != Owner::Blitter && self.dma(dmacon::BLTEN) && self.blitter.idle() && self.blitter.cycle(chip) {
+            events.request |= int::BLIT;
+        }
+    }
+
+    /// The blitter has this even CCK and the 68000 was told to wait for it (the BLTPRI count).
+    pub fn cpu_refused(&mut self) {
+        self.cpu_denied = self.cpu_denied.saturating_add(1);
     }
 
     /// The 68000 uses this CCK, which no DMA channel took.
@@ -300,12 +310,9 @@ impl Agnus {
             return Owner::Copper;
         }
         if self.dma(dmacon::BLTEN) && self.blitter.wants() {
-            if even && cpu_wants {
-                if self.dmacon & dmacon::BLTPRI == 0 && self.cpu_denied >= 3 {
-                    self.cpu_denied = 0;
-                    return Owner::Free;
-                }
-                self.cpu_denied = self.cpu_denied.saturating_add(1);
+            if even && cpu_wants && self.dmacon & dmacon::BLTPRI == 0 && self.cpu_denied >= 3 {
+                self.cpu_denied = 0;
+                return Owner::Free;
             }
             return Owner::Blitter;
         }

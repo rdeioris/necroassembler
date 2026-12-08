@@ -63,6 +63,8 @@ pub struct Happened {
     pub new_line: bool,
     /// The copper read an instruction's first word here.
     pub copper_fetch: Option<u32>,
+    /// The blitter's D write: its address and value (at most one a tick: one a CCK).
+    pub dma_write: Option<(u32, u16)>,
     /// BLTSIZE was written, by the 68000 or the copper: a blit starts with this size.
     pub blit: Option<u16>,
 }
@@ -156,6 +158,7 @@ impl System {
             }
             self.happened.new_line = ev.new_line;
             self.happened.copper_fetch = ev.copper_fetch;
+            self.happened.dma_write = ev.dma_write;
             if let Some((reg, value)) = ev.copper_move {
                 self.write_custom(reg, value, true);
             }
@@ -419,6 +422,10 @@ impl CpuBus for System {
             self.wait_cause = None;
         } else if self.on_chip_bus(addr, a.kind) {
             if let Some(cause) = self.chip_bus_busy() {
+                if cause == "blitter" && self.cycle % TICKS_PER_CCK == 0 {
+                    // the blitter refused the 68000 an even CCK: BLTPRI's count
+                    self.agnus.cpu_refused();
+                }
                 self.cpu_wants = true;
                 self.wait_cause = Some(cause);
                 return Reply::Wait(HELD);
@@ -860,7 +867,7 @@ mod tests {
         assert_eq!((sys.agnus.blitter.width, sys.agnus.blitter.height), (2, 3));
     }
 
-    /// A system with the blitter's DMA on (BLTPRI as given), a 10-word clear running from the
+    /// A system with the blitter's DMA on (BLTPRI as given), a 10-word copy running from the
     /// next CCK and the 68000 about to read DMACONR: the tick the read completed on, the wait
     /// causes, and the tick the blit ended on.
     fn read_during_a_blit(nasty: bool) -> (u64, Vec<&'static str>, u64) {
@@ -868,9 +875,10 @@ mod tests {
         sys.write_custom(0x096, if nasty { 0x8640 } else { 0x8240 }, false);
         (sys.agnus.v, sys.agnus.h) = (100, 0x3F);
         sys.cycle = 99;
-        sys.write_custom(0x040, 0x0100, false); // D only, LF 0
+        sys.write_custom(0x040, 0x09F0, false); // A to D: no idle cycle but the first D
         sys.write_custom(0x054, 0x0000, false);
         sys.write_custom(0x056, 0x1000, false);
+        sys.write_custom(0x052, 0x2000, false);
         sys.write_custom(0x058, 1 << 6 | 10, false);
         let (done, causes) = timed(&mut sys, Kind::Read, 0xDFF002);
         assert_eq!(sys.open_bus & 0x4000, if sys.agnus.blitter.busy { 0x4000 } else { 0 }, "BBUSY");
@@ -888,9 +896,8 @@ mod tests {
         let (done, causes, end) = read_during_a_blit(false);
         assert!(causes.contains(&"blitter"), "{causes:?}");
         assert!(done < end, "the read went in during the blit");
-        // the read starts on the blit's first CCK, which Agnus gave away before the 68000 asked:
-        // that one is not counted, then three are, and the fifth even CCK is the 68000's
-        assert_eq!(causes.iter().filter(|&&c| c == "blitter").count(), 4 * 2, "four even CCKs of two ticks");
+        // refused three even CCKs, the 68000 gets the fourth
+        assert_eq!(causes.iter().filter(|&&c| c == "blitter").count(), 3 * 2, "three even CCKs of two ticks");
         let (done, causes, end) = read_during_a_blit(true);
         assert!(causes.contains(&"blitter"));
         assert_eq!(done, end, "blitter nasty: the blit had ended when the read went in");
