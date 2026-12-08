@@ -131,7 +131,7 @@ impl Adsr {
         self.level = step(self.level, &mut self.counter, rate);
         let sustain = (((adsr1 & 15) as i32 + 1) * 0x800).min(0x7FFF) as i16;
         let next = match self.phase {
-            Phase::Attack if self.level >= 0x7FFF => Phase::Decay,
+            Phase::Attack if self.level == 0x7FFF => Phase::Decay,
             Phase::Decay if self.level <= sustain => Phase::Sustain,
             Phase::Release if self.level <= 0 => Phase::Off,
             p => p,

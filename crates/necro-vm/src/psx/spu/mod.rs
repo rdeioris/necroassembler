@@ -170,10 +170,18 @@ impl Spu {
         }
     }
 
-    /// SPUSTAT: SPUCNT's low 6 bits, the IRQ flag and the capture half.
+    /// SPUSTAT: SPUCNT's low 6 bits, the IRQ flag and the capture half (bit 11, which psx-spx says
+    /// works only with bit 2 or 3 of the transfer control, 1ACh, set).
     pub fn stat(&self) -> u16 {
         let cnt = self.cnt();
-        (cnt & 0x3F) | (self.irq_flag as u16) << 6 | ((self.capture >= 0x100) as u16) << 11 | self.transfer_stat()
+        let half = self.capture >= 0x100 && self.capture_on();
+        (cnt & 0x3F) | (self.irq_flag as u16) << 6 | (half as u16) << 11 | self.transfer_stat()
+    }
+
+    /// Bits 2-3 of the transfer control (1ACh): without them neither SPUSTAT bit 11 nor the
+    /// capture IRQs work (psx-spx, "Capture Interrupt").
+    fn capture_on(&self) -> bool {
+        self.regs[TRANSFER_CTRL as usize / 2] & 0xC != 0
     }
 
     /// The transfer bits of SPUSTAT: busy, the DMA read and write requests, and the DMA request
@@ -373,7 +381,7 @@ impl Spu {
         self.main[1].tick(self.regs[MAIN_VOL as usize / 2 + 1]);
         let mix = |d: i32, m: i16, r: i32| {
             let d = d.clamp(-0x8000, 0x7FFF);
-            ((d * m as i32 >> 15) + r).clamp(-0x8000, 0x7FFF) as i16
+            (((d * m as i32) >> 15) + r).clamp(-0x8000, 0x7FFF) as i16
         };
         let out = if cnt & 0xC000 == 0xC000 {
             (mix(dry.0, self.main[0].level, rev.0), mix(dry.1, self.main[1].level, rev.1))
@@ -391,7 +399,7 @@ impl Spu {
         let v3 = self.voices[3].out as u16;
         for (base, v) in [(0x000, 0), (0x400, 0), (0x800, v1), (0xC00, v3)] {
             self.ram.write16((base + at) as usize, v);
-            if self.cnt() & 0xC != 0 {
+            if self.capture_on() {
                 self.hit_irq(base + at, 2, c, irq, trace);
             }
         }
@@ -530,6 +538,7 @@ mod tests {
     #[test]
     fn voices_1_and_3_are_captured_sample_by_sample() {
         let (mut s, mut irq, mut t) = playing(1, 2);
+        s.write(TRANSFER_CTRL, 4, 0, &mut t);
         s.write(0x188, 1 << 1, 0, &mut t);
         samples(&mut s, &mut irq, &mut t, 20);
         // capture position 20: the last write went to entry 19
@@ -537,6 +546,21 @@ mod tests {
         assert_eq!(s.read(STAT) & 0x800, 0, "first half");
         samples(&mut s, &mut irq, &mut t, 0x100);
         assert_ne!(s.read(STAT) & 0x800, 0, "second half");
+    }
+
+    #[test]
+    fn the_capture_half_and_capture_irqs_need_transfer_control_bit_2_or_3() {
+        let (mut s, mut irq, mut t) = playing(1, 2);
+        s.write(REVERB_BASE, 0xFE00, 0, &mut t); // 7F000h: the reverb's accesses out of the way
+        s.write(0x1A4, 0x0810 / 8, 0, &mut t); // IRQ on voice 1's capture entry 8
+        s.write(CNT, 0xC04C, 0, &mut t); // SPUCNT bits 2-3 (CD and external reverb) don't count
+        samples(&mut s, &mut irq, &mut t, 0x110);
+        assert_eq!(s.read(STAT) & 0x800, 0, "bit 11 stays 0 with 1ACh bits 2-3 clear");
+        assert_eq!(irq.stat & (1 << 9), 0, "no capture IRQ either");
+        s.write(TRANSFER_CTRL, 4, 0, &mut t);
+        assert_ne!(s.read(STAT) & 0x800, 0, "second half");
+        samples(&mut s, &mut irq, &mut t, 0x100);
+        assert_ne!(irq.stat & (1 << 9), 0, "the capture write at 810h raised it");
     }
 
     #[test]

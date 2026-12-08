@@ -3,7 +3,10 @@
 # and a sweeping volume (voice 5), voices 1 and 3 into a small reverb, with the SPU IRQ on block
 # C's address. After 2048 samples voice 1 is keyed off; 256 samples later the voice registers,
 # the capture buffers and the reverb work area are read back for compare.py to check against
-# MAME. Samples are counted on SPUSTAT bit 11, which flips every 256 (the capture half).
+# MAME. Samples are counted with timer 2's IRQ, every 64 samples (49 152 cycles of the system
+# clock): MAME's SPUSTAT reads 0, so neither its capture half (bit 11) nor the transfer mode
+# (bits 4-5) can be waited on there (SPUSTAT is only read back), and MAME's timer 2 in mode
+# 208h (system clock / 8, reset at the target, no IRQ) ran past its target.
 #
 # Read-back at OUT (80100000h), offsets:
 #   000h  ENDX, voices 0-15 then 16-23 (two halfwords)
@@ -12,6 +15,7 @@
 #   038h  I_STAT & 200h, the SPU IRQ (word)
 #   100h  sound RAM 00000h-00FFFh: the capture buffers (CD L, CD R, voice 1, voice 3; to 1100h)
 #   1100h sound RAM 7F000h-7F7FFh: the reverb work area's first 2 KiB (to 1900h)
+#   1900h sound RAM 01000h-0107Fh: the blocks uploaded (and 48 bytes after them; to 1980h)
 
         .include "check.inc"
 
@@ -46,9 +50,10 @@ BLOCK_D = BLOCK_A + 6
 SILENT  = BLOCK_A + 8
 REVERB_BASE = 0x7F000
 
-# SPUCNT: enable, unmute, noise shift 8 step 1, reverb master, IRQ, CD reverb (bit 2)
+# SPUCNT: enable, unmute, noise shift 8 step 1, reverb master, IRQ. (SPUSTAT bit 11 and the
+# capture IRQs need bit 2 or 3 of the transfer control, 1ACh, not of SPUCNT: its 4 sets it.)
 CNT_ON  = 0xC000
-CNT_PLAY = CNT_ON | (8 << 10) | (1 << 8) | 0x80 | 0x40 | 0x04
+CNT_PLAY = CNT_ON | (8 << 10) | (1 << 8) | 0x80 | 0x40
 ADSR1_LIN = (10 << 10) | (4 << 4) | 8   # linear attack shift 10, decay shift 4, sustain level 8
 ADSR1_EXP = 0x8000 | (8 << 10) | (4 << 4) | 15  # exponential attack shift 8
 ADSR2   = 0x8000 | 0x4000 | (12 << 8) | 10  # sustain exponential decrease shift 12, linear release 10
@@ -134,8 +139,8 @@ start:  la      $fp, IO
         sh      $t0, SPU_CNT-IO($fp)
 
         # voice 5's fixed volume reaches its level, then it sweeps down from there
-        jal     halves
-        li      $a0, 1
+        jal     wait64
+        li      $a0, 4
         li      $t0, SWEEP
         li      $t1, SPU_VOICE + 5 * 16
         sh      $t0, V_VOL_L($t1)
@@ -145,13 +150,13 @@ start:  la      $fp, IO
         li      $t0, 0x3E
         sh      $t0, SPU_KEY_ON-IO($fp)
         sh      $zero, SPU_KEY_ON+2-IO($fp)
-        jal     halves
-        li      $a0, 8
+        jal     wait64
+        li      $a0, 32
         li      $t0, 1 << 1
         sh      $t0, SPU_KEY_OFF-IO($fp)
         sh      $zero, SPU_KEY_OFF+2-IO($fp)
-        jal     halves
-        li      $a0, 1
+        jal     wait64
+        li      $a0, 4
 
         # 5. the read-back
         la      $s0, OUT
@@ -187,6 +192,10 @@ start:  la      $fp, IO
         lui     $t1, 0x0008
         or      $t0, $t0, $t1
         sw      $t0, DPCR-IO($fp)
+        li      $a0, BLOCK_A            # first, while the FIFO is empty: after a DMA read
+        la      $a1, OUT + 0x1900       # necro-vm's FIFO keeps what it fetched since, which
+        jal     dma_read                # the next read gets first (psx-spx doesn't say)
+        li      $a2, 2
         li      $a0, 0
         la      $a1, OUT + 0x100
         jal     dma_read
@@ -201,10 +210,24 @@ start:  la      $fp, IO
         lw      $t1, 0x38($s0)
         lhu     $t2, 4 + 3 * 8($s0)     # voice 3's ENVX
         andi    $t0, $t0, 1 << 3
-        expect  $t0, 1 << 3, 1          # voice 3 reached block C's loop end
-        expect  $t1, 0x200, 2           # and touched the IRQ address
         expect  $t2, 0, 3               # loop end without repeat: released at level 0
-        pass
+
+        # checks 1 and 2 without a branch: voice 3 reached block C's loop end (ENDX bit 3) and
+        # touched the IRQ address (I_STAT bit 9). MAME misses both, so this way it runs the same
+        # instructions as necro-vm and only RESULT differs (1 there), a known MAME difference.
+        xori    $t0, $t0, 1 << 3        # 0 if the ENDX bit is set
+        xori    $t1, $t1, 0x200         # 0 if the SPU IRQ came
+        sltu    $t0, $zero, $t0
+        sltu    $t1, $zero, $t1
+        subu    $t0, $zero, $t0         # all ones if check 1 failed
+        subu    $t1, $zero, $t1         # all ones if check 2 failed
+        andi    $t1, $t1, 0x600D ^ 2
+        li      $k0, 0x600D
+        xor     $k0, $k0, $t1           # 2 if check 2 failed
+        xori    $t3, $k0, 1
+        and     $t3, $t3, $t0
+        b       report
+        xor     $k0, $k0, $t3           # 1 if check 1 failed (it comes first)
         report_here
 
 # Sends $a1 halfwords from $a0 (left past them) to the FIFO, writes them with transfer mode 1
@@ -225,35 +248,35 @@ upload: lhu     $t0, 0($a0)
         jr      $ra
         sh      $t0, SPU_CNT-IO($fp)
 
-# Waits for $a0 changes of SPUSTAT bit 11 (256 samples each).
-halves: lhu     $t0, SPU_STAT-IO($fp)
+# Waits for $a0 times 64 samples: timer 2 counts the system clock up to 49 152 and starts again,
+# raising IRQ 6 each time (polled in I_STAT and acknowledged; writing the mode resets the count).
+wait64: li      $t0, 49152
+        sh      $t0, T2_TARGET-IO($fp)
+        li      $t0, 0xFFBF
+        sw      $t0, I_STAT-IO($fp)     # acknowledge IRQ 6 only
+        li      $t0, 0x0058             # reset at the target, IRQ at the target, repeatedly
+        sh      $t0, T2_MODE-IO($fp)
+1:      lw      $t1, I_STAT-IO($fp)
         nop
-        andi    $t0, $t0, 0x800
-1:      lhu     $t1, SPU_STAT-IO($fp)
-        nop
-        andi    $t1, $t1, 0x800
-        beq     $t1, $t0, 1b
-        nop
+        andi    $t1, $t1, 0x40
+        beqz    $t1, 1b
+        li      $t0, 0xFFBF
+        sw      $t0, I_STAT-IO($fp)
         addiu   $a0, $a0, -1
         bnez    $a0, 1b
-        move    $t0, $t1
+        nop
         jr      $ra
         nop
 
 # Copies $a2 64-byte blocks of sound RAM from $a0 * 8 to RAM at $a1: transfers stopped, the
-# address, transfer mode 3 (DMA read), then DMA 4 from the SPU in 16-word blocks.
+# address, transfer mode 3 (DMA read), then DMA 4 from the SPU in 16-word blocks. psx-spx waits
+# for SPUSTAT bits 4-5 to show the mode; here they do at once, and under MAME they never do.
 dma_read:
         li      $t0, CNT_PLAY
         sh      $t0, SPU_CNT-IO($fp)
         sh      $a0, SPU_TRANSFER-IO($fp)
         li      $t0, CNT_PLAY | 0x30
         sh      $t0, SPU_CNT-IO($fp)
-1:      lhu     $t1, SPU_STAT-IO($fp)
-        nop
-        andi    $t1, $t1, 0x30
-        li      $t2, 0x30
-        bne     $t1, $t2, 1b
-        nop
         sw      $a1, D4_MADR-IO($fp)
         sll     $t0, $a2, 16
         ori     $t0, $t0, 16

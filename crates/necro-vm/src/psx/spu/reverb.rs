@@ -78,7 +78,7 @@ impl Reverb {
             rsame = reflect(rin, d_rsame, wall, m_rsame_1, iir);
             ldiff = reflect(lin, d_rdiff, wall, m_ldiff_1, iir);
             rdiff = reflect(rin, d_ldiff, wall, m_rdiff_1, iir);
-            let mut comb = |l: [u32; 4], touched: &mut Vec<u32>| -> i32 {
+            let comb = |l: [u32; 4], touched: &mut Vec<u32>| -> i32 {
                 [0x1C6, 0x1C8, 0x1CA, 0x1CC].iter().zip(l).map(|(&v, m)| (g(v) * rd(a(m), touched)) >> 15).sum()
             };
             let lout = comb([0x1D8, 0x1DC, 0x1E8, 0x1EC], touched);
@@ -175,8 +175,7 @@ mod tests {
     #[test]
     fn with_writes_off_sound_ram_is_untouched_and_the_buffer_still_moves() {
         let mut ram = PagedMem::new(512 * 1024);
-        let mut rv = Reverb::default();
-        rv.cur = BASE as u32 * 8;
+        let mut rv = Reverb { cur: BASE as u32 * 8, ..Default::default() };
         rv.step(&regs(), &mut ram, (0x4000, 0x4000), false, &mut vec![]);
         assert!(ram.bytes().iter().all(|&b| b == 0));
         assert_eq!(rv.cur, BASE as u32 * 8 + 2);
