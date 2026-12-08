@@ -42,6 +42,9 @@ pub struct ListingEntry {
     /// Offset of the statement's bytes in the output.
     pub offset: usize,
     pub len: usize,
+    /// The index of the section (an Amiga hunk) the statement is in, in the order the hunks are written;
+    /// 0 for single-section targets.
+    pub section: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -519,13 +522,20 @@ impl<'a> Assembler<'a> {
             }
             pass += 1;
         }
-        let ctx = self.run_pass(stmts, &prev, &vars, &labels, &long, predefined, files, &mut file_cache, pass + 1, true, base);
+        let mut ctx = self.run_pass(stmts, &prev, &vars, &labels, &long, predefined, files, &mut file_cache, pass + 1, true, base);
         let mut errors = ctx.errors;
         if errors.is_empty() && ctx.symbols != prev {
             errors.push(Diagnostic::error(Span::default(), "label addresses did not settle; check for code whose size depends on its own position"));
         }
         if !errors.is_empty() {
             return Err(errors);
+        }
+        // an empty implicit section before the first `section` directive is not written (see the Amiga
+        // package), so the sections after it shift down to be the hunks' indexes
+        if ctx.sections.len() > 1 && ctx.sections[0].name.is_empty() && ctx.sections[0].bytes.is_empty() {
+            for e in &mut ctx.listing {
+                e.section = e.section.saturating_sub(1);
+            }
         }
         Ok(Assembled { bytes: ctx.bytes, sections: ctx.sections, symbols: ctx.symbols, listing: ctx.listing, warnings: ctx.warnings, passes: pass + 1 })
     }
@@ -602,7 +612,7 @@ impl<'a> Assembler<'a> {
                 ctx.errors.push(e);
             }
             if final_pass && ctx.active() && !matches!(s.kind, StmtKind::Label(_)) {
-                ctx.listing.push(ListingEntry { span: s.span, address: ctx.stmt_pc, offset, len: if ctx.section == section { ctx.bytes.len() - offset } else { 0 } });
+                ctx.listing.push(ListingEntry { span: s.span, address: ctx.stmt_pc, offset, section, len: if ctx.section == section { ctx.bytes.len() - offset } else { 0 } });
             }
         }
         ctx.current_stmt = None;

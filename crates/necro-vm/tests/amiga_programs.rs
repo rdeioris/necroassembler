@@ -3,6 +3,7 @@
 #[path = "common/amiga.rs"]
 mod amiga_common;
 use amiga_common::*;
+use necro_vm::amiga::hunks::Hunks;
 use necro_vm::amiga::Amiga;
 use necro_vm::{Machine, Trace};
 
@@ -30,4 +31,78 @@ fn the_program_starts_in_user_mode_on_its_own_stack() {
         }
     }
     panic!("the program never started");
+}
+
+/// One hunk of an executable: where its body starts in the file (None for bss) and the offsets RELOC32 patches.
+struct HunkBody {
+    body: Option<usize>,
+    relocs: Vec<u32>,
+}
+
+/// Walks the hunks after a HUNK_HEADER (the ROM's own loop, in Rust).
+fn hunk_bodies(exe: &[u8]) -> Vec<HunkBody> {
+    let long = |at: usize| u32::from_be_bytes(exe[at..at + 4].try_into().unwrap()) as usize;
+    let count = long(8);
+    let mut at = 20 + count * 4;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let (kind, longs) = (long(at), long(at + 4));
+        at += 8;
+        let body = (kind != 0x3EB).then_some(at);
+        if body.is_some() {
+            at += longs * 4;
+        }
+        let mut relocs = Vec::new();
+        loop {
+            let tag = long(at);
+            at += 4;
+            if tag == 0x3F2 {
+                break;
+            }
+            assert_eq!(tag, 0x3EC, "HUNK_RELOC32 or HUNK_END");
+            loop {
+                let n = long(at);
+                at += 4;
+                if n == 0 {
+                    break;
+                }
+                for i in 0..n {
+                    relocs.push(long(at + 4 + i * 4) as u32);
+                }
+                at += 4 + n * 4;
+            }
+        }
+        out.push(HunkBody { body, relocs });
+    }
+    out
+}
+
+#[test]
+fn listing_addresses_map_to_the_loaded_hunks() {
+    let path = "tests/emulator/amiga/sections_test.s";
+    let (exe, listing) = assemble_amiga_listing(path);
+    let hunks = Hunks::parse(&exe).unwrap();
+    let bodies = hunk_bodies(&exe);
+    let m = run_frames(path, 30);
+    let mut checked = 0;
+    for e in listing.iter().filter(|e| e.len > 0) {
+        // `offset` is where the statement's bytes start in its hunk's body
+        let Some(body) = bodies[e.section].body else { continue }; // bss: the program writes there
+        let at = hunks.runtime(e.section, e.address as u32).expect("inside the hunk");
+        for i in 0..e.len {
+            let patched =
+                bodies[e.section].relocs.iter().any(|&r| (r as usize..r as usize + 4).contains(&(e.offset + i)));
+            if !patched {
+                assert_eq!(
+                    m.sys.chip.read8(at as usize + i),
+                    exe[body + e.offset + i],
+                    "hunk {} +{:#X}",
+                    e.section,
+                    e.offset + i
+                );
+            }
+        }
+        checked += 1;
+    }
+    assert!(checked > 20, "{checked} statements");
 }

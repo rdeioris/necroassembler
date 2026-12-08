@@ -470,6 +470,19 @@ mod tests {
     }
 
     #[test]
+    fn listing_entries_say_which_hunk_they_are_in() {
+        let src = "section main,code
+nop
+section tables,data
+dc.w 1
+section main,code
+rts";
+        let l = crate::assemble_str(src, "amiga", &NoFs).unwrap().listing;
+        let sections: Vec<usize> = l.iter().filter(|e| e.len > 0).map(|e| e.section).collect();
+        assert_eq!(sections, [0, 1, 0]);
+    }
+
+    #[test]
     fn section_shorthands() {
         let out = assemble_str(" code
  nop

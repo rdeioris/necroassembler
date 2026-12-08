@@ -3,8 +3,8 @@
 
 use necro_vm::amiga::Amiga;
 use necro_vm::{Machine, Trace};
-use necroassembler::assembler_for;
 use necroassembler::source::{FileProvider, MemoryFs, StdFs};
+use necroassembler::{assembler_for, ListingEntry};
 use std::path::{Path, PathBuf};
 
 pub fn repo(path: &str) -> PathBuf {
@@ -28,6 +28,25 @@ pub fn assemble_amiga(path: &str) -> Vec<u8> {
     let src = std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{path}: {e}"));
     let fs = StdFs { include_paths: vec![full.parent().unwrap().to_path_buf()] };
     assemble_with("amiga", &full.to_string_lossy(), &src, &fs)
+}
+
+/// Like `assemble_amiga`, with the assembler's listing too.
+pub fn assemble_amiga_listing(path: &str) -> (Vec<u8>, Vec<ListingEntry>) {
+    let full = repo(path);
+    let src = std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let fs = StdFs { include_paths: vec![full.parent().unwrap().to_path_buf()] };
+    let asm = assembler_for("amiga", &fs).unwrap();
+    match asm.assemble_source(&full.to_string_lossy(), &src) {
+        Ok(o) => (o.bytes, o.listing),
+        Err(f) => panic!(
+            "{path} does not assemble:
+{}",
+            f.diagnostics.iter().map(|d| d.render(&f.files)).collect::<Vec<_>>().join(
+                "
+"
+            )
+        ),
+    }
 }
 
 /// The stand-in Kickstart (tests/emulator/support/amiga_boot.s) with `exe` inside: 256 KB.

@@ -7,6 +7,7 @@
 pub mod breakpoint;
 pub mod bus;
 pub mod cia;
+pub mod hunks;
 pub mod custom;
 pub mod timing;
 
