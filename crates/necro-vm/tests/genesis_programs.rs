@@ -104,8 +104,9 @@ fn refresh() {
     let times: Vec<u16> = (0x10..0x20).step_by(2).map(w).collect();
     assert_eq!(times, [0x1003, 0x6B82, 0x1004, 0x5BFC, 0x1005, 0x6B95, 0x1000, 0x9D6C], "{times:04X?}");
     // the sweeps: wherever V moves on, the read before shows an H counter below A5h (H40) or 85h
-    // (H32) and the read with the new V one at or past it, as in BlastEm's sweeps (A3h/A8h,
-    // A2h/A8h, 83h/87h...)
+    // (H32) and the read with the new V one at or past it. In BlastEm 1.0's sweeps the last read
+    // with the old V shows A2h or A3h and the first with the new V A8h or A9h in H40, 83h and 87h
+    // in H32
     for (at, step) in [(0x100, 0xA5), (0x200, 0x85)] {
         let reads: Vec<u16> = (0..128).map(|k| w(at + 2 * k)).collect();
         let mut steps = 0;
@@ -145,7 +146,8 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// compared with MAME 0.276's snapshot (`mame genesis`, frame 30): the 30 colours map one to one
 /// and every pixel agrees except the 154 of the masked band (x 200-272, lines 100-107), where
 /// MAME draws sprites 8 and 9. The masking there follows genvdp and Plutiedev (a sprite at X = 0
-/// after one at another X on the line); Task 26 settles it against BlastEm.
+/// after one at another X on the line). Against BlastEm 1.0 (2026-12-08) the trace and the four
+/// memories agree, but its debugger gives no picture, so the masking stays UNVERIFIED (render.rs).
 const VDP_RENDER_HASH: u64 = 10889919765990397049;
 
 #[test]
@@ -185,15 +187,20 @@ fn exceptions() {
     assert_eq!(w(0x44), 1, "one VINT taken");
     // the HV counter as the main loop last read it before the VINT, and as the handler's first
     // instruction read it. Compared with BlastEm 1.0 and MAME 0.276 in Task 26 (tools/vm/compare.py
-    // --target genesis, 2026-12-08): BlastEm read E001h and E018h, MAME E00Fh and E06Fh. The loop
+    // --target genesis, 2026-12-08): BlastEm read E003h and E01Dh, MAME E015h and E06Fh. The loop
     // takes 38 clocks (about 17 H counter steps) and each machine's beam starts a little off the
     // others', so the three agree to within a loop; these are this machine's values
-    assert_eq!((w(0x40), w(0x42)), (0xE0F8, 0xE01D), "HV {:04X} {:04X}", w(0x40), w(0x42));
-    // the PC a division by zero and an address error stack, as bytes past the instruction: the
-    // DIVU's and the MOVE's own address, as SingleStepTests' vectors have it. BlastEm 1.0 and
-    // MAME 0.276 both stack the next instruction (+2); the vectors are kept (a KNOWN difference
-    // in tools/vm/compare.py)
-    assert_eq!(w(0x4A), 0, "division by zero");
+    assert_eq!((w(0x40), w(0x42)), (0xE0F5, 0xE01E), "HV {:04X} {:04X}", w(0x40), w(0x42));
+    // the PC a division by zero stacks, as bytes past the DIVU: the next instruction's, as the
+    // MC68000 manual has it and BlastEm 1.0 and MAME 0.276 do (the vectors' one zero divisor
+    // disagrees, an exception in m68k_vectors.rs)
+    assert_eq!(w(0x4A), 2, "division by zero");
+    // an address error's: the MOVE's own address, as SingleStepTests' vectors have it for MOVE.w
+    // (A0),D0 (and for 1071 of their 1341 MOVE.w address errors from (An), (An)+, -(An) and
+    // (d16,An), the rest +2 by their modes). BlastEm 1.0 and MAME 0.276
+    // stack +2; the manual says only that the PC is advanced 2 to 10 bytes from the instruction's
+    // first word, which settles nothing, so the vectors are kept (a KNOWN difference in
+    // tools/vm/compare.py)
     assert_eq!(w(0x4C), 0, "address error");
 }
 

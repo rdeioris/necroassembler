@@ -473,14 +473,17 @@ impl M68k {
     /// Leaves the program running for the processing of exception `vector`, from a `Do` (CHK,
     /// a division by zero, TRAP, TRAPV, a privilege violation, an illegal instruction, line A or
     /// F). The PC the frame pushes is worked out here, from where each raises: TRAP before its
-    /// prefetch, TRAPV and CHK after it, the others at the instruction itself.
+    /// prefetch, TRAPV and CHK after it, a division by zero before it (all of them the next
+    /// instruction's address), the others at the instruction itself.
     pub fn raise(&mut self, vector: u8) {
         use self::exceptions::*;
         self.t.pc = match vector {
             32..=47 => self.pc.wrapping_sub(2),
             TRAPV | CHK => self.pc.wrapping_sub(4),
-            // UNVERIFIED for a division by zero: its PC rests on the vectors' one zero divisor, a
-            // memory operand; with Dn it may differ. Task 26 cross-checks it against BlastEm.
+            // the next instruction's address, as the MC68000 manual has it and BlastEm 1.0 and
+            // MAME 0.276 do (tests/vm/genesis/exceptions.s); the vectors' one zero divisor stacks
+            // the DIVU's own address, an exception in crates/necro-vm/tests/m68k_vectors.rs
+            ZERO_DIVIDE => self.pc.wrapping_sub(2),
             _ => self.instr_pc,
         };
         self.enter_exception(vector);

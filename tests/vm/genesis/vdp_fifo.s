@@ -2,8 +2,9 @@
 ; once at the start of an active line and once at the start of a vblank line, timed with the HV
 ; counter. In the active display only a few slots a line are external, so the FIFO fills and the
 ; 68000 waits for it; in vblank almost every slot is. The measurements go to $FF0010-$FF001F and
-; are only checked to be plausible here (Task 26 compares them with BlastEm). $FF0000 holds $600D,
-; or the number of the first check that failed.
+; are only checked to be plausible here; crates/necro-vm/tests/genesis_programs.rs checks this
+; machine's values exactly, with BlastEm 1.0's beside them. $FF0000 holds $600D, or the number of
+; the first check that failed.
 ;
 ;  1  the active line's writes started and ended on the same line
 ;  2  so did the vblank line's

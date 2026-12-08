@@ -316,6 +316,9 @@ fn sprites(v: &Vdp, y: usize, width: usize, out: &mut [u8; LAYER]) -> u16 {
     let mut flags = 0;
     let (mut n, mut found, mut cells) = (0usize, 0, 0);
     // a sprite at another X than 0 has been found on the line; a sprite at X = 0 after one masks
+    // (genvdp, Plutiedev). UNVERIFIED: MAME 0.276 still draws the sprites this masks (154 pixels
+    // of tests/vm/genesis/vdp_render.s), and BlastEm 1.0 can't decide it: its debugger gives no
+    // picture, and the masking leaves no trace in the memories compare.py checks
     let (mut other_x, mut masked) = (false, false);
     // UNVERIFIED: the VDP's internal copy of each entry's Y, size and link (refreshed only by
     // VRAM writes into the table) is not modelled: the table is read from VRAM as it is now.

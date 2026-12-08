@@ -4,8 +4,8 @@
 ;
 ;  1  TRAP #5: vector 37, the PC after the TRAP, the SR as it was
 ;  2  CHK: in bounds nothing happens; 10 against a bound of 5 takes vector 6, the PC after the CHK
-;  3  DIVU by zero: vector 5, the dividend left alone. How far past the DIVU the stacked PC is
-;     goes to DIV_PC_OFF, not checked here: the test knows what the machine stacks
+;  3  DIVU by zero: vector 5, the dividend left alone, the PC of the next instruction stacked (the
+;     MC68000 manual; how far past the DIVU it is also goes to DIV_PC_OFF)
 ;  4  ILLEGAL: vector 4, the PC of the ILLEGAL itself (the handler steps over it)
 ;  5  line A ($A123): vector 10, the PC of the instruction itself
 ;  6  privilege violation: MOVE to SR in user mode takes vector 8 with the PC of the MOVE and the
@@ -102,6 +102,8 @@ after_div:      cmp.w   #5,VEC
                 move.l  DIV_PC,d2
                 sub.l   #at_div,d2
                 move.w  d2,DIV_PC_OFF
+                cmp.l   #after_div,DIV_PC
+                bne.w   fail
 
                 moveq   #4,d7                   ; check 4: ILLEGAL
 at_illegal:     illegal

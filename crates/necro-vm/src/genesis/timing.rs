@@ -30,7 +30,7 @@ pub const INTERRUPT_CLOCKS: u8 = 44;
 /// `Reply::Wait`; the Mega Drive's bus (Task 16) applies them, not the 68000. ESTIMATE: the shortest E-synchronised cycle.
 /// Not settled against BlastEm 1.0 in Task 26: BlastEm takes no interrupt while its debugger has a
 /// breakpoint on every instruction, so its trace can't time the IACK, and exceptions.s's HV
-/// readings (BlastEm: E001h last in the loop, E018h first in the handler; here E0F8h, E01Dh)
+/// readings (BlastEm: E003h last in the loop, E01Dh first in the handler; here E0F5h, E01Eh)
 /// only bracket it to the loop's 38 clocks, which both machines' figures fit.
 pub const IACK_VPA_WAIT: u8 = 6;
 /// 68000 clocks in a frame, rounded down (262 × 3420 / 7 = 128,005.7); only for sizing test runs:
@@ -76,7 +76,7 @@ pub const H40_SLOW_PIXELS: (u16, u16) = (365, 395);
 pub const LINE_START_PIXEL: [u16; 2] = [329, 407];
 /// The pixel of line 224 (V28) or 240 (V30) where VINT is raised. ESTIMATE: H counter 01h (H32)
 /// and 02h (H40), the figures commonly given for the vertical interrupt. Not settled in Task 26,
-/// as `IACK_VPA_WAIT`; exceptions.s's last loop read before the VINT, E001h in BlastEm 1.0, fits.
+/// as `IACK_VPA_WAIT`; exceptions.s's last loop read before the VINT, E003h in BlastEm 1.0, fits.
 pub const VINT_PIXEL: [u16; 2] = [2, 4];
 /// The pixel where the HINT counter counts each line. ESTIMATE: H counter 85h (H32) and A5h
 /// (H40), near the end of the active display; the V counter steps there too, which BlastEm 1.0
@@ -87,8 +87,9 @@ pub const HINT_PIXEL: [u16; 2] = [0x10A, 0x14A];
 pub const VINT_LINE: [u16; 2] = [224, 240];
 // The V counter steps at `HINT_PIXEL` (H counter A5h in H40, 85h in H32), ahead of `line`, which
 // steps at `LINE_START_PIXEL`: from there to the line's end the HV counter shows the next line.
-// ESTIMATE, measured against BlastEm 1.0 with tests/vm/genesis/refresh.s: its HV sweeps read the
-// new V between H counter A3h and A9h (H40) and between 83h and 87h (H32).
+// ESTIMATE, measured against BlastEm 1.0 with tests/vm/genesis/refresh.s's HV sweeps: the last
+// read with the old V shows H counter A2h or A3h and the first with the new V A8h or A9h in H40,
+// 83h and 87h in H32.
 
 // The VDP's access slots. A slot is 2 pixels, so a line has 171 in H32 and 210 in H40; slot `n`
 // starts at pixel `2n` (`Vdp::pixel`, counted from H counter 00h). In each slot the VDP does one

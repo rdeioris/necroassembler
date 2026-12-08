@@ -25,6 +25,32 @@ fn extra_clocks(file: &str, name: &str) -> u32 {
     }
 }
 
+/// The one division by zero in the vectors: DIVU (d16,A7),D0 at C00h stacks C00h, the DIVU's own
+/// address. The MC68000 manual has the next instruction's address stacked (C04h here, after the
+/// displacement), and BlastEm 1.0 and MAME 0.276 stack it (tests/vm/genesis/exceptions.s); the
+/// machine follows them, and this test is expected with C04h in the frame.
+const DIV_ZERO: (&str, &str) = ("DIVU", "80ef [DIVU (d16, A7), D0] 5745");
+
+/// `t` as the hardware runs it, where it differs from the vectors (`DIV_ZERO`).
+fn as_hardware(file: &str, t: &Test) -> Option<Test> {
+    if (file, t.name.as_str()) != DIV_ZERO {
+        return None;
+    }
+    let mut h = Test { name: t.name.clone(), init: t.init.clone(), fin: t.fin.clone(), ..Test::default() };
+    h.ram_i = t.ram_i.clone();
+    h.ram_f = t.ram_f.iter().map(|&(a, b)| if a == 0x7FF { (a, 0x04) } else { (a, b) }).collect();
+    h.tx =
+        t.tx.iter()
+            .map(|x| match *x {
+                Tx::Bus('w', n, fc, 0x7FE, false, 0x0C00) => Tx::Bus('w', n, fc, 0x7FE, false, 0x0C04),
+                ref other => other.clone(),
+            })
+            .collect();
+    h.length = t.length;
+    assert_ne!(h.tx, t.tx, "the division by zero's frame write is where it was");
+    Some(h)
+}
+
 /// Every file, with the task of the plan that makes it pass.
 const PLANNED: &[(&str, u8)] = &[
     ("ABCD", 12),
@@ -446,7 +472,8 @@ fn vectors() {
                 skips += 1;
                 continue;
             }
-            match run(t, extra_clocks(&name, &t.name)) {
+            let hardware = as_hardware(&name, t);
+            match run(hardware.as_ref().unwrap_or(t), extra_clocks(&name, &t.name)) {
                 Ok(()) => {}
                 Err(e) => {
                     fails += 1;
