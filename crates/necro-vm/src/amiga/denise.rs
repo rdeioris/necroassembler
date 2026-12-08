@@ -52,7 +52,9 @@
 //! PF2P (bits 5-3) put each playfield behind that many sprite pairs (0: in front of every sprite,
 //! 4: behind all; 5-7 act as 4 here, an ESTIMATE); a playfield's pixel of colour 0 is
 //! transparent. A single playfield takes PF2P (an ESTIMATE: the HRM leaves it open; Task 24).
-//! Sprites show only inside the display window.
+//! Sprites show only inside the display window: the HRM's ECS chapter adds BPLCON3's BRDRSPRT
+//! precisely so that sprites can show in the border, outside the window, which the original
+//! Denise cannot do.
 //!
 //! Collisions: CLXDAT collects, until a read clears it, the collisions CLXCON enables. A
 //! playfield "matches" at a pixel when each of its planes that CLXCON's ENBP1-6 (bits 11-6)
@@ -61,7 +63,9 @@
 //! the even sprite, and the odd one too if CLXCON's ENSP1/3/5/7 (bits 12-15) includes it. Bit 0:
 //! the odd and even planes match together; bits 1-4: the odd planes and group 0, 2, 4, 6; bits
 //! 5-8: the even planes and each group; bits 9-14: groups 0-2, 0-4, 0-6, 2-4, 2-6, 4-6. Denise
-//! checks collisions inside the display window only (an ESTIMATE; Task 24).
+//! checks collisions inside the display window only (an ESTIMATE; Task 24). CLXDAT's bit 15 reads
+//! 0: the HRM lists it as "not used". ESTIMATE: vAmiga (Task 24): it is commonly reported to read
+//! 1 on the OCS Denise.
 
 use super::timing::{BPLDAT_TO_PIXEL, FRAME_H, FRAME_LINES, FRAME_LORES, FRAME_W, FRAME_X0, FRAME_Y0, SPRITE_TO_PIXEL};
 use crate::{Component, PagedMem, Reader, Writer};
@@ -184,7 +188,8 @@ impl Denise {
         self.spr_armed = self.spr_armed & !(1 << n) | (s.armed as u8) << n;
     }
 
-    /// A CLXDAT read: the collisions since the last read, which it clears.
+    /// A CLXDAT read: the collisions since the last read, which it clears. Bit 15 reads 0 (the
+    /// HRM: "not used"). ESTIMATE: vAmiga (Task 24): it is commonly reported to read 1 on OCS.
     pub fn clxdat(&mut self) -> u16 {
         std::mem::take(&mut self.clx)
     }
@@ -264,6 +269,10 @@ impl Denise {
     /// Collects the collisions of a pixel inside the window: playfield indexes `i0` and `i1`
     /// (the two high-res halves; equal in low-res), sprite pixels `spr`.
     fn collide(&mut self, i0: u8, i1: u8, spr: u16) {
+        // without sprites only bit 0 can change, and it stays set until a read clears it
+        if spr == 0 && self.clx & 1 != 0 {
+            return;
+        }
         let (o0, e0) = self.planes_match(i0);
         let (odd, even) = if i1 == i0 {
             (o0, e0)
@@ -390,7 +399,7 @@ impl Denise {
             // low-res pixels have i0 == i1; HAM's second pass would give the same colour
             let mut c1 = if i1 == i0 { c0 } else { self.colour(i1, planes) };
             self.collide(i0, i1, spr);
-            if let Some((pair, colour)) = self.front_sprite(spr) {
+            if let Some((pair, colour)) = if spr != 0 { self.front_sprite(spr) } else { None } {
                 if !self.playfield_in_front(i0, pair) {
                     c0 = colour;
                 }

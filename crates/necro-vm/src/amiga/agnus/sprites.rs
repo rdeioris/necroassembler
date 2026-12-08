@@ -19,7 +19,12 @@
 //! Every fetch moves the pointer on by 2 and goes to Denise's register of the same name, without
 //! passing through the custom registers' copies. The pointer is not reloaded at each frame: the
 //! copper or the 68000 must write it in the vertical blank. A bitplane fetch takes a sprite's slot
-//! when DDFSTRT is early (the bitplane wins): the sprite's word is not fetched on that line.
+//! when DDFSTRT is early (the bitplane wins): the sprite's word is not fetched on that line, and
+//! the pointer does not move. In the `Control` state that shifts the list: with the POS slot
+//! taken, the CTL slot reads the POS word as CTL, and the end-of-list check compares the stale
+//! POS of the last control fetch; with the CTL slot taken, the sprite stays in `Control` and the
+//! next line's POS slot reads the CTL word as POS. ESTIMATE: vAmiga (Task 24): the HRM says only
+//! that the sprite is lost; what the hardware fetches afterwards is this model's guess.
 //! Agnus also sees the 68000's and the copper's writes to SPRxPOS and SPRxCTL, for VSTART and
 //! VSTOP.
 
@@ -111,7 +116,9 @@ impl SpriteDma {
 
     /// Sprite `n`'s fetch in its first slot (`second` false) or its second: the word at its
     /// pointer, which moves on by 2, and the Denise register it goes to (0 POS, 1 CTL, 2 DATA,
-    /// 3 DATB). The CTL fetch decides what the sprite does next.
+    /// 3 DATB). The CTL fetch decides what the sprite does next. If a bitplane took the POS
+    /// slot, `pos[i]` is the last control fetch's (stale) and `word` the POS word: an ESTIMATE
+    /// (see the module doc).
     pub fn fetch(&mut self, chip: &PagedMem, n: u8, second: bool) -> (u16, u16) {
         let i = n as usize;
         let word = be16(chip, self.pt[i] as usize);
