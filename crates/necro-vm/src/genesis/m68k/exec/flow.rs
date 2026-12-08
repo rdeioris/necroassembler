@@ -10,12 +10,12 @@
 //! The returns pop their words from the stack in the order the vectors give: RTS the PC, high word
 //! first; RTR and RTE the PC's high word, then the status word below it, then the PC's low word.
 //! RTE, STOP and RESET are privileged. TRAP, TRAPV and CHK raise their exceptions (vectors 32-47,
-//! 7 and 6), whose processing is Task 14's; they raise before the `Ir`, so IRD still holds the
-//! instruction. STOP loads SR and stops the 68000 until an interrupt (Task 14) wakes it.
+//! 7 and 6; `exceptions.rs`); they raise before the `Ir`, so IRD still holds the instruction.
+//! STOP loads SR and stops the 68000 until an interrupt or a trace wakes it.
 
 use super::{condition, opcode, privileged, reg_x, C, N, V, Z};
 use crate::genesis::m68k::ea::{self, Mode, Size};
-use crate::genesis::m68k::{At, M68k, Op, Sz};
+use crate::genesis::m68k::{At, M68k, Op, Sz, STOPPED};
 use crate::genesis::timing::RESET_LINE;
 
 /// The program of a flow instruction, or None when `op` is not one.
@@ -140,7 +140,8 @@ fn dbcc(ops: &mut Vec<Op>) {
     let end = ahead(ops, 1 + 8 + 4);
     ops.push(Op::Jump(|_| true, end));
     debug_assert_eq!(ops.len(), expired as usize);
-    // the target's word, discarded; then the queue from past the displacement
+    // the target's word, discarded; then the queue from past the displacement. UNVERIFIED: at an
+    // odd target this fetch raises an address error; no vector shows whether the 68000 does.
     ops.extend([Op::Idle(2), Op::Do(branch_w), Op::Np, Op::Do(|c| c.pc = c.t.src), Op::Np, Op::Ir, Op::Np]);
     ops.push(Op::Jump(|_| true, end));
     debug_assert_eq!(ops.len(), cc_true as usize);
@@ -239,7 +240,7 @@ const CHK_NEGATIVE: u32 = 2;
 /// CHK <ea>,Dn: Dn's low word against the word operand. Above it, N <- Dn's sign; else below 0,
 /// N set; else N kept. Z, V and C are cleared and X kept (the vectors). Within the bounds, the
 /// prefetch then six idle clocks (10 clocks with a register). Out of them the prefetch, then
-/// exception 6 after four idle clocks (above) or six (negative); the processing (Task 14) is taken
+/// exception 6 after four idle clocks (above) or six (negative); the processing (`exceptions.rs`) is taken
 /// to start with the first four.
 fn chk(ops: &mut Vec<Op>, ea: Mode) {
     ea::address(ops, ea, Size::W);
@@ -269,11 +270,11 @@ fn chk(ops: &mut Vec<Op>, ea: Mode) {
 }
 
 /// STOP #<data> (privileged): SR <- the immediate, in IRC, then the 68000 stops with PC on the
-/// next instruction, until an interrupt above the new mask (Task 14) or a reset. No prefetch, four
+/// next instruction, until an interrupt above the new mask, a trace or a reset. No prefetch, four
 /// clocks (the manual's figure: no vector file covers STOP).
 fn stop(ops: &mut Vec<Op>) {
     privileged(ops);
-    ops.extend([Op::Do(|c| c.set_sr(c.irc)), Op::Idle(4), Op::Do(|c| c.stopped = true)]);
+    ops.extend([Op::Do(|c| c.set_sr(c.irc)), Op::Idle(4), Op::Do(|c| c.waiting = Some(STOPPED))]);
 }
 
 /// RESET (privileged): the RESET line asserted for `RESET_LINE` clocks, after four idle clocks
@@ -286,7 +287,7 @@ fn reset(ops: &mut Vec<Op>) {
 #[cfg(test)]
 mod tests {
     use crate::genesis::m68k::testbus::TestBus;
-    use crate::genesis::m68k::tests::{clocks_to_retire, run};
+    use crate::genesis::m68k::tests::{clocks_to_retire, exception, run};
     use crate::genesis::m68k::M68k;
     use crate::{Component, Reader, Writer};
 
@@ -385,18 +386,21 @@ mod tests {
         let mut cpu = M68k::new();
         cpu.d[0] = 11;
         cpu.d[1] = 10;
+        cpu.a[7] = 0x8000;
         cpu.begin_at(0x1000, 0x4181, 0x4E71);
-        run(&mut cpu, &mut bus, 20);
-        assert_eq!(cpu.halted.as_deref(), Some("exception 6 is not emulated yet"));
+        assert_eq!(exception(&mut cpu, &mut bus), (6, 0x1000));
+        assert_eq!(bus.word(0x7FFE), 0x1002, "the next instruction pushed");
     }
 
     #[test]
     fn trap_and_trapv_raise_their_vectors() {
         let mut bus = TestBus::default();
         let mut cpu = M68k::new();
+        cpu.a[7] = 0x8000;
+        bus.set_long(0xBC, 0x4000);
         cpu.begin_at(0x1000, 0x4E4F, 0x4E71); // trap #15
-        run(&mut cpu, &mut bus, 1);
-        assert_eq!(cpu.halted.as_deref(), Some("exception 47 is not emulated yet"));
+        assert_eq!(clocks_to_retire(&mut cpu, &mut bus), 34, "the trap retires when its processing ends");
+        assert_eq!((cpu.retired, cpu.ird_pc, cpu.a[7], bus.word(0x7FFE)), (Some(0x1000), 0x4000, 0x7FFA, 0x1002));
         let (_, _, n) = exec(0x4E76, 0x4E71, |_, _| {}); // trapv, V clear
         assert_eq!(n, 4);
     }
@@ -408,8 +412,7 @@ mod tests {
         let mut cpu = M68k::new();
         cpu.sr = 0;
         cpu.begin_at(0x1000, 0x4E70, 0x4E71);
-        run(&mut cpu, &mut bus, 1);
-        assert_eq!(cpu.halted.as_deref(), Some("exception 8 is not emulated yet"));
+        assert_eq!(exception(&mut cpu, &mut bus), (8, 0x1000));
     }
 
     #[test]
@@ -418,7 +421,7 @@ mod tests {
         let mut cpu = M68k::new();
         cpu.begin_at(0x1000, 0x4E72, 0x2300); // stop #$2300
         assert_eq!(clocks_to_retire(&mut cpu, &mut bus), 4);
-        assert!(cpu.stopped);
+        assert!(cpu.stopped());
         assert_eq!((cpu.sr, cpu.pc), (0x2300, 0x1004));
         run(&mut cpu, &mut bus, 100);
         assert!(bus.log.is_empty() && cpu.retired.is_none(), "nothing runs while stopped");
@@ -426,7 +429,7 @@ mod tests {
         cpu.save(&mut w);
         let mut copy = M68k::new();
         copy.restore(&mut Reader::new(&w.buf));
-        assert!(copy.stopped);
+        assert!(copy.stopped());
         let mut w2 = Writer::new();
         copy.save(&mut w2);
         assert_eq!(w.buf, w2.buf);

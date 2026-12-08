@@ -130,8 +130,10 @@ fn div<const SIGNED: bool>(c: &mut M68k) {
     let n = reg_x(c);
     let (dividend, divisor) = (c.d[n], c.t.data as u16);
     if divisor == 0 {
-        // Task 14 gives the exception its processing (and the clocks before it)
-        c.raise(5);
+        // its eight idle clocks are the exception's processing's; the vectors' one zero divisor
+        // clears N, Z, V and C
+        c.sr &= !(N | Z | V | C);
+        c.raise(crate::genesis::m68k::exceptions::ZERO_DIVIDE);
         return;
     }
     let clocks = if SIGNED { divs_clocks(dividend, divisor) } else { divu_clocks(dividend, divisor) };
@@ -271,8 +273,9 @@ mod tests {
         let mut cpu = M68k::new();
         cpu.d[0] = 1234;
         cpu.begin_at(0x1000, 0x80C1, 0x4E71); // divu.w d1,d0 with d1 = 0
-        crate::genesis::m68k::tests::run(&mut cpu, &mut bus, 10);
-        assert_eq!(cpu.halted.as_deref(), Some("exception 5 is not emulated yet"));
+        cpu.a[7] = 0x8000;
+        assert_eq!(crate::genesis::m68k::tests::exception(&mut cpu, &mut bus), (5, 0x1000));
         assert_eq!(cpu.d[0], 1234);
+        assert_eq!(bus.word(0x7FFE), 0x1000, "the vectors: the dividing instruction's address");
     }
 }

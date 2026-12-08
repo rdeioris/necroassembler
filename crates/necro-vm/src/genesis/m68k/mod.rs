@@ -11,9 +11,14 @@
 //! The prefetch queue is IRD (the opcode being executed) and IRC (the word after it). `Np`
 //! fetches the word at PC into IRC; `Ir` moves IRC into IRD, which is how the next instruction's
 //! opcode gets latched before the current one ends.
+//!
+//! When a program ends, the 68000 takes, in this order: a trace (the instruction began with T
+//! set), an interrupt (IPL above the mask, or level 7 on its rising edge), STOP's wait, or the
+//! instruction in IRD. Exceptions and interrupts are programs too (`exceptions.rs`).
 
 pub mod bus;
 pub mod ea;
+pub mod exceptions;
 pub mod exec;
 #[cfg(test)]
 pub mod testbus;
@@ -35,7 +40,8 @@ pub enum Sz {
 pub enum At {
     /// The temporary address `t.ea` plus a byte offset (2 for a long's low word).
     Ea(u8),
-    /// `t.vec` plus a byte offset, in data space: an exception's vector (Task 14).
+    /// `t.vec` plus a byte offset, in data space: an exception's vector, which the SingleStepTests
+    /// vectors read with FC 5.
     Vector(u8),
     /// `t.vec` plus a byte offset, in program space: reset's SSP and PC, which the MC68000 manual's
     /// vector table puts in supervisor program space (FC 6).
@@ -53,13 +59,26 @@ pub enum Op {
     /// fetched the target's first word).
     Ir,
     /// A read into `t.data`'s low word (or byte), or with `hi` its high word.
-    Read { at: At, sz: Sz, hi: bool },
+    Read {
+        at: At,
+        sz: Sz,
+        hi: bool,
+    },
     /// A write of `t.data`'s low word (or byte), or with `hi` its high word.
-    Write { at: At, sz: Sz, hi: bool },
+    Write {
+        at: At,
+        sz: Sz,
+        hi: bool,
+    },
     /// The read and the write of TAS's read-modify-write cycle (Task 10).
-    RmwRead { at: At },
-    RmwWrite { at: At },
-    /// Interrupt acknowledge: reads the vector number into `t.data` (Task 14).
+    RmwRead {
+        at: At,
+    },
+    RmwWrite {
+        at: At,
+    },
+    /// Interrupt acknowledge for the level of the `Program::Interrupt` running: reads the vector
+    /// number into `t.data` (0xFFFF: autovector).
     Iack,
     Idle(u8),
     /// A computation with the registers and temporaries.
@@ -73,8 +92,10 @@ pub enum Op {
 pub enum Program {
     Reset,
     Instr(u16),
-    /// An exception's processing, by vector number (Task 14).
+    /// An exception's processing, by vector number.
     Exception(u8),
+    /// An interrupt's processing, by level: its vector comes from the IACK cycle.
+    Interrupt(u8),
 }
 
 /// The temporaries a program works with.
@@ -84,12 +105,23 @@ pub struct Temps {
     pub data: u32,
     pub src: u32,
     pub count: u32,
+    /// The vector's address in the table, for `At::Vector` and `At::ProgVector`.
     pub vec: u32,
+    /// An exception's frame: the PC and SR it pushes; for an address error, the opcode in IRD,
+    /// the access's 32-bit address and the status word.
+    pub pc: u32,
+    pub sr: u32,
+    pub ir: u32,
+    pub fault: u32,
+    pub status: u32,
 }
 
 /// The wait causes the 68000 and the buses give, so `waiting` can be saved as an index. A cause
 /// missing here can't be saved: add it.
-const CAUSES: &[&str] = &[BUS_GRANTED, "test"];
+const CAUSES: &[&str] = &[BUS_GRANTED, "test", STOPPED];
+
+/// The cause shown while STOP waits for an interrupt or a trace.
+pub const STOPPED: &str = "stopped";
 
 /// The cause shown while another master holds the bus.
 const BUS_GRANTED: &str = "bus granted to DMA";
@@ -97,25 +129,21 @@ const BUS_GRANTED: &str = "bus granted to DMA";
 /// SR's bits the 68000 has: T, S, I2-I0, X, N, Z, V, C.
 const SR_MASK: u16 = 0xA71F;
 const SR_S: u16 = 0x2000;
+use self::exceptions::SR_T;
 
 /// The program's ops: instructions are decoded once, on first use, and kept.
 fn program(p: Program) -> &'static [Op] {
     static INSTR: OnceLock<Vec<OnceLock<Box<[Op]>>>> = OnceLock::new();
     static EXCEPTION: OnceLock<Vec<OnceLock<Box<[Op]>>>> = OnceLock::new();
+    static INTERRUPT: OnceLock<Box<[Op]>> = OnceLock::new();
     static RESET: OnceLock<Box<[Op]>> = OnceLock::new();
     match p {
         Program::Reset => RESET.get_or_init(reset_program),
         Program::Instr(op) => INSTR.get_or_init(|| (0..0x10000).map(|_| OnceLock::new()).collect())[op as usize]
             .get_or_init(|| exec::decode(op).into_boxed_slice()),
         Program::Exception(v) => EXCEPTION.get_or_init(|| (0..256).map(|_| OnceLock::new()).collect())[v as usize]
-            .get_or_init(|| {
-                // Task 14 gives each its processing.
-                vec![Op::Do(|c| {
-                    let Program::Exception(v) = c.prog else { unreachable!() };
-                    c.halted = Some(format!("exception {v} is not emulated yet"));
-                })]
-                .into_boxed_slice()
-            }),
+            .get_or_init(|| exceptions::program(v).into_boxed_slice()),
+        Program::Interrupt(_) => INTERRUPT.get_or_init(|| exceptions::interrupt_program().into_boxed_slice()),
     }
 }
 
@@ -157,16 +185,30 @@ pub struct M68k {
     pub irc: u16,
     /// The address of the instruction in IRD (for the trace, the panels and `retired`).
     pub ird_pc: u32,
-    /// What finished on the last tick: an instruction's address.
+    /// What finished on the last tick: an instruction's address. An instruction that raises an
+    /// exception (TRAP, CHK, an address error, ...) retires when the exception's processing ends,
+    /// with the handler's first opcode in IRD: a step over it stops in the handler, and it counts
+    /// once. An interrupt or a trace retires nothing.
     pub retired: Option<u32>,
+    /// The exception taken on the last tick (its handler's address read): its vector and the
+    /// address it was taken at (the instruction that raised it, or for an interrupt or a trace the
+    /// one that would have run next), 24 bits.
+    pub last_exception: Option<(u8, u32)>,
     /// The bus cycle in progress, for the panels: (access, clocks into it).
     pub current: Option<(Access, u8)>,
-    /// The last wait's cause, while waiting.
+    /// The last wait's cause, while waiting; `STOPPED` after a STOP, until an interrupt, a trace
+    /// or a reset.
     pub waiting: Option<&'static str>,
     pub halted: Option<String>,
-    /// STOP ran: no instruction runs until an interrupt (Task 14) or a reset.
-    pub stopped: bool,
     pub t: Temps,
+    /// IPL2-IPL0 as sampled on the last tick, and a level 7 that rose and is not taken yet (level 7
+    /// is taken on its rising edge, whatever the mask).
+    ipl: u8,
+    nmi: bool,
+    /// The running instruction began with T set: a trace exception follows it.
+    tracing: bool,
+    /// The exception's processing running was raised by an instruction, which retires at its end.
+    from_instr: bool,
     /// The program running, the op it is on and the clocks spent in that op.
     prog: Program,
     op: usize,
@@ -204,8 +246,12 @@ impl M68k {
             current: None,
             waiting: None,
             halted: None,
-            stopped: false,
+            last_exception: None,
             t: Temps::default(),
+            ipl: 0,
+            nmi: false,
+            tracing: false,
+            from_instr: false,
             prog: Program::Reset,
             op: 0,
             clock: 0,
@@ -220,7 +266,8 @@ impl M68k {
     /// Starts the reset program: SSP from $000000, PC from $000004, then two prefetches.
     pub fn reset(&mut self) {
         self.halted = None;
-        self.stopped = false;
+        self.tracing = false;
+        self.from_instr = false;
         self.start(Program::Reset);
     }
 
@@ -232,6 +279,11 @@ impl M68k {
         self.ird_pc = pc;
         self.pc = pc.wrapping_add(4);
         self.start(Program::Instr(ird));
+    }
+
+    /// STOP is waiting for an interrupt.
+    pub fn stopped(&self) -> bool {
+        self.waiting == Some(STOPPED)
     }
 
     /// The opcode of the instruction whose program is running, None during reset or an
@@ -273,14 +325,37 @@ impl M68k {
         self.waiting = None;
         if let Program::Instr(_) = p {
             self.instr_pc = self.ird_pc;
+            self.tracing = self.sr & SR_T != 0;
         }
     }
 
     /// One clock.
     pub fn tick(&mut self, bus: &mut impl CpuBus, trace: &mut Trace, cycle: u64) {
         self.retired = None;
-        if self.halted.is_some() || self.stopped {
-            return;
+        self.last_exception = None;
+        let ipl = bus.ipl() & 7;
+        if ipl == 7 && self.ipl != 7 {
+            self.nmi = true;
+        }
+        self.ipl = ipl;
+        if self.halted.is_none() {
+            self.clock_once(bus, trace, cycle);
+        }
+        if let Some((v, _)) = self.last_exception {
+            trace.point(Lane::Exception, cycle, "exception", || self.exception_text(v));
+        }
+    }
+
+    fn clock_once(&mut self, bus: &mut impl CpuBus, trace: &mut Trace, cycle: u64) {
+        if self.stopped() {
+            match self.interrupt_level() {
+                // the processing starts on this clock
+                Some(level) => self.interrupt(level),
+                None => {
+                    self.wait(STOPPED, trace, cycle);
+                    return;
+                }
+            }
         }
         if self.fresh {
             self.fresh = false;
@@ -289,8 +364,11 @@ impl M68k {
         if let Program::Instr(op) = self.prog {
             trace.span(Lane::M68k, cycle, "instr", self.prog_start, || format!("{op:04X}"));
         }
-        if !self.run_free() {
+        if !self.run_free(cycle) {
             return;
+        }
+        if let Program::Exception(_) | Program::Interrupt(_) = self.prog {
+            trace.span(Lane::Exception, cycle, "exception", self.prog_start, || self.program_name());
         }
         let ops = program(self.prog);
         let Some(&op) = ops.get(self.op) else {
@@ -308,7 +386,7 @@ impl M68k {
             self.op += 1;
             self.clock = 0;
             self.ready = false;
-            if self.run_free() && self.op >= program(self.prog).len() {
+            if self.run_free(cycle + 1) && self.op >= program(self.prog).len() {
                 self.finish();
             }
         }
@@ -317,8 +395,9 @@ impl M68k {
     /// Runs the ops that take no clock, up to the next one that does or the program's end.
     /// False when one of them halted the 68000. A `Do` may start another program (see `raise`):
     /// the op index moves on before it runs and the ops are looked up again each step, so the
-    /// new program goes on from its op 0.
-    fn run_free(&mut self) -> bool {
+    /// new program goes on from its op 0, and its first clock is `next` (this tick's cycle when
+    /// run before the tick's clocked op, the next one when run after it).
+    fn run_free(&mut self, next: u64) -> bool {
         while let Some(&op) = program(self.prog).get(self.op) {
             match op {
                 Op::Do(f) => {
@@ -326,6 +405,10 @@ impl M68k {
                     f(self);
                     if self.halted.is_some() {
                         return false;
+                    }
+                    if self.fresh {
+                        self.fresh = false;
+                        self.prog_start = next;
                     }
                 }
                 Op::Jump(cond, to) => self.op = if cond(self) { to as usize } else { self.op + 1 },
@@ -342,22 +425,139 @@ impl M68k {
     }
 
     /// Leaves the program running for the processing of exception `vector`, from a `Do` (CHK,
-    /// a division by zero, TRAP, a privilege violation, an illegal instruction, an address error).
-    /// The program itself is Task 14's.
+    /// a division by zero, TRAP, TRAPV, a privilege violation, an illegal instruction, line A or
+    /// F). The PC the frame pushes is worked out here, from where each raises: TRAP before its
+    /// prefetch, TRAPV and CHK after it, the others at the instruction itself.
     pub fn raise(&mut self, vector: u8) {
+        use self::exceptions::*;
+        self.t.pc = match vector {
+            32..=47 => self.pc.wrapping_sub(2),
+            TRAPV | CHK => self.pc.wrapping_sub(4),
+            _ => self.instr_pc,
+        };
+        self.enter_exception(vector);
+    }
+
+    /// Starts exception `vector`'s processing for the instruction running (or for an exception's
+    /// processing that faulted, which keeps the instruction it was for).
+    fn enter_exception(&mut self, vector: u8) {
+        if let Program::Instr(_) = self.prog {
+            self.from_instr = true;
+        }
+        if !exceptions::completes_instruction(vector) {
+            self.tracing = false;
+        }
         self.start(Program::Exception(vector));
     }
 
-    /// The last op of the program ended: an instruction retires, and the one in IRD starts, unless
-    /// it was a STOP.
-    fn finish(&mut self) {
-        if let Program::Instr(_) = self.prog {
-            self.retired = Some(self.instr_pc);
-        }
-        if self.stopped {
+    /// A word access at an odd address: an address error, or while one is being processed a
+    /// double bus fault, which halts the 68000.
+    fn address_error(&mut self, op: Op, acc: &Access) {
+        if self.prog == Program::Exception(exceptions::ADDRESS_ERROR) {
+            self.halted =
+                Some(format!("double bus fault: address error at {:06X} in an address error's processing", acc.addr));
             return;
         }
-        // Task 14 checks trace, pending interrupts and STOP here.
+        let fault = match op {
+            Op::Np => self.pc,
+            Op::Read { at, .. } | Op::Write { at, .. } => match at {
+                At::Ea(o) => self.t.ea.wrapping_add(o as u32),
+                At::Vector(o) | At::ProgVector(o) => self.t.vec.wrapping_add(o as u32),
+            },
+            _ => acc.addr,
+        };
+        let read = acc.kind != Kind::Write;
+        // the vectors: I/N is set for a prefetch, clear for an operand's access
+        let not_instr = acc.kind == Kind::Fetch;
+        // IR is the instruction's opcode, even once its `Ir` has moved the next one into IRD
+        let ir = self.opcode().unwrap_or(self.ird);
+        self.t.fault = fault;
+        self.t.ir = ir as u32;
+        self.t.status = (ir & 0xFFE0) as u32 | (read as u32) << 4 | (not_instr as u32) << 3 | acc.fc as u32;
+        self.t.pc = self.pc.wrapping_sub(4);
+        self.enter_exception(exceptions::ADDRESS_ERROR);
+    }
+
+    /// The interrupt level to take at an instruction's end: a level 7 that rose, or one above the
+    /// mask.
+    fn interrupt_level(&self) -> Option<u8> {
+        if self.nmi {
+            return Some(7);
+        }
+        (self.ipl > (self.sr >> 8 & 7) as u8).then_some(self.ipl)
+    }
+
+    /// The PC an interrupt or a trace pushes: the instruction that would run next (after a STOP,
+    /// the one past it: STOP leaves IRD and `ird_pc` on itself).
+    fn next_pc(&self) -> u32 {
+        if self.stopped() {
+            self.pc
+        } else {
+            self.ird_pc
+        }
+    }
+
+    /// Starts an interrupt's processing.
+    fn interrupt(&mut self, level: u8) {
+        if level == 7 {
+            self.nmi = false;
+        }
+        self.t.pc = self.next_pc();
+        self.from_instr = false;
+        self.start(Program::Interrupt(level));
+    }
+
+    /// Records the exception whose handler has just been read, for the breakpoints and the trace.
+    fn taken(&mut self, vector: u8) {
+        let at = if self.from_instr { self.instr_pc } else { self.t.pc };
+        self.last_exception = Some((vector, at & 0xFF_FFFF));
+    }
+
+    /// The running exception's or interrupt's name.
+    fn program_name(&self) -> String {
+        match self.prog {
+            Program::Interrupt(level) => format!("level {level} interrupt"),
+            Program::Exception(v) => exceptions::name(v),
+            _ => String::new(),
+        }
+    }
+
+    /// `TRAP #0 → 000400`, `level 6 interrupt → 000200`, `address error reading 002001`.
+    fn exception_text(&self, vector: u8) -> String {
+        if vector == exceptions::ADDRESS_ERROR {
+            let rw = if self.t.status & 0x10 != 0 { "reading" } else { "writing" };
+            format!("address error {rw} {:06X}", self.t.fault & 0xFF_FFFF)
+        } else {
+            format!("{} → {:06X}", self.program_name(), self.pc & 0xFF_FFFF)
+        }
+    }
+
+    /// The last op of the program ended: an instruction retires (or the one an exception was
+    /// raised by); then, in this order, a trace if the instruction began with T set, an interrupt
+    /// above the mask (or a level 7 that rose), STOP's wait, or the instruction in IRD.
+    fn finish(&mut self) {
+        match self.prog {
+            Program::Instr(_) => self.retired = Some(self.instr_pc),
+            Program::Exception(_) | Program::Interrupt(_) if self.from_instr => {
+                self.retired = Some(self.instr_pc);
+                self.from_instr = false;
+            }
+            _ => {}
+        }
+        if self.tracing {
+            self.tracing = false;
+            self.t.pc = self.next_pc();
+            self.from_instr = false;
+            self.start(Program::Exception(exceptions::TRACE));
+            return;
+        }
+        if let Some(level) = self.interrupt_level() {
+            self.interrupt(level);
+            return;
+        }
+        if self.stopped() {
+            return;
+        }
         self.start(Program::Instr(self.ird));
     }
 
@@ -385,8 +585,10 @@ impl M68k {
             Op::RmwRead { at: a } => (Kind::Read, at(a), true, data_fc, 0, true),
             Op::RmwWrite { at: a } => (Kind::Write, at(a), true, data_fc, self.t.data as u16 & 0xFF, true),
             // The level being acknowledged goes out on A3-A1, every other address line high.
-            // Task 14 puts the level in `t.vec` before the Iack.
-            Op::Iack => (Kind::Iack, 0xFF_FFF1 | (self.t.vec & 7) << 1, true, 7, 0, false),
+            Op::Iack => {
+                let Program::Interrupt(level) = self.prog else { unreachable!("an IACK outside an interrupt") };
+                (Kind::Iack, 0xFF_FFF1 | ((level & 7) as u32) << 1, true, 7, 0, false)
+            }
             _ => unreachable!("not a bus op"),
         };
         Access { kind, addr, byte, fc, value, rmw }
@@ -395,13 +597,13 @@ impl M68k {
     /// One clock of a bus op; true on its last clock.
     fn bus_clock(&mut self, op: Op, bus: &mut impl CpuBus, trace: &mut Trace, cycle: u64) -> bool {
         if self.clock == 0 && self.current.is_none() {
-            // A word at an odd address is an address error, found before the cycle starts. Task 14
-            // gives the exception its processing. Unlike a raise from a Do, which runs the new
-            // program's op 0 on the same clock, this one spends the clock: the exception's program
-            // starts on the next tick.
+            // A word at an odd address is an address error, found before the cycle starts. Unlike a
+            // raise from a Do, which runs the new program's op 0 on the same clock, this one spends
+            // the clock: the exception's program starts on the next tick (and its idle clocks
+            // count this one).
             let acc = self.access(op);
             if !acc.byte && acc.addr & 1 != 0 && acc.kind != Kind::Iack {
-                self.raise(3);
+                self.address_error(op, &acc);
                 return false;
             }
             // the write of a read-modify-write keeps the bus, and its span starts at the read
@@ -513,7 +715,14 @@ impl Component for M68k {
         w.opt_u32(self.retired);
         w.bool(self.halted.is_some());
         w.bytes(self.halted.as_deref().unwrap_or("").as_bytes());
-        w.bool(self.stopped);
+        w.bool(self.last_exception.is_some());
+        let (v, at) = self.last_exception.unwrap_or((0, 0));
+        w.u8(v);
+        w.u32(at);
+        w.u8(self.ipl);
+        w.bool(self.nmi);
+        w.bool(self.tracing);
+        w.bool(self.from_instr);
         match self.prog {
             Program::Reset => w.u8(0),
             Program::Instr(op) => {
@@ -524,11 +733,16 @@ impl Component for M68k {
                 w.u8(2);
                 w.u8(v);
             }
+            Program::Interrupt(level) => {
+                w.u8(3);
+                w.u8(level);
+            }
         }
         w.u32(self.op as u32);
         w.u8(self.clock);
         w.bool(self.ready);
-        for v in [self.t.ea, self.t.data, self.t.src, self.t.count, self.t.vec] {
+        let t = &self.t;
+        for v in [t.ea, t.data, t.src, t.count, t.vec, t.pc, t.sr, t.ir, t.fault, t.status] {
             w.u32(v);
         }
         let cause = self.waiting.map(|c| CAUSES.iter().position(|&k| k == c).expect("a cause missing from CAUSES"));
@@ -564,16 +778,34 @@ impl Component for M68k {
         let halted = r.bool();
         let text = String::from_utf8_lossy(r.bytes()).into_owned();
         self.halted = halted.then_some(text);
-        self.stopped = r.bool();
+        let some = r.bool();
+        let (v, at) = (r.u8(), r.u32());
+        self.last_exception = some.then_some((v, at));
+        self.ipl = r.u8();
+        self.nmi = r.bool();
+        self.tracing = r.bool();
+        self.from_instr = r.bool();
         self.prog = match r.u8() {
             0 => Program::Reset,
             1 => Program::Instr(r.u16()),
-            _ => Program::Exception(r.u8()),
+            2 => Program::Exception(r.u8()),
+            _ => Program::Interrupt(r.u8()),
         };
         self.op = r.u32() as usize;
         self.clock = r.u8();
         self.ready = r.bool();
-        self.t = Temps { ea: r.u32(), data: r.u32(), src: r.u32(), count: r.u32(), vec: r.u32() };
+        self.t = Temps {
+            ea: r.u32(),
+            data: r.u32(),
+            src: r.u32(),
+            count: r.u32(),
+            vec: r.u32(),
+            pc: r.u32(),
+            sr: r.u32(),
+            ir: r.u32(),
+            fault: r.u32(),
+            status: r.u32(),
+        };
         self.waiting = CAUSES.get(r.u8() as usize).copied();
         let some = r.bool();
         let kind = [Kind::Fetch, Kind::Read, Kind::Write, Kind::Iack][r.u8() as usize];
@@ -597,6 +829,18 @@ pub(crate) mod tests {
         for c in 0..clocks {
             cpu.tick(bus, &mut t, c);
         }
+    }
+
+    /// Runs until an exception's handler is read: its vector and the address it was taken at.
+    pub fn exception(cpu: &mut M68k, bus: &mut TestBus) -> (u8, u32) {
+        let mut t = Trace::default();
+        for c in 1..10_000 {
+            cpu.tick(bus, &mut t, c);
+            if let Some(e) = cpu.last_exception {
+                return e;
+            }
+        }
+        panic!("no exception");
     }
 
     /// The clocks until the next instruction retires.
@@ -679,15 +923,18 @@ pub(crate) mod tests {
 
     #[test]
     fn a_do_can_hand_over_to_another_program_which_starts_at_its_op_0() {
-        // Line 1111 raises exception 11 from a Do; the exception's program (a halting Do until Task
-        // 14) must run from its op 0 on the same clock.
+        // Line 1111 raises exception 11 from a Do; the exception's program must run from its op 0
+        // (which moves SP down past the frame) on the same clock.
         let mut bus = TestBus::default();
         let mut cpu = M68k::new();
+        cpu.a[7] = 0x8000;
         cpu.begin_at(0x1000, 0xF000, 0x4E71);
-        run(&mut cpu, &mut bus, 1);
+        let mut t = Trace::on();
+        cpu.tick(&mut bus, &mut t, 7);
         assert_eq!(cpu.prog, Program::Exception(11));
-        assert_eq!(cpu.halted.as_deref(), Some("exception 11 is not emulated yet"), "op 0 ran");
+        assert_eq!(cpu.a[7], 0x7FFA, "op 0 ran");
         assert!(bus.log.is_empty());
+        assert_eq!(cpu.prog_start, 7, "the processing starts on the raising clock");
     }
 
     #[test]

@@ -78,12 +78,38 @@ pub fn move_(ops: &mut Vec<Op>, size: Size, src: Mode, dst: Mode) {
             ops.push(Op::Np);
             ops.push(Op::Do(STORE_A[n as usize][size as usize])); // MOVEA: sign-extends a word
         }
+        Mode::PreDec(_) if size == Size::L => {
+            // A long goes out low word first, and An moves down a word before each: after an
+            // address error on the first, An is 2 down (the vectors)
+            ops.extend([
+                Op::Do(|c| {
+                    let n = reg_x(c);
+                    c.a[n] = c.a[n].wrapping_sub(2);
+                    c.t.ea = c.a[n].wrapping_sub(2);
+                }),
+                Op::Ir,
+                Op::Np,
+                Op::Write { at: At::Ea(2), sz: Sz::Word, hi: false },
+                Op::Do(|c| {
+                    let n = reg_x(c);
+                    c.a[n] = c.a[n].wrapping_sub(2);
+                }),
+                Op::Write { at: At::Ea(0), sz: Sz::Word, hi: true },
+            ]);
+        }
         Mode::PreDec(_) => {
             // the vectors: to -(An) the closing prefetch comes before the write, and the write
             // takes no idle clocks
             ea::write_address(ops, dst, size);
             ops.extend([Op::Ir, Op::Np]);
             ea::write(ops, dst, size);
+        }
+        Mode::PostInc(n) => {
+            // An moves past the operand after the write: an address error leaves it (the vectors)
+            ops.push(Op::Do(ea::IND[n as usize]));
+            ea::write(ops, dst, size);
+            ops.push(Op::Do(ea::POST_INC_AFTER[n as usize][size as usize]));
+            ops.extend([Op::Ir, Op::Np]);
         }
         Mode::AbsL if src.is_memory() => {
             // the vectors: after a memory source, the write goes out as soon as the address's low
@@ -388,7 +414,13 @@ fn movem(ops: &mut Vec<Op>, op: u16, ea: Mode) -> Option<()> {
     ops.extend([Op::Do(|c| c.t.count = c.irc as u32), Op::Np]);
     match ea {
         // the loop moves the address; An is written at the end
-        Mode::PreDec(_) | Mode::PostInc(_) => ops.push(Op::Do(|c| c.t.ea = c.a[reg_y(c)])),
+        Mode::PreDec(_) => ops.push(Op::Do(|c| c.t.ea = c.a[reg_y(c)])),
+        // the vectors: after an address error on the first read, An is a word past where it was
+        Mode::PostInc(_) => ops.push(Op::Do(|c| {
+            let n = reg_y(c);
+            c.t.ea = c.a[n];
+            c.a[n] = c.t.ea.wrapping_add(2);
+        })),
         _ => ea::address(ops, ea, size),
     }
     let predec = matches!(ea, Mode::PreDec(_));
@@ -587,7 +619,7 @@ mod tests {
         let mut cpu = M68k::new();
         cpu.sr = 0x0000;
         cpu.begin_at(0x1000, 0x46C0, 0x4E71); // move d0,sr
-        crate::genesis::m68k::tests::run(&mut cpu, &mut bus, 4);
-        assert_eq!(cpu.halted.as_deref(), Some("exception 8 is not emulated yet"));
+        assert_eq!(crate::genesis::m68k::tests::exception(&mut cpu, &mut bus), (8, 0x1000));
+        assert_eq!(cpu.sr, 0x2000, "supervisor mode, SR untouched by the move");
     }
 }

@@ -20,6 +20,7 @@ pub mod muldiv;
 pub mod shift;
 
 use super::ea::Size;
+use super::exceptions::{ILLEGAL, PRIVILEGE};
 use super::{M68k, Op};
 
 /// SR's condition codes.
@@ -44,9 +45,8 @@ pub fn decode(op: u16) -> Vec<Op> {
             .or_else(|| shift::decode(op))
             .or_else(|| muldiv::decode(op))
             .or_else(|| bcd::decode(op))
-            .unwrap_or_else(|| {
-                vec![Op::Do(|c| c.halted = Some(format!("{:04X} at {:06X} is not emulated yet", opcode(c), c.ird_pc)))]
-            }),
+            // every other opcode (ILLEGAL, 4AFC, among them) is an illegal instruction
+            .unwrap_or_else(|| vec![Op::Do(|c| c.raise(ILLEGAL))]),
     }
 }
 
@@ -72,7 +72,7 @@ pub type PerSize = [fn(&mut M68k); 3];
 pub fn privileged(ops: &mut Vec<Op>) {
     ops.push(Op::Do(|c| {
         if !c.supervisor() {
-            c.raise(8);
+            c.raise(PRIVILEGE);
         }
     }));
 }

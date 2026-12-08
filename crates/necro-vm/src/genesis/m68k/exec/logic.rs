@@ -394,9 +394,8 @@ mod tests {
         let mut cpu = M68k::new();
         cpu.sr = 0;
         cpu.begin_at(0x1000, 0x007C, 0x0700); // ori #$0700,sr
-        run(&mut cpu, &mut bus, 10);
-        assert_eq!(cpu.halted.as_deref(), Some("exception 8 is not emulated yet"));
-        assert!(bus.log.is_empty());
+        assert_eq!(crate::genesis::m68k::tests::exception(&mut cpu, &mut bus), (8, 0x1000));
+        assert!(bus.log.iter().all(|l| l.0 != Kind::Fetch || l.1 != 0x1004), "no prefetch past the instruction");
     }
 
     #[test]

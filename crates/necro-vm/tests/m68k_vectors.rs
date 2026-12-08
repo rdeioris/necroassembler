@@ -1,202 +1,12 @@
 //! SingleStepTests' 68000 vectors (fetched into target/68000-tests by
 //! tools/vm/fetch-68000-tests.py; never committed): every instruction's registers, RAM, bus
-//! cycles and length. Files in MUST_PASS must pass completely; the others are reported.
+//! cycles and length. Every file must pass completely, the tests in BAD_DATA excepted.
 
 use necro_vm::genesis::m68k::bus::{Access, CpuBus, Kind, Reply};
 use necro_vm::genesis::m68k::M68k;
 use necro_vm::Trace;
 use std::collections::HashMap;
 use std::path::PathBuf;
-
-/// Files that must pass with no failure. Each 68000 task adds its own.
-const MUST_PASS: &[&str] = &[
-    "NOP",
-    // Task 8: the moves
-    "MOVE.b",
-    "MOVE.w",
-    "MOVE.l",
-    "MOVEA.w",
-    "MOVEA.l",
-    "MOVE.q",
-    "LEA",
-    "PEA",
-    "CLR.b",
-    "CLR.w",
-    "CLR.l",
-    "TST.b",
-    "TST.w",
-    "TST.l",
-    "EXT.w",
-    "EXT.l",
-    "SWAP",
-    "EXG",
-    "MOVEfromSR",
-    "MOVEtoSR",
-    "MOVEtoCCR",
-    "MOVEfromUSP",
-    "MOVEtoUSP",
-    "MOVEM.w",
-    "MOVEM.l",
-    "MOVEP.w",
-    "MOVEP.l",
-    "LINK",
-    "UNLINK",
-    // Task 9: the arithmetic
-    "ADD.b",
-    "ADD.w",
-    "ADD.l",
-    "SUB.b",
-    "SUB.w",
-    "SUB.l",
-    "CMP.b",
-    "CMP.w",
-    "CMP.l",
-    "ADDX.b",
-    "ADDX.w",
-    "ADDX.l",
-    "SUBX.b",
-    "SUBX.w",
-    "SUBX.l",
-    "NEG.b",
-    "NEG.w",
-    "NEG.l",
-    "NEGX.b",
-    "NEGX.w",
-    "NEGX.l",
-    "ADDA.w",
-    "ADDA.l",
-    "SUBA.w",
-    "SUBA.l",
-    "CMPA.w",
-    "CMPA.l",
-    // Task 10: logic, bits, Scc and TAS
-    "AND.b",
-    "AND.w",
-    "AND.l",
-    "OR.b",
-    "OR.w",
-    "OR.l",
-    "EOR.b",
-    "EOR.w",
-    "EOR.l",
-    "NOT.b",
-    "NOT.w",
-    "NOT.l",
-    "ANDItoCCR",
-    "ANDItoSR",
-    "ORItoCCR",
-    "ORItoSR",
-    "EORItoCCR",
-    "EORItoSR",
-    "BTST",
-    "BCHG",
-    "BCLR",
-    "BSET",
-    "Scc",
-    "TAS",
-    // Task 11: shifts and rotates
-    "ASL.b",
-    "ASL.w",
-    "ASL.l",
-    "ASR.b",
-    "ASR.w",
-    "ASR.l",
-    "LSL.b",
-    "LSL.w",
-    "LSL.l",
-    "LSR.b",
-    "LSR.w",
-    "LSR.l",
-    "ROL.b",
-    "ROL.w",
-    "ROL.l",
-    "ROR.b",
-    "ROR.w",
-    "ROR.l",
-    "ROXL.b",
-    "ROXL.w",
-    "ROXL.l",
-    "ROXR.b",
-    "ROXR.w",
-    "ROXR.l",
-    // Task 12: multiply, divide and BCD
-    "MULU",
-    "MULS",
-    "DIVU",
-    "DIVS",
-    "ABCD",
-    "SBCD",
-    "NBCD",
-    // Task 13: program flow
-    "Bcc",
-    "BSR",
-    "DBcc",
-    "JMP",
-    "JSR",
-    "RTS",
-    "RTR",
-    "RTE",
-    "TRAP",
-    "TRAPV",
-    "CHK",
-    "RESET",
-];
-
-/// Tests skipped because they need exceptions (Task 14 empties this): (file, test name).
-const NEEDS_EXCEPTIONS: &[(&str, &str)] = &[];
-
-/// The exceptions whose processing is Task 14's that the rule below skips tests for: (vector, the
-/// addresses its two words are read at, whether its processing starts with idle clocks). An address
-/// error, a division by zero, CHK, TRAPV, a privilege violation and TRAP #0-#15. TRAPV's alone
-/// starts at once with the stack frame: in its vectors the prefetch is followed by a write.
-const PENDING_EXCEPTIONS: &[(u8, u32, u32, bool)] = &[
-    (3, 0xC, 0xE, true),
-    (5, 0x14, 0x16, true),
-    (6, 0x18, 0x1A, true),
-    (7, 0x1C, 0x1E, false),
-    (8, 0x20, 0x22, true),
-    (32, 0x80, 0x82, true),
-    (33, 0x84, 0x86, true),
-    (34, 0x88, 0x8A, true),
-    (35, 0x8C, 0x8E, true),
-    (36, 0x90, 0x92, true),
-    (37, 0x94, 0x96, true),
-    (38, 0x98, 0x9A, true),
-    (39, 0x9C, 0x9E, true),
-    (40, 0xA0, 0xA2, true),
-    (41, 0xA4, 0xA6, true),
-    (42, 0xA8, 0xAA, true),
-    (43, 0xAC, 0xAE, true),
-    (44, 0xB0, 0xB2, true),
-    (45, 0xB4, 0xB6, true),
-    (46, 0xB8, 0xBA, true),
-    (47, 0xBC, 0xBE, true),
-];
-
-/// The other tests that need exceptions, by rule rather than by name (there are tens of thousands):
-/// the vectors expect one of `PENDING_EXCEPTIONS` (they read its vector), the 68000 raised that
-/// same exception, whose processing is Task 14's, and it got there at the same point: the bus
-/// cycles it ran (`done`) are exactly the vectors' up to the exception, whose first entry is its
-/// idle clocks (TRAPV's: its first stack write). Task 14 removes the rule.
-fn needs_exception(t: &Test, cpu: &M68k, done: &[(Tx, bool)]) -> bool {
-    let pending = PENDING_EXCEPTIONS.iter().find(|&&(v, hi, lo, _)| {
-        let reads_vector = |w: &[Tx]| match (&w[0], &w[1]) {
-            (Tx::Bus('r', _, _, a, false, _), Tx::Bus('r', _, _, b, false, _)) => *a == hi && *b == lo,
-            _ => false,
-        };
-        let halted = format!("exception {v} is not emulated yet");
-        t.tx.windows(2).any(reads_vector) && cpu.halted.as_deref() == Some(halted.as_str())
-    });
-    let Some(&(_, _, _, idle_first)) = pending else {
-        return false;
-    };
-    let mut done = merge_rmw(done.to_vec());
-    if let (true, Some(Tx::Idle(_))) = (idle_first, done.last()) {
-        done.pop();
-    }
-    let first = |x: &Tx| if idle_first { matches!(x, Tx::Idle(_)) } else { matches!(x, Tx::Bus('w', ..)) };
-    t.tx.len() > done.len() && t.tx.starts_with(&done) && first(&t.tx[done.len()])
-}
 
 /// Tests whose data is wrong (github.com/SingleStepTests/680x0/issues/4): (file, test name).
 /// The two ASL.b tests, numbers 1583 and 1761 of the file.
@@ -485,26 +295,8 @@ fn merge_rmw(raw: Vec<(Tx, bool)>) -> Vec<Tx> {
     tx
 }
 
-/// How a test ended.
-enum Outcome {
-    Pass,
-    /// It needs an exception that is not emulated yet.
-    Skip,
-    /// The first difference.
-    Fail(String),
-}
-
-/// Runs one test.
-fn run(t: &Test) -> Outcome {
-    match run_(t) {
-        Ok(()) => Outcome::Pass,
-        Err(None) => Outcome::Skip,
-        Err(Some(e)) => Outcome::Fail(e),
-    }
-}
-
-/// `Err(Some(..))` names the first difference; `Err(None)` is a skip.
-fn run_(t: &Test) -> Result<(), Option<String>> {
+/// Runs one test; the error names the first difference.
+fn run(t: &Test) -> Result<(), String> {
     let mut bus = Bus::default();
     for &(a, b) in &t.ram_i {
         bus.mem.insert(a, b);
@@ -527,14 +319,11 @@ fn run_(t: &Test) -> Result<(), Option<String>> {
             break;
         }
         if clocks > 200_000 {
-            return Err(Some("never finished".into()));
+            return Err("never finished".into());
         }
     }
-    if needs_exception(t, &cpu, &bus.tx) {
-        return Err(None);
-    }
     if let Some(h) = &cpu.halted {
-        return Err(Some(format!("halted: {h}")));
+        return Err(format!("halted: {h}"));
     }
     if clocks > bus.last_end {
         bus.tx.push((Tx::Idle((clocks - bus.last_end) as u32), false));
@@ -555,19 +344,19 @@ fn run_(t: &Test) -> Result<(), Option<String>> {
     ];
     for k in 0..21 {
         if got[k] != f[k] {
-            return Err(Some(format!("{} is {:X}, expected {:X}", NAMES[k], got[k], f[k])));
+            return Err(format!("{} is {:X}, expected {:X}", NAMES[k], got[k], f[k]));
         }
     }
     for &(a, b) in &t.ram_f {
         if bus.byte(a) != b {
-            return Err(Some(format!("RAM {a:06X} is {:02X}, expected {b:02X}", bus.byte(a))));
+            return Err(format!("RAM {a:06X} is {:02X}, expected {b:02X}", bus.byte(a)));
         }
     }
     if tx != t.tx {
-        return Err(Some(format!("bus: {tx:?}\nexpected {:?}", t.tx)));
+        return Err(format!("bus: {tx:?}\nexpected {:?}", t.tx));
     }
     if clocks as u32 != t.length {
-        return Err(Some(format!("{clocks} clocks, expected {}", t.length)));
+        return Err(format!("{clocks} clocks, expected {}", t.length));
     }
     Ok(())
 }
@@ -604,13 +393,13 @@ fn every_file_is_planned() {
     assert!(missing.is_empty(), "files no task covers: {missing:?}");
 }
 
-/// A partial fetch must not pass quietly: when there are vectors, every MUST_PASS file is there.
+/// A partial fetch must not pass quietly: when there are vectors, every PLANNED file is there.
 #[test]
-fn every_must_pass_file_is_present() {
+fn every_planned_file_is_present() {
     let Some(files) = files() else { return };
     let names: Vec<String> = files.iter().map(|f| stem(f)).collect();
-    let missing: Vec<&&str> = MUST_PASS.iter().filter(|m| !names.iter().any(|n| n == **m)).collect();
-    assert!(missing.is_empty(), "MUST_PASS files missing from {}: {missing:?}", dir().display());
+    let missing: Vec<&str> = PLANNED.iter().map(|p| p.0).filter(|m| !names.iter().any(|n| n == m)).collect();
+    assert!(missing.is_empty(), "PLANNED files missing from {}: {missing:?}", dir().display());
 }
 
 /// Every file, or with `M68K_ONLY=MOVE.w,LEA` only those; `M68K_SHOW=<n>` prints the first n
@@ -633,14 +422,13 @@ fn vectors() {
         let (mut fails, mut skips, mut shown) = (0, 0, vec![]);
         for t in &tests {
             let key = (name.as_str(), t.name.as_str());
-            if BAD_DATA.contains(&key) || NEEDS_EXCEPTIONS.contains(&key) {
+            if BAD_DATA.contains(&key) {
                 skips += 1;
                 continue;
             }
             match run(t) {
-                Outcome::Pass => {}
-                Outcome::Skip => skips += 1,
-                Outcome::Fail(e) => {
+                Ok(()) => {}
+                Err(e) => {
                     fails += 1;
                     if shown.len() < show {
                         shown.push(format!("{}: {e}", t.name));
@@ -654,7 +442,7 @@ fn vectors() {
             tests.len(),
             shown.iter().map(|f| format!("\n    {f}")).collect::<String>()
         );
-        if fails > 0 && MUST_PASS.contains(&name.as_str()) {
+        if fails > 0 {
             failed.push(format!("{name}: {}", shown.first().map_or("(M68K_SHOW=0)", |s| s.as_str())));
         }
     }

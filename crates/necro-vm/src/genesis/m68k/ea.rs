@@ -163,6 +163,9 @@ fn post_inc<const N: usize, const S: u8>(c: &mut M68k) {
     c.t.ea = c.a[N];
     c.a[N] = c.a[N].wrapping_add(step(N, S));
 }
+fn post_inc_after<const N: usize, const S: u8>(c: &mut M68k) {
+    c.a[N] = c.a[N].wrapping_add(step(N, S));
+}
 fn pre_dec<const N: usize, const S: u8>(c: &mut M68k) {
     c.a[N] = c.a[N].wrapping_sub(step(N, S));
     c.t.ea = c.a[N];
@@ -206,9 +209,12 @@ pub const STORE_D: [[fn(&mut M68k); 3]; 8] = per_reg_size!(store_d);
 pub const LOAD_A: [[fn(&mut M68k); 3]; 8] = per_reg_size!(load_a);
 /// `An <- t.data`, a word sign-extended.
 pub const STORE_A: [[fn(&mut M68k); 3]; 8] = per_reg_size!(store_a);
-const IND: [fn(&mut M68k); 8] = per_reg!(ind);
+/// `t.ea <- An`.
+pub const IND: [fn(&mut M68k); 8] = per_reg!(ind);
 const POST_INC: [[fn(&mut M68k); 3]; 8] = per_reg_size!(post_inc);
 const PRE_DEC: [[fn(&mut M68k); 3]; 8] = per_reg_size!(pre_dec);
+/// (An)+'s step alone, for a write that moves An only once it is done (MOVE).
+pub const POST_INC_AFTER: [[fn(&mut M68k); 3]; 8] = per_reg_size!(post_inc_after);
 /// `t.ea <- An + d16`, the displacement in IRC.
 pub const DISP: [fn(&mut M68k); 8] = per_reg!(disp);
 const INDEXED: [fn(&mut M68k); 8] = per_reg!(indexed);
