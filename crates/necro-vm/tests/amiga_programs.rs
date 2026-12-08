@@ -381,3 +381,45 @@ fn a_snapshot_taken_while_paula_plays_runs_on_to_the_same_samples() {
     }
     assert_eq!(run(&mut n), first);
 }
+
+#[test]
+fn the_controllers_reach_the_68000_through_the_counters_cia_a_and_potgor() {
+    use necro_vm::Lane;
+    let rom = boot_rom(&assemble_amiga("tests/vm/amiga/input.s"));
+    let mut m = Amiga::new(&rom).unwrap();
+    let mut t = Trace::default();
+    t.enabled = true;
+    let frames = |m: &mut Amiga, t: &mut Trace, n: u16| {
+        let word = |m: &Amiga, a: usize| (m.sys.chip.read8(a) as u16) << 8 | m.sys.chip.read8(a + 1) as u16;
+        while word(m, 0x10002) < n {
+            m.tick(t);
+            assert_eq!(m.halted(), None);
+        }
+    };
+    frames(&mut m, &mut t, 3);
+    m.input(1, 0b10101); // up, left, fire
+    m.input(0, 5 | 0xFE << 8 | 1 << 17); // +5, -2, right button
+    frames(&mut m, &mut t, 4);
+    m.input(1, 0);
+    m.input(0, 3 | 1 << 16); // +3, 0, left button only
+    frames(&mut m, &mut t, 5);
+    frames(&mut m, &mut t, 16);
+    let word = |i: usize| (m.sys.chip.read8(0x10004 + i * 2) as u16) << 8 | m.sys.chip.read8(0x10005 + i * 2) as u16;
+    let entry = |k: usize| [word(k * 4), word(k * 4 + 1), word(k * 4 + 2), word(k * 4 + 3)];
+    // entry k is read at the (k+1)th vertical blank after the program starts; find the one with the joystick
+    let first = (0..16).find(|&k| entry(k)[0] != 0).expect("the joystick showed");
+    let up_left = entry(first);
+    assert_eq!(up_left[0], 0x0200, "up + left");
+    assert_eq!(up_left[1], 0xFE05, "mouse counters");
+    assert_eq!(up_left[2] & 0xC0, 0x40, "fire: PA7 low, no left button: PA6 high");
+    assert_eq!(up_left[3] & 0x0400, 0, "right button low in POTGOR");
+    let next = entry(first + 1);
+    assert_eq!(next[0], 0);
+    assert_eq!(next[1], 0xFE08);
+    assert_eq!(next[2] & 0xC0, 0x80, "left button only: PA6 low");
+    assert_eq!(next[3] & 0x0400, 0x0400);
+    let before = entry(first - 1);
+    assert_eq!((before[0], before[1], before[2] & 0xC0, before[3] & 0x0400), (0, 0, 0xC0, 0x0400));
+    let pad: Vec<&str> = t.points.iter().filter(|p| p.lane == Lane::Pad).map(|p| p.text.as_str()).collect();
+    assert_eq!(pad, ["joystick up left fire", "mouse +5,-2 right", "joystick centred", "mouse +3,+0 left"]);
+}

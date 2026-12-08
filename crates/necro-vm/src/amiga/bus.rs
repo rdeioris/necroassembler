@@ -28,6 +28,7 @@ use super::agnus::{Agnus, Events, Owner};
 use super::cia::Cia;
 use super::custom::{self, Dir};
 use super::denise::Denise;
+use super::input::Input;
 use super::paula::Paula;
 use super::timing::{CHIP_RAM, E_DIV, E_MIN_WAIT, E_SYNC, TICKS_PER_CCK};
 use super::{be16, set_be16};
@@ -81,6 +82,7 @@ pub struct System {
     pub paula: Paula,
     pub agnus: Agnus,
     pub denise: Denise,
+    pub input: Input,
     /// The last value written to each custom register ($DFF000 + 2*i).
     pub custom: [u16; 256],
     pub cycle: u64,
@@ -120,6 +122,7 @@ impl System {
             paula: Paula::new(),
             agnus: Agnus::new(),
             denise: Denise::new(),
+            input: Input::new(),
             custom: [0; 256],
             cycle: 0,
             open_bus: 0,
@@ -188,6 +191,7 @@ impl System {
         self.denise.tick(a.v, a.h, self.cycle % TICKS_PER_CCK != 0, a.lof);
         let (c, a) = (self.cycle, &self.agnus);
         trace.span(Lane::Line, c, Agnus::line_kind(a.v), a.v as u64, || format!("line {}", a.v));
+        self.cia_a.pins_a = self.input.fire_bits();
         self.paula.tick(self.cia_a.irq(), self.cia_b.irq());
         self.int_changed(before);
     }
@@ -273,6 +277,9 @@ impl System {
             Some(r) if r.dir == Dir::R && r.name == "VHPOSR" => self.agnus.vhposr(),
             Some(r) if r.dir == Dir::R && r.name == "CLXDAT" => self.denise.clx,
             Some(r) if r.dir == Dir::R && r.name == "ADKCONR" => self.paula.adkcon,
+            Some(r) if r.dir == Dir::R && r.name == "JOY0DAT" => self.input.joy0dat(),
+            Some(r) if r.dir == Dir::R && r.name == "JOY1DAT" => self.input.joy1dat(),
+            Some(r) if r.dir == Dir::R && r.name == "POTGOR" => self.input.potgor(),
             // the chips that drive the read registers come in later tasks
             Some(r) if r.dir == Dir::R => 0,
             _ => self.open_bus,
@@ -462,6 +469,8 @@ impl System {
             // BLTCDAT, BLTBDAT, BLTADAT
             0x070..=0x075 => self.agnus.blitter.dat[2 - (offset - 0x070) as usize / 2] = v,
             0x09E => self.paula.write_adkcon(v),
+            0x034 => self.input.potgo = v,
+            0x036 => self.input.joytest(v),
             // AUDxLCH, AUDxLCL, AUDxLEN, AUDxPER, AUDxVOL, AUDxDAT: 16 bytes a channel
             0x0A0..=0x0DF => self.paula.write_audio((offset - 0x0A0) as usize / 16, (offset & 15) / 2, v),
             _ => {}
@@ -537,6 +546,7 @@ impl Component for System {
         self.paula.save(w);
         self.agnus.save(w);
         self.denise.save(w);
+        self.input.save(w);
         for v in self.custom {
             w.u16(v);
         }
@@ -555,6 +565,7 @@ impl Component for System {
         self.paula.restore(r);
         self.agnus.restore(r);
         self.denise.restore(r);
+        self.input.restore(r);
         for v in self.custom.iter_mut() {
             *v = r.u16();
         }

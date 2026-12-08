@@ -11,6 +11,7 @@ pub mod cia;
 pub mod custom;
 pub mod denise;
 pub mod hunks;
+pub mod input;
 pub mod paula;
 pub mod timing;
 
@@ -45,6 +46,8 @@ pub struct Amiga {
     /// The audio sample the last tick made, if it made one: not saved (`take_sample` takes it
     /// on the tick that made it).
     sample: Option<(i16, i16)>,
+    /// Input changes since the last tick, for the pad lane: not saved.
+    pad_notes: Vec<String>,
 }
 
 impl Amiga {
@@ -63,6 +66,7 @@ impl Amiga {
             stop: None,
             was_instr: false,
             sample: None,
+            pad_notes: vec![],
         })
     }
 
@@ -106,6 +110,9 @@ impl Machine for Amiga {
         self.sys.cycle = c;
         self.sys.happened = Happened::default();
         // Agnus, Denise, Paula, the CIAs: grows task by task
+        for note in self.pad_notes.drain(..) {
+            trace.point(Lane::Pad, c, "input", || note);
+        }
         self.sys.chipset(trace);
         self.sample = self.sys.paula.sample_tick();
         self.cpu.tick(&mut self.sys, trace, c);
@@ -117,6 +124,14 @@ impl Machine for Amiga {
 
     fn retired(&self) -> Option<u32> {
         self.cpu.retired
+    }
+
+    /// Input 0: the mouse in port 1, input 1: the joystick in port 2 (see `input::Input::apply`).
+    fn input(&mut self, port: u32, value: u32) {
+        if port <= 1 {
+            self.sys.input.apply(port, value);
+            self.pad_notes.push(input::Input::describe(port, value));
+        }
     }
 
     fn take_sample(&mut self) -> Option<(i16, i16)> {
