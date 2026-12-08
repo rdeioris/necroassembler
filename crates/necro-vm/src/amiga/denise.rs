@@ -24,14 +24,17 @@
 //! The display window: horizontally from DIWSTRT's H7-H0 up to, not including, DIWSTOP's
 //! (H8 = 1), in low-res pixels; vertically from DIWSTRT's V7-V0 (V8 = 0) up to DIWSTOP's
 //! (V8 = NOT V7). Outside it the border shows COLOR00. A colour register written in the middle of a
-//! line changes the pixels from the one Denise outputs on the tick of the write.
+//! line changes the pixels from the one Denise outputs on the tick of the write. Outside the window
+//! HAM's held colour is reset to COLOR00, so a line's first HAM pixel modifies COLOR00: a choice,
+//! which the HRM does not settle (Task 24 checks it against vAmiga).
 //!
 //! The low-res pixel counter is `2 * h + half`, in DIW units: a fetch unit starting at CCK s shows
 //! its first pixel at `2 * s + DDF_TO_PIXEL` (the HRM's formula; the exact pixel is an ESTIMATE).
 //! The frame buffer `frame` holds FRAME_W x FRAME_H 12-bit colours (little-endian, two bytes a
 //! high-res pixel) from low-res pixel FRAME_X0 and line FRAME_Y0, two rows a line: with
 //! interlace (BPLCON0's LACE) a long frame fills each line's odd row and a short frame its even
-//! row; without, a line fills both. A line ends at pixel $1C5 (h $E2, its second tick), so the
+//! row (ESTIMATE: which field goes on which row; Task 24 settles it with a two-field interlace
+//! scene); without, a line fills both. A line ends at pixel $1C5 (h $E2, its second tick), so the
 //! buffer's last 6 low-res columns ($1C6-$1CB) are never drawn.
 
 use super::timing::{BPLDAT_TO_PIXEL, FRAME_H, FRAME_LINES, FRAME_LORES, FRAME_W, FRAME_X0, FRAME_Y0};
@@ -125,16 +128,16 @@ impl Denise {
     }
 
     /// The planes the mode shows: BPU, at most 6 in low-res and 4 in high-res.
+    // ESTIMATE: BPU 7 is undocumented in the HRM; treated as 6 here and in Agnus; it is commonly
+    // reported as a 4-plane fetch with a 6-plane display (Task 24 checks it against vAmiga)
     fn planes(&self) -> u8 {
         let bpu = (self.bplcon0 >> 12 & 7) as u8;
         bpu.min(if self.bplcon0 & bplcon0::HIRES != 0 { 4 } else { 6 })
     }
 
-    /// The colour of a pixel of colour index `i` (planes 1-6 in bits 0-5), in the mode BPLCON0
-    /// sets; HAM modifies `self.hold`.
-    fn colour(&mut self, i: u8) -> u16 {
-        let planes = self.planes();
-        let i = i & ((1u16 << planes) - 1) as u8;
+    /// The colour of a pixel of colour index `i` (planes 1-6 in bits 0-5, only the `planes` the
+    /// mode shows), in the mode BPLCON0 sets; HAM modifies `self.hold`.
+    fn colour(&mut self, i: u8, planes: u8) -> u16 {
         let con = self.bplcon0;
         let lores = con & bplcon0::HIRES == 0;
         if con & bplcon0::DBLPF != 0 {
@@ -189,8 +192,14 @@ impl Denise {
             }
         }
         let (c0, c1) = if self.in_lines(v) && self.in_columns(x) {
-            (self.colour(i0), self.colour(i1))
+            let planes = self.planes();
+            let mask = ((1u16 << planes) - 1) as u8;
+            let (i0, i1) = (i0 & mask, i1 & mask);
+            let c0 = self.colour(i0, planes);
+            // low-res pixels have i0 == i1; HAM's second pass would give the same colour
+            (c0, if i1 == i0 { c0 } else { self.colour(i1, planes) })
         } else {
+            // a choice the HRM does not settle: HAM's held colour is COLOR00 outside the window
             self.hold = self.color[0];
             (self.color[0], self.color[0])
         };
@@ -200,6 +209,7 @@ impl Denise {
             return;
         }
         let (y, col) = ((v - FRAME_Y0) as usize * 2, (x - FRAME_X0) as usize * 2);
+        // ESTIMATE (Task 24, a two-field interlace scene): the long frame is the odd row
         let rows = match (self.bplcon0 & bplcon0::LACE != 0, lof) {
             (true, true) => 1..2,
             (true, false) => 0..1,

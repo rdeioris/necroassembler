@@ -164,6 +164,8 @@ impl System {
             self.happened.new_line = ev.new_line;
             self.happened.copper_fetch = ev.copper_fetch;
             self.happened.dma_write = ev.dma_write;
+            // a DMA write to BPLxDAT goes straight to Denise: it does not update `custom[]` (nor
+            // `happened.custom_write`); debugger views read `denise.bpldat`
             if let Some(f) = ev.bpl {
                 self.denise.write_bpldat(f.plane, f.word);
             }

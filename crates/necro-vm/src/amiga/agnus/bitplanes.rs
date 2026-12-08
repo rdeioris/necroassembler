@@ -50,6 +50,8 @@ pub struct Bitplanes {
 
 impl Bitplanes {
     /// The planes this mode fetches: up to 6 in low-res, 4 in high-res.
+    // ESTIMATE: BPU 7 is undocumented in the HRM; treated as 6 here and in Denise; it is commonly
+    // reported as a 4-plane fetch with a 6-plane display (Task 24 checks it against vAmiga)
     fn planes(&self) -> u8 {
         self.bpu.min(if self.hires { 4 } else { 6 })
     }
