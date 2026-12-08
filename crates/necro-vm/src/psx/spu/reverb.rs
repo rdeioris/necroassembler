@@ -27,6 +27,14 @@ fn sat(v: i32) -> i16 {
     v.clamp(-0x8000, 0x7FFF) as i16
 }
 
+/// One reflection: `((input + (delay * wall >> 15) - prev) * iir >> 15) + prev`, saturated. The
+/// product can pass 32 bits (full-scale values), so it is computed in i64.
+fn reflect(input: i32, delay: i32, wall: i32, prev: i32, iir: i32) -> i16 {
+    let sum = (input + ((delay * wall) >> 15) - prev) as i64;
+    let v = ((sum * iir as i64) >> 15) + prev as i64;
+    v.clamp(-0x8000, 0x7FFF) as i16
+}
+
 impl Reverb {
     /// One sample's step; computes on every other call. `touched` collects the byte addresses accessed.
     pub fn step(
@@ -66,10 +74,10 @@ impl Reverb {
             let d_ldiff = rd(a(0x1F0), touched);
             let m_ldiff_1 = rd(a(0x1E4) - 2, touched);
             let m_rdiff_1 = rd(a(0x1E6) - 2, touched);
-            lsame = sat((((lin + ((d_lsame * wall) >> 15) - m_lsame_1) * iir) >> 15) + m_lsame_1);
-            rsame = sat((((rin + ((d_rsame * wall) >> 15) - m_rsame_1) * iir) >> 15) + m_rsame_1);
-            ldiff = sat((((lin + ((d_rdiff * wall) >> 15) - m_ldiff_1) * iir) >> 15) + m_ldiff_1);
-            rdiff = sat((((rin + ((d_ldiff * wall) >> 15) - m_rdiff_1) * iir) >> 15) + m_rdiff_1);
+            lsame = reflect(lin, d_lsame, wall, m_lsame_1, iir);
+            rsame = reflect(rin, d_rsame, wall, m_rsame_1, iir);
+            ldiff = reflect(lin, d_rdiff, wall, m_ldiff_1, iir);
+            rdiff = reflect(rin, d_ldiff, wall, m_rdiff_1, iir);
             let mut comb = |l: [u32; 4], touched: &mut Vec<u32>| -> i32 {
                 [0x1C6, 0x1C8, 0x1CA, 0x1CC].iter().zip(l).map(|(&v, m)| (g(v) * rd(a(m), touched)) >> 15).sum()
             };
@@ -172,6 +180,21 @@ mod tests {
         rv.step(&regs(), &mut ram, (0x4000, 0x4000), false, &mut vec![]);
         assert!(ram.bytes().iter().all(|&b| b == 0));
         assert_eq!(rv.cur, BASE as u32 * 8 + 2);
+    }
+
+    #[test]
+    fn a_full_scale_reflection_saturates_instead_of_overflowing() {
+        let mut ram = PagedMem::new(512 * 1024);
+        let mut r = regs();
+        let b = BASE as usize * 8;
+        r[0x1CE / 2] = 0x8000; // vWALL = -1.0
+        r[0x1C4 / 2] = 0x7FFF; // vIIR
+        r[0x1E0 / 2] = 0x20; // dLSAME at +0x100
+        ram.write16(b + 0x100, 0x8000); // the delay sample, -0x8000
+        ram.write16(b + 0x80 - 2, 0x8000); // mLSAME[-2], -0x8000
+        let mut rv = Reverb { cur: b as u32, ..Default::default() };
+        rv.step(&r, &mut ram, (0x7FFF, 0), true, &mut vec![]);
+        assert_eq!(ram.read16(b + 0x80), 0x7FFF);
     }
 
     #[test]
