@@ -184,8 +184,10 @@ impl Debugger {
         self.s.step_instr(n as i64) as f64
     }
 
-    /// Port 1's pad from the cursor on: its buttons, 1 = pressed (bit 0 Select ... 15 Square).
-    /// The press is recorded, so replays see it; whatever was recorded after the cursor is gone.
+    /// Port 1's pad from the cursor on: its buttons, 1 = pressed, as the machine's `Machine::input`
+    /// for port 0 reads them (the PlayStation: bit 0 Select ... 15 Square; the Mega Drive: bit 0
+    /// Up ... 7 Start). The press is recorded, so replays see it; whatever was recorded after the
+    /// cursor is gone.
     pub fn set_buttons(&mut self, buttons: u32) {
         self.s.set_input(0, buttons & 0xFFFF)
     }
@@ -208,7 +210,9 @@ impl Debugger {
         self.s.state()
     }
 
-    /// `len` bytes at `addr`; `space` is "cpu" (the default), "vram" or "spu".
+    /// `len` bytes at `addr` in `space`, "cpu" (the default) or one of the machine's other spaces as
+    /// `Debugger.spaces(target)` lists them (the PlayStation's vram and spu, the Mega Drive's vram,
+    /// cram, vsram, z80 and frame).
     pub fn memory(&self, addr: u32, len: u32, space: Option<String>) -> Vec<u8> {
         self.s.memory(addr, len, space.as_deref().unwrap_or("cpu"))
     }

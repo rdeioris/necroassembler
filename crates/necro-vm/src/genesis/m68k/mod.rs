@@ -125,7 +125,7 @@ pub const VDP_FIFO_FULL: &str = "VDP FIFO full";
 
 /// The cause the Mega Drive's bus gives while an access to ROM or work RAM waits for a DRAM
 /// refresh.
-pub const REFRESH: &str = "DRAM refresh";
+pub const REFRESH: &str = "DRAM refresh (estimate)";
 
 /// The cause the Mega Drive's bus gives while a read of the VDP's data port waits for the FIFO
 /// to empty and the read-ahead to read its word.
