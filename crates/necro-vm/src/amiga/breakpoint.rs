@@ -4,7 +4,7 @@
 //! break when asked: Amiga programs read open bus on purpose often enough.
 
 use super::paula::int::NAMES;
-use super::timing::CHIP_MASK;
+use super::timing::{CHIP_MASK, CHIP_RAM};
 use super::Amiga;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,7 +13,9 @@ pub enum Breakpoint {
     Pc(u32),
     /// The 68000 reads in this inclusive range.
     Read(u32, u32),
-    /// The 68000, or the blitter's D channel, writes in this inclusive range.
+    /// The 68000, or the blitter's D channel, writes in this inclusive range. The 68000's address
+    /// is matched as it gives it; the blitter writes chip RAM, which the 68000 sees four times
+    /// over in $000000-$1FFFFF, so its write is caught in a range at any of those addresses.
     Write(u32, u32),
     /// The 68000 takes an interrupt of this level (1-7).
     Irq(u8),
@@ -96,7 +98,9 @@ impl Breakpoint {
             },
             Breakpoint::Write(lo, hi) => match (h.write, h.dma_write) {
                 (Some((a, _)), _) if inside(a, lo, hi) => Some(format!("write at {a:06X}")),
-                (_, Some((a, _))) if inside(a, lo, hi) => Some(format!("blitter write at {a:06X}")),
+                (_, Some((a, _))) if (0..4).any(|k| inside(a + k * CHIP_RAM as u32, lo, hi)) => {
+                    Some(format!("blitter write at {a:06X}"))
+                }
                 _ => None,
             },
             Breakpoint::Custom(off) => (h.custom_write == Some(off)).then(|| {
@@ -245,6 +249,10 @@ mod tests {
         t.m.breakpoints = vec![Breakpoint::Write(0x1004, 0x1005)];
         let Some(Stop::Breakpoint(why)) = t.run(1000) else { panic!("no blitter write") };
         assert_eq!(why, "blitter write at 001004");
+        // and at a mirror of chip RAM: the next D write, at $1006, seen at $181006
+        t.m.breakpoints = vec![Breakpoint::Write(0x18_1006, 0x18_1007)];
+        let Some(Stop::Breakpoint(why)) = t.run(1000) else { panic!("no blitter write at the mirror") };
+        assert_eq!(why, "blitter write at 001006");
     }
 
     #[test]
