@@ -37,7 +37,8 @@
 //! TAS's write is lost on work RAM: the 68000 keeps AS asserted from the read to the write of its
 //! read-modify-write cycle, and the Mega Drive's RAM does not take a write in such a cycle (games
 //! that rely on TAS break there). The write half of an `rmw` access to $E00000-$FFFFFF is dropped,
-//! with a point on the `bus` lane; the flags TAS sets come from its read, as always.
+//! with a point on the `bus` lane; the flags TAS sets come from its read, as always. The lost write
+//! still sets `happened.write`, so a write watchpoint fires for it: the 68000 drives the cycle.
 //!
 //! ROM and RAM answer at once; DRAM refresh (`REFRESH_EVERY`, `REFRESH_CLOCKS`) is applied here
 //! once Task 26 has measured it.

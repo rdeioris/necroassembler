@@ -70,6 +70,28 @@ fn ppm(fb: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Runs example `name` for `FRAMES` frames: `Some("name: hash")` if its picture changed.
+fn run(name: &str, dump: bool) -> Option<String> {
+    let mut g = Genesis::new(&assemble_for("genesis", &format!("examples/genesis/{name}"))).unwrap();
+    let mut t = Trace::default();
+    while g.sys.vdp.frame < FRAMES {
+        g.tick(&mut t);
+        if let Some(s) = g.take_stop() {
+            panic!("{name}: {s:?}");
+        }
+        assert!(g.halted().is_none(), "{name}: {:?}", g.halted());
+    }
+    let fb = g.sys.vdp.frame_buffer.bytes();
+    if dump {
+        let dir = common::repo("target/genesis-frames");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name.replace(".s", ".ppm")), ppm(fb)).unwrap();
+    }
+    let hash = fnv64(FNV_START, fb);
+    let want = EXPECTED.iter().find(|e| e.0 == name).unwrap_or_else(|| panic!("{name}: no expected picture")).1;
+    (hash != want).then(|| format!("{name}: {hash}"))
+}
+
 #[test]
 fn every_example_runs_and_draws_its_picture() {
     let dir = common::repo("examples/genesis");
@@ -82,28 +104,10 @@ fn every_example_runs_and_draws_its_picture() {
     names.sort();
     assert_eq!(names.len(), EXPECTED.len(), "an example without an expected picture");
     let dump = std::env::var("NECRO_DUMP_FRAMES").is_ok();
-    let mut changed = vec![];
-    for name in &names {
-        let mut g = Genesis::new(&assemble_for("genesis", &format!("examples/genesis/{name}"))).unwrap();
-        let mut t = Trace::default();
-        while g.sys.vdp.frame < FRAMES {
-            g.tick(&mut t);
-            if let Some(s) = g.take_stop() {
-                panic!("{name}: {s:?}");
-            }
-            assert!(g.halted().is_none(), "{name}: {:?}", g.halted());
-        }
-        let fb = g.sys.vdp.frame_buffer.bytes();
-        if dump {
-            let dir = common::repo("target/genesis-frames");
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(name.replace(".s", ".ppm")), ppm(fb)).unwrap();
-        }
-        let hash = fnv64(FNV_START, fb);
-        let want = EXPECTED.iter().find(|e| e.0 == name).unwrap_or_else(|| panic!("{name}: no expected picture")).1;
-        if hash != want {
-            changed.push(format!("{name}: {hash}"));
-        }
-    }
+    // one thread per example; a stop panics its thread, and the scope then panics with it
+    let changed: Vec<String> = std::thread::scope(|scope| {
+        let runs: Vec<_> = names.iter().map(|name| scope.spawn(move || run(name, dump))).collect();
+        runs.into_iter().filter_map(|r| r.join().unwrap()).collect()
+    });
     assert!(changed.is_empty(), "pictures changed: {changed:?}");
 }

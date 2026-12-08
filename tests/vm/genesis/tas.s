@@ -6,7 +6,7 @@
 ;
 ;  1  TAS of $00 in work RAM: Z set, N clear, the byte still $00 (not $80)
 ;  2  TAS of $41: neither Z nor N, V and C cleared, the byte still $41
-;  3  TAS of $80: N set, Z clear, the byte $80
+;  3  TAS of $80: N set, Z clear (the flags only: the byte is $80 whether the write lands or not)
 ;  4  TAS through the RAM's mirror at $E00000: the byte still $00
 ;  5  TAS of a data register: bit 7 set, the flags from the old value
 

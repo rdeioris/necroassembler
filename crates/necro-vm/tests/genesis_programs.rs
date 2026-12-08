@@ -150,8 +150,8 @@ fn exceptions() {
     );
     assert_eq!(w(0x44), 1, "one VINT taken");
     // the HV counter as the main loop last read it before the VINT, and as the handler's first
-    // instruction read it: stored, not checked (Task 26 compares them with BlastEm). Measured
-    // 2026-12-08: DFFBh and E01Fh; MAME 0.276 gives E027h and E078h
+    // instruction read it: stored, not checked (Task 26 compares them with BlastEm). A record of
+    // 2026-12-08, not asserted: this machine read DFFBh and E01Fh, MAME 0.276 E027h and E078h
     eprintln!("exceptions.s: HV in the loop {:04X}, in the VINT handler {:04X}", w(0x40), w(0x42));
     // UNVERIFIED, both: the PC a division by zero and an address error stack, as bytes past the
     // instruction. The 68000 follows SingleStepTests (the DIVU's and the MOVE's own address);

@@ -94,12 +94,13 @@ after_chk:      cmp.w   #6,VEC
 at_div:         divu.w  d1,d0
 after_div:      cmp.w   #5,VEC
                 bne.w   fail
-                move.l  DIV_PC,d0
-                sub.l   #at_div,d0
-                move.w  d0,DIV_PC_OFF
-                move.l  #1234,d0
-                cmp.l   #1234,d0
+                cmp.l   #1234,d0                ; the dividend left alone
                 bne.w   fail
+                cmp.w   #3,COUNT
+                bne.w   fail
+                move.l  DIV_PC,d2
+                sub.l   #at_div,d2
+                move.w  d2,DIV_PC_OFF
 
                 moveq   #4,d7                   ; check 4: ILLEGAL
 at_illegal:     illegal
