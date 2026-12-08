@@ -30,11 +30,16 @@
 //!   holds the 68000's bus, and VRAM fills and copies, which use the external slots the FIFO
 //!   leaves.
 //!
-//! Drawing (Task 21) comes later.
+//! - **Drawing** (`render.rs`): at `LINE_START_PIXEL`, when `line` steps onto an active line (0-223 in
+//!   V28, 0-239 in V30), that line is drawn into `frame_buffer` from the VDP's state at that moment, so
+//!   a change later in the line shows from the next line on. The line step is a beam event, so a
+//!   switch of H32/H40 mid-line neither skips nor repeats a line. On the first line past the active
+//!   ones, the frame buffer's lines below are cleared (a switch from V30 to V28 leaves none behind).
 
 pub mod dma;
 pub mod fifo;
 pub mod ports;
+pub mod render;
 pub mod slots;
 
 use self::dma::Dma;
@@ -101,6 +106,9 @@ pub struct Vdp {
     /// The last control port write started a DMA, for `happened.dma`; like `last_reg`, the bus
     /// takes it straight away and it isn't saved.
     pub dma_started: bool,
+    /// The frame buffer (`render.rs`): 320x240 big-endian words, kept as pages (`Genesis::memories`)
+    /// so snapshots save it with the other memories.
+    pub frame_buffer: PagedMem,
 }
 
 impl Default for Vdp {
@@ -135,6 +143,7 @@ impl Vdp {
             last_reg: None,
             dma: None,
             dma_started: false,
+            frame_buffer: PagedMem::new(render::FB_BYTES),
         }
     }
 
@@ -289,9 +298,25 @@ impl Vdp {
                         self.line = 0;
                         self.frame += 1;
                     }
+                    self.draw_line();
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// The line step: draws the line the beam starts if it is active; on the first line past
+    /// them, clears the frame buffer's lines from there down.
+    fn draw_line(&mut self) {
+        let active = VINT_LINE[self.v30() as usize];
+        if self.line < active {
+            // the renderer reads the VDP and writes the frame buffer: take it out for the call
+            // (an empty `PagedMem` allocates nothing)
+            let mut fb = std::mem::replace(&mut self.frame_buffer, PagedMem::new(0));
+            render::line(self, self.line, &mut fb);
+            self.frame_buffer = fb;
+        } else if self.line == active {
+            render::clear_below(active as usize, &mut self.frame_buffer);
         }
     }
 
@@ -762,6 +787,73 @@ mod tests {
         b.settle();
         assert_eq!(a.vram.bytes(), b.vram.bytes());
         assert_eq!((a.line, a.pixel, a.mclk), (b.line, b.pixel, b.mclk));
+    }
+
+    /// The frame buffer's pixel (x, y).
+    fn fb_pixel(v: &Vdp, y: usize, x: usize) -> u16 {
+        crate::genesis::be16(&v.frame_buffer, (y * render::FB_W + x) * 2)
+    }
+
+    #[test]
+    fn each_active_line_is_drawn_as_it_starts_and_a_mid_line_change_shows_on_the_next() {
+        let mut v = Vdp::new();
+        v.regs[1] = 0x44; // display on, V28
+        v.regs[12] = 0x81;
+        crate::genesis::set_be16(&mut v.cram, 0, 0x00E); // background: red
+        run_lines(&mut v, 10);
+        let mut t = Trace::default();
+        // into line 10, past its start: line 10 is drawn red; blue now shows from line 11
+        while v.pixel != 100 {
+            v.tick(1, &mut t, 0);
+        }
+        crate::genesis::set_be16(&mut v.cram, 0, 0xE00);
+        run_lines(&mut v, 1);
+        assert_eq!((fb_pixel(&v, 9, 0), fb_pixel(&v, 10, 319)), (0x007, 0x007));
+        assert_eq!(fb_pixel(&v, 11, 0), 0x1C0);
+        // the rest of the frame: lines to 223 drawn, 224-239 left at 0
+        run_lines(&mut v, 262);
+        assert_eq!((fb_pixel(&v, 0, 0), fb_pixel(&v, 223, 0), fb_pixel(&v, 224, 0)), (0x1C0, 0x1C0, 0));
+        // V30 draws 240 lines; back to V28, lines 224-239 are cleared on line 224
+        v.regs[1] = 0x4C;
+        run_lines(&mut v, 262);
+        assert_eq!(fb_pixel(&v, 239, 0), 0x1C0);
+        v.regs[1] = 0x44;
+        run_lines(&mut v, 262);
+        assert_eq!((fb_pixel(&v, 223, 5), fb_pixel(&v, 224, 5), fb_pixel(&v, 239, 5)), (0x1C0, 0, 0));
+    }
+
+    #[test]
+    fn switching_h32_and_h40_mid_line_draws_each_line_once() {
+        // a line drawn twice in one pass would show the second colour on the line it switched on
+        let mut v = Vdp::new();
+        v.regs[1] = 0x44;
+        v.regs[12] = 0x81;
+        let mut t = Trace::default();
+        run_lines(&mut v, 5);
+        crate::genesis::set_be16(&mut v.cram, 0, 0x00E);
+        let mut switches = 0;
+        while v.line < 40 {
+            let line = v.line;
+            v.tick(1, &mut t, 0);
+            if v.line != line {
+                assert_eq!(v.line, line + 1);
+                // the line just drawn is red; now blue: a second draw in this pass would be blue
+                assert_eq!(fb_pixel(&v, v.line as usize, 0), 0x007, "line {}", v.line);
+                crate::genesis::set_be16(&mut v.cram, 0, 0xE00);
+            }
+            match (v.h40(), v.pixel) {
+                // red again before either mode's line start (H32 329, H40 407)
+                (_, 300) => crate::genesis::set_be16(&mut v.cram, 0, 0x00E),
+                // H40 past H32's line start, and H32 between the two
+                (true, 380) | (false, 335) => {
+                    v.regs[12] ^= 0x81;
+                    switches += 1;
+                }
+                _ => {}
+            }
+        }
+        assert!(switches > 35, "{switches}");
+        assert_eq!(fb_pixel(&v, 39, 0), 0x007);
     }
 
     #[test]

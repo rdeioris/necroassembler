@@ -138,11 +138,11 @@ impl Machine for Genesis {
         self.stop = None;
     }
 
-    /// Work RAM, the Z80's RAM, VRAM, CRAM and VSRAM, in the order they were added; the frame
-    /// buffer (Task 21) comes after them.
+    /// Work RAM, the Z80's RAM, VRAM, CRAM, VSRAM and the frame buffer, in the order they were
+    /// added.
     fn memories(&self) -> Vec<&PagedMem> {
         let v = &self.sys.vdp;
-        vec![&self.sys.ram, &self.sys.z80.ram, &v.vram, &v.cram, &v.vsram]
+        vec![&self.sys.ram, &self.sys.z80.ram, &v.vram, &v.cram, &v.vsram, &v.frame_buffer]
     }
 
     /// Port 0 is the pad in port 1: its buttons, 1 = pressed, bit 0 Up, 1 Down, 2 Left, 3 Right,
@@ -155,7 +155,7 @@ impl Machine for Genesis {
 
     fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
         let v = &mut self.sys.vdp;
-        vec![&mut self.sys.ram, &mut self.sys.z80.ram, &mut v.vram, &mut v.cram, &mut v.vsram]
+        vec![&mut self.sys.ram, &mut self.sys.z80.ram, &mut v.vram, &mut v.cram, &mut v.vsram, &mut v.frame_buffer]
     }
 }
 
