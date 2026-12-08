@@ -375,16 +375,16 @@ impl Denise {
         // with nothing in the shifters or the delay lines (no bitplanes) every index is 0
         if self.shifter != [0; 6] || self.delay != [0; 6] {
             let hires = self.bplcon0 & bplcon0::HIRES != 0;
+            let (pf1, pf2) = ((self.bplcon1 & 15) as u32, (self.bplcon1 >> 4 & 15) as u32);
+            // each plane's bit pair from `back` low-res pixels ago: two bits a pixel
+            let back = [2 * (BPLDAT_TO_PIXEL as u32 + pf1), 2 * (BPLDAT_TO_PIXEL as u32 + pf2)];
             for p in 0..6 {
                 let s = self.shifter[p];
-                let bits = if hires { s >> 14 } else { (s >> 15) * 3 };
-                self.shifter[p] = if hires { s << 2 } else { s << 1 };
-                self.delay[p] = self.delay[p] << 2 | bits as u64;
-            }
-            let (pf1, pf2) = ((self.bplcon1 & 15) as u32, (self.bplcon1 >> 4 & 15) as u32);
-            for p in 0..6 {
-                let back = BPLDAT_TO_PIXEL as u32 + if p % 2 == 0 { pf1 } else { pf2 };
-                let pair = (self.delay[p] >> (2 * back)) as u8 & 3;
+                let (bits, rest) = if hires { (s >> 14, s << 2) } else { ((s >> 15) * 3, s << 1) };
+                self.shifter[p] = rest;
+                let d = self.delay[p] << 2 | bits as u64;
+                self.delay[p] = d;
+                let pair = (d >> back[p % 2]) as u8 & 3;
                 i0 |= (pair >> 1) << p;
                 i1 |= (pair & 1) << p;
             }
@@ -427,7 +427,11 @@ impl Denise {
         };
         let pair = c0 as u32 | (c1 as u32) << 16;
         for row in rows {
-            self.frame.write32(((y + row) * FRAME_W + col) * 2, pair);
+            // a write marks the page dirty for the next snapshot: only when the pixels change
+            let at = ((y + row) * FRAME_W + col) * 2;
+            if self.frame.read32(at) != pair {
+                self.frame.write32(at, pair);
+            }
         }
     }
 
