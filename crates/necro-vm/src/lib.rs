@@ -47,6 +47,10 @@ pub trait Machine {
     fn take_sample(&mut self) -> Option<(i16, i16)> {
         None
     }
+    /// How many audio samples the machine has made by `cycle` (none by default).
+    fn samples_before(&self, _cycle: u64) -> usize {
+        0
+    }
     fn state_hash(&self) -> u64 {
         let mut w = Writer::new();
         self.save(&mut w);

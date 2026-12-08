@@ -4,6 +4,7 @@
 
 use super::breakpoint::Breakpoint;
 use super::bus::physical;
+use super::spu::SAMPLE_CYCLES;
 use super::{Bios, Psx};
 use crate::json::{arr, obj, str};
 use crate::timeline::Found;
@@ -90,7 +91,33 @@ impl Session {
 
     pub fn state(&self) -> String {
         let s = self.t.m.state_json(&|pc| self.line_of(pc));
-        format!("{},\"frontier\":{}}}", &s[..s.len() - 1], self.t.frontier())
+        format!("{},\"frontier\":{},\"audiofull\":{}}}", &s[..s.len() - 1], self.t.frontier(), self.t.audio_full)
+    }
+
+    /// The audio log's samples made in cycles `from..to`, interleaved left and right.
+    pub fn audio(&self, from: u64, to: u64) -> Vec<i16> {
+        let log = &self.t.audio;
+        let a = ((from / SAMPLE_CYCLES) as usize * 2).min(log.len());
+        let b = ((to / SAMPLE_CYCLES) as usize * 2).min(log.len()).max(a);
+        log[a..b].to_vec()
+    }
+
+    /// The audio's lowest and highest sample per pixel over `from..to`: minL, maxL, minR, maxR.
+    pub fn audio_peaks(&self, from: u64, to: u64, width: u32) -> Vec<i16> {
+        let mut out = vec![0i16; width as usize * 4];
+        let span = (to.saturating_sub(from)).max(1) as f64 / width.max(1) as f64;
+        for px in 0..width as u64 {
+            let a = from + (px as f64 * span) as u64;
+            let b = (from + ((px + 1) as f64 * span) as u64).max(a + SAMPLE_CYCLES);
+            let s = self.audio(a, b);
+            if s.is_empty() {
+                continue;
+            }
+            let (l, r): (Vec<i16>, Vec<i16>) = s.chunks(2).map(|c| (c[0], c[1])).unzip();
+            let o = &mut out[px as usize * 4..px as usize * 4 + 4];
+            o.copy_from_slice(&[*l.iter().min().unwrap(), *l.iter().max().unwrap(), *r.iter().min().unwrap(), *r.iter().max().unwrap()]);
+        }
+        out
     }
 
     /// Bytes without side effects: "cpu" is the CPU's address space (RAM and its mirrors, the
@@ -203,7 +230,19 @@ mod tests {
         s.run(500);
         let st = s.state();
         assert!(st.contains("\"file\":\"main.s\",\"line\":4"), "{st}");
-        assert!(st.ends_with(",\"frontier\":500}"), "{st}");
+        assert!(st.ends_with(",\"frontier\":500,\"audiofull\":false}"), "{st}");
+    }
+
+    #[test]
+    fn audio_ranges_and_peaks() {
+        let exe = crate::psx::exe::tests::exe_bytes(0x8001_0000, 0x8001_0000, &[0xFF, 0xFF, 0x00, 0x10, 0, 0, 0, 0]);
+        let mut s = Session::new(&exe, None, &[]).unwrap();
+        s.t.run(768 * 10);
+        assert_eq!(s.audio(0, 768 * 10).len(), 20);
+        assert_eq!(s.audio(768 * 2, 768 * 5).len(), 6);
+        assert_eq!(s.audio(768 * 8, 768 * 20).len(), 4, "only what the log has");
+        assert_eq!(s.audio_peaks(0, 768 * 10, 5).len(), 20);
+        assert!(Lane::all().contains(&Lane::Audio));
     }
 
     #[test]

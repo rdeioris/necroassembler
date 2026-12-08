@@ -169,3 +169,23 @@ fn seeking_into_gpu_work_matches_running() {
         }
     }
 }
+
+#[test]
+fn audio_is_the_same_whether_run_or_replayed() {
+    let exe = assemble("examples/psx/audio.s");
+    let mut a = Timeline::new(Psx::new(&exe, None).unwrap());
+    a.run(3_000_000);
+    let mut b = Timeline::new(Psx::new(&exe, None).unwrap());
+    b.run(1_000_000);
+    b.seek(200_000);
+    b.run(2_800_000);
+    assert_eq!(a.audio.len(), 2 * (3_000_000 / 768) as usize);
+    assert_eq!(a.audio, b.audio);
+    assert!(a.audio.iter().any(|&s| s != 0), "audio.s makes sound");
+    b.seek(2_000_000);
+    assert_eq!(b.m.state_hash(), {
+        let mut c = Timeline::new(Psx::new(&exe, None).unwrap());
+        c.seek(2_000_000);
+        c.m.state_hash()
+    });
+}

@@ -224,6 +224,10 @@ impl Machine for Psx {
         self.sample.take()
     }
 
+    fn samples_before(&self, cycle: u64) -> usize {
+        (cycle / spu::SAMPLE_CYCLES) as usize
+    }
+
     fn retired(&self) -> Option<u32> {
         self.cpu.retired
     }
