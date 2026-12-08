@@ -4,13 +4,17 @@
 ; executable. The ROM puts its hunks one after the other in chip RAM from LOAD (copying code
 ; and data, clearing bss), applies the RELOC32 entries and calls the first hunk. The test
 ; program then writes its results to RAM.
+;
+; The program starts in user mode, as under AmigaOS, with its stack at USTACK. To reach
+; supervisor mode it takes an exception (the examples use `trap #0`).
 
 LOAD    = $20000
 HUNKS   = $1F000                        ; load address of each hunk
-STACK   = $40000
+SSTACK  = $80000                        ; supervisor stack: the top of chip RAM
+USTACK  = $7F000                        ; the program's (user) stack, 4 KiB below
 
         .org    $FC0000, $FFFFFF        ; 256 KiB, mapped at $000000 at reset (overlay)
-        dc.l    STACK, reset
+        dc.l    SSTACK, reset
 
 reset:
         move.w  #$2700,sr
@@ -76,7 +80,10 @@ reset:
         bne.s   .hunk
         move.l  HUNKS,a1
 
-run:    jsr     (a1)
+run:    lea     USTACK,a0
+        move.l  a0,usp
+        move.w  #$0000,sr               ; user mode, as AmigaOS starts a program
+        jsr     (a1)
 halt:   bra.s   halt
 
 fail:   move.w  #$0F00,$180(a6)         ; red background
