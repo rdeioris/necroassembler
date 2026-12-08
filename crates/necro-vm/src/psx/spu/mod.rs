@@ -17,7 +17,8 @@
 
 use super::irq::Irq;
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
-use envelope::Sweep;
+use crate::json::{arr, hex, obj, str};
+use envelope::{Phase, Sweep};
 use noise::Noise;
 use reverb::Reverb;
 use transfer::Transfer;
@@ -204,7 +205,7 @@ impl Spu {
                     if v & (1 << b) != 0 {
                         let n = base + b;
                         let (pitch, start) = (self.regs[n * 8 + 2], self.regs[n * 8 + 3] as u32 * 8);
-                        trace.point(Lane::Spu, c, if on { "key on" } else { "key off" }, || {
+                        trace.point(Lane::Spu, c, if on { "keyon" } else { "keyoff" }, || {
                             if on {
                                 format!("key on voice {n} (pitch {pitch:X}h, start {start:05X}h)")
                             } else {
@@ -233,6 +234,75 @@ impl Spu {
     /// SPUCNT.
     pub fn cnt(&self) -> u16 {
         self.regs[CNT as usize / 2]
+    }
+
+    /// The SPU for the debugger's state JSON: control and status (with the set bits by name),
+    /// volumes, transfer, masks and the 24 voices.
+    pub fn state_json(&self) -> String {
+        const CNT_BITS: [&str; 16] = [
+            "CD in", "ext in", "CD reverb", "ext reverb", "transfer 0", "transfer 1", "irq", "reverb", "", "", "", "",
+            "", "", "unmute", "enable",
+        ];
+        const STAT_BITS: [&str; 12] = [
+            "CD in", "ext in", "CD reverb", "ext reverb", "transfer 0", "transfer 1", "irq", "dma", "dma write",
+            "dma read", "busy", "second half",
+        ];
+        let bits = |v: u16, names: &[&str]| {
+            arr((0..16)
+                .rev()
+                .filter(|&b| v & (1 << b) != 0 && names.get(b).is_some_and(|n| !n.is_empty()))
+                .map(|b| str(names[b])))
+        };
+        let pair = |off: u32| {
+            arr([hex(self.regs[off as usize / 2] as u32), hex(self.regs[off as usize / 2 + 1] as u32)])
+        };
+        let (cnt, stat) = (self.cnt(), self.stat());
+        let voices = arr(self.voices.iter().enumerate().map(|(n, v)| {
+            let r = Regs::of(&self.regs, n);
+            obj(&[
+                ("on", (v.adsr.phase != Phase::Off).to_string()),
+                ("pitch", hex(r.pitch as u32)),
+                ("start", hex(r.start as u32 * 8)),
+                ("addr", hex(v.addr)),
+                ("repeat", hex(r.repeat as u32 * 8)),
+                ("phase", str(v.adsr.phase.name())),
+                ("level", v.adsr.level.to_string()),
+                ("vol", arr([v.vol[0].level.to_string(), v.vol[1].level.to_string()])),
+                ("out", v.out.to_string()),
+            ])
+        }));
+        obj(&[
+            ("cnt", hex(cnt as u32)),
+            ("stat", hex(stat as u32)),
+            ("cntbits", bits(cnt, &CNT_BITS)),
+            ("statbits", bits(stat, &STAT_BITS)),
+            (
+                "main",
+                obj(&[
+                    ("set", pair(MAIN_VOL)),
+                    ("now", arr([self.main[0].level.to_string(), self.main[1].level.to_string()])),
+                ]),
+            ),
+            ("reverbvol", pair(REVERB_VOL)),
+            ("cdvol", pair(CD_VOL)),
+            (
+                "transfer",
+                obj(&[
+                    ("addr", hex(self.transfer.addr)),
+                    ("mode", ((cnt >> 4) & 3).to_string()),
+                    ("fifo", self.transfer.fifo.len().to_string()),
+                ]),
+            ),
+            ("irqaddr", hex(self.regs[IRQ_ADDR as usize / 2] as u32 * 8)),
+            ("reverbbase", hex(self.regs[REVERB_BASE as usize / 2] as u32 * 8)),
+            ("endx", hex(self.endx)),
+            ("noise", hex(self.mask(NOISE))),
+            ("fm", hex(self.mask(FM))),
+            ("reverbon", hex(self.mask(REVERB_ON))),
+            ("capture", self.capture.to_string()),
+            ("out", arr([self.out.0.to_string(), self.out.1.to_string()])),
+            ("voices", voices),
+        ])
     }
 
     /// A 32-bit voice mask in two registers.
