@@ -4,6 +4,7 @@
 //! fields (a register number, MOVEQ's data) reads them from `M68k::opcode`, not from IRD, which
 //! holds the next opcode once `Ir` has run.
 
+pub mod arith;
 pub mod moves;
 
 use super::ea::Size;
@@ -24,7 +25,7 @@ pub fn decode(op: u16) -> Vec<Op> {
         // Line 1010 and line 1111 emulators: exceptions 10 and 11.
         0xA000..=0xAFFF => vec![Op::Do(|c| c.raise(10))],
         0xF000..=0xFFFF => vec![Op::Do(|c| c.raise(11))],
-        _ => moves::decode(op).unwrap_or_else(|| {
+        _ => moves::decode(op).or_else(|| arith::decode(op)).unwrap_or_else(|| {
             vec![Op::Do(|c| c.halted = Some(format!("{:04X} at {:06X} is not emulated yet", opcode(c), c.ird_pc)))]
         }),
     }
