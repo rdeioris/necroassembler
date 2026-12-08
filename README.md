@@ -158,7 +158,10 @@ emulated bit for bit, checked against ps1-tests' 1,150 hardware cases and MAME: 
 each command for as long as it keeps the GTE busy, and the GTE panel shows its registers.
 The SPU is emulated sample by sample (24 ADPCM voices, ADSR, the reverb, the capture buffers, the
 SPU interrupt), checked against ps1-tests' memory-transfer log and MAME; its breakpoints are `spuirq`,
-`keyon` and `voiceend`. See [the PlayStation reference](docs/reference/psx.md) for its known gaps.
+`keyon` and `voiceend`. See [the PlayStation reference](docs/reference/psx.md) for its known gaps. `examples/psx/synth.s`
+is a small synth played on the pad: a sawtooth arpeggio on voice 1, a lead on voice 3 (Cross,
+Square, Triangle, Circle and R1 play notes, Up and Down change octave), reverb while L1 is held and
+a noise snare on R2, with a scope drawn from the capture buffers of voices 1 and 3.
 
 A digital pad is plugged into port 1. While the program runs, the arrow keys, Z X A S (Cross,
 Circle, Square, Triangle), Q W E R (L1, R1, L2, R2), Enter (Start) and Backspace (Select) press
