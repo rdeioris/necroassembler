@@ -92,8 +92,9 @@ start:          move.w  #$2700,sr
                 move.w  #$600D,RESULT
 .done:          bra.s   .done
 
-; Waits for the V counter to read d1, then for it to move on: returns at the start of the next
-; line, a few H counter steps in.
+; Waits for the V counter to read d1, then for it to move on, then for the H counter to wrap
+; (the V counter steps in horizontal blanking, at H counter A5h): returns at the start of the
+; next line, a few H counter steps in.
 sync:           move.l  #TIMEOUT,d6
 .wait:          cmp.b   (a2),d1
                 beq.s   .on
@@ -102,6 +103,8 @@ sync:           move.l  #TIMEOUT,d6
                 bra.w   fail
 .on:            cmp.b   (a2),d1
                 beq.s   .on
+.blank:         cmp.b   #$A0,1(a2)              ; the H counter
+                bhs.s   .blank
                 rts
 
 ; Writes the words 1 to 8 to the data port. Returns the HV counter before them in d2 and after

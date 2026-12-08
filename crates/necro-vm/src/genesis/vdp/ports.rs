@@ -259,11 +259,13 @@ impl Vdp {
 
     /// The V counter, with the NTSC jump: V28 counts 00-EA then E5-FF, V30 00-FF then 00-05.
     fn v_counter(&self) -> u8 {
-        // the V counter steps as the H counter passes 00h, after `line` has (see timing.rs)
+        // the V counter steps at `HINT_PIXEL`, ahead of `line` (see timing.rs)
         let m = self.mode();
         let mut line = self.line as u32;
-        if self.pixel >= crate::genesis::timing::LINE_START_PIXEL[m] {
-            line = (line + LINES - 1) % LINES;
+        if self.pixel >= crate::genesis::timing::HINT_PIXEL[m]
+            && self.pixel < crate::genesis::timing::LINE_START_PIXEL[m]
+        {
+            line = (line + 1) % LINES;
         }
         if !self.v30() && line > 0xEA {
             (line - 6) as u8

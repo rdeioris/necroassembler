@@ -41,8 +41,11 @@ const EXPECTED: &[(&str, u64)] = &[
     ("interrupts.s", 15730237480580124459),
     // checked against MAME's snapshot, 2026-12-08: every pixel agrees
     ("scroll.s", 4905758501214195289),
-    // checked against MAME's snapshot, 2026-12-08: every pixel agrees
-    ("sprites.s", 1112420099605967474),
+    // checked against MAME's snapshot, 2026-12-08: all but 346 pixels agree, MAME's picture being
+    // one animation step ahead (its step at FF0000h reads 1Ch, 1Bh here): with DRAM refresh the
+    // start-up takes a little longer. Checked against BlastEm 1.0, 2026-12-08: work RAM, VRAM,
+    // CRAM and VSRAM agree word for word after 31 frames (tools/vm/compare.py --target genesis)
+    ("sprites.s", 16107997880816244018),
     // checked against MAME's snapshot, 2026-12-08: every pixel agrees
     ("video.s", 5973504152266142647),
     // checked against MAME's snapshot, 2026-12-08: every pixel agrees but the step display's 93

@@ -17,9 +17,11 @@
 //!   external slots drain it at their usual rate, so the transfer runs at the documented
 //!   bandwidth. The source steps by 2 and wraps inside its 128 KB block (only registers 21-22
 //!   count). The DMA ends when the FIFO has drained the last word.
-//! - **Fill.** The next data port write is written normally, through the FIFO; then each external
-//!   slot moves the address on by the auto-increment and writes the data's high byte at the
-//!   address with A0 flipped, for the length in bytes. The 68000 keeps its bus.
+//! - **Fill.** The next data port write is written normally, through the FIFO, and moves the
+//!   address on as any write does; then each external slot writes the data's high byte at the
+//!   address with A0 flipped and moves the address on by the auto-increment, for the length in
+//!   bytes, so the first byte lands in the word the data write wrote (BlastEm 1.0,
+//!   tests/vm/genesis/vdp_dma.s). Registers 21-22 count up as for a copy. The 68000 keeps its bus.
 //! - **Copy.** VRAM to VRAM, one byte per pair of external slots (a read, then a write): from the
 //!   source in registers 21-22, which steps by 1, to the address, which steps by the
 //!   auto-increment. The 68000 keeps its bus.
@@ -120,7 +122,7 @@ impl Vdp {
             n => n,
         };
         let (kind, source) = match r[23] >> 6 {
-            2 => (DmaKind::Fill, 0),
+            2 => (DmaKind::Fill, (r[22] as u32) << 8 | r[21] as u32),
             3 => (DmaKind::Copy, (r[22] as u32) << 8 | r[21] as u32),
             _ => (DmaKind::FromBus, (r[23] as u32 & 0x7F) << 17 | (r[22] as u32) << 9 | (r[21] as u32) << 1),
         };
@@ -173,7 +175,8 @@ impl Vdp {
     }
 
     /// Registers 19-22 follow the DMA's counters: the length left, the source (in words for a
-    /// transfer from the bus). UNVERIFIED: a fill leaves the source registers alone.
+    /// transfer from the bus). A fill counts registers 21-22 up by one a byte as a copy does,
+    /// though it reads nothing there (BlastEm 1.0, tests/vm/genesis/vdp_dma.s).
     fn dma_counters(&mut self) {
         let Some(d) = &self.dma else { return };
         let left = d.left as u16;
@@ -181,8 +184,7 @@ impl Vdp {
         self.regs[20] = (left >> 8) as u8;
         let source = match d.kind {
             DmaKind::FromBus => d.source >> 1,
-            DmaKind::Copy => d.source,
-            DmaKind::Fill => return,
+            DmaKind::Copy | DmaKind::Fill => d.source,
         };
         self.regs[21] = source as u8;
         self.regs[22] = (source >> 8) as u8;
@@ -205,8 +207,9 @@ impl Vdp {
         }
         match (d.kind, d.fill, d.copy_byte) {
             (DmaKind::Fill, Some(v), _) => {
-                self.addr = self.addr.wrapping_add(inc);
                 let a = self.addr;
+                self.addr = a.wrapping_add(inc);
+                d.source = (d.source + 1) & 0xFFFF;
                 if d.code & 0xF == 1 {
                     let (a, b) = (a ^ 1, (v >> 8) as u8);
                     self.vram.write8(a as usize, b);
@@ -374,18 +377,20 @@ mod tests {
     }
 
     #[test]
-    fn a_vram_fill_writes_the_high_byte_from_the_next_address_on() {
+    fn a_vram_fill_writes_the_high_byte_from_the_address_after_the_data_write() {
         let (mut v, mut t) = vdp_in_vblank();
         v.write_control(0x8F01, &mut t, 0); // auto-increment 1
-        for (r, b) in [(19u16, 8u16), (20, 0), (23, 0x80)] {
+        for (r, b) in [(19u16, 8u16), (20, 0), (21, 0x34), (22, 0x12), (23, 0x80)] {
             v.write_control(0x8000 | r << 8 | b, &mut t, 0);
         }
         v.write_control(0x4000, &mut t, 0);
         v.write_control(0x0080, &mut t, 0); // fill at 0000h
         v.write_data(0xAB55, &mut t, 0);
         run_dma(&mut v, &mut t, |_| 0);
-        // the data write itself, then the high byte at addr ^ 1 for each following address
-        assert_eq!(&v.vram.bytes()[0..10], &[0xAB, 0x55, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB][..10]);
+        // the data write itself (the address moves on to 0001h), then the high byte at the
+        // address with A0 flipped for 0001h-0008h: 0000h, 0003h, 0002h, ... 0009h; 0008h is left
+        assert_eq!(&v.vram.bytes()[0..11], &[0xAB, 0x55, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0x00, 0xAB, 0x00]);
+        assert_eq!(v.regs[19..23], [0, 0, 0x3C, 0x12], "the source counted up by the length");
     }
 
     #[test]
@@ -561,7 +566,7 @@ mod tests {
         let spans: Vec<&str> = t.runs.iter().filter(|r| r.lane == Lane::VdpDma).map(|r| r.text.as_str()).collect();
         assert_eq!(spans, ["VRAM fill at 0020h, 2 bytes"]);
         let slots: Vec<&str> = t.points.iter().filter(|p| p.lane == Lane::Slots).map(|p| p.text.as_str()).collect();
-        assert_eq!(slots, ["fill VRAM 0023h = 77h", "fill VRAM 0022h = 77h"]);
+        assert_eq!(slots, ["fill VRAM 0020h = 77h", "fill VRAM 0023h = 77h"]);
     }
 
     #[test]

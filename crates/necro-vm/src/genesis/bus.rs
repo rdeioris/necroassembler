@@ -24,7 +24,8 @@
 //! the FIFO is empty and the read-ahead has read the word. The VDP ticks before the 68000 each
 //! clock, so a slot that frees the FIFO ends the wait on the same clock. ESTIMATE: that the
 //! 68000 sees DTACK on the very clock the slot frees the FIFO (or reads the word) is this order's
-//! consequence, not a measured figure; BlastEm's latency is compared in Task 26.
+//! consequence, not a measured figure; Task 26 could not settle it against BlastEm 1.0 (see
+//! timing.rs, the FIFO).
 //!
 //! A byte written to the VDP's data or control port is written to both halves of the word; a byte
 //! read takes its half of the word. A long access is two word accesses, the high word first (the
@@ -40,14 +41,16 @@
 //! with a point on the `bus` lane; the flags TAS sets come from its read, as always. The lost write
 //! still sets `happened.write`, so a write watchpoint fires for it: the 68000 drives the cycle.
 //!
-//! ROM and RAM answer at once; DRAM refresh (`REFRESH_EVERY`, `REFRESH_CLOCKS`) is applied here
-//! once Task 26 has measured it.
+//! ROM and RAM answer at once, except after a DRAM refresh: a refresh comes every
+//! `REFRESH_EVERY` clocks, and the first access to ROM or work RAM that starts on or after one
+//! waits `REFRESH_CLOCKS` (`DRAM refresh`), once however many went by since the last such access.
+//! The rest of the bus (the VDP, I/O, the Z80's space) doesn't wait for it.
 
 use super::io::Io;
 use super::m68k::bus::{Access, CpuBus, Kind, Reply};
-use super::m68k::{VDP_FIFO_FULL, VDP_READ, VPA};
+use super::m68k::{REFRESH, VDP_FIFO_FULL, VDP_READ, VPA};
 use super::sound::Sound;
-use super::timing::IACK_VPA_WAIT;
+use super::timing::{DTACK_CLOCK, IACK_VPA_WAIT, REFRESH_CLOCKS, REFRESH_EVERY, REFRESH_FIRST};
 use super::vdp::Vdp;
 use super::z80::{RAM_SIZE as Z80_RAM_SIZE, Z80};
 use super::{be16, set_be16};
@@ -84,10 +87,17 @@ pub struct System {
     pub open_bus: u16,
     /// Wait clocks given so far to the IACK cycle in progress.
     waited: u8,
+    /// The clock the last access to ROM or work RAM started on: a refresh after it delays the next.
+    dram_start: u64,
+    /// Wait clocks given so far to a refresh.
+    refresh_waited: u8,
 }
 
 const RAM_SIZE: usize = 64 * 1024;
 pub const TMSS_LOCKED: &str = "VDP accessed before 'SEGA' was written to A14000h (TMSS)";
+/// $A07F00-$A07FFF is the Z80's window on the VDP (its ports and the PSG at 7F11h); the 68000
+/// reaching it through the Z80's bus locks a console up (BlastEm 1.0 stops there too).
+const VDP_WINDOW: &str = "the Z80's window on the VDP: a real console locks up (write the PSG at $C00011)";
 
 fn kind_name(k: Kind) -> &'static str {
     match k {
@@ -111,6 +121,8 @@ impl System {
             happened: Happened::default(),
             open_bus: 0,
             waited: 0,
+            dram_start: 0,
+            refresh_waited: 0,
         }
     }
 
@@ -160,6 +172,31 @@ impl System {
         };
         self.open_bus = word;
         word
+    }
+
+    /// The first refresh after clock `after`.
+    fn next_refresh(after: u64) -> u64 {
+        match after.checked_sub(REFRESH_FIRST) {
+            None => REFRESH_FIRST,
+            Some(d) => REFRESH_FIRST + (d / REFRESH_EVERY + 1) * REFRESH_EVERY,
+        }
+    }
+
+    /// An access to ROM or work RAM, whose DTACK clock is `cycle`: whether it waits for a refresh.
+    fn refresh_wait(&mut self, cycle: u64) -> bool {
+        if self.refresh_waited > 0 && self.refresh_waited < REFRESH_CLOCKS {
+            self.refresh_waited += 1;
+            return true;
+        }
+        let start = cycle.saturating_sub(DTACK_CLOCK as u64);
+        let waited = std::mem::take(&mut self.refresh_waited) > 0;
+        let refreshed = Self::next_refresh(self.dram_start) <= start;
+        self.dram_start = start;
+        if refreshed && !waited && REFRESH_CLOCKS > 0 {
+            self.refresh_waited = 1;
+            return true;
+        }
+        false
     }
 
     /// The 68000 was reset: an IACK cycle in progress is abandoned.
@@ -217,6 +254,10 @@ impl System {
                     0xA0_4000..=0xA0_4003 => {
                         let b = self.sound.ym_status();
                         u16::from_be_bytes([b, b])
+                    }
+                    0xA0_7F00..=0xA0_7FFF => {
+                        self.unmapped(kind, raw, VDP_WINDOW);
+                        self.open_bus
                     }
                     _ => self.open_bus,
                 }
@@ -295,7 +336,7 @@ impl System {
                 let bank = self.z80.bank_address();
                 trace.point(Lane::Z80, cycle, "z80", || format!("bank {bank:X}h"));
             }
-            0xA0_7F11 => self.sound.psg_write(b, trace, cycle),
+            0xA0_7F00..=0xA0_7FFF => self.unmapped(Kind::Write, addr, VDP_WINDOW),
             // nothing there
             _ => {}
         }
@@ -367,6 +408,9 @@ impl CpuBus for System {
                 return Reply::Wait(cause);
             }
         }
+        if (addr < 0x40_0000 || addr >= 0xE0_0000) && self.refresh_wait(cycle) {
+            return Reply::Wait(REFRESH);
+        }
         let range = Some((addr, if a.byte { addr } else { addr + 1 }));
         match a.kind {
             Kind::Write => {
@@ -425,6 +469,8 @@ impl Component for System {
         self.sound.save(w);
         w.u16(self.open_bus);
         w.u8(self.waited);
+        w.u64(self.dram_start);
+        w.u8(self.refresh_waited);
         self.vdp.save(w);
     }
 
@@ -434,6 +480,8 @@ impl Component for System {
         self.sound.restore(r);
         self.open_bus = r.u16();
         self.waited = r.u8();
+        self.dram_start = r.u64();
+        self.refresh_waited = r.u8();
         self.vdp.restore(r);
         self.happened = Happened::default();
     }
@@ -664,6 +712,8 @@ mod tests {
         }
         assert_eq!(sys.z80.bank, 0x1F8);
         write(&mut sys, 0xA0_7F11, true, 0x9F, &mut t);
+        assert!(sys.happened.unmapped.take().unwrap().contains("locks up"), "the Z80's window on the VDP");
+        write(&mut sys, 0xC0_0011, true, 0x9F, &mut t);
         write(&mut sys, 0xC0_0011, true, 0xBF, &mut t);
         write(&mut sys, 0xC0_0010, false, 0x00DF, &mut t);
         assert_eq!(sys.sound.psg[4..7], [15, 15, 15]);

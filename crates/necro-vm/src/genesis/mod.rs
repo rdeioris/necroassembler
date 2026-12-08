@@ -93,7 +93,7 @@ impl Machine for Genesis {
         }
         self.sys.happened = Happened::default();
         // the VDP first: a data port write waiting on a full FIFO is taken on the clock of the
-        // slot that drains it. ESTIMATE: no extra clock of latency; compared with BlastEm in Task 26
+        // slot that drains it. ESTIMATE: no extra clock of latency; not settled in Task 26 (timing.rs)
         self.sys.vdp.tick(timing::MCLK_PER_CPU, trace, self.cycle);
         // a DMA from the 68000's bus reads its word while the 68000 has given up the bus
         self.sys.dma_cycle(self.cpu.bus_granted(), trace, self.cycle);
@@ -491,7 +491,7 @@ mod tests {
         rom[0x200..0x200 + code.len()].copy_from_slice(&code);
         let mut g = Genesis::new(&rom).unwrap();
         let mut t = Trace::default();
-        let (mut clocks, mut waited, mut words_meanwhile) = (0, 0, 0);
+        let (mut clocks, mut waited, mut refreshed, mut words_meanwhile) = (0, 0, 0, 0);
         loop {
             let in_divs = g.cpu.opcode() == Some(0x81C1);
             let left = g.sys.vdp.dma.as_ref().map_or(0, |d| d.left);
@@ -500,6 +500,8 @@ mod tests {
                 clocks += 1;
                 if g.cpu.waiting == Some(m68k::BUS_GRANTED) {
                     waited += 1;
+                } else if g.cpu.waiting == Some(m68k::REFRESH) {
+                    refreshed += 1;
                 } else if g.sys.vdp.dma.as_ref().map_or(0, |d| d.left) < left {
                     words_meanwhile += 1;
                 }
@@ -511,7 +513,11 @@ mod tests {
         }
         assert!(words_meanwhile > 20, "the DMA ran during the division: {words_meanwhile} words");
         assert!(waited > 0, "its closing prefetch waited for the DMA");
-        assert_eq!(clocks - waited, m68k::exec::muldiv::divs_clocks(0xEC55_13DD, 0x9BB9) as u64, "its own clocks");
+        assert_eq!(
+            clocks - waited - refreshed,
+            m68k::exec::muldiv::divs_clocks(0xEC55_13DD, 0x9BB9) as u64,
+            "its own clocks"
+        );
         assert_eq!(g.cpu.d[0] & 0xFFFF, (0xEC55_13DDu32 as i32 / 0x9BB9u16 as i16 as i32) as u32 & 0xFFFF);
     }
 

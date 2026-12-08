@@ -8,8 +8,8 @@
 //!   in H40 (with 30 slower pixels in H40's sync, `timing::H40_SLOW_PIXELS`), so a line is 3420
 //!   master clocks in both modes, 342 or 420 pixels. A frame is 262 lines (NTSC). `pixel` counts
 //!   from the pixel where the H counter reads 00h, the first drawn pixel; `line` increments at
-//!   `timing::LINE_START_PIXEL`, the left border's start, and the V counter as the H counter passes
-//!   00h.
+//!   `timing::LINE_START_PIXEL`, the left border's start, and the V counter earlier, at
+//!   `timing::HINT_PIXEL`.
 //! - **Interrupts.** VINT (level 6) is raised on line 224 (V28) at `VINT_PIXEL`. HINT (level 4)
 //!   comes from a counter that counts lines 0-224 down at `HINT_PIXEL`: when it would go below 0,
 //!   it reloads from register 10 and raises HINT; on lines 225-261 it reloads every line. Each is
@@ -171,7 +171,7 @@ impl Vdp {
 
     /// Horizontal blanking: from the end of the active pixels to the line's end. ESTIMATE: the
     /// window `ACTIVE_PIXELS..LINE_START_PIXEL` (the right border and sync, not the left border);
-    /// the status bit's real edges are settled against BlastEm in Task 26.
+    /// the status bit's real edges were not settled against BlastEm in Task 26.
     pub fn in_hblank(&self) -> bool {
         let m = self.mode();
         self.pixel >= ACTIVE_PIXELS[m] && self.pixel < LINE_START_PIXEL[m]
@@ -512,8 +512,9 @@ mod tests {
                 vs.push(vc);
             }
         }
-        // NTSC V28: 00-EA, then E5-FF
-        let expected: Vec<u8> = (0x00..=0xEA).chain(0xE5..=0xFF).collect();
+        // NTSC V28: 00-EA, then E5-FF; the V counter steps at H counter A5h, so the frame's last
+        // line already reads 00h at its end
+        let expected: Vec<u8> = (0x00..=0xEA).chain(0xE5..=0xFF).chain([0x00]).collect();
         assert_eq!(vs, expected);
     }
 

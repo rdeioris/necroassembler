@@ -110,7 +110,7 @@ pub struct Temps {
 
 /// The wait causes the 68000 and the buses give, so `waiting` can be saved as an index. A cause
 /// missing here can't be saved: add it.
-const CAUSES: &[&str] = &[BUS_GRANTED, "test", STOPPED, VPA, VDP_FIFO_FULL, VDP_READ];
+const CAUSES: &[&str] = &[BUS_GRANTED, "test", STOPPED, VPA, VDP_FIFO_FULL, VDP_READ, REFRESH];
 
 /// The cause shown while STOP waits for an interrupt or a trace.
 pub const STOPPED: &str = "stopped";
@@ -122,6 +122,10 @@ pub const VPA: &str = "IACK answered with VPA: waiting for the E clock";
 /// The cause the Mega Drive's bus gives while a write to the VDP's data port waits for room in
 /// the FIFO.
 pub const VDP_FIFO_FULL: &str = "VDP FIFO full";
+
+/// The cause the Mega Drive's bus gives while an access to ROM or work RAM waits for a DRAM
+/// refresh.
+pub const REFRESH: &str = "DRAM refresh";
 
 /// The cause the Mega Drive's bus gives while a read of the VDP's data port waits for the FIFO
 /// to empty and the read-ahead to read its word.

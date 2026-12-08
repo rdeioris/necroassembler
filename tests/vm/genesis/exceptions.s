@@ -14,10 +14,11 @@
 ;     (IR's bits 15-5, read, an instruction's access, supervisor data: $3015), the address, the
 ;     instruction ($3010) and the SR; how far past the MOVE the stacked PC is goes to
 ;     ODD_PC_OFF, for the test to check. The handler goes on at after_odd either way
-;  8  trace: T set over three instructions; the handler sees the PC after each, and clears T in
+;  8  VINT: the main loop reads the HV counter over and over; the level 6 handler reads it first
+;     thing and keeps both (stored, not checked here: crates/necro-vm/tests/genesis_programs.rs
+;     checks them, measured against BlastEm 1.0)
+;  9  trace: T set over three instructions; the handler sees the PC after each, and clears T in
 ;     the third one's stacked SR
-;  9  VINT: the main loop reads the HV counter over and over; the level 6 handler reads it first
-;     thing and keeps both (stored, not checked: Task 26 compares them with BlastEm)
 
 RESULT          equ     $FF0000
 VEC             equ     $FF0010                 ; the last handler's vector number (word)
@@ -151,7 +152,20 @@ after_odd:      cmp.w   #3,VEC
                 sub.l   #at_odd,d0
                 move.w  d0,ODD_PC_OFF
 
-                moveq   #8,d7                   ; check 8: trace
+                moveq   #8,d7                   ; check 8: VINT, timed with the HV counter
+                move.l  #$53454741,$A14000      ; 'SEGA': unlock the VDP
+                lea     VDP_CTRL,a1
+                move.w  #$8C81,(a1)             ; reg 12: H40
+                move.w  #$8164,(a1)             ; reg 1: display on, VINT on
+                lea     VDP_HV,a2
+                move.w  #$2500,sr               ; level 6 let through
+.wait:          move.w  (a2),d6
+                tst.w   VINTS
+                beq.s   .wait
+                move.w  #$2700,sr
+                move.w  #$8144,(a1)             ; VINT off
+
+                moveq   #9,d7                   ; check 9: trace
                 moveq   #0,d0
                 move.w  #$A700,sr               ; T on: the next instructions are traced
                 moveq   #1,d0
@@ -169,19 +183,6 @@ trace_4:        cmp.w   #3,NTRACE
                 move.w  sr,d0
                 btst    #15,d0
                 bne.w   fail
-
-                moveq   #9,d7                   ; check 9: VINT, timed with the HV counter
-                move.l  #$53454741,$A14000      ; 'SEGA': unlock the VDP
-                lea     VDP_CTRL,a1
-                move.w  #$8C81,(a1)             ; reg 12: H40
-                move.w  #$8164,(a1)             ; reg 1: display on, VINT on
-                lea     VDP_HV,a2
-                move.w  #$2500,sr               ; level 6 let through
-.wait:          move.w  (a2),d6
-                tst.w   VINTS
-                beq.s   .wait
-                move.w  #$2700,sr
-                move.w  #$8144,(a1)             ; VINT off
 
                 move.w  #$600D,RESULT
 .done:          bra.s   .done

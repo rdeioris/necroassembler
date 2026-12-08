@@ -14,7 +14,10 @@ pub const LINES: u32 = 262;
 pub const BUS_CYCLE: u8 = 4;
 /// The clock of a bus cycle on which DTACK is sampled (0-based).
 pub const DTACK_CLOCK: u8 = 2;
-/// Idle clocks before reset reads its vectors. ESTIMATE: settled against BlastEm in Task 26.
+/// Idle clocks before reset reads its vectors. ESTIMATE, not settled against BlastEm 1.0 in Task
+/// 26: its `cycle` is counted from its first instruction (the TMSS stand-in's), and an HV counter
+/// read as a cartridge's first instruction reads 0000h in its md1va3 model, so neither shows
+/// how long the reset takes.
 pub const RESET_IDLE: u8 = 0;
 /// Clocks the RESET instruction holds the RESET line asserted (MC68000 user's manual). The Mega
 /// Drive wires the line to nothing the CPU sees, so they are idle clocks.
@@ -24,16 +27,24 @@ pub const RESET_LINE: u8 = 124;
 pub const INTERRUPT_CLOCKS: u8 = 44;
 /// The wait clocks the Mega Drive's IACK cycle adds to those four: the VDP answers it with VPA, a
 /// synchronous 6800-style cycle whose length depends on the E clock's phase. The bus gives them as
-/// `Reply::Wait`; the Mega Drive's bus (Task 16) applies them, not the 68000. ESTIMATE: the shortest E-synchronised cycle; settled against BlastEm in Task 26.
+/// `Reply::Wait`; the Mega Drive's bus (Task 16) applies them, not the 68000. ESTIMATE: the shortest E-synchronised cycle.
+/// Not settled against BlastEm 1.0 in Task 26: BlastEm takes no interrupt while its debugger has a
+/// breakpoint on every instruction, so its trace can't time the IACK, and exceptions.s's HV
+/// readings (BlastEm: E001h last in the loop, E018h first in the handler; here E0F8h, E01Dh)
+/// only bracket it to the loop's 38 clocks, which both machines' figures fit.
 pub const IACK_VPA_WAIT: u8 = 6;
 /// 68000 clocks in a frame, rounded down (262 × 3420 / 7 = 128,005.7); only for sizing test runs:
 /// the VDP counts the real frames.
 pub const CPU_PER_FRAME: u64 = 128_005;
-/// DRAM refresh: every `REFRESH_EVERY` 68000 clocks, an access to ROM or work RAM waits
-/// `REFRESH_CLOCKS` more. ESTIMATE: Sega's documents don't give the figures; they follow BlastEm's
-/// model once Task 26 measures them. Both 0 for now: no refresh.
-pub const REFRESH_EVERY: u32 = 0;
-pub const REFRESH_CLOCKS: u8 = 0;
+/// DRAM refresh: a refresh comes every `REFRESH_EVERY` 68000 clocks, the first at cycle
+/// `REFRESH_FIRST`, and the first access to ROM or work RAM that starts on or after one waits
+/// `REFRESH_CLOCKS` clocks (once, however many refreshes went by). ESTIMATE: Sega's documents
+/// don't give the figures; measured against BlastEm 1.0 with tests/vm/genesis/refresh.s, whose
+/// ROM, RAM and register-only loops run about 1.6% slower there (2 clocks every 128), with the
+/// refreshes 124 clocks into every 128 from the first instruction (cycle 24 here).
+pub const REFRESH_EVERY: u64 = 128;
+pub const REFRESH_FIRST: u64 = 24 + 124;
+pub const REFRESH_CLOCKS: u8 = 2;
 /// 68000 clocks between a write of 1 to $A11100 bit 8 and the Z80 granting its bus. ESTIMATE: no
 /// public document gives it (the Z80 finishes its current machine cycle first, a few Z80 clocks at
 /// most; BlastEm grants after the Z80's current instruction). 0 for now: granted at once.
@@ -55,25 +66,29 @@ pub const MCLK_PER_PIXEL: [u8; 2] = [10, 8];
 /// The H40 pixels (from, to exclusive) that last 10 master clocks, so that 390 × 8 + 30 × 10 =
 /// 3420 and a line stays 3420 master clocks in both modes. ESTIMATE: in H40 the pixel clock slows
 /// during horizontal sync; which 30 pixels is not in Sega's documents. These are the first 30
-/// after the H counter's jump; settled against BlastEm in Task 26.
+/// after the H counter's jump. Not settled in Task 26: refresh.s's H40 sweep (12 clocks a read)
+/// agrees with BlastEm 1.0 around the jump to within a read, too coarse to place the 30 pixels.
 pub const H40_SLOW_PIXELS: (u16, u16) = (365, 395);
 /// The pixel where a line starts: `Vdp::line` increments there, and the `line` lane's spans begin.
-/// ESTIMATE: the left border's first pixel, 13 pixels before the H counter's 00h; settled against
-/// BlastEm in Task 26.
+/// ESTIMATE: the left border's first pixel, 13 pixels before the H counter's 00h. Not settled in
+/// Task 26: nothing a program reads shows it now that the V counter steps at `HINT_PIXEL`; only
+/// the picture's left border would, and BlastEm's debugger gives no picture.
 pub const LINE_START_PIXEL: [u16; 2] = [329, 407];
 /// The pixel of line 224 (V28) or 240 (V30) where VINT is raised. ESTIMATE: H counter 01h (H32)
-/// and 02h (H40), the figures commonly given for the vertical interrupt; settled against BlastEm
-/// in Task 26.
+/// and 02h (H40), the figures commonly given for the vertical interrupt. Not settled in Task 26,
+/// as `IACK_VPA_WAIT`; exceptions.s's last loop read before the VINT, E001h in BlastEm 1.0, fits.
 pub const VINT_PIXEL: [u16; 2] = [2, 4];
 /// The pixel where the HINT counter counts each line. ESTIMATE: H counter 85h (H32) and A5h
-/// (H40), near the end of the active display; settled against BlastEm in Task 26.
+/// (H40), near the end of the active display; the V counter steps there too, which BlastEm 1.0
+/// agrees with (refresh.s, below). The HINT itself is not timed against BlastEm (see
+/// `IACK_VPA_WAIT`).
 pub const HINT_PIXEL: [u16; 2] = [0x10A, 0x14A];
 /// The line VINT is raised on, V28 and V30.
 pub const VINT_LINE: [u16; 2] = [224, 240];
-// The V counter steps as the H counter passes 00h (pixel 0), a few pixels after `LINE_START_PIXEL`:
-// until then the HV counter still shows the previous line. ESTIMATE: public timing notes put the
-// V counter's step elsewhere in the line (near H counter A5h in H40); settled against BlastEm in
-// Task 26 along with `LINE_START_PIXEL`.
+// The V counter steps at `HINT_PIXEL` (H counter A5h in H40, 85h in H32), ahead of `line`, which
+// steps at `LINE_START_PIXEL`: from there to the line's end the HV counter shows the next line.
+// ESTIMATE, measured against BlastEm 1.0 with tests/vm/genesis/refresh.s: its HV sweeps read the
+// new V between H counter A3h and A9h (H40) and between 83h and 87h (H32).
 
 // The VDP's access slots. A slot is 2 pixels, so a line has 171 in H32 and 210 in H40; slot `n`
 // starts at pixel `2n` (`Vdp::pixel`, counted from H counter 00h). In each slot the VDP does one
@@ -101,12 +116,20 @@ pub const VINT_LINE: [u16; 2] = [224, 240];
 //
 // The FIFO takes two external slots for a VRAM word (a byte each) and one for a CRAM or VSRAM
 // word (Sega's manual, genvdp). ESTIMATE: the read-ahead takes one external slot to read a word
-// from any of the three memories; BlastEm's figure is compared in Task 26.
+// from any of the three memories.
+//
+// Task 26 compared the FIFO with BlastEm 1.0 (vdp_fifo.s, traced): 8 VRAM words take 185 clocks
+// from the start of an active line here and 193 in BlastEm, and 106 and 104 in vblank, but the
+// two bursts start 5 H counter steps apart in the line (each machine's beam starts a little off
+// the other's), so the slot positions and the costs above are not settled by it.
 
 // The VDP's DMA (`vdp::dma`). Sega's manual and genvdp give what each kind does and Sega Retro's
 // table the bandwidth (the external slots: a VRAM byte, or a CRAM or VSRAM word, each); the
-// timing around the words is not in a public document. ESTIMATE, all of it to be compared with
-// BlastEm in Task 26:
+// timing around the words is not in a public document. ESTIMATE, all of it. Task 26 found
+// BlastEm 1.0 slower (vdp_dma.s, traced): the instruction that starts a 68000-to-VDP DMA ends
+// 27, 25 and 17 clocks later there for 32 VRAM, 64 CRAM and 40 VSRAM words (178, 187, 124 to
+// 151, 162, 107 here), which a start latency or a slower first word would explain; one program
+// can't tell which, so the figures below are not changed:
 // - Start: BR is asserted on the clock the second control word is written. The 68000 grants it
 //   whenever no bus cycle of its own runs (the MC68000 manual's arbitration; `M68k::bus_granted`)
 //   and its internal clocks go on meanwhile. No latency between BR and BG, and the first word is

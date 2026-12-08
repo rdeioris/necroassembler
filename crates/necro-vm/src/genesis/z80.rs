@@ -24,11 +24,13 @@ pub struct Z80 {
     pub reset: bool,
     /// The 9-bit bank register ($A06000), shifted in one bit per write.
     pub bank: u16,
+    /// The bus is granted: requested while the Z80 was out of reset, and not returned since.
+    pub granted: bool,
 }
 
 impl Default for Z80 {
     fn default() -> Z80 {
-        Z80 { ram: PagedMem::new(RAM_SIZE), busreq: false, reset: true, bank: 0 }
+        Z80 { ram: PagedMem::new(RAM_SIZE), busreq: false, reset: true, bank: 0, granted: false }
     }
 }
 
@@ -38,10 +40,13 @@ impl Z80 {
         self.busreq || self.reset
     }
 
-    /// $A11100 as a word: bit 8 reads 0 once the bus is granted, 1 otherwise.
-    /// The grant takes `timing::BUSREQ_GRANT_CLOCKS`, none here, so a request is granted at once.
+    /// $A11100 as a word: bit 8 reads 0 once the bus is granted, 1 otherwise. A Z80 held in reset
+    /// doesn't grant it: the bit reads 1 until the reset is released (BlastEm 1.0 and MAME 0.276
+    /// agree); once granted, holding the Z80 in reset again doesn't take the grant back (BlastEm
+    /// 1.0; tests/vm/genesis/z80_bus.s). The grant takes `timing::BUSREQ_GRANT_CLOCKS`, none
+    /// here, so a request is granted at once.
     pub fn read_busreq(&self) -> u16 {
-        if self.busreq {
+        if self.granted {
             0
         } else {
             0x0100
@@ -51,6 +56,7 @@ impl Z80 {
     /// A word written to $A11100: bit 8 requests (1) or returns (0) the bus.
     pub fn write_busreq(&mut self, v: u16) {
         self.busreq = v & 0x0100 != 0;
+        self.granted = self.busreq && (self.granted || !self.reset);
     }
 
     /// $A11200 as a word: bit 8 is 1 while the Z80 is running, 0 in reset. UNVERIFIED: the
@@ -68,6 +74,7 @@ impl Z80 {
     pub fn write_reset(&mut self, v: u16) -> bool {
         let was = self.reset;
         self.reset = v & 0x0100 == 0;
+        self.granted |= self.busreq && !self.reset;
         was && !self.reset
     }
 
@@ -88,12 +95,14 @@ impl Component for Z80 {
         w.bool(self.busreq);
         w.bool(self.reset);
         w.u16(self.bank);
+        w.bool(self.granted);
     }
 
     fn restore(&mut self, r: &mut Reader) {
         self.busreq = r.bool();
         self.reset = r.bool();
         self.bank = r.u16();
+        self.granted = r.bool();
     }
 }
 
@@ -106,7 +115,11 @@ mod tests {
         let mut z = Z80::default();
         assert!(z.reset && !z.busreq);
         z.write_busreq(0x0100);
+        assert_eq!(z.read_busreq() & 0x0100, 0x0100, "held in reset: not granted");
+        z.write_reset(0x0100);
         assert_eq!(z.read_busreq() & 0x0100, 0, "granted: bit 8 reads 0");
+        z.write_reset(0x0000);
+        assert_eq!(z.read_busreq() & 0x0100, 0, "reset again: still granted");
         z.write_busreq(0x0000);
         assert_eq!(z.read_busreq() & 0x0100, 0x0100, "released");
     }
@@ -140,7 +153,7 @@ mod tests {
 
     #[test]
     fn save_and_restore() {
-        let a = Z80 { busreq: true, reset: false, bank: 0x123, ..Z80::default() };
+        let a = Z80 { busreq: true, reset: false, bank: 0x123, granted: true, ..Z80::default() };
         let mut w = Writer::new();
         a.save(&mut w);
         let mut b = Z80::default();

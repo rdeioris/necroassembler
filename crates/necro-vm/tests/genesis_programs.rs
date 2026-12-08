@@ -80,9 +80,43 @@ fn vdp_fifo() {
     );
     let (active, blank) = (w(0x18), w(0x1A));
     assert!(active > blank, "active {active:#X}, blank {blank:#X}");
+    // this machine's HV counter before and after each burst. Compared with BlastEm 1.0 in Task 26
+    // (2026-12-08): its traced bursts take 193 clocks (active) and 104 (vblank) to 185 and 106
+    // here, from starts 5 H counter steps apart (111Ah to 111Fh, E116h to E11Fh)
+    let hv: Vec<u16> = (0x10..0x18).step_by(2).map(w).collect();
+    assert_eq!(hv, [0x111F, 0x1170, 0xE11F, 0xE14E], "{hv:04X?}");
     let v = &g.sys.vdp;
     assert_eq!(v.vram.bytes()[0..4], [0, 1, 0, 2]);
     assert_eq!(v.vram.bytes()[0x1E..0x20], [0, 8]);
+}
+
+#[test]
+fn refresh() {
+    let g = run("tests/vm/genesis/refresh.s", 8, |_| {});
+    let w = |a: usize| be16(&g.sys.ram, a);
+    assert_eq!(w(0) as u32, PASS);
+    // the HV counter before and after each loop. Measured against BlastEm 1.0 with
+    // tools/vm/compare.py --target genesis, 2026-12-08: from the first instruction after the
+    // V counter moved on to the `bsr stamp` after the loop, BlastEm's trace takes 44720 (ROM),
+    // 36594 (RAM reads), 44756 (run from RAM; 44758 here, the refresh's phase) and 69102 clocks
+    // (few accesses), and necro-vm's the same; the HV values differ from BlastEm's only by where
+    // its sync loop caught the line (its beam is a few clocks off ours after the TMSS stand-in)
+    let times: Vec<u16> = (0x10..0x20).step_by(2).map(w).collect();
+    assert_eq!(times, [0x1003, 0x6B82, 0x1004, 0x5BFC, 0x1005, 0x6B95, 0x1000, 0x9D6C], "{times:04X?}");
+    // the sweeps: wherever V moves on, the read before shows an H counter below A5h (H40) or 85h
+    // (H32) and the read with the new V one at or past it, as in BlastEm's sweeps (A3h/A8h,
+    // A2h/A8h, 83h/87h...)
+    for (at, step) in [(0x100, 0xA5), (0x200, 0x85)] {
+        let reads: Vec<u16> = (0..128).map(|k| w(at + 2 * k)).collect();
+        let mut steps = 0;
+        for pair in reads.windows(2) {
+            if pair[0] >> 8 != pair[1] >> 8 {
+                steps += 1;
+                assert!((pair[0] & 0xFF) < step && (pair[1] & 0xFF) >= step, "{:04X} {:04X}", pair[0], pair[1]);
+            }
+        }
+        assert!(steps >= 2, "the sweep at {at:X}h crossed {steps} lines");
+    }
 }
 
 #[test]
@@ -92,7 +126,7 @@ fn vdp_dma() {
     let v = &g.sys.vdp;
     assert!(v.dma.is_none());
     assert_eq!(v.vram.bytes()[0x1000..0x1004], [0x10, 0x20, 0x1B, 0x67]);
-    assert_eq!(v.vram.bytes()[0x2000..0x2013], [[0xAB, 0x55].as_slice(), &[0xAB; 16], &[0]].concat()[..]);
+    assert_eq!(v.vram.bytes()[0x2000..0x2013], [[0xAB, 0x55].as_slice(), &[0xAB; 14], &[0, 0xAB, 0]].concat()[..]);
     assert_eq!(v.vram.bytes()[0x3000..0x3010], v.vram.bytes()[0x1000..0x1010]);
     // the copy left its source in registers 21-22, the length 0
     assert_eq!(v.regs[19..23], [0, 0, 0x10, 0x10]);
@@ -150,12 +184,15 @@ fn exceptions() {
     );
     assert_eq!(w(0x44), 1, "one VINT taken");
     // the HV counter as the main loop last read it before the VINT, and as the handler's first
-    // instruction read it: stored, not checked (Task 26 compares them with BlastEm). A record of
-    // 2026-12-08, not asserted: this machine read DFFBh and E01Fh, MAME 0.276 E027h and E078h
-    eprintln!("exceptions.s: HV in the loop {:04X}, in the VINT handler {:04X}", w(0x40), w(0x42));
-    // UNVERIFIED, both: the PC a division by zero and an address error stack, as bytes past the
-    // instruction. The 68000 follows SingleStepTests (the DIVU's and the MOVE's own address);
-    // MAME 0.276 stacks the next instruction (+2) for both. Task 26 settles them against BlastEm
+    // instruction read it. Compared with BlastEm 1.0 and MAME 0.276 in Task 26 (tools/vm/compare.py
+    // --target genesis, 2026-12-08): BlastEm read E001h and E018h, MAME E00Fh and E06Fh. The loop
+    // takes 38 clocks (about 17 H counter steps) and each machine's beam starts a little off the
+    // others', so the three agree to within a loop; these are this machine's values
+    assert_eq!((w(0x40), w(0x42)), (0xE0F8, 0xE01D), "HV {:04X} {:04X}", w(0x40), w(0x42));
+    // the PC a division by zero and an address error stack, as bytes past the instruction: the
+    // DIVU's and the MOVE's own address, as SingleStepTests' vectors have it. BlastEm 1.0 and
+    // MAME 0.276 both stack the next instruction (+2); the vectors are kept (a KNOWN difference
+    // in tools/vm/compare.py)
     assert_eq!(w(0x4A), 0, "division by zero");
     assert_eq!(w(0x4C), 0, "address error");
 }

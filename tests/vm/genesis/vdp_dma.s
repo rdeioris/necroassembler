@@ -6,7 +6,10 @@
 ;  2  64 words from RAM to CRAM read back (9 bits of colour)
 ;  3  40 words from RAM to VSRAM read back (10 bits)
 ;  4  right after a fill's data write the status says DMA busy (bit 1)
-;  5  the fill: AB55h at 2000h, then ABh in the 16 bytes after it, and 2012h untouched
+;  5  the fill: the data write puts AB55h at 2000h and moves the address to 2001h; the fill then
+;     writes ABh at each address from there with A0 flipped (2000h, 2003h, 2002h, ... 2011h), so
+;     2000h-200Fh read ABABh but for the data's 55h, 2010h reads 00ABh and 2012h is untouched
+;     (BlastEm 1.0)
 ;  6  the copy of 16 bytes from VRAM 1000h to 3000h read back
 
 RESULT          equ     $FF0000
@@ -93,10 +96,12 @@ start:          move.w  #$2700,sr
                 move.l  #$20000000,(a1)         ; VRAM read at 2000h
                 cmp.w   #$AB55,(a0)
                 bne.w   fail
-                moveq   #8-1,d1
+                moveq   #7-1,d1
 .fill:          cmp.w   #$ABAB,(a0)
                 bne.w   fail
                 dbra    d1,.fill
+                cmp.w   #$00AB,(a0)
+                bne.w   fail
                 tst.w   (a0)
                 bne.w   fail
 
