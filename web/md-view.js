@@ -14,8 +14,9 @@ const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt
 const hex = (v, n) => (v >>> 0).toString(16).toUpperCase().padStart(n, "0");
 const be16 = (m, a) => (m[a & 0xFFFF] << 8) | m[(a + 1) & 0xFFFF];
 
-/** The search's event kinds: [kind, label]. Some kinds are shared by two lanes ("read" is a bus
- *  read and a VDP read-ahead, "fill" and "copy" a DMA and its slots); the search finds both. */
+/** The search's event kinds: [kind, label]. Some kinds are emitted on two lanes, and the search
+ *  finds both: "read" is a bus read (`bus`) and a VDP read-ahead (`FIFO`); "fill" and "copy" are a
+ *  DMA's span (`DMA`) and each byte or word it writes (`slots`). */
 export const KINDS = [
   ["", "any event"], ["instr", "instruction"], ["exception", "exception"], ["irq", "interrupt raised"],
   ["iack", "interrupt acknowledged"], ["fetch", "bus fetch"], ["read", "read (bus or VDP)"],
@@ -23,7 +24,9 @@ export const KINDS = [
   ["command", "VDP command"], ["data", "VDP data ignored"], ["push", "FIFO entry written"],
   ["drain", "FIFO entry drained"], ["full", "FIFO full"], ["dma", "DMA bus cycle"],
   ["68000", "DMA from the 68000"], ["fill", "DMA fill"], ["copy", "DMA copy"],
-  ["vblank", "vblank line"], ["hblank", "hblank"], ["interlace", "interlace"], ["z80", "Z80 bus, reset, bank"],
+  ["external", "external slot"], ["refresh", "refresh slot"], ["name", "name table slot"],
+  ["pattern", "pattern slot"], ["sprite", "sprite slot"], ["H-scroll", "H-scroll slot"], ["idle", "idle slot"],
+  ["active", "active line"], ["vblank", "vblank line"], ["hblank", "hblank"], ["interlace", "interlace"], ["z80", "Z80 bus, reset, bank"],
   ["ym", "YM2612 write"], ["psg", "PSG write"], ["pad", "pad"],
 ];
 
@@ -254,14 +257,20 @@ export async function mountView({ $, signal, refresh }) {
   };
   let planeBuf = null;
 
-  function setTab(name) {
+  // the tab's buttons and the controls only it has; the page keeps them across sessions, so a
+  // new session starts by showing its own tab
+  function applyTab(name) {
     tab = name;
     for (const b of document.querySelectorAll("#dbgmdtabs [data-tab]")) b.classList.toggle("on", b.dataset.tab === name);
     palSelect.hidden = name !== "tiles";
     spriteUl.hidden = name !== "sprites";
     info.textContent = "";
+  }
+  function setTab(name) {
+    applyTab(name);
     refresh();
   }
+  applyTab(tab);
   for (const b of document.querySelectorAll("#dbgmdtabs [data-tab]")) listen(b, "click", () => setTab(b.dataset.tab));
   listen(palSelect, "change", () => refresh());
   listen($("dbgmdbig"), "click", () => view.classList.toggle("big"));
@@ -361,12 +370,11 @@ export async function mountView({ $, signal, refresh }) {
   }
 
   function drawCram(dbg) {
-    const cram = dbg.memory(0, 128, "cram"), img = imageOf(16 * SWATCH, 4 * SWATCH), d = img.data;
+    const cram = dbg.memory(0, 128, "cram"), pal = cramTable(cram), img = imageOf(16 * SWATCH, 4 * SWATCH), d = img.data;
     for (let y = 0; y < img.height; y++) {
       for (let x = 0; x < img.width; x++) {
-        const i = (y / SWATCH | 0) * 16 + (x / SWATCH | 0), o = (y * img.width + x) * 4;
-        const [rr, g, b] = cramRgb((cram[i * 2] << 8) | cram[i * 2 + 1]);
-        d[o] = rr; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255;
+        const c = ((y / SWATCH | 0) * 16 + (x / SWATCH | 0)) * 3, o = (y * img.width + x) * 4;
+        d[o] = pal[c]; d[o + 1] = pal[c + 1]; d[o + 2] = pal[c + 2]; d[o + 3] = 255;
       }
     }
     show(img, null, (x, y) => {
@@ -390,7 +398,8 @@ export async function mountView({ $, signal, refresh }) {
     const c = s.cpu, where = (x) => (x?.file ? `${x.file}:${x.line}` : "");
     const row = (name, text, at = "") => `<tr><td class="stage">${name}</td><td>${esc(text)}</td><td class="t-dim">${esc(at)}</td></tr>`;
     $("dbgmdcpu").innerHTML = [
-      c.exception ? row("exception", c.exception) : row("instruction", c.instr ? `${c.instr.pc}  ${c.instr.text}` : "—", where(c.instr)),
+      ...(c.exception ? [row("exception", c.exception)] : []),
+      row("instruction", c.instr ? `${c.instr.pc}  ${c.instr.text}` : "—", where(c.instr)),
       row("next", c.next ? c.next.pc : "—", where(c.next)),
       row("bus", c.bus ?? "idle"),
       row("wait", c.wait ?? "none"),

@@ -1,12 +1,13 @@
 // web/md-view.js: CRAM colours, the frame buffer, tiles, planes, sprites and the VDP panel.
 import { test, assertEqual } from "../harness.mjs";
-import { cramRgb, frameRgba, tilePixels, planePixels, spriteList, vdpLines, pixelSource, KINDS } from "../../../web/md-view.js";
+import { cramRgb, frameRgba, tilePixels, planePixels, spriteList, vdpLines, pixelSource, layout, KINDS, mountView } from "../../../web/md-view.js";
 
 test("md view: CRAM colours, shadow and highlight", () => {
   assertEqual(cramRgb(0x000E).join(), "252,0,0", "red at full: 7 steps of 36");
   assertEqual(cramRgb(0x0EEE).join(), "252,252,252", "white");
   assertEqual(cramRgb(0x000E, 1).join(), "126,0,0", "shadow halves");
   assertEqual(cramRgb(0x0000, 2).join(), "126,126,126", "highlight adds half");
+  assertEqual(cramRgb(0x000E, 2).join(), "252,126,126", "highlight: half plus 126");
 });
 
 test("md view: the frame buffer's words become RGBA", () => {
@@ -29,6 +30,10 @@ test("md view: tiles and planes decode from VRAM", () => {
   assertEqual(p.pixels[0], 16 + 1, "palette 1 colour 1 = CRAM index 17");
   vram[0xC002] = 0x08; vram[0xC003] = 0x01; // cell (1,0): H flip, tile 1
   assertEqual(planePixels(vram, 0xC000, 64, 32).pixels[8], 2, "flipped: the row's last pixel first");
+  vram.fill(0x33, 32, 36); // tile 1's row 0 is now 3s
+  vram[0xC004] = 0x10; vram[0xC005] = 0x01; // cell (2,0): V flip, tile 1
+  const v = planePixels(vram, 0xC000, 64, 32);
+  assertEqual(v.pixels[16] + "," + v.pixels[7 * 512 + 16], "1,3", "V flip: row 7 on top, row 0 at the bottom");
 });
 
 test("md view: the sprite list follows the links", () => {
@@ -37,14 +42,50 @@ test("md view: the sprite list follows the links", () => {
     const a = 0xF000 + n * 8;
     vram.set([y >> 8, y & 255, size, link, attr >> 8, attr & 255, x >> 8, x & 255], a);
   };
-  put(0, 128, 0x05, 2, 0x0010, 128); // 2x2 cells, links to 2
+  put(0, 128, 0x04, 2, 0x0010, 128); // 2 cells wide, 1 high, links to 2
   put(2, 140, 0x00, 0, 0x8020, 150); // 1x1, priority, end
   const l = spriteList(vram, 0xF000, true);
   assertEqual(l.map((s) => s.n).join(), "0,2", "link order");
-  assertEqual(l[0].x + "," + l[0].y + "," + l[0].w + "," + l[0].h, "0,0,16,16", "screen position and size");
+  assertEqual(l[0].x + "," + l[0].y + "," + l[0].w + "," + l[0].h, "0,0,16,8", "screen position and size");
   assertEqual(l[1].pri, true, "priority");
   put(2, 140, 0x00, 2, 0x8020, 150); // a link to itself
   assertEqual(spriteList(vram, 0xF000, true).length, 2, "a loop ends");
+  put(2, 140, 0x00, 70, 0x8020, 150); // a link past H32's 64 entries, within H40's 80
+  assertEqual(spriteList(vram, 0xF000, false).length, 2, "H32: a link past the table ends the list");
+  assertEqual(spriteList(vram, 0xF000, true).map((s) => s.n).join(), "0,2,70", "H40: entry 70 is in the table");
+});
+
+test("md view: the sprite table's base ignores bit 0 of register 5 in H40", () => {
+  const regs = Array(24).fill(0);
+  regs[5] = 0x79;
+  assertEqual(layout(regs).sprites, 0xF200, "H32: every bit");
+  regs[12] = 0x81;
+  assertEqual(layout(regs).sprites, 0xF000, "H40: bit 0 ignored");
+});
+
+test("md view: a new session starts on the Display tab, whatever the page shows", async () => {
+  const el = (extra = {}) => {
+    const classes = new Set();
+    return { hidden: false, textContent: "", innerHTML: "", value: "0", width: 320, height: 224, dataset: {}, ...extra,
+      classList: { contains: (c) => classes.has(c), toggle(c, v) { (v ?? !classes.has(c)) ? classes.add(c) : classes.delete(c); }, remove(c) { classes.delete(c); } },
+      addEventListener() {}, getContext: () => ({}) };
+  };
+  const tabs = ["display", "a", "b", "window", "sprites", "tiles", "cram"].map((t) => el({ dataset: { tab: t } }));
+  const els = {};
+  const $ = (id) => (els[id] ??= el());
+  const saved = globalThis.document;
+  globalThis.document = { querySelectorAll: (q) => (q.includes("data-tab") ? tabs : []) };
+  try {
+    // what the last session left: the Tiles tab with its palette select
+    tabs[5].classList.toggle("on", true);
+    $("dbgmdpal").hidden = false;
+    $("dbgmdsprites").hidden = false;
+    await mountView({ $, signal: new AbortController().signal, refresh() {} });
+    assertEqual(tabs.filter((b) => b.classList.contains("on")).map((b) => b.dataset.tab).join(), "display", "the lit tab");
+    assertEqual($("dbgmdpal").hidden && $("dbgmdsprites").hidden, true, "the Tiles and Sprites controls hidden");
+  } finally {
+    globalThis.document = saved;
+  }
 });
 
 test("md view: the VDP panel decodes the registers", () => {
