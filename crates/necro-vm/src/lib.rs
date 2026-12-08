@@ -4,6 +4,7 @@
 
 pub mod component;
 pub mod genesis;
+pub mod amiga;
 pub mod json;
 pub mod mem;
 pub mod psx;

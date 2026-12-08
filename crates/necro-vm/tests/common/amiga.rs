@@ -1,6 +1,8 @@
 //! Shared by the Amiga integration tests: assembling Amiga sources and the stand-in Kickstart.
 #![allow(dead_code)]
 
+use necro_vm::amiga::Amiga;
+use necro_vm::{Machine, Trace};
 use necroassembler::assembler_for;
 use necroassembler::source::{FileProvider, MemoryFs, StdFs};
 use std::path::{Path, PathBuf};
@@ -34,4 +36,17 @@ pub fn boot_rom(exe: &[u8]) -> Vec<u8> {
     let mut fs = MemoryFs::new();
     fs.insert("program.exe".to_string(), exe.to_vec());
     assemble_with("68000", "amiga_boot.s", &src, &fs)
+}
+
+/// Assembles `path`, boots it through the ROM and runs `frames` frames (stops on a halt).
+pub fn run_frames(path: &str, frames: u64) -> Amiga {
+    let mut m = Amiga::new(&boot_rom(&assemble_amiga(path))).unwrap();
+    let mut t = Trace::default();
+    for _ in 0..frames * necro_vm::amiga::timing::TICKS_PER_FRAME {
+        m.tick(&mut t);
+        if let Some(h) = m.halted() {
+            panic!("{path} halted: {h}");
+        }
+    }
+    m
 }
