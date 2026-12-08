@@ -58,6 +58,11 @@ def main():
     args = ap.parse_args()
     only = set(filter(None, args.only.split(",")))
     os.makedirs(OUT, exist_ok=True)
+    marker = os.path.join(OUT, "COMMIT")
+    if os.path.exists(marker):
+        have = open(marker).read().strip()
+        if have != COMMIT:
+            sys.exit(f"{OUT} holds the vectors of commit {have}, not {COMMIT}: delete it and run again")
     listing = json.load(urllib.request.urlopen(API))
     files = [e["name"] for e in listing if e["name"].endswith(".json.gz")]
     for name in sorted(files):

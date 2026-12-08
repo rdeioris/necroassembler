@@ -197,7 +197,12 @@ fn parse(text: &str) -> Vec<Test> {
                         u16::from_str_radix(f[5], 16).unwrap(),
                     )
                 };
-                v.last_mut().unwrap().tx.push(tx);
+                let txs = &mut v.last_mut().unwrap().tx;
+                // the vectors list idle clocks in pieces (`n 2`, `n 4`); the bus merges a gap
+                match (txs.last_mut(), &tx) {
+                    (Some(Tx::Idle(a)), Tx::Idle(b)) => *a += b,
+                    _ => txs.push(tx),
+                }
             }
             _ => panic!("unknown line {line}"),
         }
@@ -210,7 +215,8 @@ fn parse(text: &str) -> Vec<Test> {
 #[derive(Default)]
 struct Bus {
     mem: HashMap<u32, u8>,
-    tx: Vec<Tx>,
+    /// Each entry with whether it is a write (the vectors do not say, for 't' entries).
+    tx: Vec<(Tx, bool)>,
     /// The clock the previous bus cycle ended on.
     last_end: u64,
 }
@@ -226,7 +232,7 @@ impl CpuBus for Bus {
         // the access is answered on the cycle's third clock: it started 2 clocks before
         let start = cycle.saturating_sub(2);
         if start > self.last_end {
-            self.tx.push(Tx::Idle((start - self.last_end) as u32));
+            self.tx.push((Tx::Idle((start - self.last_end) as u32), false));
         }
         self.last_end = start + 4;
         let addr = a.addr & 0xFF_FFFF;
@@ -250,7 +256,7 @@ impl CpuBus for Bus {
         } else {
             'r'
         };
-        self.tx.push(Tx::Bus(kind, 4, a.fc, addr, a.byte, v));
+        self.tx.push((Tx::Bus(kind, 4, a.fc, addr, a.byte, v), a.kind == Kind::Write));
         Reply::Ready(v)
     }
     fn ipl(&self) -> u8 {
@@ -262,29 +268,34 @@ impl CpuBus for Bus {
 }
 
 /// TAS's read-modify-write is one 't' transaction in the vectors, with the clocks of the read, the
-/// idle clocks between and the write (10 in all), and the value written: a 't' read, the idle
-/// clocks after it if any, and the 't' write at the same address become one entry.
-fn merge_rmw(raw: Vec<Tx>) -> Vec<Tx> {
+/// idle clocks between and the write (10 in all), and the value written. A 't' read, the idle
+/// clocks after it if any, and a 't' write at the same address, function code and size become one
+/// entry; any other 't' stays as it is.
+fn merge_rmw(raw: Vec<(Tx, bool)>) -> Vec<Tx> {
     let mut tx: Vec<Tx> = vec![];
-    for x in raw {
-        if let Tx::Bus('t', _, _, a, _, v) = &x {
-            let n = tx.len();
-            let idle = match tx.last() {
-                Some(Tx::Idle(i)) if n >= 2 => Some(*i),
-                _ => None,
-            };
-            let prev = n.checked_sub(1 + idle.is_some() as usize);
-            if let Some(p) = prev {
-                if let Tx::Bus('t', c, _, a2, _, v2) = &mut tx[p] {
-                    if *a2 == *a && *c == 4 {
-                        *c = 8 + idle.unwrap_or(0);
-                        *v2 = *v;
-                        tx.truncate(p + 1);
-                        continue;
-                    }
+    // the index in `tx` of a 't' read that can still be joined, and the idle clocks since it
+    let mut open: Option<(usize, u32)> = None;
+    for (x, write) in raw {
+        if let (Tx::Idle(n), Some((p, i))) = (&x, open) {
+            open = Some((p, i + n));
+            tx.push(x);
+            continue;
+        }
+        if let (Tx::Bus('t', _, fc, a, byte, v), true, Some((p, idle))) = (&x, write, open) {
+            if let Tx::Bus('t', c, fc0, a0, byte0, v0) = &mut tx[p] {
+                if a0 == a && fc0 == fc && byte0 == byte {
+                    *c = 8 + idle;
+                    *v0 = *v;
+                    tx.truncate(p + 1);
+                    open = None;
+                    continue;
                 }
             }
         }
+        open = match (&x, write) {
+            (Tx::Bus('t', ..), false) => Some((tx.len(), 0)),
+            _ => None,
+        };
         tx.push(x);
     }
     tx
@@ -321,7 +332,7 @@ fn run(t: &Test) -> Result<(), String> {
         return Err(format!("halted: {h}"));
     }
     if clocks > bus.last_end {
-        bus.tx.push(Tx::Idle((clocks - bus.last_end) as u32));
+        bus.tx.push((Tx::Idle((clocks - bus.last_end) as u32), false));
     }
     let tx = merge_rmw(std::mem::take(&mut bus.tx));
     let f = &t.fin;
@@ -362,16 +373,17 @@ fn dir() -> PathBuf {
 
 fn files() -> Option<Vec<PathBuf>> {
     let d = dir();
-    if !d.join("COMMIT").exists() {
-        eprintln!("skipped: no vectors in {} (run tools/vm/fetch-68000-tests.py)", d.display());
-        return None;
-    }
     let mut v: Vec<_> = std::fs::read_dir(&d)
-        .unwrap()
+        .into_iter()
+        .flatten()
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "txt"))
         .collect();
+    if v.is_empty() {
+        eprintln!("skipped: no vectors in {} (run tools/vm/fetch-68000-tests.py)", d.display());
+        return None;
+    }
     v.sort();
     Some(v)
 }
@@ -416,4 +428,32 @@ fn vectors() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_idle_entries_parse_as_one() {
+        let t = parse("T x
+X n 2
+X n 4
+X r 4 6 C04 w 4E71
+X n 1
+L 11
+");
+        assert_eq!(t[0].tx, [Tx::Idle(6), Tx::Bus('r', 4, 6, 0xC04, false, 0x4E71), Tx::Idle(1)]);
+    }
+
+    #[test]
+    fn a_tas_pair_is_one_entry_and_two_reads_are_not() {
+        let r = |a| (Tx::Bus('t', 4, 5, a, true, 0x01), false);
+        let w = |a| (Tx::Bus('t', 4, 5, a, true, 0x81), true);
+        assert_eq!(merge_rmw(vec![r(0x2000), (Tx::Idle(2), false), w(0x2000)]), [Tx::Bus('t', 10, 5, 0x2000, true, 0x81)]);
+        let two = merge_rmw(vec![r(0x2000), r(0x2000)]);
+        assert_eq!(two.len(), 2, "a read followed by a read is not a read-modify-write");
+        let apart = merge_rmw(vec![r(0x2000), w(0x2002)]);
+        assert_eq!(apart.len(), 2, "different addresses are not one cycle");
+    }
 }
