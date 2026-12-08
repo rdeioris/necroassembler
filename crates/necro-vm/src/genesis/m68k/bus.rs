@@ -48,4 +48,10 @@ pub trait CpuBus {
     /// Another master wants the bus (BR). The 68000 gives it up before its next bus cycle and
     /// waits until this is false again.
     fn bus_requested(&self) -> bool;
+    /// The word at `addr` (24 bits, even) as a read would see it, without the read's side
+    /// effects, for the debugger: the `68k` lane disassembles the instruction with it. None when
+    /// the bus can't tell; the lane then shows the opcode in hex.
+    fn peek(&self, _addr: u32) -> Option<u16> {
+        None
+    }
 }

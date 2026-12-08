@@ -17,6 +17,7 @@
 //! instruction in IRD. Exceptions and interrupts are programs too (`exceptions.rs`).
 
 pub mod bus;
+pub mod disasm;
 pub mod ea;
 pub mod exceptions;
 pub mod exec;
@@ -351,7 +352,7 @@ impl M68k {
             self.prog_start = cycle;
         }
         if let Program::Instr(op) = self.prog {
-            trace.span(Lane::M68k, cycle, "instr", self.prog_start, || format!("{op:04X}"));
+            trace.span(Lane::M68k, cycle, "instr", self.prog_start, || self.instr_text(op, bus));
         }
         if !self.run_free(cycle) {
             return;
@@ -511,6 +512,18 @@ impl M68k {
             Program::Exception(v) => exceptions::name(v),
             _ => String::new(),
         }
+    }
+
+    /// The `68k` lane's text for the instruction running, `op`: its disassembly when the bus can
+    /// peek at its extension words, else the opcode in hex. The opcode comes from the program, not
+    /// from memory, which may have changed since it was fetched.
+    pub fn instr_text(&self, op: u16, bus: &impl CpuBus) -> String {
+        let pc = self.instr_pc;
+        if bus.peek(pc.wrapping_add(2) & 0xFF_FFFF).is_none() {
+            return format!("{op:04X}");
+        }
+        let word = |a: u32| if a == pc { op } else { bus.peek(a & 0xFF_FFFF).unwrap_or(0) };
+        disasm::disasm(pc, &word).0
     }
 
     /// `TRAP #0 → 000400`, `level 6 interrupt → 000200`, `address error reading 002001`.
@@ -947,5 +960,18 @@ pub(crate) mod tests {
         assert_eq!(fetch.text, "fetch.w 001004 = 4E71");
         let wait = run(Lane::Wait);
         assert_eq!((wait.from, wait.to, wait.text.as_str()), (12, 13, "test"));
+    }
+
+    #[test]
+    fn the_instruction_is_disassembled_when_the_bus_can_peek() {
+        // move.w $1234(a0),d0 at FFFF1000 (the PC keeps 32 bits, the bus sees 24)
+        let mut bus = TestBus { peekable: true, ..Default::default() };
+        bus.set_word(0xFF1000, 0x4E71); // what memory holds now: the opcode comes from the program
+        bus.set_word(0xFF1002, 0x1234);
+        let mut cpu = M68k::new();
+        cpu.begin_at(0xFFFF_1000, 0x3028, 0x1234);
+        let mut t = Trace::on();
+        cpu.tick(&mut bus, &mut t, 0);
+        assert_eq!(t.runs[0].text, "move.w $1234(a0),d0");
     }
 }

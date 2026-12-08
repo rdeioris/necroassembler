@@ -16,6 +16,8 @@ pub struct TestBus {
     /// The vector number an IACK answers; None answers 0xFFFF, the autovector.
     pub iack_vector: Option<u8>,
     pub br: bool,
+    /// Answer `peek` (the debugger's side-effect-free reads) with memory.
+    pub peekable: bool,
     pub rmw_seen: bool,
     /// (kind, addr, byte, fc, value) per bus cycle, in order.
     pub log: Vec<(Kind, u32, bool, u8, u16)>,
@@ -66,5 +68,8 @@ impl CpuBus for TestBus {
     }
     fn bus_requested(&self) -> bool {
         self.br
+    }
+    fn peek(&self, addr: u32) -> Option<u16> {
+        self.peekable.then(|| self.word(addr))
     }
 }
