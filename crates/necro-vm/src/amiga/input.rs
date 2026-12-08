@@ -95,6 +95,8 @@ impl Input {
         if let Some(v) = self.joy1_counter {
             return v;
         }
+        // a simplification: the real counters count quadrature steps, so a direction change keeps
+        // a JOYTEST-written upper part; here JOY1DAT is re-derived from the directions alone
         let bit = |b: u8| (self.joy & b != 0) as u16;
         let (up, down, left, right) = (bit(UP), bit(DOWN), bit(LEFT), bit(RIGHT));
         left << 9 | (up ^ left) << 8 | right << 1 | (down ^ right)

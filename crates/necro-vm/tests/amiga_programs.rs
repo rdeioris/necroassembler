@@ -408,6 +408,8 @@ fn the_controllers_reach_the_68000_through_the_counters_cia_a_and_potgor() {
     let entry = |k: usize| [word(k * 4), word(k * 4 + 1), word(k * 4 + 2), word(k * 4 + 3)];
     // entry k is read at the (k+1)th vertical blank after the program starts; find the one with the joystick
     let first = (0..16).find(|&k| entry(k)[0] != 0).expect("the joystick showed");
+    // the input arrives once 3 entries are stored, so the 4th read is the first to see it
+    assert_eq!(first, 3);
     let up_left = entry(first);
     assert_eq!(up_left[0], 0x0200, "up + left");
     assert_eq!(up_left[1], 0xFE05, "mouse counters");

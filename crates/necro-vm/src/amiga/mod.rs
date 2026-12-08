@@ -34,6 +34,9 @@ pub fn set_be16(m: &mut PagedMem, a: usize, v: u16) {
     m.write8(a + 1, v as u8);
 }
 
+/// The input changes kept for the pad lane between two ticks.
+const PAD_NOTES: usize = 16;
+
 pub struct Amiga {
     pub cpu: M68k,
     pub sys: System,
@@ -46,7 +49,8 @@ pub struct Amiga {
     /// The audio sample the last tick made, if it made one: not saved (`take_sample` takes it
     /// on the tick that made it).
     sample: Option<(i16, i16)>,
-    /// Input changes since the last tick, for the pad lane: not saved.
+    /// Input changes since the last tick, for the pad lane: not saved. At most `PAD_NOTES`: a
+    /// host that sends input without ticking keeps only the latest.
     pad_notes: Vec<String>,
 }
 
@@ -130,6 +134,9 @@ impl Machine for Amiga {
     fn input(&mut self, port: u32, value: u32) {
         if port <= 1 {
             self.sys.input.apply(port, value);
+            if self.pad_notes.len() == PAD_NOTES {
+                self.pad_notes.remove(0);
+            }
             self.pad_notes.push(input::Input::describe(port, value));
         }
     }
@@ -158,6 +165,7 @@ impl Machine for Amiga {
     }
 
     fn restore(&mut self, r: &mut Reader) {
+        self.pad_notes.clear();
         self.cycle = r.u64();
         self.cpu.restore(r);
         self.sys.restore(r);
@@ -269,6 +277,20 @@ mod tests {
         assert!(slots.iter().any(|r| r.text == "CPU"));
         let cpu = (0..SLOT_MAP).filter(|&i| m.sys.agnus.slots.read8(i) == Owner::Cpu.code()).count();
         assert!(cpu > 50, "{cpu} CCKs of the 68000's in the slot map");
+    }
+
+    #[test]
+    fn input_without_ticks_keeps_only_the_latest_notes_and_a_restore_drops_them() {
+        let mut m = Amiga::new(&[0; 256 * 1024]).unwrap();
+        let mut w = Writer::new();
+        m.save(&mut w);
+        for i in 0..40 {
+            m.input(1, i & 1);
+        }
+        assert_eq!(m.pad_notes.len(), PAD_NOTES);
+        assert_eq!(m.pad_notes.last().map(String::as_str), Some("joystick up"));
+        m.restore(&mut Reader::new(&w.buf));
+        assert!(m.pad_notes.is_empty());
     }
 
     /// Assembles `src` (necroassembler's 68000 syntax, `.org $FC0000, $FFFFFF`) into a 256 KB ROM.
