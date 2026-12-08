@@ -14,7 +14,7 @@
 ; 10  jsr through an address register, bsr and an absolute jsr, rts, and a jmp table
 ; 11  add.l/addx.l and sub.l/subx.l over 64 bits, the carry going through X
 ; 12  tas: the flags from the byte it read (tas.s checks that its write is lost on the Mega Drive)
-; 13  asr.b and asr.l of a negative operand by a register count at and past the width: all ones, and
+; 13  asr.b, asr.w and asr.l of a negative operand by a register count at and past the width: all ones, and
 ;     C and X set, the last bit shifted out being the sign (each SR and result kept from $FF0110)
 
 RESULT          equ     $FF0000
@@ -264,6 +264,12 @@ start:          move.w  #$2700,sr
                 bsr.w   asrb
                 moveq   #40,d1
                 bsr.w   asrb
+                moveq   #16,d1
+                bsr.w   asrw
+                moveq   #17,d1
+                bsr.w   asrw
+                moveq   #40,d1
+                bsr.w   asrw
                 moveq   #32,d1
                 bsr.w   asrl
                 moveq   #33,d1
@@ -278,7 +284,7 @@ start:          move.w  #$2700,sr
                 move.w  sr,(a0)+
                 move.l  d0,(a0)+
                 lea     SCRATCH+$10,a0
-                moveq   #7-1,d2
+                moveq   #10-1,d2
 .asr:           cmp.w   #$2719,(a0)+            ; X, N and C
                 bne.w   fail
                 cmp.l   #-1,(a0)+
@@ -300,6 +306,12 @@ add3:           addq.w  #3,d1
 asrb:           moveq   #-128,d0                ; $80 in the low byte
                 move.w  #0,ccr
                 asr.b   d1,d0
+                move.w  sr,(a0)+
+                move.l  d0,(a0)+
+                rts
+asrw:           move.l  #$FFFF8000,d0
+                move.w  #0,ccr
+                asr.w   d1,d0
                 move.w  sr,(a0)+
                 move.l  d0,(a0)+
                 rts
