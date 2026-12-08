@@ -3,7 +3,7 @@
 //
 //   bash tools/build-web.sh && node tools/editors/build.mjs && node tools/editors/test-debug.mjs
 
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { test, assert, assertEqual, runTests } from "../web/harness.mjs";
@@ -118,6 +118,8 @@ test("engine: memory, and hover on a symbol", async () => {
   const h = s.evaluate({ expression: "double" });
   assert(h && h.result.includes(addr.toString(16).toUpperCase().padStart(8, "0")), JSON.stringify(h));
   assertEqual(s.evaluate({ expression: "nonsense" }), null);
+  assertEqual(s.evaluate({ expression: "constructor" }), null, "inherited names are not symbols");
+  assertEqual(s.evaluate({ expression: "toString" }), null);
 });
 
 test("engine: a launch that does not assemble throws with the error's line", async () => {
@@ -128,9 +130,9 @@ test("engine: a launch that does not assemble throws with the error's line", asy
 });
 
 /** An engine whose Debugger.load hands `wrap` the real debugger, to spy on or break it. */
-function wrapped(wrap) {
+function wrapped(wrap, describe = (d) => d) {
   const events = [];
-  const necro = { Debugger: { describe: (t) => host.necro.Debugger.describe(t), load: (...a) => wrap(host.necro.Debugger.load(...a)) } };
+  const necro = { Debugger: { describe: (t) => JSON.stringify(describe(JSON.parse(host.necro.Debugger.describe(t)))), load: (...a) => wrap(host.necro.Debugger.load(...a)) } };
   const s = new Session({ necro, prepare: host.prepare, emit: (event, body) => events.push({ event, body }) });
   return { s, events };
 }
@@ -147,13 +149,32 @@ test("engine: changing breakpoints during a step keeps the step's own breakpoint
   s.temp = [];
 });
 
+const BIOS = join(root, "editors", "vscode", "lib", "bios", "openbios.bin");
+const spy = (calls) => (d) => new Proxy(d, { get: (t, k) => (k === "set_breakpoints" ? (l) => { calls.push([...l]); return t.set_breakpoints(l); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+const haveBios = () => existsSync(BIOS) || (console.log("      skipped: no editors/vscode/lib/bios/openbios.bin (tools/bios/build-openbios.sh)"), false);
+
 test("engine: with a BIOS the run to the entry hears only the sideload", async () => {
+  if (!haveBios()) return;
   const calls = [];
-  const { s, events } = wrapped((d) => new Proxy(d, { get: (t, k) => (k === "set_breakpoints" ? (l) => { calls.push([...l]); return t.set_breakpoints(l); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) }));
+  const { s, events } = wrapped(spy(calls));
   await s.launch({ program: FIXTURE, bios: "openbios", stopOnEntry: true });
   assertEqual(calls.find((c) => c.includes("sideload")), ["sideload"], "nothing else armed during the run to the sideload");
   assertEqual(events.filter((e) => e.event === "stopped").map((e) => e.body.reason), ["entry"]);
   assert(!s.isolate && s.temp.length === 0, "isolation ends with the run");
+});
+
+test("engine: the entry breakpoint is the description's, and without one the load is the entry", async () => {
+  if (!haveBios()) return;
+  const calls = [];
+  const named = wrapped(spy(calls), (d) => ({ ...d, entry: "pc:BFC00000" }));
+  await named.s.launch({ program: FIXTURE, bios: "openbios", stopOnEntry: true });
+  assertEqual(calls.find((c) => c.length === 1 && c[0] !== "unmapped"), ["pc:BFC00000"], "exactly the described entry armed");
+  assert(!calls.some((c) => c.includes("sideload")), "no hard-coded sideload");
+  const none = wrapped(spy((calls.length = 0, calls)), ({ entry, ...d }) => d);
+  await none.s.launch({ program: FIXTURE, bios: "openbios", stopOnEntry: true });
+  assertEqual(none.events.filter((e) => e.event === "stopped").map((e) => e.body.reason), ["entry"]);
+  assert(!calls.some((c) => c.includes("sideload")), "nothing armed for an entry");
+  assertEqual(none.s.status().cycle, 0, "stopped right after the load");
 });
 
 test("engine: a run that throws after launch is reported, not left unhandled", async () => {
@@ -274,6 +295,42 @@ test("worker: pause reaches a worker while its continue is running", async () =>
   } finally {
     c.close();
   }
+});
+
+test("worker: a WASM panic answers with the panic's text and ends the worker", async () => {
+  const { serve } = await import(dap("serve.mjs"));
+  const posted = [];
+  let exited = null;
+  const necro = { last_panic: () => "panicked at src/x.rs:1: boom" };
+  const session = { call: (m) => { if (m === "bad") throw new WebAssembly.RuntimeError("unreachable"); if (m === "plain") throw new Error("ordinary"); return 7; } };
+  const handle = serve({ session, necro, post: (m) => posted.push(m), exit: (c) => (exited = c) });
+  await handle({ id: 1, method: "fine" });
+  await handle({ id: 2, method: "plain" });
+  assertEqual(exited, null, "an ordinary error keeps the worker");
+  await handle({ id: 3, method: "bad" });
+  assertEqual(posted.slice(0, 2), [{ id: 1, result: 7 }, { id: 2, error: "ordinary" }]);
+  assert(posted[2].error.startsWith("necro-vm panicked: ") && posted[2].error.includes("boom"), JSON.stringify(posted[2]));
+  assertEqual(exited, 1);
+  const bare = [];
+  await serve({ session, necro: { last_panic: () => undefined }, post: (m) => bare.push(m), exit() {} })({ id: 4, method: "bad" });
+  assertEqual(bare[0].error, "necro-vm panicked: unreachable", "without a recorded message, the error's own");
+});
+
+test("worker: an in-process engine that panics reports it, ends the session and fails later calls", async () => {
+  const { local } = await import(dap("client.mjs"));
+  const listeners = [];
+  const events = [];
+  listeners.push((event, body) => events.push([event, body]));
+  const c = local({ call: () => { throw new WebAssembly.RuntimeError("unreachable"); } }, listeners, { last_panic: () => "boom" });
+  let err = "";
+  try { await c.call("continue"); } catch (e) { err = e.message; }
+  assert(err.includes("boom"), err);
+  assertEqual(events.map((e) => e[0]), ["output", "terminated"]);
+  assert(events[0][1].text.includes("necro-vm panicked: boom"), JSON.stringify(events[0]));
+  err = "";
+  try { await c.call("continue"); } catch (e) { err = e.message; }
+  assert(err.includes("boom"), "later calls fail: " + err);
+  assertEqual(events.length, 2, "reported once");
 });
 
 /** An adapter on an in-process engine; `req(command, args)` resolves with the response. */
@@ -414,6 +471,33 @@ test("adapter: responses precede the stops they cause", async () => {
   await sleep(50);
   const rest = out.slice(n);
   assert(rest.findIndex((m) => m.command === "stepIn") < rest.findIndex((m) => m.event === "stopped"), JSON.stringify(rest.map((m) => m.command || m.event)));
+});
+
+test("adapter: a filter named twice is set once", async () => {
+  const { Adapter } = await import(dap("adapter.mjs"));
+  const calls = [];
+  const client = { onEvent() {}, close() {}, call: async (m, p) => { calls.push([m, p]); return []; } };
+  const a = new Adapter({ client, send() {} });
+  a.markLoaded();
+  await a.handle({ seq: 1, type: "request", command: "setExceptionBreakpoints", arguments: { filters: ["unmapped", "irq"], filterOptions: [{ filterId: "irq", condition: "3" }, { filterId: "unmapped" }] } });
+  assertEqual(calls[0][1].filters, ["unmapped", "irq"]);
+});
+
+test("adapter: once disconnected, terminated or ended, it sends nothing more", async () => {
+  const { Adapter } = await import(dap("adapter.mjs"));
+  for (const how of ["disconnect", "terminate", "engine"]) {
+    const out = [];
+    let fire;
+    const client = { onEvent: (f) => (fire = f), close() {}, call: async (m) => { if (m === "stepIn") { await sleep(10); throw new Error("late"); } } };
+    const a = new Adapter({ client, send: (m) => out.push(m) });
+    await a.handle({ seq: 1, type: "request", command: "stepIn", arguments: {} });
+    if (how === "engine") fire("terminated", {}); else await a.handle({ seq: 2, type: "request", command: how, arguments: {} });
+    const n = out.length;
+    fire("stopped", { reason: "step" });
+    fire("output", { text: "x" });
+    await sleep(40);
+    assertEqual(out.length, n, `${how}: nothing after close (${JSON.stringify(out.slice(n))})`);
+  }
 });
 
 const failed = await runTests();
