@@ -135,15 +135,20 @@ fn the_copper_writes_colour_0_at_its_waits_and_interrupts_once_a_frame() {
     let values: Vec<u16> = writes.iter().map(|w| w.0).collect();
     assert_eq!(values, [0x0F00, 0x00F0, 0x000F, 0x0FFF]);
     assert!(writes[0].1 <= 1, "the first as the copper starts, just after the vertical blank");
+    // the WAIT matches at h, the copper wakes COPPER_WAKE CCKs on, and its MOVE's two fetches
+    // take two more even CCKs: the write lands on the second
+    let wake = necro_vm::amiga::timing::COPPER_WAKE as u16;
     for (w, (v, h)) in writes[1..].iter().zip([(0x40, 0x06), (0x60, 0x50), (0xA0, 0xD0)]) {
-        assert_eq!(w.1, v);
-        assert!(w.2 >= h + 2 && w.2 < h + 8, "{w:X?}");
+        assert_eq!((w.1, w.2), (v, h + 2 + wake), "{w:X?}");
     }
     tl.m.breakpoints.clear();
     assert_eq!(tl.run(TICKS_PER_FRAME * 4), None);
     let word = |at: usize| necro_vm::amiga::be16(&tl.m.sys.chip, 0x10000 + at);
     let vhpos: Vec<u16> = (0..3).map(|i| word(14 + 2 * i)).collect();
     println!("VHPOSR as the COPER handler starts, three frames: {vhpos:04X?}");
+    // ESTIMATE: vAmiga (Task 24): where the handler starts depends on the interrupt's delay to
+    // IPL, the E clock's phase for the acknowledge and the 68000's alignment with the CCKs
+    assert_eq!(vhpos, [0x805A, 0x805A, 0x8058]);
     let counts: Vec<u16> = (0..7).map(|i| word(2 + 2 * i)).collect();
     assert_eq!(word(0), 0x600D, "check {} failed; frames, COPERs, at each VBL: {counts:?}", word(0));
 }

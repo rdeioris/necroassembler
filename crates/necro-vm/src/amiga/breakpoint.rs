@@ -114,7 +114,7 @@ impl Breakpoint {
             }
             Breakpoint::Line(n) => (h.new_line && m.sys.agnus.v == n).then(|| format!("line {n}")),
             Breakpoint::Copper(a) => {
-                (h.copper_fetch == Some(a & 0x7_FFFF)).then(|| format!("copper instruction at {:06X}", a & 0x7_FFFF))
+                (h.copper_fetch == Some(a & 0x7_FFFE)).then(|| format!("copper instruction at {:06X}", a & 0x7_FFFE))
             }
             // matched by the task that produces its events
             Breakpoint::Blit => None,

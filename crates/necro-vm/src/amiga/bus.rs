@@ -20,8 +20,9 @@
 //! audio, sprites and bitplanes 1-4; even ones to the copper, the blitter, bitplanes 5-6 and the
 //! 68000). Its access is answered `Ready` only on the first tick of such a CCK, which Agnus then
 //! records as the 68000's; on any other tick it waits, with the cause `"even cycle"`, or the
-//! owner's name when a DMA channel holds an even CCK the 68000 wanted. How the 68000's cycle lines up with the CCKs is an
-//! ESTIMATE (vAmiga, Task 24). The ROM and addresses nothing answers never wait.
+//! owner's name when a DMA channel holds an even CCK the 68000 wanted. How the 68000's cycle
+//! lines up with the CCKs is an ESTIMATE (vAmiga, Task 24). The ROM and addresses nothing answers
+//! never wait.
 
 use super::agnus::{Agnus, Events, Owner};
 use super::cia::Cia;
@@ -49,7 +50,10 @@ pub struct Happened {
     pub write: Option<(u32, u32)>,
     /// An access nothing answered properly, described.
     pub unmapped: Option<String>,
-    /// A custom register written: its offset.
+    /// A custom register written: its offset. One field is enough because at most one custom
+    /// write happens per tick: the copper writes only on its own (even) CCK, which the 68000
+    /// cannot take, and the 68000 is answered only on the first tick of a CCK; the blitter writes
+    /// chip RAM, never a custom register. Keep it that way, or make this a list.
     pub custom_write: Option<u16>,
     /// Paula's sources requested (INTREQ bits that went from clear to set).
     pub int_set: u16,
@@ -80,7 +84,8 @@ pub struct System {
     pub wait_cause: Option<&'static str>,
     /// The tick a CIA access first asked on, while it waits for the E clock.
     pub cia_since: Option<u64>,
-    /// The 68000 is waiting for the chip bus (for the blitter's BLTPRI rule).
+    /// The 68000 was told to wait for the chip bus on this tick (for the blitter's BLTPRI rule).
+    /// `chipset` hands it to Agnus and clears it; the 68000's waiting access sets it again.
     pub cpu_wants: bool,
     pub happened: Happened,
 }
@@ -130,13 +135,16 @@ impl System {
     /// `trace_slot`, after the 68000's clock, which may take a free CCK.
     pub fn chipset(&mut self, trace: &mut Trace) {
         let before = self.paula.intreq;
+        // the 68000 was waiting for the chip bus on the last tick; cleared here so that a wait an
+        // exception or a reset abandoned does not linger: a waiting access sets it again
+        let cpu_wants = std::mem::take(&mut self.cpu_wants);
         if self.cycle % E_DIV == 0 {
             self.cia_a.e_tick();
             self.cia_b.e_tick();
         }
         if self.cycle % TICKS_PER_CCK == 0 {
             let mut ev = Events::default();
-            self.agnus.cck(self.cpu_wants, &mut self.chip, &mut ev);
+            self.agnus.cck(cpu_wants, &mut self.chip, &mut ev);
             self.paula.request(ev.request);
             if ev.new_frame {
                 self.cia_a.tod_tick();

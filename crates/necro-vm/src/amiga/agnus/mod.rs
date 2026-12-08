@@ -246,6 +246,8 @@ impl Agnus {
             self.lof = !self.lace || !self.lof;
             events.new_frame = true;
             events.request |= int::VERTB;
+            // ESTIMATE: vAmiga (Task 24): the copper restarts at COP1LC with its first fetch due
+            // (Fetch1) from line 0, h 0
             self.copper.jump(1);
         }
     }

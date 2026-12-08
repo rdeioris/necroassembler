@@ -93,7 +93,9 @@ impl Copper {
     }
 
     /// Once a CCK, before Agnus decides its owner, with the beam at (v, h): a waiting copper
-    /// compares, and a woken one counts down to its next fetch.
+    /// compares, and a woken one counts down to its next fetch. It runs whether or not COPEN is
+    /// on: with the copper's DMA off a WAIT still matches and wakes it, and it fetches once COPEN
+    /// is set again.
     pub fn step(&mut self, v: u16, h: u16, blitter_busy: bool) {
         match self.state {
             CopState::Waiting if Copper::matches(v, h, self.ir1, self.ir2, blitter_busy) => {
