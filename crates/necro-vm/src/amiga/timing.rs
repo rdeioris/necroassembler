@@ -15,6 +15,10 @@ pub const TICKS_PER_LINE: u64 = 454;
 pub const TICKS_PER_FRAME: u64 = 142_102;
 /// Ticks per E clock (the CIAs' clock, 709,379 Hz).
 pub const E_DIV: u64 = 10;
+/// The tick of the E clock's period (0-9) on which a CIA access completes. ESTIMATE: vAmiga.
+pub const E_SYNC: u64 = 9;
+/// Fewest ticks a CIA access waits past DTACK's sample. ESTIMATE: vAmiga.
+pub const E_MIN_WAIT: u64 = 4;
 /// Chip RAM.
 pub const CHIP_RAM: usize = 512 * 1024;
 

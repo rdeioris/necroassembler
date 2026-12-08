@@ -11,12 +11,13 @@
 //! - $F80000-$FFFFFF the ROM, 512 KB, or 256 KB seen twice.
 //! - Anything else: nothing answers, and a read gives the last word that was on the bus.
 //!
-//! Every access is answered at once for now: the 68000's chip-bus slots come with Agnus, the CIAs'
-//! E-clock timing with their timers.
+//! A CIA access is synchronised to the E clock (one tick in ten): it waits until the tick on which
+//! `cycle % E_DIV == E_SYNC`, and at least `E_MIN_WAIT` ticks after it began. Everything else is
+//! answered at once for now: the 68000's chip-bus slots come with Agnus.
 
 use super::cia::Cia;
 use super::custom::{self, Dir};
-use super::timing::CHIP_RAM;
+use super::timing::{CHIP_RAM, E_DIV, E_MIN_WAIT, E_SYNC, TICKS_PER_FRAME, TICKS_PER_LINE};
 use super::{be16, set_be16};
 use crate::genesis::m68k::bus::{Access, CpuBus, Kind, Reply};
 use crate::{Component, PagedMem, Reader, Trace, Writer};
@@ -57,6 +58,8 @@ pub struct System {
     pub open_bus: u16,
     /// Why the 68000 waits, while it does (it is told `HELD`).
     pub wait_cause: Option<&'static str>,
+    /// The tick a CIA access first asked on, while it waits for the E clock.
+    pub cia_since: Option<u64>,
     pub happened: Happened,
 }
 
@@ -85,6 +88,7 @@ impl System {
             cycle: 0,
             open_bus: 0,
             wait_cause: None,
+            cia_since: None,
             happened: Happened::default(),
         }
     }
@@ -94,8 +98,21 @@ impl System {
         !(self.cia_a.ddra & 1 != 0 && self.cia_a.pra & 1 == 0)
     }
 
-    /// Agnus, Denise, Paula and the CIAs, once a tick before the 68000's clock. Nothing yet.
-    pub fn chipset(&mut self, _trace: &mut Trace) {}
+    /// Agnus, Denise, Paula and the CIAs, once a tick before the 68000's clock. For now only the
+    /// CIAs: the E clock, and the TOD pulses computed from the tick (CIA-A's once a frame, CIA-B's
+    /// once a line); Agnus's beam replaces those.
+    pub fn chipset(&mut self, _trace: &mut Trace) {
+        if self.cycle % E_DIV == 0 {
+            self.cia_a.e_tick();
+            self.cia_b.e_tick();
+        }
+        if self.cycle % TICKS_PER_FRAME == 0 {
+            self.cia_a.tod_tick();
+        }
+        if self.cycle % TICKS_PER_LINE == 0 {
+            self.cia_b.tod_tick();
+        }
+    }
 
     fn rom_word(&self, addr: u32) -> u16 {
         let a = (addr & !1) as usize % self.rom.len();
@@ -114,12 +131,23 @@ impl System {
         }
     }
 
-    /// The CIAs' word: CIA-B on the high byte, CIA-A on the low; 0xFF for a side not selected.
-    fn cia_word(&self, addr: u32) -> u16 {
+    /// The CIAs' word without side effects: CIA-B on the high byte, CIA-A on the low; 0xFF for a
+    /// side not selected.
+    fn cia_peek(&self, addr: u32) -> u16 {
         let reg = cia_reg(addr);
-        let hi = if cia_b_selected(addr) { self.cia_b.read(reg) } else { 0xFF };
-        let lo = if cia_a_selected(addr) { self.cia_a.read(reg) } else { 0xFF };
+        let hi = if cia_b_selected(addr) { self.cia_b.peek(reg) } else { 0xFF };
+        let lo = if cia_a_selected(addr) { self.cia_a.peek(reg) } else { 0xFF };
         (hi as u16) << 8 | lo as u16
+    }
+
+    /// The CIAs' word for a real read: only the sides the access uses are read (a read of the ICR
+    /// clears it, a read of TOD's high byte latches), each once; the others give 0xFF.
+    fn cia_read(&mut self, addr: u32, byte: bool) -> u16 {
+        let reg = cia_reg(addr);
+        let (hi, lo) = Self::cia_sides(addr, byte);
+        let h = if hi { self.cia_b.read(reg) } else { 0xFF };
+        let l = if lo { self.cia_a.read(reg) } else { 0xFF };
+        (h as u16) << 8 | l as u16
     }
 
     /// The word on the bus for a read at `addr`, without side effects (for a byte, the half A0
@@ -128,7 +156,7 @@ impl System {
         match addr {
             0..=0x1F_FFFF if self.overlay() => self.rom_word(addr),
             0..=0x1F_FFFF => be16(&self.chip, (addr & !1) as usize % CHIP_RAM),
-            0xA0_0000..=0xBF_FFFF => self.cia_word(addr),
+            0xA0_0000..=0xBF_FFFF => self.cia_peek(addr),
             0xDF_F000..=0xDF_F1FF => self.custom_value((addr & 0x1FE) as u16),
             0xF8_0000..=0xFF_FFFF => self.rom_word(addr),
             _ => self.open_bus,
@@ -175,7 +203,10 @@ impl System {
             0..=0x1F_FFFF | 0xA0_0000..=0xBF_FFFF | 0xF8_0000..=0xFF_FFFF => {}
             _ => self.flag(format!("nothing at {addr:06X}")),
         }
-        let w = self.word(addr);
+        let w = match addr {
+            0xA0_0000..=0xBF_FFFF => self.cia_read(addr, byte),
+            _ => self.word(addr),
+        };
         self.open_bus = w;
         match (byte, addr & 1) {
             (false, _) => w,
@@ -229,6 +260,16 @@ impl System {
 impl CpuBus for System {
     fn access(&mut self, a: &Access, _trace: &mut Trace, _cycle: u64) -> Reply {
         let addr = a.addr & 0xFF_FFFF;
+        if matches!(addr, 0xA0_0000..=0xBF_FFFF) && a.kind != Kind::Iack {
+            // the 68000's bus cycle is asynchronous: the CIA answers on the E clock
+            let since = *self.cia_since.get_or_insert(self.cycle);
+            if self.cycle % E_DIV != E_SYNC || self.cycle - since < E_MIN_WAIT {
+                self.wait_cause = Some("E clock");
+                return Reply::Wait(HELD);
+            }
+            self.cia_since = None;
+            self.wait_cause = None;
+        }
         match a.kind {
             Kind::Write => {
                 self.write(addr, a.byte, a.value);
@@ -270,6 +311,8 @@ impl Component for System {
         w.u16(self.open_bus);
         let cause = self.wait_cause.map(|c| WAIT_CAUSES.iter().position(|&k| k == c).expect("an unknown wait cause"));
         w.u8(cause.map_or(0xFF, |i| i as u8));
+        w.bool(self.cia_since.is_some());
+        w.u64(self.cia_since.unwrap_or(0));
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -281,6 +324,9 @@ impl Component for System {
         self.cycle = r.u64();
         self.open_bus = r.u16();
         self.wait_cause = WAIT_CAUSES.get(r.u8() as usize).copied();
+        let some = r.bool();
+        let since = r.u64();
+        self.cia_since = some.then_some(since);
         self.happened = Happened::default();
     }
 }
@@ -289,7 +335,7 @@ impl Component for System {
 mod tests {
     use super::*;
     use crate::genesis::m68k::bus::{Access, Kind};
-    use crate::Trace;
+    use crate::{Reader, Trace, Writer};
 
     fn access(sys: &mut System, kind: Kind, addr: u32, byte: bool, value: u16) -> u16 {
         let a = Access { kind, addr, byte, fc: 5, value, rmw: false };
@@ -323,6 +369,78 @@ mod tests {
         access(&mut sys, Kind::Write, 0x0000_0004, false, 0x1234);
         assert_eq!(access(&mut sys, Kind::Read, 0x0000_0004, false, 0), 0x1234, "chip RAM now");
         assert_eq!(access(&mut sys, Kind::Read, 0x0008_0004, false, 0), 0x1234, "512 KB mirrored");
+    }
+
+    /// Starts a CIA access on `start` and returns the tick it completed on.
+    fn cia_access_from(start: u64) -> u64 {
+        let mut sys = System::new(&rom());
+        sys.cycle = start;
+        let a = Access { kind: Kind::Read, addr: 0x00BF_E001, byte: true, fc: 5, value: 0, rmw: false };
+        loop {
+            match sys.access(&a, &mut Trace::default(), sys.cycle) {
+                Reply::Ready(_) => return sys.cycle,
+                Reply::Wait(h) => {
+                    assert_eq!(h, HELD);
+                    assert_eq!(sys.wait_cause, Some("E clock"));
+                    sys.cycle += 1;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cia_access_completes_on_the_e_clock_at_least_four_ticks_after_it_began() {
+        for phase in 0..10u64 {
+            let start = 1000 + phase;
+            let done = cia_access_from(start);
+            assert_eq!(done % 10, 9, "started at phase {phase}");
+            assert!(done - start >= 4, "started at phase {phase}, done after {}", done - start);
+            assert!(done - start < 14);
+        }
+    }
+
+    #[test]
+    fn a_cia_wait_is_saved_and_restored() {
+        let mut sys = System::new(&rom());
+        sys.cycle = 1000;
+        let a = Access { kind: Kind::Read, addr: 0x00BF_E001, byte: true, fc: 5, value: 0, rmw: false };
+        assert!(matches!(sys.access(&a, &mut Trace::default(), 1000), Reply::Wait(_)));
+        let mut w = Writer::new();
+        sys.save(&mut w);
+        let mut t = System::new(&rom());
+        t.restore(&mut Reader::new(&w.buf));
+        assert_eq!(t.cia_since, Some(1000));
+        assert_eq!(t.wait_cause, Some("E clock"));
+    }
+
+    #[test]
+    fn a_byte_read_touches_only_the_cia_a0_selects() {
+        let mut sys = System::new(&rom());
+        sys.cia_a.icr = 1;
+        sys.cia_b.icr = 1;
+        access(&mut sys, Kind::Read, 0x00BF_ED01, true, 0); // CIA-A ICR
+        assert_eq!(sys.cia_a.icr, 0);
+        assert_eq!(sys.cia_b.icr, 1, "CIA-B untouched by an odd-byte read");
+        access(&mut sys, Kind::Read, 0x00BF_DD00, true, 0); // CIA-B ICR
+        assert_eq!(sys.cia_b.icr, 0);
+    }
+
+    #[test]
+    fn the_cias_are_clocked_by_the_e_clock_and_tod_by_frame_and_line() {
+        let mut sys = System::new(&rom());
+        sys.cia_a.write(4, 100);
+        sys.cia_a.write(5, 0);
+        sys.cia_a.write(0xE, 1);
+        for c in 0..100 {
+            sys.cycle = c;
+            sys.chipset(&mut Trace::default());
+        }
+        assert_eq!(sys.cia_a.ta, 90, "ten E clocks in a hundred ticks");
+        assert_eq!(sys.cia_a.tod, 1, "once, at the start of the frame");
+        assert_eq!(sys.cia_b.tod, 1, "once, at the start of the line");
+        sys.cycle = 454;
+        sys.chipset(&mut Trace::default());
+        assert_eq!(sys.cia_b.tod, 2);
     }
 
     #[test]
