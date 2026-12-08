@@ -47,11 +47,13 @@ export class MachineRelay {
 
   // ------------------------------------------------------------- the panel
 
-  /** A panel opened: it is sent "init" once its script says it is ready. */
-  attach(post) {
+  /** A panel opened: it is sent "init" once its script says it is ready. `ready`: a panel whose
+   *  script already listens (one taken over from an ended session) is sent "init" at once. */
+  attach(post, { ready = false } = {}) {
     this.post = post;
-    this.ready = false;
+    this.ready = ready;
     this.want = null;
+    if (ready) this._init();
   }
 
   /** The panel closed; the session goes on. */
@@ -71,7 +73,9 @@ export class MachineRelay {
     if (!msg || this.ended) return;
     if (msg.type === "want") {
       this.want = { views: msg.views || [], timeline: msg.timeline || null };
-      this.refresh();
+      // a wheel or a drag sends one a frame: while running they wait for the next throttled refresh
+      if (this.running) this._throttled();
+      else this.refresh();
     } else if (msg.type === "seek") {
       // the engine's "goto" stop comes back through the adapter (see stopped)
       this._call("seek", { cycle: msg.cycle }).catch(() => {});
@@ -89,6 +93,8 @@ export class MachineRelay {
     if (m?.type !== "request") return;
     if (m.command === "launch") this.stopOnEntry = m.arguments?.stopOnEntry !== false;
     else if (RESUMING.has(m.command)) this.running = true;
+    // Stop: the adapter closes the engine, failing the calls in flight; that is no error
+    else if (m.command === "disconnect" || m.command === "terminate") this.end();
   }
 
   /** A message from the adapter to VS Code. */
@@ -113,7 +119,12 @@ export class MachineRelay {
 
   /** The engine's status: while running, a refresh at most every `interval` ms. */
   status() {
-    if (!this.running || this.timer || this.ended) return;
+    if (this.running) this._throttled();
+  }
+
+  /** A refresh at the end of the current `interval`, unless one is already due. */
+  _throttled() {
+    if (this.timer || this.ended) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       if (this.running) this.refresh({ throttled: true });
@@ -167,6 +178,7 @@ export class MachineRelay {
     }, (e) => {
       this.lanes = null;
       this._error(e);
+      if (this.ended && this.post === post) post({ type: "ended" });
     });
   }
 

@@ -61,23 +61,34 @@ function activate(context, ext) {
   context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider("necro", provider));
 
   // The Machine panel (panel/): one per session, beside the editor. `sessions` maps a live necro
-  // session's id to its relay (panel/relay.mjs), which watches the adapter's traffic, and its panel.
+  // session's id to its relay (panel/relay.mjs), which watches the adapter's traffic, and its
+  // panel. A panel is { webview panel, entry }: `entry` is the session it shows, and changes when
+  // a new session takes over a panel whose session ended (kept, dimmed, in `ended`).
   const sessions = new Map();
+  const ended = new Set();
   const views = vscode.Uri.joinPath(context.extensionUri, "lib", "views");
+
+  /** Shows `entry`'s session in `p`; `ready`: the panel's script already listens. */
+  function bind(p, entry, ready) {
+    p.entry = entry;
+    entry.panel = p;
+    entry.relay.attach((m) => p.panel.webview.postMessage(m), { ready });
+  }
 
   function showMachine(session = vscode.debug.activeDebugSession, preserveFocus = false) {
     const entry = session && sessions.get(session.id);
     if (!entry) return vscode.window.showWarningMessage("necroassembler: start a necro debug session to see its machine");
-    if (entry.panel) return entry.panel.reveal(undefined, preserveFocus);
+    if (entry.panel) return entry.panel.panel.reveal(undefined, preserveFocus);
     const panel = vscode.window.createWebviewPanel("necroMachine", "Machine", { viewColumn: vscode.ViewColumn.Beside, preserveFocus },
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [views] });
     const { webview } = panel;
-    entry.panel = panel;
-    entry.relay.attach((m) => webview.postMessage(m));
-    webview.onDidReceiveMessage((m) => entry.relay.message(m));
+    const p = { panel, entry: null };
+    bind(p, entry, false);
+    webview.onDidReceiveMessage((m) => p.entry.relay.message(m));
     panel.onDidDispose(() => {
-      if (entry.panel === panel) entry.panel = null;
-      entry.relay.detach();
+      ended.delete(p);
+      if (p.entry.panel === p) p.entry.panel = null;
+      p.entry.relay.detach();
     });
     try {
       const template = fs.readFileSync(path.join(context.extensionPath, "panel", "machine.html"), "utf8");
@@ -115,13 +126,17 @@ function activate(context, ext) {
         onError: (e) => vscode.window.showErrorMessage(`necroassembler: ${e && e.message ? e.message : e}`),
       });
       adapter = new Adapter({ client, send: (m) => { emitter.fire(m); relay.sent(m); }, description });
-      // a restart makes a new adapter for the same session: its panel is opened anew
-      const old = sessions.get(session.id);
-      const reopen = !!old?.panel;
-      old?.relay.end();
-      old?.panel?.dispose();
-      sessions.set(session.id, { relay, panel: null, fillTemplate });
-      if (reopen || vscode.workspace.getConfiguration("necro.debug", session.workspaceFolder).get("showMachine", true)) {
+      if (sessions.has(session.id)) endSession(session.id); // a new adapter for a known session: the old one is over
+      const entry = { relay, panel: null, fillTemplate };
+      sessions.set(session.id, entry);
+      // the panel of an ended session (a restart's, or the last run's) shows this one, undimmed
+      const reuse = [...ended].pop();
+      if (reuse) {
+        ended.delete(reuse);
+        reuse.entry.relay.detach();
+        bind(reuse, entry, true);
+        reuse.panel.reveal(undefined, true);
+      } else if (vscode.workspace.getConfiguration("necro.debug", session.workspaceFolder).get("showMachine", true)) {
         setImmediate(() => sessions.has(session.id) && showMachine(session, true));
       }
       return new vscode.DebugAdapterInlineImplementation({
@@ -145,10 +160,17 @@ function activate(context, ext) {
   context.subscriptions.push(vscode.debug.onDidTerminateDebugSession((s) => {
     if (s.type !== "necro") return;
     status.hide();
-    // the panel stays, dimmed, until it is closed
-    sessions.get(s.id)?.relay.end();
-    sessions.delete(s.id);
+    endSession(s.id);
   }));
+
+  /** The session is over: its panel stays, dimmed, until it is closed or the next session takes it. */
+  function endSession(id) {
+    const entry = sessions.get(id);
+    if (!entry) return;
+    entry.relay.end();
+    if (entry.panel) ended.add(entry.panel);
+    sessions.delete(id);
+  }
 }
 
 module.exports = { activate };

@@ -78,7 +78,8 @@ second while the program runs:
 * **Pad 1**: the keyboard and gamepads while running; paused, a click on a button holds or lets
   go of it from the cursor on. What the pad does is recorded on the timeline.
 
-Closing the panel doesn't end the session; when the session ends the panel dims. Turn
+Closing the panel doesn't end the session; when the session ends the panel dims, and the
+next session (a restart too) takes it over. Turn
 `necro.debug.showMachine` off to open it only from the button.
 
 ## Settings

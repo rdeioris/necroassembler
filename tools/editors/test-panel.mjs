@@ -229,6 +229,69 @@ test("relay: a closed panel is sent nothing; a new one starts with init", async 
   assertEqual(posted.length, 1, "the old panel got only its own init");
 });
 
+test("relay: Stop ends the relay before the engine closes, so the failed call is no error", async () => {
+  for (const command of ["disconnect", "terminate"]) {
+    const errors = [], posted = [];
+    let reject;
+    const client = { call: (method) => (method === "lanes" ? Promise.resolve([]) : new Promise((_, no) => (reject = no))) };
+    const r = new MachineRelay({ client, description: () => ({}), onError: (e) => errors.push(e.message) });
+    r.attach((m) => posted.push(m), { ready: true });
+    r.request({ type: "request", command: "launch", arguments: {} });
+    r.sent({ type: "response", command: "launch", success: true });
+    r.message({ type: "want", views: [], timeline: null }); // a snapshot in flight
+    r.request({ type: "request", command });
+    reject(new Error("the debugger is closed"));
+    await sleep(5);
+    assertEqual(errors.length, 0, `${command}: ${errors}`);
+    assertEqual(posted.at(-1).type, "ended", command);
+  }
+});
+
+test("relay: wants while running are held to one snapshot an interval", async () => {
+  const { r, launch, WANT, count } = relay({ interval: 50 });
+  launch();
+  r.message({ type: "ready" });
+  await sleep(5);
+  r.request({ type: "request", command: "continue" });
+  const t0 = Date.now();
+  for (let i = 0; i < 60; i++) { r.message({ ...WANT, timeline: { ...WANT.timeline, from: i } }); await sleep(2); }
+  await sleep(60);
+  const ms = Date.now() - t0, n = count("snapshot");
+  assert(n >= 1 && n <= Math.ceil(ms / 50), `${n} snapshots in ${ms} ms for 60 wants, no status event`);
+  assertEqual(JSON.stringify(r.want.timeline.from), "59", "the latest want is the one fetched");
+  r.sent({ type: "event", event: "stopped", body: { reason: "pause" } });
+  await sleep(5);
+  const m = count("snapshot");
+  r.message(WANT);
+  await sleep(5);
+  assertEqual(count("snapshot"), m + 1, "paused, a want is answered at once");
+});
+
+test("relay: a panel taken over from an ended session is sent init without a ready", async () => {
+  const { r, posted, launch } = relay();
+  launch();
+  const again = [];
+  r.attach((m) => again.push(m), { ready: true });
+  await sleep(5);
+  assertEqual(again[0]?.type, "init");
+  assertEqual(posted.length, 0);
+});
+
+test("relay: lanes failing after the end still dims the panel", async () => {
+  const posted = [];
+  let reject;
+  const client = { call: () => new Promise((_, no) => (reject = no)) };
+  const r = new MachineRelay({ client, description: () => ({}) });
+  r.attach((m) => posted.push(m), { ready: true });
+  r.request({ type: "request", command: "launch", arguments: {} });
+  r.sent({ type: "response", command: "launch", success: true }); // asks for the lanes
+  r.end();
+  posted.length = 0;
+  reject(new Error("the debugger is closed"));
+  await sleep(5);
+  assertEqual(JSON.stringify(posted), '[{"type":"ended"}]');
+});
+
 test("relay: launched without stopping on entry, it is running", async () => {
   const { r, launch } = relay();
   launch(false);
