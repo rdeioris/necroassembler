@@ -184,3 +184,23 @@ test("debugger: the audio log has a stereo sample every 768 cycles", () => {
   assertEqual(s.spu.voices.length, 24, "voices");
   d.free();
 });
+
+test("debugger: runs back to the previous breakpoint, and describes the machine", () => {
+  const { r, d } = session();
+  d.set_breakpoints(["pc:" + hex8(r.symbols.handler)]);
+  JSON.parse(d.run(3_000_000));
+  const hit = d.cycle();
+  d.set_breakpoints([]);
+  d.run(1_000);
+  d.set_breakpoints(["pc:" + hex8(r.symbols.handler)]);
+  const back = JSON.parse(d.run_back());
+  assertEqual(back.stop?.kind, "breakpoint", "stop");
+  assertEqual(d.cycle(), hit, "the same cycle");
+  const desc = JSON.parse(necro.Debugger.describe("psx"));
+  assertEqual(desc.machine, "psx");
+  assert(desc.breakpoints.some((b) => b.id === "unmapped" && b.default), "unmapped on by default");
+  let threw = false;
+  try { necro.Debugger.describe("genesis"); } catch { threw = true; }
+  assert(threw, "an unknown target throws");
+  d.free();
+});

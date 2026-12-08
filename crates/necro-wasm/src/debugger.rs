@@ -68,6 +68,19 @@ impl Debugger {
         Lane::all().iter().map(|l| l.name()).collect()
     }
 
+    /// Back to the last breakpoint hit before the cursor (JSON like run()); with none, the start.
+    pub fn run_back(&mut self) -> String {
+        self.s.run_back()
+    }
+
+    /// The machine description for `target`, as JSON (see necro_vm::psx::session::DESCRIPTION).
+    pub fn describe(target: &str) -> Result<String, JsValue> {
+        match target {
+            "psx" => Ok(necro_vm::psx::session::DESCRIPTION.to_string()),
+            _ => Err(JsValue::from_str(&format!("the debugger only knows the PlayStation (psx) so far, not '{target}'"))),
+        }
+    }
+
     /// Runs up to `max_cycles`; JSON `{ cycle, stop }`.
     pub fn run(&mut self, max_cycles: f64) -> String {
         self.s.run(max_cycles as u64)
