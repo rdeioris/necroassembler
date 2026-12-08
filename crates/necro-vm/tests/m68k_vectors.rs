@@ -31,8 +31,43 @@ fn extra_clocks(file: &str, name: &str) -> u32 {
 /// machine follows them, and this test is expected with C04h in the frame.
 const DIV_ZERO: (&str, &str) = ("DIVU", "80ef [DIVU (d16, A7), D0] 5745");
 
-/// `t` as the hardware runs it, where it differs from the vectors (`DIV_ZERO`).
+/// ASR Dx,Dy by a count past the operand's width (9 to 63 on a byte, 17 to 63 on a word, 33 to 63
+/// on a long) on a negative operand: the vectors clear C and X. The MC68000 manual has C and X "set
+/// according to the last bit shifted out", which past the width is the sign, and MAME 0.276 and
+/// BlastEm 1.0 both set them there (tests/vm/genesis/cpu.s check 13, SR $2719 after ASR.B by 9 and
+/// 40 and ASR.L by 33, 40 and 63 of a negative operand, where the vectors give $2708). The machine
+/// follows them; these tests are expected with C and X set. The result itself, all ones, agrees.
+fn asr_past_width(t: &Test) -> Option<Test> {
+    let op = t.init[19];
+    // 1110 ccc 0 ss 1 00 rrr: ASR, the count in Dc, the size not 11 (a memory shift)
+    if op & 0xF138 != 0xE020 || op >> 6 & 3 == 3 {
+        return None;
+    }
+    let w = 8 << (op >> 6 & 3);
+    let count = t.init[(op >> 9 & 7) as usize] % 64;
+    let negative = t.init[(op & 7) as usize] >> (w - 1) & 1 != 0;
+    if count <= w || !negative {
+        return None;
+    }
+    let mut fin = t.fin.clone();
+    assert_eq!(fin[17] & 0x11, 0, "{}: the vectors now set C or X past the width", t.name);
+    fin[17] |= 0x11;
+    Some(Test {
+        name: t.name.clone(),
+        init: t.init.clone(),
+        fin,
+        ram_i: t.ram_i.clone(),
+        ram_f: t.ram_f.clone(),
+        tx: t.tx.clone(),
+        length: t.length,
+    })
+}
+
+/// `t` as the hardware runs it, where it differs from the vectors (`DIV_ZERO`, `asr_past_width`).
 fn as_hardware(file: &str, t: &Test) -> Option<Test> {
+    if file.starts_with("ASR.") {
+        return asr_past_width(t);
+    }
     if (file, t.name.as_str()) != DIV_ZERO {
         return None;
     }
