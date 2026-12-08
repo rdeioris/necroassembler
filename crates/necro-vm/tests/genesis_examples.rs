@@ -54,8 +54,8 @@ const EXPECTED: &[(&str, u64)] = &[
     // checked against MAME's snapshot, 2026-12-08: every pixel agrees
     ("video.s", 5973504152266142647),
     // checked against MAME's snapshot, 2026-12-08: every pixel agrees but the step display's 93
-    // (the two digits and the lit box): the Z80 does not run here (a stub, Task 17), so the step
-    // stays $00 and box 0 is lit; MAME's Z80 plays the tune and shows step $03
+    // (the two digits and the lit box): the Z80 does not run here (a stub, `genesis::z80`), so the
+    // step stays $00 and box 0 is lit; MAME's Z80 plays the tune and shows step $03
     ("z80.s", 1407924220554227221),
 ];
 

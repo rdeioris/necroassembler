@@ -451,7 +451,8 @@ KNOWN_GENESIS_MAME_DIFFERENCES = [
      "MAME 0.276 has no DRAM refresh wait and its beam starts elsewhere: the loops' HV readings and the "
      "sweeps differ (BlastEm's loop times are followed)"),
     ("vdp_dma.s", "ram", [(0xFF0000, 0xFF0002), (0xFFFDFE, 0xFFFE00)], 2,
-     "MAME 0.276 fails check 4, the VRAM fill's bytes (BlastEm 1.0's pattern is followed, Ruling 16)"),
+     "MAME 0.276 fails check 4, the VRAM fill's bytes (BlastEm 1.0's pattern is followed, as wherever the two "
+     "disagree on the VDP)"),
     ("vdp_dma.s", "vram", [(0x2000, 0x2002), (0x3000, 0x3010)], 9,
      "MAME 0.276 fills VRAM with the data word's bytes as they are, and stops before check 5's copy"),
     ("vdp_dma.s", "cram", [(0, 0x80)], 64, "MAME 0.276 keeps CRAM's unused bits, from its start-up"),
@@ -461,7 +462,7 @@ KNOWN_GENESIS_MAME_DIFFERENCES = [
      "(BlastEm 1.0 passes it)"),
     ("vdp_ports.s", "ram", [(0xFF0000, 0xFF0002), (0xFF0010, 0xFF0014), (0xFFFDFA, 0xFFFE00)], 5,
      "MAME 0.276 fails check 6: reading the status doesn't clear a pending first word there (BlastEm 1.0 "
-     "and necro-vm clear it, Ruling 15); the program stops before the interrupts"),
+     "and necro-vm clear it: BlastEm is followed on the VDP); the program stops before the interrupts"),
     ("vdp_ports.s", "vram", [(0, 2), (0x42, 0x46)], 3, "MAME 0.276 stops at check 6, before check 7's write"),
     ("vdp_ports.s", "cram", [(2, 4)], 1, "MAME 0.276 keeps CRAM's unused bits"),
     ("z80_bus.s", "ram", [(0xFF0000, 0xFF0002)], 1,

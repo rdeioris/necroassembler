@@ -293,8 +293,9 @@ pub(super) fn immediate(ops: &mut Vec<Op>, alu: PerSize, compare: bool, size: Si
 
 /// ADDQ, SUBQ #<1-8>,<ea>. To An the whole register, no flags, and four idle clocks after the
 /// prefetch for a word or a long (8 clocks). SingleStepTests' vectors give a long two (6 clocks);
-/// the manual, Yacht and BlastEm 1.0 (measured with a loop of ADDQ.L #1,A0, Task 26) give 8, and
-/// crates/necro-vm/tests/m68k_vectors.rs expects those vectors 2 clocks longer.
+/// the manual, Yacht and BlastEm 1.0 (measured with a loop of ADDQ.L #1,A0 under
+/// tools/vm/compare.py) give 8, and crates/necro-vm/tests/m68k_vectors.rs expects those vectors 2
+/// clocks longer.
 fn add_quick(ops: &mut Vec<Op>, kind: u8, size: Size, dst: Mode) {
     let q = Op::Do(|c| c.t.src = quick(c));
     match dst {

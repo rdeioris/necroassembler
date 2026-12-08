@@ -80,9 +80,9 @@ fn vdp_fifo() {
     );
     let (active, blank) = (w(0x18), w(0x1A));
     assert!(active > blank, "active {active:#X}, blank {blank:#X}");
-    // this machine's HV counter before and after each burst. Compared with BlastEm 1.0 in Task 26
-    // (2026-12-08): its traced bursts take 193 clocks (active) and 104 (vblank) to 185 and 106
-    // here, from starts 5 H counter steps apart (111Ah to 111Fh, E116h to E11Fh)
+    // this machine's HV counter before and after each burst. Compared with BlastEm 1.0 by
+    // tools/vm/compare.py (2026-12-08): its traced bursts take 193 clocks (active) and 104 (vblank)
+    // to 185 and 106 here, from starts 5 H counter steps apart (111Ah to 111Fh, E116h to E11Fh)
     let hv: Vec<u16> = (0x10..0x18).step_by(2).map(w).collect();
     assert_eq!(hv, [0x111F, 0x1170, 0xE11F, 0xE14E], "{hv:04X?}");
     let v = &g.sys.vdp;
@@ -138,7 +138,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xCBF2_9CE4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x0100_0000_01B3))
 }
 
-/// The frame buffer's hash after 2 frames of vdp_render.s. How it was checked (Task 22): the
+/// The frame buffer's hash after 2 frames of vdp_render.s. How it was checked: the
 /// picture (dumped with `NECRO_DUMP_FB`) was looked at by eye: the window's top row and right 16
 /// pixels, plane B's tiles scrolled 4 right and 2 up, plane A's band with its high row of balls
 /// over sprite 6, sprite 0 over sprite 1, the four flips of the F, sprites 8 and 9 hidden on the
@@ -186,7 +186,7 @@ fn exceptions() {
     );
     assert_eq!(w(0x44), 1, "one VINT taken");
     // the HV counter as the main loop last read it before the VINT, and as the handler's first
-    // instruction read it. Compared with BlastEm 1.0 and MAME 0.276 in Task 26 (tools/vm/compare.py
+    // instruction read it. Compared with BlastEm 1.0 and MAME 0.276 (tools/vm/compare.py
     // --target genesis, 2026-12-08): BlastEm read E003h and E01Dh, MAME E015h and E06Fh. The loop
     // takes 38 clocks (about 17 H counter steps) and each machine's beam starts a little off the
     // others', so the three agree to within a loop; these are this machine's values

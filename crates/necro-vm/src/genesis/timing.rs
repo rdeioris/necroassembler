@@ -27,11 +27,12 @@ pub const RESET_LINE: u8 = 124;
 pub const INTERRUPT_CLOCKS: u8 = 44;
 /// The wait clocks the Mega Drive's IACK cycle adds to those four: the VDP answers it with VPA, a
 /// synchronous 6800-style cycle whose length depends on the E clock's phase. The bus gives them as
-/// `Reply::Wait`; the Mega Drive's bus (Task 16) applies them, not the 68000. ESTIMATE: the shortest E-synchronised cycle.
-/// Not settled against BlastEm 1.0 in Task 26: BlastEm takes no interrupt while its debugger has a
-/// breakpoint on every instruction, so its trace can't time the IACK, and exceptions.s's HV
-/// readings (BlastEm: E003h last in the loop, E01Dh first in the handler; here E0F5h, E01Eh)
-/// only bracket it to the loop's 38 clocks, which both machines' figures fit.
+/// `Reply::Wait`; the Mega Drive's bus (`genesis::bus`) applies them, not the 68000. ESTIMATE: the
+/// shortest E-synchronised cycle. Not settled against BlastEm 1.0 (tools/vm/compare.py): BlastEm
+/// takes no interrupt while its debugger has a breakpoint on every instruction, so its trace can't
+/// time the IACK, and exceptions.s's HV readings (BlastEm: E003h last in the loop, E01Dh first in
+/// the handler; here E0F5h, E01Eh) only bracket it to the loop's 38 clocks, which both machines'
+/// figures fit.
 pub const IACK_VPA_WAIT: u8 = 6;
 /// 68000 clocks in a frame, rounded down (262 × 3420 / 7 = 128,005.7); only for sizing test runs:
 /// the VDP counts the real frames.
@@ -65,18 +66,19 @@ pub const ACTIVE_PIXELS: [u16; 2] = [256, 320];
 pub const MCLK_PER_PIXEL: [u8; 2] = [10, 8];
 /// The H40 pixels (from, to exclusive) that last 10 master clocks, so that 390 × 8 + 30 × 10 =
 /// 3420 and a line stays 3420 master clocks in both modes. ESTIMATE: in H40 the pixel clock slows
-/// during horizontal sync; which 30 pixels is not in Sega's documents. These are the first 30
-/// after the H counter's jump. Not settled in Task 26: refresh.s's H40 sweep (12 clocks a read)
-/// agrees with BlastEm 1.0 around the jump to within a read, too coarse to place the 30 pixels.
+/// during horizontal sync; which 30 pixels is not in Sega's documents. These are the first 30 after
+/// the H counter's jump. Not settled by the comparison with BlastEm 1.0: refresh.s's H40 sweep (12
+/// clocks a read) agrees with BlastEm 1.0 around the jump to within a read, too coarse to place the
+/// 30 pixels.
 pub const H40_SLOW_PIXELS: (u16, u16) = (365, 395);
 /// The pixel where a line starts: `Vdp::line` increments there, and the `line` lane's spans begin.
-/// ESTIMATE: the left border's first pixel, 13 pixels before the H counter's 00h. Not settled in
-/// Task 26: nothing a program reads shows it now that the V counter steps at `HINT_PIXEL`; only
-/// the picture's left border would, and BlastEm's debugger gives no picture.
+/// ESTIMATE: the left border's first pixel, 13 pixels before the H counter's 00h. Not settled by
+/// the comparison with BlastEm 1.0: nothing a program reads shows it now that the V counter steps
+/// at `HINT_PIXEL`; only the picture's left border would, and BlastEm's debugger gives no picture.
 pub const LINE_START_PIXEL: [u16; 2] = [329, 407];
-/// The pixel of line 224 (V28) or 240 (V30) where VINT is raised. ESTIMATE: H counter 01h (H32)
-/// and 02h (H40), the figures commonly given for the vertical interrupt. Not settled in Task 26,
-/// as `IACK_VPA_WAIT`; exceptions.s's last loop read before the VINT, E003h in BlastEm 1.0, fits.
+/// The pixel of line 224 (V28) or 240 (V30) where VINT is raised. ESTIMATE: H counter 01h (H32) and
+/// 02h (H40), the figures commonly given for the vertical interrupt. Not settled by BlastEm 1.0, as
+/// `IACK_VPA_WAIT`; exceptions.s's last loop read before the VINT, E003h in BlastEm 1.0, fits.
 pub const VINT_PIXEL: [u16; 2] = [2, 4];
 /// The pixel where the HINT counter counts each line. ESTIMATE: H counter 85h (H32) and A5h
 /// (H40), near the end of the active display; the V counter steps there too, which BlastEm 1.0
@@ -119,18 +121,18 @@ pub const VINT_LINE: [u16; 2] = [224, 240];
 // word (Sega's manual, genvdp). ESTIMATE: the read-ahead takes one external slot to read a word
 // from any of the three memories.
 //
-// Task 26 compared the FIFO with BlastEm 1.0 (vdp_fifo.s, traced): 8 VRAM words take 185 clocks
-// from the start of an active line here and 193 in BlastEm, and 106 and 104 in vblank, but the
-// two bursts start 5 H counter steps apart in the line (each machine's beam starts a little off
-// the other's), so the slot positions and the costs above are not settled by it.
+// tools/vm/compare.py compared the FIFO with BlastEm 1.0 (vdp_fifo.s, traced): 8 VRAM words take
+// 185 clocks from the start of an active line here and 193 in BlastEm, and 106 and 104 in vblank,
+// but the two bursts start 5 H counter steps apart in the line (each machine's beam starts a little
+// off the other's), so the slot positions and the costs above are not settled by it.
 
 // The VDP's DMA (`vdp::dma`). Sega's manual and genvdp give what each kind does and Sega Retro's
-// table the bandwidth (the external slots: a VRAM byte, or a CRAM or VSRAM word, each); the
-// timing around the words is not in a public document. ESTIMATE, all of it. Task 26 found
-// BlastEm 1.0 slower (vdp_dma.s, traced): the instruction that starts a 68000-to-VDP DMA ends
-// 27, 25 and 17 clocks later there for 32 VRAM, 64 CRAM and 40 VSRAM words (178, 187, 124 to
-// 151, 162, 107 here), which a start latency or a slower first word would explain; one program
-// can't tell which, so the figures below are not changed:
+// table the bandwidth (the external slots: a VRAM byte, or a CRAM or VSRAM word, each); the timing
+// around the words is not in a public document. ESTIMATE, all of it. tools/vm/compare.py found
+// BlastEm 1.0 slower (vdp_dma.s, traced): the instruction that starts a 68000-to-VDP DMA ends 27,
+// 25 and 17 clocks later there for 32 VRAM, 64 CRAM and 40 VSRAM words (178, 187, 124 to 151, 162,
+// 107 here), which a start latency or a slower first word would explain; one program can't tell
+// which, so the figures below are not changed:
 // - Start: BR is asserted on the clock the second control word is written. The 68000 grants it
 //   whenever no bus cycle of its own runs (the MC68000 manual's arbitration; `M68k::bus_granted`)
 //   and its internal clocks go on meanwhile. No latency between BR and BG, and the first word is

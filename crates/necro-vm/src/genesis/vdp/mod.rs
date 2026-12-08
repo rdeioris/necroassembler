@@ -171,7 +171,7 @@ impl Vdp {
 
     /// Horizontal blanking: from the end of the active pixels to the line's end. ESTIMATE: the
     /// window `ACTIVE_PIXELS..LINE_START_PIXEL` (the right border and sync, not the left border);
-    /// the status bit's real edges were not settled against BlastEm in Task 26.
+    /// the status bit's real edges were not settled against BlastEm 1.0 (tools/vm/compare.py).
     pub fn in_hblank(&self) -> bool {
         let m = self.mode();
         self.pixel >= ACTIVE_PIXELS[m] && self.pixel < LINE_START_PIXEL[m]

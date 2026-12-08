@@ -13,8 +13,8 @@ use std::path::PathBuf;
 const BAD_DATA: &[(&str, &str)] = &[("ASL.b", "e502 [ASL.b Q, D2] 1583"), ("ASL.b", "e502 [ASL.b Q, D2] 1761")];
 
 /// Extra clocks the hardware takes over a test's figures: ADDQ.L and SUBQ.L #q,An take 8 clocks
-/// (the manual, Yacht, BlastEm 1.0 measured in Task 26), the vectors 6. Their final idle clocks
-/// and length are expected 2 longer.
+/// (the manual, Yacht, BlastEm 1.0 measured with tools/vm/compare.py), the vectors 6. Their final
+/// idle clocks and length are expected 2 longer.
 fn extra_clocks(file: &str, name: &str) -> u32 {
     let op = name.split_whitespace().next().and_then(|o| u16::from_str_radix(o, 16).ok()).unwrap_or(0);
     // in the ADD.l and SUB.l files, 0101 qqq d 10 001 rrr: ADDQ or SUBQ, the long size, An direct
@@ -35,8 +35,9 @@ const DIV_ZERO: (&str, &str) = ("DIVU", "80ef [DIVU (d16, A7), D0] 5745");
 /// on a long) on a negative operand: the vectors clear C and X. The MC68000 manual has C and X "set
 /// according to the last bit shifted out", which past the width is the sign, and MAME 0.276 and
 /// BlastEm 1.0 both set them there (tests/vm/genesis/cpu.s check 13, SR $2719 after ASR.B by 9 and
-/// 40 and ASR.L by 33, 40 and 63 of a negative operand, where the vectors give $2708). The machine
-/// follows them; these tests are expected with C and X set. The result itself, all ones, agrees.
+/// 40, ASR.W by 17 and 40 and ASR.L by 33, 40 and 63 of a negative operand, where the vectors give
+/// $2708). The machine follows them; these tests are expected with C and X set. The result itself,
+/// all ones, agrees.
 fn asr_past_width(t: &Test) -> Option<Test> {
     let op = t.init[19];
     // 1110 ccc 0 ss 1 00 rrr: ASR, the count in Dc, the size not 11 (a memory shift)

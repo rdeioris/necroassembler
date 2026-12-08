@@ -66,7 +66,7 @@ pub enum Op {
     Read { at: At, sz: Sz, hi: bool },
     /// A write of `t.data`'s low word (or byte), or with `hi` its high word.
     Write { at: At, sz: Sz, hi: bool },
-    /// The read and the write of TAS's read-modify-write cycle (Task 10).
+    /// The read and the write of TAS's read-modify-write cycle: no bus grant comes between them.
     RmwRead { at: At },
     RmwWrite { at: At },
     /// Interrupt acknowledge for the level of the `Program::Interrupt` running: reads the vector

@@ -92,8 +92,9 @@ impl Machine for Genesis {
             return;
         }
         self.sys.happened = Happened::default();
-        // the VDP first: a data port write waiting on a full FIFO is taken on the clock of the
-        // slot that drains it. ESTIMATE: no extra clock of latency; not settled in Task 26 (timing.rs)
+        // the VDP first: a data port write waiting on a full FIFO is taken on the clock of the slot
+        // that drains it. ESTIMATE: no extra clock of latency; BlastEm 1.0 didn't settle it
+        // (timing.rs)
         self.sys.vdp.tick(timing::MCLK_PER_CPU, trace, self.cycle);
         // a DMA from the 68000's bus reads its word while the 68000 has given up the bus
         self.sys.dma_cycle(self.cpu.bus_granted(), trace, self.cycle);
