@@ -111,6 +111,8 @@ fn cpu_json(m: &Amiga, line_of: &dyn Fn(u32) -> Option<u32>) -> String {
     };
     // A7 is the active stack pointer; the field of the active one is stale
     let (usp, ssp) = if cpu.supervisor() { (cpu.usp, cpu.a[7]) } else { (cpu.a[7], cpu.ssp) };
+    // the instruction running; between instructions, the next one (IRD's address), which is the
+    // address a Pc breakpoint on it stops at, so `line` shows the line the stop names
     let pc = if cpu.opcode().is_some() { m.instr_pc() } else { cpu.ird_pc };
     obj(&[
         ("d", arr(cpu.d.iter().map(|&v| hex(v)))),
@@ -331,6 +333,8 @@ fn paula_json(m: &Amiga) -> String {
     ])
 }
 
+/// One CIA: its ports, timers, TOD and serial register; `icr` is the interrupt data register (the
+/// sources that fired, by name) and `mask` the interrupt enable mask, by the same names.
 fn cia_json(c: &Cia) -> String {
     let timer = |count: u16, latch: u16, cr: u8| {
         obj(&[
