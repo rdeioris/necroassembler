@@ -479,7 +479,7 @@
               },
               "bios": {
                 "type": "string",
-                "description": "\"openbios\" to boot through the bundled OpenBIOS, or the path of a BIOS ROM. Empty: no BIOS, the program starts at once."
+                "description": "The path of a BIOS ROM to boot through. \"openbios\" is the OpenBIOS bundled in a build of the extension made after building it (tools/bios/build-openbios.sh); the VSIX from the releases does not carry it. Empty: no BIOS, the program starts at once."
               },
               "stopOnEntry": {
                 "type": "boolean",
@@ -507,16 +507,6 @@
               "name": "Debug with necro-vm",
               "program": "^\"\\${file}\"",
               "stopOnEntry": true
-            }
-          },
-          {
-            "label": "necroassembler: Debug with necro-vm through OpenBIOS",
-            "body": {
-              "type": "necro",
-              "request": "launch",
-              "name": "Debug with necro-vm (OpenBIOS)",
-              "program": "^\"\\${file}\"",
-              "bios": "openbios"
             }
           }
         ],

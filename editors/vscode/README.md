@@ -58,8 +58,9 @@ no emulator needed. The file is built first; a failed build shows in Problems an
 * The Variables view shows the CPU, COP0, GTE, interrupts and DMA, timers, GPU and SPU.
 * The Breakpoints view's checkboxes break on unmapped accesses, SPU IRQs, key on, voice end, a
   full GPU FIFO, or an interrupt by number.
-* `"bios": "openbios"` in a launch configuration boots through the bundled OpenBIOS (a path
-  loads that BIOS ROM); the program stops when it is side-loaded.
+* `"bios"` in a launch configuration takes the path of a BIOS ROM to boot through; the program
+  stops when it is side-loaded. `"bios": "openbios"` works only in a build of the extension made
+  after building OpenBIOS with `tools/bios/build-openbios.sh`; the published VSIX does not carry it.
 * The status bar shows the cycle, frame, scanline and the cycles since the last stop.
 
 Other editors can run `node dap/necro-dap.mjs --target psx` as a debug adapter.

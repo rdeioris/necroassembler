@@ -52,3 +52,4 @@ jobs:
         run: |
           node tools/editors/build.mjs
           node tools/editors/test.mjs
+          node tools/editors/test-debug.mjs
