@@ -1,5 +1,6 @@
-"""Unit tests for compare.py's parsing and loop folding: python tools/vm/test_compare.py"""
+"""Unit tests for compare.py's parsing, loop folding and audio correlation: python tools/vm/test_compare.py"""
 
+import math
 import os
 import sys
 import unittest
@@ -96,6 +97,34 @@ class FirstDifference(unittest.TestCase):
 class Drift(unittest.TestCase):
     def test_an_empty_trace(self):
         self.assertEqual(compare.drift([], [(1, 0x80010004)]), ["no cycles to compare: necro-vm's trace is empty"])
+
+
+class Correlation(unittest.TestCase):
+    # a sine with a period of 100 samples; lags are kept under half of it, where an inverted copy
+    # would match again
+    SINE = [round(10000 * math.sin(2 * math.pi * k / 100)) for k in range(1000)]
+
+    def test_the_same_wave(self):
+        c, lag = compare.correlation(self.SINE, self.SINE, max_lag=40)
+        self.assertAlmostEqual(c, 1.0)
+        self.assertEqual(lag, 0)
+
+    def test_a_shifted_wave_at_its_shift(self):
+        late = [0] * 12 + self.SINE[:-12]
+        c, lag = compare.correlation(self.SINE, late, max_lag=40)
+        self.assertAlmostEqual(c, 1.0)
+        self.assertEqual(lag, 12)
+        c, lag = compare.correlation(late, self.SINE, max_lag=40)
+        self.assertAlmostEqual(c, 1.0)
+        self.assertEqual(lag, -12)
+
+    def test_an_inverted_wave(self):
+        c, lag = compare.correlation(self.SINE, [-x for x in self.SINE], max_lag=40)
+        self.assertAlmostEqual(c, -1.0)
+        self.assertEqual(lag, 0)
+
+    def test_silence_correlates_with_nothing(self):
+        self.assertEqual(compare.correlation([0] * 100, self.SINE[:100]), (0.0, 0))
 
 
 if __name__ == "__main__":

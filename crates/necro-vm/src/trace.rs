@@ -21,6 +21,7 @@ pub enum Lane {
     Gpu,
     GpuFifo,
     Spu,
+    Audio,
     Mdec,
     Cd,
     Pad,
@@ -66,6 +67,7 @@ impl Lane {
             Lane::Gpu => "GPU".into(),
             Lane::GpuFifo => "GPU FIFO".into(),
             Lane::Spu => "SPU".into(),
+            Lane::Audio => "Audio".into(),
             Lane::Mdec => "MDEC".into(),
             Lane::Cd => "CD".into(),
             Lane::Pad => "pad".into(),
@@ -92,7 +94,7 @@ impl Lane {
         v.extend((0..7).map(Lane::Dma));
         v.push(Lane::Irq);
         v.extend((0..3).map(Lane::Timer));
-        v.extend([Lane::Gpu, Lane::GpuFifo, Lane::Spu, Lane::Mdec, Lane::Cd, Lane::Pad, Lane::Bios]);
+        v.extend([Lane::Gpu, Lane::GpuFifo, Lane::Spu, Lane::Audio, Lane::Mdec, Lane::Cd, Lane::Pad, Lane::Bios]);
         v
     }
 }
