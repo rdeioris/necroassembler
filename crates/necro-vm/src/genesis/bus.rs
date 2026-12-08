@@ -3,11 +3,11 @@
 //! | Addresses           | What answers                                                        |
 //! |---------------------|---------------------------------------------------------------------|
 //! | $000000-$3FFFFF     | the cartridge ROM; past its end, open bus                            |
-//! | $A00000-$A0FFFF     | the Z80's space (Task 17)                                            |
-//! | $A10000-$A1001F     | the I/O chip: the version register, the ports (Task 17)              |
-//! | $A11100, $A11200    | the Z80's BUSREQ and RESET (Task 17)                                 |
+//! | $A00000-$A0FFFF     | the Z80's space, while the 68000 holds the Z80's bus: its RAM, the YM2612, the bank register, the PSG |
+//! | $A10000-$A1001F     | the I/O chip: the version register, the ports                        |
+//! | $A11100, $A11200    | the Z80's BUSREQ and RESET                                           |
 //! | $A14000-$A14003     | TMSS                                                                 |
-//! | $C00000-$C0001F     | the VDP (Task 18), locked until TMSS sees `'SEGA'`                   |
+//! | $C00000-$C0001F     | the VDP (Task 18) and the PSG at $C00011, locked until TMSS sees `'SEGA'` |
 //! | $E00000-$FFFFFF     | 64 KB of work RAM, mirrored every 64 KB                              |
 //!
 //! Nothing else answers: on the console the 68000 waits for a DTACK that never comes and hangs.
@@ -24,22 +24,15 @@
 use super::io::Io;
 use super::m68k::bus::{Access, CpuBus, Kind, Reply};
 use super::m68k::VPA;
+use super::sound::Sound;
 use super::timing::IACK_VPA_WAIT;
+use super::z80::{RAM_SIZE as Z80_RAM_SIZE, Z80};
 use super::{be16, set_be16};
-use crate::{Component, PagedMem, Reader, Trace, Writer};
-
-/// The Z80: a placeholder with its 8 KB of RAM until Task 17.
-pub struct Z80 {
-    pub ram: PagedMem,
-}
+use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 /// The VDP: a placeholder until Task 18. Reads give 0, writes are dropped.
 #[derive(Default)]
 pub struct Vdp;
-
-/// The YM2612 and the PSG: a placeholder until Task 17.
-#[derive(Default)]
-pub struct Sound;
 
 /// What the last cycle did that breakpoints look at. Cleared at the start of every tick.
 #[derive(Default, Clone, Debug, PartialEq)]
@@ -75,7 +68,6 @@ pub struct System {
 }
 
 const RAM_SIZE: usize = 64 * 1024;
-const Z80_RAM_SIZE: usize = 8 * 1024;
 pub const TMSS_LOCKED: &str = "VDP accessed before 'SEGA' was written to A14000h (TMSS)";
 
 fn kind_name(k: Kind) -> &'static str {
@@ -94,9 +86,9 @@ impl System {
             rom: rom.to_vec(),
             ram: PagedMem::new(RAM_SIZE),
             io: Io::new(),
-            z80: Z80 { ram: PagedMem::new(Z80_RAM_SIZE) },
+            z80: Z80::default(),
             vdp: Vdp,
-            sound: Sound,
+            sound: Sound::default(),
             happened: Happened::default(),
             open_bus: 0,
             waited: 0,
@@ -104,12 +96,15 @@ impl System {
     }
 
     /// The byte the 68000 sees at `addr` without side effects, for the debugger: ROM, work RAM and
-    /// the Z80's RAM; anything else (the VDP's ports, I/O, past the ROM's end) reads 0.
+    /// the Z80's RAM while the 68000 holds the Z80's bus (otherwise a real read there is flagged
+    /// unmapped); anything else (the VDP's ports, I/O, past the ROM's end) reads 0.
     pub fn peek8(&self, addr: u32) -> u8 {
         let addr = addr & 0xFF_FFFF;
         match addr {
             0..=0x3F_FFFF => self.rom.get(addr as usize).copied().unwrap_or(0),
-            0xA0_0000..=0xA0_3FFF => self.z80.ram.read8(addr as usize & (Z80_RAM_SIZE - 1)),
+            0xA0_0000..=0xA0_3FFF if self.z80.bus_held_by_68k() => {
+                self.z80.ram.read8(addr as usize & (Z80_RAM_SIZE - 1))
+            }
             0xE0_0000..=0xFF_FFFF => self.ram.read8(addr as usize & (RAM_SIZE - 1)),
             _ => 0,
         }
@@ -126,8 +121,23 @@ impl System {
         }
     }
 
-    /// A read of the word at `addr` (even), with its side effects. A byte read takes its half.
-    fn read_word(&mut self, kind: Kind, addr: u32) -> u16 {
+    /// The Z80's space seen from the 68000: nothing answers while the Z80 has its own bus.
+    fn z80_space_unmapped(&mut self, kind: Kind, addr: u32) -> bool {
+        if self.z80.bus_held_by_68k() {
+            return false;
+        }
+        self.unmapped(
+            kind,
+            addr,
+            "Z80 space while the Z80 has its own bus (request it first: write $0100 to $A11100 and wait for bit 8 to read 0)",
+        );
+        true
+    }
+
+    /// A read at `raw`, with its side effects: the word at `raw & !1`; a byte read takes its half.
+    /// The Z80's 8-bit bus answers a word read with the byte at `raw` on both halves.
+    fn read_word(&mut self, kind: Kind, raw: u32, trace: &mut Trace, cycle: u64) -> u16 {
+        let addr = raw & !1;
         match addr {
             0..=0x3F_FFFF => {
                 let a = addr as usize;
@@ -139,18 +149,29 @@ impl System {
                 }
             }
             0xA0_0000..=0xA0_FFFF => {
-                self.unmapped(kind, addr, "the Z80's space is not emulated yet");
-                self.open_bus
+                if self.z80_space_unmapped(kind, raw) {
+                    return self.open_bus;
+                }
+                match addr {
+                    0xA0_0000..=0xA0_3FFF => {
+                        let b = self.z80.ram.read8(raw as usize & (Z80_RAM_SIZE - 1));
+                        u16::from_be_bytes([b, b])
+                    }
+                    0xA0_4000..=0xA0_4003 => {
+                        let b = self.sound.ym_status();
+                        u16::from_be_bytes([b, b])
+                    }
+                    _ => self.open_bus,
+                }
             }
             // UNVERIFIED: the I/O chip's byte registers on both halves of a word read
             0xA1_0000..=0xA1_001F => {
-                let v = self.io.read(addr | 1);
+                let v = self.io.read(addr | 1, trace, cycle);
                 u16::from_be_bytes([v, v])
             }
-            0xA1_1100 | 0xA1_1200 => {
-                self.unmapped(kind, addr, "the Z80's BUSREQ and RESET are not emulated yet");
-                self.open_bus
-            }
+            // UNVERIFIED: the bits other than bit 8 of both registers are open bus
+            0xA1_1100 => self.open_bus & !0x0100 | self.z80.read_busreq(),
+            0xA1_1200 => self.open_bus & !0x0100 | self.z80.read_reset(),
             // TMSS is write-only
             0xA1_4000..=0xA1_4003 => self.open_bus,
             0xC0_0000..=0xC0_001F => {
@@ -165,22 +186,82 @@ impl System {
         }
     }
 
+    /// The Z80's BUSREQ ($A11100) or RESET ($A11200) written. Only bit 8 means anything, the high
+    /// half of the data bus: a byte at the even address, or a word. UNVERIFIED: a byte at the odd
+    /// address carries no bit 8 and is ignored.
+    fn z80_control(&mut self, reset: bool, addr: u32, byte: bool, value: u16, trace: &mut Trace, cycle: u64) {
+        let word = if !byte {
+            value
+        } else if addr & 1 == 0 {
+            value << 8
+        } else {
+            return;
+        };
+        if !reset {
+            self.z80.write_busreq(word);
+            let granted = self.z80.busreq;
+            trace.point(Lane::Z80, cycle, "z80", || {
+                if granted { "BUSREQ: the 68000 takes the Z80's bus" } else { "BUSREQ: the Z80 has its bus back" }
+                    .to_string()
+            });
+        } else if self.z80.write_reset(word) {
+            trace.point(Lane::Z80, cycle, "z80", || {
+                "Z80 released from reset: the Z80 isn't emulated yet, it stays stopped".to_string()
+            });
+        } else {
+            let held = self.z80.reset;
+            trace.point(Lane::Z80, cycle, "z80", || {
+                if held { "RESET: the Z80 is held in reset" } else { "RESET: released again" }.to_string()
+            });
+        }
+    }
+
+    /// A write into the Z80's space: its RAM, the YM2612, the bank register and the PSG. The Z80's
+    /// 8-bit bus takes a byte at `addr`; of a word, the high byte at the even address (UNVERIFIED).
+    fn z80_space_write(&mut self, addr: u32, byte: bool, value: u16, trace: &mut Trace, cycle: u64) {
+        if self.z80_space_unmapped(Kind::Write, addr) {
+            return;
+        }
+        let (addr, b) = if byte { (addr, value as u8) } else { (addr & !1, (value >> 8) as u8) };
+        match addr {
+            0xA0_0000..=0xA0_3FFF => self.z80.ram.write8(addr as usize & (Z80_RAM_SIZE - 1), b),
+            0xA0_4000..=0xA0_4003 => self.sound.ym_write((addr & 3) as u8, b, trace, cycle),
+            0xA0_6000..=0xA0_60FF => {
+                self.z80.write_bank(b);
+                let bank = self.z80.bank_address();
+                trace.point(Lane::Z80, cycle, "z80", || format!("bank {bank:X}h"));
+            }
+            0xA0_7F11 => self.sound.psg_write(b, trace, cycle),
+            // nothing there
+            _ => {}
+        }
+    }
+
     /// A write: a byte (in the low 8 bits of `value`) or a word at `addr`.
-    fn write(&mut self, addr: u32, byte: bool, value: u16) {
+    fn write(&mut self, addr: u32, byte: bool, value: u16, trace: &mut Trace, cycle: u64) {
         match addr {
             // no mapper: the cartridge ignores writes
             0..=0x3F_FFFF => {}
-            0xA0_0000..=0xA0_FFFF => self.unmapped(Kind::Write, addr, "the Z80's space is not emulated yet"),
-            0xA1_0000..=0xA1_001F => self.io.write(addr | 1, value as u8),
-            0xA1_1100 | 0xA1_1200 => {
-                self.unmapped(Kind::Write, addr, "the Z80's BUSREQ and RESET are not emulated yet")
-            }
+            0xA0_0000..=0xA0_FFFF => self.z80_space_write(addr, byte, value, trace, cycle),
+            // a byte at the even address of a register is its other half: nothing there
+            0xA1_0000..=0xA1_001F if byte && addr & 1 == 0 => {}
+            0xA1_0000..=0xA1_001F => self.io.write(addr | 1, value as u8, trace, cycle),
+            0xA1_1100 | 0xA1_1101 => self.z80_control(false, addr, byte, value, trace, cycle),
+            0xA1_1200 | 0xA1_1201 => self.z80_control(true, addr, byte, value, trace, cycle),
             0xA1_4000..=0xA1_4003 if byte => self.io.write_tmss(addr, value as u8),
             0xA1_4000..=0xA1_4003 => {
                 self.io.write_tmss(addr, (value >> 8) as u8);
                 self.io.write_tmss(addr + 1, value as u8);
             }
-            0xC0_0000..=0xC0_001F => self.vdp_access(),
+            0xC0_0000..=0xC0_001F => {
+                self.vdp_access();
+                // the PSG: a byte at $C00011 or $C00013, or a word whose low byte lands there
+                let psg =
+                    if byte { matches!(addr, 0xC0_0011 | 0xC0_0013) } else { matches!(addr, 0xC0_0010 | 0xC0_0012) };
+                if psg {
+                    self.sound.psg_write(value as u8, trace, cycle);
+                }
+            }
             0xE0_0000..=0xFF_FFFF if byte => self.ram.write8(addr as usize & (RAM_SIZE - 1), value as u8),
             0xE0_0000..=0xFF_FFFF => set_be16(&mut self.ram, addr as usize & (RAM_SIZE - 1), value),
             _ => self.unmapped(Kind::Write, addr, "nothing answers there (a real console hangs)"),
@@ -189,7 +270,7 @@ impl System {
 }
 
 impl CpuBus for System {
-    fn access(&mut self, a: &Access, _trace: &mut Trace, _cycle: u64) -> Reply {
+    fn access(&mut self, a: &Access, trace: &mut Trace, cycle: u64) -> Reply {
         if a.kind == Kind::Iack {
             if self.waited < IACK_VPA_WAIT {
                 self.waited += 1;
@@ -203,14 +284,14 @@ impl CpuBus for System {
         match a.kind {
             Kind::Write => {
                 self.happened.write = range;
-                self.write(addr, a.byte, a.value);
+                self.write(addr, a.byte, a.value, trace, cycle);
                 Reply::Ready(a.value)
             }
             kind => {
                 if kind == Kind::Read {
                     self.happened.read = range;
                 }
-                let word = self.read_word(kind, addr & !1);
+                let word = self.read_word(kind, addr, trace, cycle);
                 if !a.byte {
                     self.open_bus = word;
                     return Reply::Ready(word);
@@ -247,12 +328,16 @@ impl Component for System {
     /// cleared at the start of every tick, so it isn't either.
     fn save(&self, w: &mut Writer) {
         self.io.save(w);
+        self.z80.save(w);
+        self.sound.save(w);
         w.u16(self.open_bus);
         w.u8(self.waited);
     }
 
     fn restore(&mut self, r: &mut Reader) {
         self.io.restore(r);
+        self.z80.restore(r);
+        self.sound.restore(r);
         self.open_bus = r.u16();
         self.waited = r.u8();
         self.happened = Happened::default();
@@ -347,6 +432,9 @@ mod tests {
         let mut sys = System::new(&rom);
         sys.ram.write8(0xFFFF, 0x99);
         sys.z80.ram.write8(0x10, 0x77);
+        sys.z80.reset = false;
+        assert_eq!(sys.peek8(0xA0_0010), 0, "the Z80 has its own bus: the 68000 sees nothing");
+        sys.z80.write_busreq(0x0100);
         assert_eq!(sys.peek(0x1FE), Some(0x4E71));
         assert_eq!(sys.peek(0x200), Some(0), "past the ROM's end");
         assert_eq!(sys.peek(0xFF_FFFE), Some(0x0099));
@@ -356,5 +444,78 @@ mod tests {
         assert_eq!(sys.peek(0x50_0000), Some(0));
         assert_eq!(sys.happened, Happened::default(), "nothing flagged");
         assert_eq!(sys.open_bus, 0);
+    }
+
+    fn write(sys: &mut System, addr: u32, byte: bool, value: u16, trace: &mut Trace) {
+        let a = Access { kind: Kind::Write, addr, byte, fc: 5, value, rmw: false };
+        assert_eq!(sys.access(&a, trace, 0), Reply::Ready(value));
+    }
+
+    #[test]
+    fn the_z80s_space_is_the_68000s_only_while_it_holds_the_bus() {
+        let mut sys = System::new(&[0; 0x200]);
+        let mut t = Trace::on();
+        sys.z80.reset = false; // running: it has its own bus
+        read(&mut sys, 0xA0_0010, true);
+        let why = sys.happened.unmapped.take().unwrap();
+        assert!(why.contains("A00010") && why.contains("Z80"), "{why}");
+        write(&mut sys, 0xA0_0010, true, 0x5A, &mut t);
+        assert!(sys.happened.unmapped.take().is_some());
+        assert_eq!(sys.z80.ram.read8(0x10), 0, "the write did not land");
+        assert_eq!(sys.peek8(0xA0_0010), 0, "peek agrees");
+
+        write(&mut sys, 0xA1_1100, true, 0x01, &mut t); // byte write of 1 to the high byte
+        assert_eq!(read(&mut sys, 0xA1_1100, false) & 0x0100, 0, "granted");
+        write(&mut sys, 0xA0_0010, true, 0x5A, &mut t);
+        write(&mut sys, 0xA0_2011, true, 0xA5, &mut t); // the mirror
+        assert!(sys.happened.unmapped.is_none());
+        assert_eq!(read(&mut sys, 0xA0_0010, true), 0x5A);
+        assert_eq!(read(&mut sys, 0xA0_0011, true), 0xA5);
+        assert_eq!(read(&mut sys, 0xA0_0010, false), 0x5A5A, "a word read: one byte on both halves");
+        assert_eq!(sys.peek8(0xA0_0010), 0x5A, "peek agrees");
+
+        write(&mut sys, 0xA1_1101, true, 0x00, &mut t); // the odd byte of the register is not bit 8
+        assert!(sys.happened.unmapped.is_none(), "matched on the even address");
+        assert!(sys.z80.busreq);
+        write(&mut sys, 0xA1_1100, false, 0x0000, &mut t);
+        assert!(!sys.z80.busreq);
+    }
+
+    #[test]
+    fn the_yms_ports_the_bank_and_the_psg_are_reached_and_traced() {
+        let mut sys = System::new(&[0; 0x200]);
+        let mut t = Trace::on();
+        assert!(sys.z80.reset && !sys.z80.busreq, "in reset: the 68000 may use the space");
+        write(&mut sys, 0xA0_4000, true, 0x28, &mut t);
+        write(&mut sys, 0xA0_4001, true, 0x01, &mut t);
+        write(&mut sys, 0xA0_4002, true, 0xB4, &mut t);
+        write(&mut sys, 0xA0_4003, true, 0xC0, &mut t);
+        assert_eq!((sys.sound.ym[0][0x28], sys.sound.ym[1][0xB4]), (1, 0xC0));
+        assert_eq!(read(&mut sys, 0xA0_4000, true), 0, "status: not busy");
+        for b in [0u16, 0, 0, 1, 1, 1, 1, 1, 1] {
+            write(&mut sys, 0xA0_6000, true, b, &mut t);
+        }
+        assert_eq!(sys.z80.bank, 0x1F8);
+        write(&mut sys, 0xA0_7F11, true, 0x9F, &mut t);
+        write(&mut sys, 0xC0_0011, true, 0xBF, &mut t);
+        write(&mut sys, 0xC0_0010, false, 0x00DF, &mut t);
+        assert_eq!(sys.sound.psg[4..7], [15, 15, 15]);
+        write(&mut sys, 0xA1_1200, false, 0x0100, &mut t);
+        let texts: Vec<&str> = t.points.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(texts[0], "key off ch2");
+        assert!(texts.contains(&"bank FC0000h"), "{texts:?}");
+        assert!(texts.last().unwrap().starts_with("Z80 released from reset"), "{texts:?}");
+        assert!(t.points.iter().filter(|p| p.lane == Lane::Z80).count() == 10);
+    }
+
+    #[test]
+    fn a_pad_read_goes_through_the_bus() {
+        let mut sys = System::new(&[0; 0x200]);
+        let mut t = Trace::default();
+        sys.io.pad = 0x01;
+        write(&mut sys, 0xA1_0009, true, 0x40, &mut t);
+        write(&mut sys, 0xA1_0003, true, 0x40, &mut t);
+        assert_eq!(read(&mut sys, 0xA1_0003, true) & 0x3F, 0x3E);
+        assert_eq!(read(&mut sys, 0xA1_0002, false), 0x7E7E, "UNVERIFIED: the register on both halves");
     }
 }

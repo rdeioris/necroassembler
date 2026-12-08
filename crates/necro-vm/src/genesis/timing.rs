@@ -32,3 +32,7 @@ pub const CPU_PER_FRAME: u64 = 128_005;
 /// model once Task 26 measures them. Both 0 for now: no refresh.
 pub const REFRESH_EVERY: u32 = 0;
 pub const REFRESH_CLOCKS: u8 = 0;
+/// 68000 clocks between a write of 1 to $A11100 bit 8 and the Z80 granting its bus. ESTIMATE: no
+/// public document gives it (the Z80 finishes its current machine cycle first, a few Z80 clocks at
+/// most; BlastEm grants after the Z80's current instruction). 0 for now: granted at once.
+pub const BUSREQ_GRANT_CLOCKS: u32 = 0;

@@ -14,7 +14,9 @@ pub mod bus;
 pub mod io;
 pub mod lanes;
 pub mod m68k;
+pub mod sound;
 pub mod timing;
+pub mod z80;
 
 pub use self::breakpoint::Breakpoint;
 pub use self::bus::{Happened, System};
@@ -80,6 +82,7 @@ impl Machine for Genesis {
         }
         self.sys.happened = Happened::default();
         // the VDP ticks here (Task 18)
+        self.sys.io.trace_pad(trace, self.cycle);
         self.cpu.tick(&mut self.sys, trace, self.cycle);
         self.cycle += 1;
         if let Some(why) = &self.cpu.halted {
@@ -126,6 +129,14 @@ impl Machine for Genesis {
     /// added after them, so earlier snapshots stay valid.
     fn memories(&self) -> Vec<&PagedMem> {
         vec![&self.sys.ram, &self.sys.z80.ram]
+    }
+
+    /// Port 0 is the pad in port 1: its buttons, 1 = pressed, bit 0 Up, 1 Down, 2 Left, 3 Right,
+    /// 4 B, 5 C, 6 A, 7 Start.
+    fn input(&mut self, port: u32, value: u32) {
+        if port == 0 {
+            self.sys.io.pad = value as u8;
+        }
     }
 
     fn memories_mut(&mut self) -> Vec<&mut PagedMem> {

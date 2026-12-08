@@ -6,9 +6,11 @@ use common::{assemble_for, PASS};
 use necro_vm::genesis::{be16, Genesis};
 use necro_vm::{Machine, Trace};
 
-/// Runs `path` for `frames` frames (or until a stop) and returns the result word.
-fn result_of(path: &str, frames: u64) -> u16 {
+/// Runs `path` for `frames` frames (or until a stop), after `setup` has had the machine, and
+/// returns the machine.
+fn run(path: &str, frames: u64, setup: impl FnOnce(&mut Genesis)) -> Genesis {
     let mut g = Genesis::new(&assemble_for("genesis", path)).unwrap();
+    setup(&mut g);
     let mut t = Trace::default();
     let cycles = frames * necro_vm::genesis::timing::CPU_PER_FRAME;
     while g.cycle() < cycles && g.halted().is_none() {
@@ -17,10 +19,36 @@ fn result_of(path: &str, frames: u64) -> u16 {
             panic!("{path} stopped: {s:?}");
         }
     }
-    be16(&g.sys.ram, 0)
+    g
+}
+
+/// Runs `path` for `frames` frames (or until a stop) and returns the result word.
+fn result_of(path: &str, frames: u64) -> u16 {
+    be16(&run(path, frames, |_| {}).sys.ram, 0)
 }
 
 #[test]
 fn cpu() {
     assert_eq!(result_of("tests/vm/genesis/cpu.s", 2) as u32, PASS);
+}
+
+#[test]
+fn pad() {
+    // Up, B and Start pressed, before the first clock
+    let g = run("tests/vm/genesis/pad.s", 2, |g| g.input(0, 0b1001_0001));
+    assert_eq!(be16(&g.sys.ram, 0) as u32, PASS);
+    assert_eq!(be16(&g.sys.ram, 2), 0x2E12, "TH high: C B Right Left Down Up; TH low: Start A 0 0 Down Up");
+    assert_eq!(g.sys.ram.read8(4), 0x3F, "port 2: nothing plugged in");
+}
+
+#[test]
+fn z80_bus() {
+    let g = run("tests/vm/genesis/z80_bus.s", 2, |_| {});
+    assert_eq!(be16(&g.sys.ram, 0) as u32, PASS);
+    assert!(!g.sys.z80.reset && !g.sys.z80.busreq, "released from reset, the bus given back");
+    assert_eq!(g.sys.z80.bank, 0x1F8);
+    assert_eq!(g.sys.z80.ram.read8(5), 0x11 + 5 * 7);
+    assert_eq!((g.sys.sound.ym[0][0x28], g.sys.sound.ym[1][0xB4], g.sys.sound.ym[0][0x44]), (0xF0, 0xC0, 0x20));
+    assert_eq!(g.sys.sound.psg[0], 0x1AC);
+    assert_eq!(g.sys.sound.psg[4..6], [15, 15]);
 }
