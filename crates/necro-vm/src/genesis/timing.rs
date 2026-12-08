@@ -24,3 +24,11 @@ pub const INTERRUPT_CLOCKS: u8 = 44;
 /// synchronous 6800-style cycle whose length depends on the E clock's phase. The bus gives them as
 /// `Reply::Wait`; the Mega Drive's bus (Task 16) applies them, not the 68000. ESTIMATE: the shortest E-synchronised cycle; settled against BlastEm in Task 26.
 pub const IACK_VPA_WAIT: u8 = 6;
+/// 68000 clocks in a frame, rounded down (262 × 3420 / 7 = 128,005.7); only for sizing test runs:
+/// the VDP counts the real frames.
+pub const CPU_PER_FRAME: u64 = 128_005;
+/// DRAM refresh: every `REFRESH_EVERY` 68000 clocks, an access to ROM or work RAM waits
+/// `REFRESH_CLOCKS` more. ESTIMATE: Sega's documents don't give the figures; they follow BlastEm's
+/// model once Task 26 measures them. Both 0 for now: no refresh.
+pub const REFRESH_EVERY: u32 = 0;
+pub const REFRESH_CLOCKS: u8 = 0;

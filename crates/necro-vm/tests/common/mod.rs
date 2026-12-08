@@ -1,10 +1,11 @@
-//! Shared by the integration tests: assembling the repo's PlayStation sources with necro.
+//! Shared by the integration tests: assembling the repo's PlayStation and Mega Drive sources with
+//! necro.
 
 #![allow(dead_code)]
 
+use necro_vm::psx::Psx;
 use necroassembler::assembler_for;
 use necroassembler::source::StdFs;
-use necro_vm::psx::Psx;
 use std::path::{Path, PathBuf};
 
 /// Where the test programs write 600Dh, or the number of the check that failed.
@@ -17,13 +18,21 @@ pub fn repo(path: &str) -> PathBuf {
 
 /// Assembles a repo source for the `psx` target: a PS-X EXE.
 pub fn assemble(path: &str) -> Vec<u8> {
+    assemble_for("psx", path)
+}
+
+/// Assembles a repo source for `target` (`psx`: a PS-X EXE; `genesis`: a cartridge ROM).
+pub fn assemble_for(target: &str, path: &str) -> Vec<u8> {
     let full = repo(path);
     let src = std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{path}: {e}"));
     let fs = StdFs { include_paths: vec![full.parent().unwrap().to_path_buf()] };
-    let asm = assembler_for("psx", &fs).unwrap();
+    let asm = assembler_for(target, &fs).unwrap();
     match asm.assemble_source(&full.to_string_lossy(), &src) {
         Ok(o) => o.bytes,
-        Err(f) => panic!("{path} does not assemble:\n{}", f.diagnostics.iter().map(|d| d.render(&f.files)).collect::<Vec<_>>().join("\n")),
+        Err(f) => panic!(
+            "{path} does not assemble:\n{}",
+            f.diagnostics.iter().map(|d| d.render(&f.files)).collect::<Vec<_>>().join("\n")
+        ),
     }
 }
 
