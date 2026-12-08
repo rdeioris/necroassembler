@@ -47,9 +47,11 @@ mode, interlace mode 2, and drawing that follows mid-line changes (CRAM dots, ra
 
 The PlayStation debugger's machine-independent parts are generalised first, in their own commits:
 
-- **Lanes.** `trace::Lane` becomes `Lane(u8)`, an index into the machine's own lane table. The
-  PlayStation's lanes become constants in `psx/lanes.rs` (`lanes::IF`, `lanes::GPU`, ...), a
-  mechanical change at every call site. `Lane::name` and `Lane::parse` take the machine's table.
+- **Lanes.** `trace::Lane` stays one enum, and gains the Mega Drive's lanes; lanes both machines
+  have (`Bus`, `Irq`, `Pad`) are shared. Each machine lists the lanes it uses, in display order
+  (`Debuggable::lanes()`), and `Lane::parse` looks a name up in that list. `Lane::all()` goes. The
+  PlayStation's call sites don't change, so `psx/spu*` (another branch's) is untouched. (Planning
+  chose this over a numeric lane id, which would have rewritten every call site.)
 - **Session.** `psx/session.rs` moves to `crates/necro-vm/src/session.rs` as
   `Session<M: Debuggable>`. `Debuggable: Machine` adds what a session needs from a machine:
   - `lanes()`: its lane names, in display order
@@ -89,7 +91,7 @@ crates/necro-vm/src/
   session.rs          Session<M: Debuggable>, moved from psx/
   genesis/
     mod.rs            Genesis machine: owns and ticks every component, loads the ROM
-    lanes.rs          the Mega Drive's lane table
+    lanes.rs          the Mega Drive's lanes, in display order
     m68k/
       mod.rs          registers, prefetch queue, the step sequencer, waits
       decode.rs       opcode decoding and the disassembler (necroassembler's syntax)
