@@ -242,7 +242,8 @@ impl Vdp {
     fn h_counter(&self) -> u8 {
         let (last, to) = H_JUMP[self.mode()];
         let c = if self.pixel <= last { self.pixel } else { self.pixel - last - 1 + to };
-        (c >> 1) as u8
+        // past the line's end after a switch from H40 to H32, until the next pixel wraps
+        (c.min(0x1FF) >> 1) as u8
     }
 
     fn hv_live(&self) -> u16 {

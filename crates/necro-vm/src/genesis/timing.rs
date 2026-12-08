@@ -38,7 +38,7 @@ pub const REFRESH_CLOCKS: u8 = 0;
 pub const BUSREQ_GRANT_CLOCKS: u32 = 0;
 
 // The VDP's beam. Index 0 of each pair is H32, index 1 H40. A pixel index counts from the pixel
-// where the H counter reads 00h; the counter jumps (H32: 093h to 1D2h, H40: 16Ch to 1C9h, 9 bits,
+// where the H counter reads 00h; the counter jumps (H32: 127h to 1D2h, H40: 16Ch to 1C9h, 9 bits,
 // the HV counter shows bits 8-1) partway through the line, so a line has 342 pixels in H32 and 420
 // in H40 (genvdp, Plutiedev).
 

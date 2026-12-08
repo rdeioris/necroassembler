@@ -152,7 +152,7 @@ start:          move.w  #$2700,sr
                 bne.s   .vblank
                 bra.w   fail
 
-.check9:          moveq   #9,d7                   ; check 9
+.check9:        moveq   #9,d7                   ; check 9
                 move.w  #$8164,(a1)             ; reg 1: VINT on
                 move.w  #$2000,sr
                 move.l  #TIMEOUT,d6

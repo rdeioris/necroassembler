@@ -31,6 +31,11 @@ pub const VRAM_SIZE: usize = 64 * 1024;
 pub const CRAM_SIZE: usize = 128;
 pub const VSRAM_SIZE: usize = 80;
 
+/// The beam events of a line, in their order (`Vdp::fired`).
+const EV_VINT: u8 = 1;
+const EV_HINT: u8 = 2;
+const EV_LINE: u8 = 4;
+
 pub struct Vdp {
     /// 64 KB, bytes in address order.
     pub vram: PagedMem,
@@ -44,8 +49,9 @@ pub struct Vdp {
     /// The access code CD5-CD0 and the 16-bit address.
     pub code: u8,
     pub addr: u16,
-    /// The status bits that latch until the status is read: 6 sprite overflow and 5 collision
-    /// (Task 22 sets them). The others are worked out when it is read (`status_bits`).
+    /// Only the status bits that latch until the status is read: bit 6 sprite overflow and bit 5
+    /// collision (Task 22 sets them). The others are worked out when it is read: readers use
+    /// `status_bits()` (no side effects) or `read_status()`, not this field.
     pub status: u16,
     /// The beam: line 0-261, pixel within the line (0-341 in H32, 0-419 in H40).
     pub line: u16,
@@ -59,6 +65,9 @@ pub struct Vdp {
     /// The HINT counter has not been loaded since power on: the first line that counts loads it
     /// from register 10 first, as if a blanking line had (the power-on beam starts at line 0).
     pub hint_unloaded: bool,
+    /// The beam events already handled in this pass of the pixel counter (`EV_*`), so a change of
+    /// H32/H40 in the middle of a line neither skips nor repeats one.
+    pub fired: u8,
     /// The HV counter's value when register 0 bit 1 was set.
     pub hv_latched: Option<u16>,
     /// The register the last control port write set, for `happened.vdp_reg`; the bus takes it
@@ -91,6 +100,7 @@ impl Vdp {
             hint_pending: false,
             hint_counter: 0,
             hint_unloaded: true,
+            fired: 0,
             hv_latched: None,
             last_reg: None,
         }
@@ -117,7 +127,9 @@ impl Vdp {
         self.line >= VINT_LINE[self.v30() as usize]
     }
 
-    /// Horizontal blanking: from the end of the active pixels to the line's end.
+    /// Horizontal blanking: from the end of the active pixels to the line's end. ESTIMATE: the
+    /// window `ACTIVE_PIXELS..LINE_START_PIXEL` (the right border and sync, not the left border);
+    /// the status bit's real edges are settled against BlastEm in Task 26.
     pub fn in_hblank(&self) -> bool {
         let m = self.mode();
         self.pixel >= ACTIVE_PIXELS[m] && self.pixel < LINE_START_PIXEL[m]
@@ -160,31 +172,50 @@ impl Vdp {
         let m = self.mode();
         self.pixel += 1;
         if self.pixel >= PIXELS[m] {
+            // the pass ends: an event a change of H32/H40 carried the beam past happens now
+            self.beam_events(u16::MAX, trace, cycle);
             self.pixel = 0;
+            self.fired = 0;
         }
-        let p = self.pixel;
-        if p == LINE_START_PIXEL[m] {
-            self.line += 1;
-            if self.line == LINES as u16 {
-                self.line = 0;
-                self.frame += 1;
+        self.beam_events(self.pixel, trace, cycle);
+    }
+
+    /// Handles, in their order in the line, the beam events at or before pixel `upto` that this
+    /// pass has not handled yet. Events fire on crossing their pixel, not on reaching it exactly:
+    /// a switch between H32 and H40 renumbers the pixels mid-line, and each event still happens
+    /// once a pass.
+    fn beam_events(&mut self, upto: u16, trace: &mut Trace, cycle: u64) {
+        let m = self.mode();
+        for (at, ev) in [(VINT_PIXEL[m], EV_VINT), (HINT_PIXEL[m], EV_HINT), (LINE_START_PIXEL[m], EV_LINE)] {
+            if self.fired & ev != 0 || upto < at {
+                continue;
             }
-        }
-        if p == VINT_PIXEL[m] && self.line == VINT_LINE[self.v30() as usize] {
-            self.vint_pending = true;
-            let on = self.regs[1] & 0x20 != 0;
-            trace.point(Lane::Irq, cycle, "irq", || {
-                format!("VINT raised (level 6){}", if on { "" } else { ", disabled by reg 1" })
-            });
-        }
-        if p == HINT_PIXEL[m] {
-            self.count_hint(trace, cycle);
+            self.fired |= ev;
+            match ev {
+                EV_VINT if self.line == VINT_LINE[self.v30() as usize] => {
+                    self.vint_pending = true;
+                    let on = self.regs[1] & 0x20 != 0;
+                    trace.point(Lane::Irq, cycle, "irq", || {
+                        format!("VINT raised (level 6){}", if on { "" } else { ", disabled by reg 1" })
+                    });
+                }
+                EV_HINT => self.count_hint(trace, cycle),
+                EV_LINE => {
+                    self.line += 1;
+                    if self.line == LINES as u16 {
+                        self.line = 0;
+                        self.frame += 1;
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
-    /// The HINT counter at `HINT_PIXEL`: counts down on lines 0-224, reloads on the others.
+    /// The HINT counter at `HINT_PIXEL`: counts down on the active lines and the one after them
+    /// (0-224 in V28, 0-240 in V30), reloads on the others.
     fn count_hint(&mut self, trace: &mut Trace, cycle: u64) {
-        if self.line > 224 {
+        if self.line > VINT_LINE[self.v30() as usize] {
             self.hint_counter = self.regs[10];
             self.hint_unloaded = false;
             return;
@@ -244,6 +275,7 @@ impl Component for Vdp {
         w.bool(self.hint_pending);
         w.u8(self.hint_counter);
         w.bool(self.hint_unloaded);
+        w.u8(self.fired);
         w.bool(self.hv_latched.is_some());
         w.u16(self.hv_latched.unwrap_or(0));
     }
@@ -262,6 +294,7 @@ impl Component for Vdp {
         self.hint_pending = r.bool();
         self.hint_counter = r.u8();
         self.hint_unloaded = r.bool();
+        self.fired = r.u8();
         let latched = r.bool();
         let hv = r.u16();
         self.hv_latched = latched.then_some(hv);
@@ -422,6 +455,46 @@ mod tests {
                 ("active", "line 2")
             ]
         );
+    }
+
+    /// Runs `frames` frames with VINT and an every-line HINT on, switching between H32 and H40 at
+    /// pixels where an event of one mode has passed and the other's has not (`switch` picks them),
+    /// and counts the line steps, VINTs and HINTs.
+    fn switching(switch: impl Fn(bool, u16) -> bool, frames: u64) -> (u32, usize, usize, u32) {
+        let mut v = Vdp::new();
+        v.regs[0] = 0x10;
+        v.regs[1] = 0x64;
+        v.regs[12] = 0x81;
+        let mut t = Trace::on();
+        let (mut steps, mut switches, mut last) = (0, 0, v.line);
+        while v.frame < frames {
+            v.tick(7, &mut t, 0);
+            if v.line != last {
+                steps += 1;
+                last = v.line;
+            }
+            if switch(v.h40(), v.pixel) {
+                v.regs[12] ^= 0x81;
+                switches += 1;
+            }
+        }
+        let count = |s: &str| t.points.iter().filter(|p| p.text.starts_with(s)).count();
+        assert!(switches > 2 * 262, "the switches happened: {switches}");
+        (steps, count("VINT raised"), count("HINT raised"), v.line as u32)
+    }
+
+    #[test]
+    fn switching_h32_and_h40_mid_line_skips_and_repeats_nothing() {
+        // H40 past H32's line start (342-406): H32 has no such pixel; H32 past its line start
+        // (329) but before H40's (407)
+        let line_start = |h40: bool, p: u16| if h40 { p == 380 } else { p == 335 };
+        assert_eq!(switching(line_start, 3), (3 * 262, 3, 3 * 225, 0));
+        // between the two modes' VINT pixels (H32 2, H40 4) and HINT pixels (H32 10Ah, H40 14Ah)
+        let vint_hint = |h40: bool, p: u16| if h40 { p == 3 || p == 0x120 } else { p == 0x10B };
+        assert_eq!(switching(vint_hint, 3), (3 * 262, 3, 3 * 225, 0));
+        // H32 to H40 just before H32's events: H40's come later in the line, once
+        let early = |h40: bool, p: u16| if h40 { p == 0x150 } else { p == 1 || p == 0x109 || p == 300 };
+        assert_eq!(switching(early, 3), (3 * 262, 3, 3 * 225, 0));
     }
 
     #[test]
