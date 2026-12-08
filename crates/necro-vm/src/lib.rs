@@ -3,6 +3,7 @@
 //! cycle can be revisited, backwards included. The PlayStation is the first machine.
 
 pub mod component;
+pub mod genesis;
 pub mod json;
 pub mod mem;
 pub mod psx;

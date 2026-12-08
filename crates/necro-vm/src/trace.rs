@@ -25,6 +25,28 @@ pub enum Lane {
     Cd,
     Pad,
     Bios,
+    /// The Mega Drive's 68000: one run per instruction.
+    M68k,
+    /// Clocks the 68000 spends waiting: DTACK held off, or the bus granted to another master.
+    Wait,
+    /// The 68000's exception processing.
+    Exception,
+    /// The Mega Drive's VDP.
+    Vdp,
+    /// The VDP's access slots on a line.
+    Slots,
+    /// The VDP's write FIFO.
+    Fifo,
+    /// The VDP's DMA.
+    VdpDma,
+    /// The VDP's lines.
+    Line,
+    /// The Mega Drive's Z80.
+    Z80,
+    /// The YM2612 FM synthesizer.
+    Ym,
+    /// The SN76489 PSG.
+    Psg,
 }
 
 impl Lane {
@@ -48,6 +70,17 @@ impl Lane {
             Lane::Cd => "CD".into(),
             Lane::Pad => "pad".into(),
             Lane::Bios => "BIOS".into(),
+            Lane::M68k => "68k".into(),
+            Lane::Wait => "wait".into(),
+            Lane::Exception => "exception".into(),
+            Lane::Vdp => "VDP".into(),
+            Lane::Slots => "slots".into(),
+            Lane::Fifo => "FIFO".into(),
+            Lane::VdpDma => "DMA".into(),
+            Lane::Line => "line".into(),
+            Lane::Z80 => "Z80".into(),
+            Lane::Ym => "YM".into(),
+            Lane::Psg => "PSG".into(),
         }
     }
     pub fn parse(s: &str) -> Option<Lane> {
