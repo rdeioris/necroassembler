@@ -424,8 +424,15 @@ function showToolMenu() {
     menu.append(b);
   }
   if (!list.length) menu.textContent = "No tools for this target yet.";
-  menu.style.left = $("tools").offsetLeft + "px";
+  placeMenu(menu, $("tools"));
+}
+
+/** Shows a menu under its button, however the menu bar wraps, and inside the page on the right. */
+function placeMenu(menu, button) {
   menu.hidden = false;
+  menu.style.top = button.offsetTop + button.offsetHeight + 2 + "px";
+  const right = document.documentElement.clientWidth - menu.offsetWidth - 4;
+  menu.style.left = Math.max(0, Math.min(button.offsetLeft, right)) + "px";
 }
 
 /** The Windows menu: the windows the current mode can open. */
@@ -440,8 +447,7 @@ function showWindowMenu() {
     b.onclick = () => { menu.hidden = true; desktop.open(p.kind); };
     menu.append(b);
   }
-  menu.style.left = $("windows").offsetLeft + "px";
-  menu.hidden = false;
+  placeMenu(menu, $("windows"));
 }
 $("windows").onclick = showWindowMenu;
 
@@ -580,6 +586,7 @@ $("debug").onclick = async () => {
     $("dbgclose").onclick = stopDebugging;
   } catch (e) {
     toast(String(e));
+    stopDebugging();
   }
 };
 /** Closes the debugger and its window. */

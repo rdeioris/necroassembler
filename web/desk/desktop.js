@@ -43,6 +43,24 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
     w.observer.observe(target);
   }
 
+  // the desktop changes size with the page and with the menu bar above it, which wraps as its
+  // contents change: a window that was inside the desktop is kept inside, smaller if it no longer
+  // fits, and one the user left hanging off an edge keeps at least its title bar on it
+  let lastDesk = null;
+  function desktopResized() {
+    const d = deskSize(), was = lastDesk ?? d;
+    lastDesk = d;
+    for (const w of wins.values()) {
+      const r = w.frame.rect;
+      const inside = r.x >= 0 && r.y >= 0 && r.x + r.w <= was.w && r.y + r.h <= was.h;
+      if (!inside) { w.frame.place(clampRect(r, d)); continue; }
+      const nw = Math.min(r.w, d.w), nh = Math.min(r.h, d.h);
+      w.frame.place(clampRect({ x: Math.min(r.x, d.w - nw), y: Math.min(r.y, d.h - nh), w: nw, h: nh }, d));
+    }
+  }
+  const deskView = doc.defaultView;
+  new deskView.ResizeObserver(() => desktopResized()).observe(root);
+
   function open(kind, state = {}, { rect = null, rolled = false, minimized = false, reuse = false } = {}) {
     const panel = panels[kind];
     if (!panel) return null;
@@ -175,6 +193,7 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
   /** Opens the windows of a layout (rects in fractions), or moves the open window of the same kind. */
   function applyLayout(list) {
     const d = deskSize();
+    lastDesk = d;
     for (const item of list) {
       const panel = panels[item.kind];
       if (!panel) continue;
