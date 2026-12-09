@@ -69,7 +69,7 @@ const desktop = createDesktop({
   toast: (msg) => toast(msg),
 });
 // The layout is restored (desktop.start) once WASM, the tools and the target are ready, near the end
-// of this file: a restored tool or reference window needs them. `editor` is set there too.
+// of this file: a restored tool or reference window needs them. `editor` is set just before.
 let editor;
 const O = (id) => desktop.api("output").$(id);
 
@@ -471,13 +471,14 @@ loadState();
 const savedTarget = localStorage.getItem("necro.target");
 $("target").value = savedTarget && [...$("target").options].some((o) => o.value === savedTarget) ? savedTarget : "nes";
 const savedSrc = localStorage.getItem("necro.src") ?? EXAMPLES[$("target").value] ?? "";
-// now the saved layout can be restored: tools and the target are there for its windows
-desktop.start("edit");
-// a stored layout without them still gets the page its source and its result; a window already
-// open must not be opened again (that would raise it and spoil the restored stacking)
-for (const kind of ["editor", "output"]) if (!desktop.find(kind).length) desktop.open(kind);
+// The editor and the output open first, with the source in the editor, because a restored tool
+// window reads it; then the saved layout is restored: it moves those two windows (it reuses open
+// windows and raises each one in its own order, so the stacking it saved holds) and mounts the
+// others, which need the tools and the target.
+for (const kind of ["editor", "output"]) desktop.open(kind);
 editor = desktop.api("editor");
 editor.ta.value = savedSrc;
+desktop.start("edit");
 $("target").onchange = () => { stopDebugging(); for (const id of desktop.find("tool")) desktop.close(id); editor.ta.value = EXAMPLES[$("target").value] || ""; fillExamples(); saveState(); run(); debugReady(); };
 $("example").onchange = (e) => { stopDebugging(); loadExample(e); };
 loadExampleIndex();

@@ -1,6 +1,6 @@
 // A tool (web/tools/) in a window: it builds into the window's body as it did into the old overlay,
 // with the page's context, and its cleanup runs when the window closes. Several tools, and the
-// same tool twice, can be open at once. A tool reopened by a layout for another target says so.
+// same tool twice, can be open at once. A tool a layout reopens that is gone, or is for another target, closes again.
 
 import { allTools } from "../tools/core.js";
 
@@ -20,7 +20,8 @@ export default {
     ctx.setTitle(tool.name);
     const target = ctx.app.target();
     if (tool.targets !== "*" && !tool.targets.includes(target)) {
-      root.textContent = `${tool.name} is for ${tool.targets.join(", ")}, not ${target}.`;
+      // saved under another target: skipped, like a removed tool, and kept out of the layout
+      queueMicrotask(ctx.close);
       return { state: () => ({ id: tool.id }) };
     }
     const doc = root.ownerDocument;

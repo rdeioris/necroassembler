@@ -27,7 +27,7 @@ export default {
     const page = doc.createElement("article");
     page.className = "ref";
     root.replaceChildren(bar, page);
-    let current = ctx.state.doc ?? null, where = {};
+    let current = ctx.state.doc ?? null, where = {}, index = null;
 
     const jump = (id) => {
       const el = id && page.querySelector("#" + win.CSS.escape(id));
@@ -92,7 +92,7 @@ export default {
     }
 
     const ready = (async () => {
-      const index = await ctx.app.referenceIndex();
+      index = await ctx.app.referenceIndex();
       if (!index) { page.textContent = "The reference has not been built: run node tools/docs/build.mjs."; return false; }
       for (const [name, title] of Object.entries(index.titles)) pick.append(optionOf(name, `${name} — ${title}`));
       where = index.targets[ctx.app.target()] || { doc: Object.keys(index.titles)[0] };
@@ -107,7 +107,10 @@ export default {
       show(state) {
         ready.then(async (ok) => {
           if (!ok || !state.word) return;
-          if (current !== where.doc) await show(where.doc, where.section);
+          // the target may have changed since this window opened
+          const now = index.targets[ctx.app.target()] || { doc: Object.keys(index.titles)[0] };
+          if (now.doc !== where.doc || now.section !== where.section) { where = now; await show(where.doc, where.section); }
+          else if (current !== where.doc) await show(where.doc, where.section);
           locate(state.word);
         });
       },
