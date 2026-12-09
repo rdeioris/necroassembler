@@ -6,7 +6,8 @@
 /** Moves `body` into a new browser window. `opener`: the page's window; `title`; `rect`: the size
  * to open at; `keys`: { down(e), up(e), blur() } for the popup's keys (blur: the popup lost the
  * focus, so keys held in it will never come up there); `onClosed()`: the popup is going away (its
- * body can still be taken back). Returns the popup, or null when the browser blocked it. */
+ * body can still be taken back), after which the page closes it. Returns the popup, or null when
+ * the browser blocked it. */
 export function detachBody({ opener, body, title, rect, keys, onClosed }) {
   const w = Math.max(200, Math.round(rect.w)), h = Math.max(100, Math.round(rect.h));
   const popup = opener.open("", "", `popup,width=${w},height=${h}`);
@@ -22,11 +23,14 @@ export function detachBody({ opener, body, title, rect, keys, onClosed }) {
   doc.addEventListener("keydown", keys.down);
   doc.addEventListener("keyup", keys.up);
   if (keys.blur) popup.addEventListener("blur", keys.blur);
+  // the popup going away for any reason (closed, reloaded, following a link) gives the body back;
+  // what would be left in it is an empty page, so the page closes it once it has unloaded
   let gone = false;
   popup.addEventListener("pagehide", () => {
     if (gone) return;
     gone = true;
     onClosed();
+    opener.setTimeout(() => popup.closed || popup.close(), 0);
   });
   return popup;
 }

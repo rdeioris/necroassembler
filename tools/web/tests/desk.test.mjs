@@ -471,3 +471,59 @@ test("desk: a pending detach entry says it is unavailable on a small screen", ()
   assert(t.toasts.some((x) => /small screens/.test(x)), "toast: " + t.toasts.join("|"));
   assertEqual(t.popups.length, 0, "nothing detached");
 });
+
+test("desk: leaving the page before the desktop starts keeps the stored layout", () => {
+  const { page, storage, make } = fakePage();
+  const stored = serializeLayout([{ kind: "a", state: {}, rect }, { kind: "b", state: {}, rect: { x: 0.5, y: 0.5, w: 0.5, h: 0.5 } }]);
+  storage.setItem("necro.layout.edit", stored);
+  const desktop = make();
+  desktop.saveNow();
+  page.fire("pagehide");
+  assertEqual(storage.getItem("necro.layout.edit"), stored, "nothing was saved over it");
+  page.fire("pageshow");
+  desktop.start("edit");
+  assertEqual(desktop.find("a").length + desktop.find("b").length, 2, "and it opens on the next start");
+});
+
+test("desk: a stored layout with no windows is the default", () => {
+  const store = new Map([["necro.layout.edit", serializeLayout([])]]);
+  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
+  assertEqual(loadLayout(storage, "edit"), defaultLayout("edit"), "the default");
+});
+
+test("desk: changing to a mode whose windows were detached says how to detach them again", () => {
+  const t = narrowPage();
+  t.storage.setItem("necro.layout.psx", serializeLayout([{ kind: "a", state: {}, rect, detached: true }]));
+  t.desktop.start("edit");
+  t.desktop.setMode("psx");
+  assert(t.toasts.some((x) => /1 window was/.test(x)), "toast: " + t.toasts.join("|"));
+});
+
+test("desk: on a small screen a layout shows its mode's main window, and the taskbar can switch away", () => {
+  const t = narrowPage(["editor", "output", "registers"]);
+  t.storage.setItem("necro.layout.edit", serializeLayout([{ kind: "editor", state: {}, rect }, { kind: "output", state: {}, rect }]));
+  t.storage.setItem("necro.layout.psx", serializeLayout([{ kind: "registers", state: {}, rect }, { kind: "output", state: {}, rect }]));
+  t.page.narrow(true);
+  t.desktop.start("edit");
+  const showing = () => ["editor", "output", "registers"].flatMap((k) => t.desktop.find(k).map((id) => [k, id])).filter(([, id]) => !t.desktop.hidden(id)).map(([k]) => k);
+  assertEqual(showing(), ["editor"], "the editor when editing");
+  t.desktop.restore(t.desktop.find("output")[0]);
+  assertEqual(showing(), ["output"], "the output once picked");
+  t.desktop.setMode("psx");
+  assertEqual(showing(), ["registers"], "the registers when debugging");
+});
+
+test("desk: a detached window's popup that reloads docks the window and is closed", () => {
+  const { page, popups, storage, make } = fakePage();
+  const later = [];
+  page.setTimeout = (fn) => later.push(fn);
+  storage.setItem("necro.layout.edit", serializeLayout([{ kind: "a", state: {}, rect }]));
+  const desktop = make();
+  desktop.start("edit");
+  desktop.detach(desktop.find("a")[0]);
+  popups[0].fire("pagehide"); // F5 in the popup: it unloads but stays open
+  for (const fn of later.splice(0)) fn();
+  assertEqual(popups[0].closed, true, "the empty popup is closed");
+  desktop.saveNow();
+  assertEqual(layoutOf(storage)[0].detached, false, "the window is docked");
+});

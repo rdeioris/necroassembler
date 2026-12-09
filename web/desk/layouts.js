@@ -45,11 +45,13 @@ export const defaultLayout = (mode) => structuredClone(DEFAULTS[mode] ?? DEFAULT
 
 export const layoutKey = (mode) => "necro.layout." + mode;
 
-/** The mode's stored layout, or its default when there is none, it doesn't parse or storage refuses. */
+/** The mode's stored layout, or its default when there is none, it has no windows, it doesn't
+ * parse or storage refuses. */
 export function loadLayout(storage, mode) {
   let text = null;
   try { text = storage.getItem(layoutKey(mode)); } catch { /* storage refused */ }
-  return (text && parseLayout(text)) || defaultLayout(mode);
+  const list = text && parseLayout(text);
+  return list?.length ? list : defaultLayout(mode);
 }
 
 /** Stores the mode's layout; a full or refusing storage keeps it for this visit only. */
@@ -58,7 +60,8 @@ export function saveLayout(storage, mode, windows) {
 }
 
 /** For each item of a layout, the open window it should reuse, or null: a window of the same kind
- * (for kinds opened more than once, one whose state is the item's), each window at most once.
+ * (for kinds opened more than once, one whose state is the item's), each window at most once. A
+ * second pass gives an item with an empty state any window of its kind still unclaimed.
  * `windows`: [{ kind }]; `multi(kind)`; `stateOf(window)`. */
 export function matchWindows(windows, items, multi, stateOf) {
   const taken = new Set(), result = items.map(() => null);

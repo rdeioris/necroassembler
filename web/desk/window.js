@@ -12,7 +12,7 @@ export function createWindow(doc, opts) {
   el.innerHTML = `<header class="win-title"><span class="win-name"></span>`
     + `<button class="win-roll" title="Roll up (or double-click the title)">▴</button>`
     + `<button class="win-min" title="Minimize">▁</button>`
-    + `<button class="win-detach" title="Detach into its own browser window" hidden>⧉</button>`
+    + `<button class="win-detach" title="Detach into its own browser window">⧉</button>`
     + `<button class="win-close" title="Close">×</button></header><div class="win-body"></div>`
     + EDGES.map((e) => `<div class="win-edge win-${e}" data-edge="${e}"></div>`).join("");
   const q = (s) => el.querySelector(s);
@@ -74,7 +74,5 @@ export function createWindow(doc, opts) {
     setHidden(on) { el.hidden = on; },
     setZ(z) { el.style.zIndex = String(z); },
     setActive(on) { el.classList.toggle("active", on); },
-    /** Shows the detach button (Task 8 turns detaching on). */
-    setDetachable(on) { q(".win-detach").hidden = !on; },
   };
 }
