@@ -74,10 +74,13 @@ export function drawPeaks(g, peaks, x0, y, w, hgt) {
   }
 }
 
-/** Plays interleaved 16-bit stereo; returns something to stop it with. `ctx`: an audio context
- *  opened earlier, during the click that asked for the sound, for samples that arrive later (the
- *  autoplay policy keeps a context opened outside a user gesture silent). It is closed at the end. */
-export function playSamples(samples, ctx = new AudioContext({ sampleRate: RATE })) {
+/** Plays interleaved 16-bit stereo; returns something to stop it with. `out` is where to play:
+ *  the window whose button was clicked (a browser lets a window play sound once it was clicked),
+ *  or an audio context opened earlier, during the click that asked for the sound, for samples that
+ *  arrive later (the autoplay policy keeps a context opened outside a user gesture silent). The
+ *  context is closed at the end either way. */
+export function playSamples(samples, out = globalThis) {
+  const ctx = out.createBuffer ? out : new out.AudioContext({ sampleRate: RATE });
   ctx.resume?.().catch(() => {});
   const n = samples.length / 2;
   const buf = ctx.createBuffer(2, Math.max(1, n), RATE);
@@ -121,7 +124,7 @@ export function mountSpuView($, signal, { onBreakpoints, onPlay, onMemory }) {
       $("dbgspuvoices").innerHTML = voiceRowsHtml(s);
       const W = canvas.width, H = canvas.height;
       const g = canvas.getContext("2d");
-      g.putImageData(new ImageData(stripImage(dbg.memory(0, RAM, "spu"), W, H), W, H), 0, 0);
+      g.putImageData(new canvas.ownerDocument.defaultView.ImageData(stripImage(dbg.memory(0, RAM, "spu"), W, H), W, H), 0, 0);
       const per = RAM / (W * H);
       for (const m of stripMarks(s)) {
         g.strokeStyle = MARKS[m.kind][0];

@@ -84,6 +84,8 @@ export function mountGpuView($, signal) {
   legend.innerHTML = legendHtml();
   const size = (w, h) => { if (canvas.width !== w) canvas.width = w; if (canvas.height !== h) canvas.height = h; };
   let last = null; // { s, bytes } of the last draw, for hovering
+  // pictures are made in the window the canvas is in (a detached window is a browser window of its own)
+  const picture = (data, w, h) => new canvas.ownerDocument.defaultView.ImageData(data, w, h);
 
   function outline(g, pts, colour, sx = 1, sy = 1) {
     if (!pts?.length) return;
@@ -103,10 +105,10 @@ export function mountGpuView($, signal) {
     if (mode.value === "display") {
       const d = displayImage(bytes, gpu.display);
       size(d.width, d.height);
-      ctx.putImageData(new ImageData(d.data, d.width, d.height), 0, 0);
+      ctx.putImageData(picture(d.data, d.width, d.height), 0, 0);
     } else {
       size(1024, 512);
-      ctx.putImageData(new ImageData(vramImage(bytes), 1024, 512), 0, 0);
+      ctx.putImageData(picture(vramImage(bytes), 1024, 512), 0, 0);
       const [dx, dy] = gpu.display.start;
       outline(ctx, rect([dx, dy, dx + (gpu.display.depth24 ? (gpu.display.width * 3) >> 1 : gpu.display.width), dy + gpu.display.height]), OUTLINES.display[0]);
       outline(ctx, rect(gpu.env.area.map((v, k) => v + (k > 1 ? 1 : 0))), OUTLINES.area[0]);

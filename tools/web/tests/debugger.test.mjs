@@ -119,7 +119,8 @@ test("debugger: the GTE runs, shows its registers and its commands are found", (
   d.free();
 });
 
-import { lineAddresses, zoom, dumpLines, colourOf, searchStart, stoppedText, gteLines, EVENTS_MAX } from "../../../web/debugger.js";
+import { lineAddresses, zoom, dumpLines, colourOf, searchStart, stoppedText, EVENTS_MAX } from "../../../web/debugger.js";
+import { gteLines } from "../../../web/psx-view.js";
 const lanes = () => necro.Debugger.lanes("psx");
 
 test("debugger view: helpers", () => {

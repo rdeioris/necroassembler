@@ -1,9 +1,10 @@
 # Playground tools
 
-The playground's **Tools** menu lists tools for the selected target: asset converters, editors and
-sound designers for each console, plus tools for any target. Every tool ends in assembler source
-(tables in the target's syntax, `.incbin` of a project file, constants) that it inserts into the
-editor, so nothing is hidden: what a tool makes is code you can read and change.
+The playground's **Tools** menu lists tools for the selected target; each opens in a window of its
+own, and several can be open at once: asset converters, editors and sound designers for each
+console, plus tools for any target. Every tool ends in assembler source (tables in the target's
+syntax, `.incbin` of a project file, constants) that it inserts into the editor, so nothing is
+hidden: what a tool makes is code you can read and change.
 
 ## Layout
 

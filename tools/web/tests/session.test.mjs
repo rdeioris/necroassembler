@@ -1,0 +1,267 @@
+// web/debugger.js's session on the real WASM Debugger: what it announces, stepping, breakpoints,
+// running to a line, search, the pad, audio, and the machines' descriptions.
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { necro, check, test, assert, assertEqual } from "../harness.mjs";
+import { createSession } from "../../../web/debugger.js";
+import { PSX } from "../../../web/psx-view.js";
+import { MD } from "../../../web/md-view.js";
+import { PADS, bit } from "../../../web/pad.js";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+
+function harness(target, path, desc) {
+  const r = check(target, readFileSync(join(root, path), "utf8"));
+  const events = [], frames = [];
+  const s = createSession({
+    Debugger: necro.Debugger, target, exe: r.bytes, listing: r.listing, desc,
+    emit: (ev, arg) => events.push([ev, arg]), frame: (f) => frames.push(f),
+  });
+  const flush = (max = 1000) => { let n = 0; while (frames.length && n++ < max) frames.shift()(); return n; };
+  const all = (ev) => events.filter((e) => e[0] === ev).map((e) => e[1]);
+  const last = (ev) => all(ev).pop();
+  return { r, s, events, frames, flush, all, last };
+}
+const psx = () => harness("psx", "examples/psx/interrupts.s", PSX);
+const lineOf = (r, addr) => r.listing.find((e) => e.file === "main.s" && e.address === addr && e.length > 0).line;
+
+test("session: starts at cycle 0 and says so", () => {
+  const h = psx();
+  h.s.restart();
+  assertEqual(h.last("refresh").s.cycle, 0, "cycle");
+  assertEqual(h.last("refresh").prev, null, "no previous state");
+  assertEqual(h.last("running"), false, "not running");
+  assertEqual(h.last("message"), { text: "", cls: "" }, "no message without OpenBIOS");
+  assertEqual(h.s.state.cycle, 0, "state");
+  h.s.close();
+});
+
+test("session: runs to a breakpoint on a line and stops there", () => {
+  const h = psx();
+  h.s.restart();
+  const line = lineOf(h.r, h.r.symbols.handler);
+  h.s.toggleBreakpoint(line);
+  assertEqual(h.last("breakpoints"), [[line, h.r.symbols.handler >>> 0]], "the breakpoint");
+  h.s.run();
+  assertEqual(h.last("running"), true, "running");
+  h.flush();
+  assertEqual(h.last("stop")?.kind, "breakpoint", "stopped");
+  assertEqual(h.s.running, false, "not running");
+  assertEqual(h.last("refresh").s.stages[4].line, line, "WB at the line");
+  assert(h.last("message").text.startsWith("Breakpoint: "), "the message");
+  h.s.toggleBreakpoint(line);
+  assertEqual(h.s.breakpoints, [], "removed");
+  h.s.close();
+});
+
+test("session: a line without code breaks on the next line with code", () => {
+  const h = psx();
+  h.s.restart();
+  const blank = 19; // between "la $gp, state" and the comment above the exception vector
+  const code = h.r.listing.filter((e) => e.file === "main.s" && e.length > 0).map((e) => e.line);
+  assert(!code.includes(blank), "line 19 has no code");
+  const next = Math.min(...code.filter((l) => l > blank));
+  h.s.toggleBreakpoint(blank);
+  assertEqual(h.s.breakpoints.map((b) => b[0]), [next], "moved forward to the next line with code");
+  assert(next > blank, "strictly forward");
+  h.s.close();
+});
+
+test("session: steps asked for before a frame are applied together, with one refresh", () => {
+  const h = psx();
+  h.s.restart();
+  const before = h.all("refresh").length;
+  h.s.stepInstr(1);
+  h.s.stepInstr(1);
+  h.s.stepInstr(1);
+  assertEqual(h.frames.length, 1, "one frame");
+  h.flush();
+  assertEqual(h.all("refresh").length, before + 1, "one refresh");
+  const c = h.s.state.cycle;
+  assert(c > 0, "moved");
+  h.s.stepCycle(-1);
+  h.flush();
+  assertEqual(h.s.state.cycle, c - 1, "a cycle back");
+  h.s.close();
+});
+
+test("session: running to a line forgets that line afterwards", () => {
+  const h = psx();
+  h.s.restart();
+  const line = lineOf(h.r, h.r.symbols.handler);
+  h.s.runToLine(line);
+  h.flush();
+  assertEqual(h.last("refresh").s.stages[4].line, line, "at the line");
+  assertEqual(h.s.breakpoints, [], "no breakpoint kept");
+  const stops = h.all("stop").length;
+  h.s.run();
+  h.flush(4); // 2,000,000 cycles: the handler runs again in that time
+  assertEqual(h.all("stop").length, stops, "doesn't stop there again");
+  assert(h.s.running, "still running");
+  h.s.stop();
+  h.s.close();
+});
+
+test("session: search seeks to a match, and says when there is none", () => {
+  const h = psx();
+  h.s.restart();
+  h.s.run();
+  h.flush(4);
+  h.s.stop();
+  h.s.seek(0);
+  h.s.find("irq", "", true);
+  assert(h.s.state.cycle > 0, "found an IRQ");
+  h.s.find("gp0", "no such text anywhere", true);
+  assert(/no match|search again/.test(h.last("message").text), "said so: " + h.last("message").text);
+  h.s.close();
+});
+
+test("session: the pad set at the cursor shows at that cycle", () => {
+  const h = psx();
+  h.s.restart();
+  h.s.stepInstr(1);
+  h.flush();
+  const name = PADS.psx.buttons[0];
+  h.s.togglePad(name);
+  assertEqual(h.s.padShown(h.s.state), bit(name, "psx"), "held at the cursor");
+  assert(h.last("message").text.startsWith("Pad 1 from cycle"), "the message");
+  h.s.close();
+});
+
+test("session: audio from the cursor to the furthest cycle reached", () => {
+  const h = psx();
+  h.s.restart();
+  h.s.run();
+  h.flush(2);
+  h.s.stop();
+  h.s.seek(1000);
+  const a = h.s.audio("cursor");
+  assert(a && a.length > 0, "samples");
+  const v = h.s.audio("view");
+  assert(v instanceof Int16Array || v instanceof Float32Array, "the view's samples are a typed array");
+  assert(v.length >= 0 && v.length % 2 === 0, "stereo pairs");
+  h.s.close();
+});
+
+test("session: once closed it does nothing", () => {
+  const h = psx();
+  h.s.restart();
+  h.s.close();
+  assertEqual(h.s.dbg, null, "freed");
+  h.s.stepInstr(1);
+  h.s.run();
+  assertEqual(h.frames.length, 0, "no frame asked for");
+  assertEqual(h.s.audio("cursor"), null, "no audio");
+});
+
+test("session: the PlayStation's description", () => {
+  const h = psx();
+  h.s.restart();
+  const st = h.s.state;
+  const sections = PSX.cpuSections(st, null);
+  assertEqual(sections.map((x) => x.title), ["Pipeline", "Registers", "System"], "sections");
+  assert(sections[1].html.includes("pc"), "the PC");
+  assert(PSX.position(st).startsWith("frame "), "position");
+  assertEqual(PSX.stopWindow({ text: "SPU IRQ at 1000" }), "psx-spu", "SPU stop");
+  assertEqual(PSX.stopWindow({ text: "GTE busy" }), "psx-gte", "GTE stop");
+  assertEqual(PSX.stopWindow({ text: "unmapped write" }), null, "other stop");
+  assertEqual(PSX.options({ bios: { rom: 1 }, useBios: true }), { bios: { rom: 1 } }, "with OpenBIOS");
+  assertEqual(PSX.options({ bios: null, useBios: true }), {}, "no OpenBIOS to use");
+  h.s.close();
+});
+
+test("session: the Mega Drive's session and description", () => {
+  const h = harness("genesis", "examples/genesis/sprites.s", MD);
+  h.s.restart();
+  h.s.stepInstr(1);
+  h.flush();
+  const st = h.s.state;
+  assertEqual(st.machine, "genesis", "machine");
+  assertEqual(MD.cpuSections(st, null).map((x) => x.title), ["68000", "Registers", "System"], "sections");
+  assert(MD.position(st).startsWith("frame "), "position");
+  assertEqual(MD.stopWindow({ text: "anything" }), null, "no window for stops");
+  h.s.close();
+});
+
+test("session: run, stop and run again before a frame make one run, not two", () => {
+  const h = psx();
+  h.s.restart();
+  h.s.run();
+  h.s.stop();
+  h.s.run();
+  assertEqual(h.frames.length, 2, "two ticks asked for");
+  h.frames.splice(0).forEach((f) => f());
+  assertEqual(h.frames.length, 1, "one run goes on");
+  h.s.stop();
+  h.flush();
+  h.s.close();
+});
+
+test("session: closed while a run or a step waits for its frame, nothing happens on it", () => {
+  const h = psx();
+  h.s.restart();
+  h.s.run();
+  h.s.close();
+  const before = h.events.length;
+  h.flush();
+  assertEqual(h.events.length, before, "the run's tick does nothing");
+  const k = psx();
+  k.s.restart();
+  k.s.stepInstr(1);
+  k.s.close();
+  const was = k.events.length;
+  k.flush();
+  assertEqual(k.events.length, was, "the step does nothing");
+});
+
+test("session: a run or a step that throws stops and says why", () => {
+  const h = psx();
+  h.s.restart();
+  h.s.dbg.run = () => { throw new Error("boom"); };
+  h.s.run();
+  h.flush();
+  assertEqual(h.s.running, false, "not running");
+  assertEqual(h.last("running"), false, "announced");
+  assertEqual(h.last("message").cls, "error", "an error");
+  assert(h.last("message").text.includes("boom"), "the error: " + h.last("message").text);
+  h.s.dbg.step_instr = () => { throw new Error("bang"); };
+  h.s.stepInstr(1);
+  h.flush();
+  assert(h.last("message").text.includes("bang"), "the step's error: " + h.last("message").text);
+  assertEqual(h.last("message").cls, "error", "an error");
+  h.s.close();
+});
+
+test("session: a restart that fails to load leaves no state of the program before", () => {
+  const desc = { ...PSX, options: (o) => { if (o.fail) throw new Error("no such BIOS"); return {}; } };
+  const h = harness("psx", "examples/psx/interrupts.s", desc);
+  h.s.restart();
+  assert(h.s.state, "a state");
+  h.s.restart({ fail: true });
+  assertEqual(h.s.state, null, "no state");
+  assertEqual(h.s.dbg, null, "no machine");
+  assertEqual(h.last("message").cls, "error", "said so");
+  h.s.close();
+});
+
+test("session: a machine that throws while seeking, searching, setting the pad or refreshing after steps shows the error", () => {
+  const h = psx();
+  h.s.restart();
+  const boom = () => { throw new Error("boom"); };
+  h.s.dbg.seek = boom;
+  h.s.seek(100);
+  assertEqual(h.last("message"), { text: "Error: boom", cls: "error" }, "seek");
+  h.s.dbg.find = boom;
+  h.s.find("pc", "0", true);
+  assertEqual(h.last("message").cls, "error", "find");
+  h.s.dbg.input = boom;
+  h.s.togglePad(PADS.psx.buttons[0]);
+  assertEqual(h.last("message").cls, "error", "the pad");
+  h.s.dbg.state = boom;
+  h.s.stepInstr(1);
+  h.flush();
+  assertEqual(h.last("message").cls, "error", "the refresh after a step");
+  delete h.s.dbg.state;
+  h.s.close();
+});

@@ -186,6 +186,8 @@ if (check) {
   // (machine.html stays in panel/: debug.js fills it in, with lib/views/ as its <base href>)
   mkdirSync(join(lib, "views"), { recursive: true });
   for (const f of ["gpu-view.js", "spu-view.js", "pad.js", "timeline-view.js"]) copyFileSync(join(root, "web", f), join(lib, "views", f));
+  mkdirSync(join(lib, "views", "panels"), { recursive: true });
+  for (const f of ["psx-gpu.js", "psx-spu.js"]) copyFileSync(join(root, "web", "panels", f), join(lib, "views", "panels", f));
   // protocol.mjs (.mjs for the Node tests) is served as protocol.js: a webview's loader may not
   // give .mjs a JavaScript MIME type, which module scripts require
   copyFileSync(join(ext, "panel", "machine.js"), join(lib, "views", "machine.js"));
