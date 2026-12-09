@@ -238,3 +238,135 @@ test("desk: a layout reuses the open windows of its kinds, each once, and leaves
   assertEqual(matchWindows([open], [{ kind: "memory" }, { kind: "memory", state: {} }], multi, stateOf).map((w) => w?.id ?? null), [9, null], "two empty-state items claim one window once");
   assertEqual(matchWindows([{ id: 8, kind: "tool", s: { id: 1 } }], [{ kind: "tool", state: { id: 2 } }], multi, stateOf).map((w) => w?.id ?? null), [null], "a tool with another id doesn't match");
 });
+
+// A desktop in a stand-in page: enough of the DOM for window.js, desktop.js and detach.js, with a
+// page that can open popups (or refuse to) and fire pagehide.
+import { createDesktop } from "../../../web/desk/desktop.js";
+
+function fakeEvents(o) {
+  const ls = {};
+  o.addEventListener = (type, fn) => { (ls[type] ??= []).push(fn); };
+  o.removeEventListener = () => {};
+  o.fire = (type, e = {}) => { for (const fn of ls[type] ?? []) fn(e); };
+  return o;
+}
+function fakeDom(view) {
+  const doc = fakeEvents({ defaultView: view, title: "", baseURI: "http://127.0.0.1/" });
+  const el = (tag) => {
+    const classes = new Set(), found = new Map();
+    const e = fakeEvents({
+      tagName: tag.toUpperCase(), ownerDocument: doc, children: [], style: {}, dataset: {}, textContent: "", title: "",
+      hidden: false, className: "", clientWidth: 1000, clientHeight: 600, onclick: null,
+      classList: {
+        add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c),
+        toggle: (c, on = !classes.has(c)) => (on ? classes.add(c) : classes.delete(c), on),
+      },
+      set innerHTML(v) { found.clear(); }, get innerHTML() { return ""; },
+      querySelector(sel) { if (!found.has(sel)) found.set(sel, el("div")); return found.get(sel); },
+      querySelectorAll: () => [],
+      append(...c) { e.children.push(...c); }, insertBefore(c) { e.children.push(c); },
+      replaceChildren(...c) { e.children = c; }, remove() {}, closest: () => null, setPointerCapture() {},
+    });
+    return e;
+  };
+  doc.createElement = el;
+  doc.adoptNode = (n) => { n.ownerDocument = doc; return n; };
+  doc.importNode = (n) => n;
+  doc.head = el("head");
+  doc.body = el("body");
+  return doc;
+}
+function fakeView() {
+  const view = fakeEvents({
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: () => 0, setTimeout: () => 0, clearTimeout() {}, focus() {},
+  });
+  view.document = fakeDom(view);
+  return view;
+}
+function fakePage({ allowPopups = true } = {}) {
+  const page = fakeView(), popups = [];
+  page.open = () => {
+    if (!allowPopups) return null;
+    const p = fakeView();
+    p.closed = false;
+    p.close = () => { if (!p.closed) { p.closed = true; p.fire("pagehide"); } };
+    popups.push(p);
+    return p;
+  };
+  const store = new Map(), toasts = [];
+  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
+  const panels = {
+    a: { kind: "a", title: "A", modes: ["edit"], mount: () => ({ state: () => ({}) }) },
+    b: { kind: "b", title: "B", modes: ["edit"], mount: () => ({ state: () => ({}) }) },
+  };
+  const taskbar = page.document.createElement("nav");
+  const make = () => createDesktop({
+    root: page.document.createElement("main"), taskbar, panels,
+    context: (c) => c, storage, toast: (t) => toasts.push(t), keys: { down() {}, up() {} },
+  });
+  return { page, popups, storage, toasts, taskbar, make };
+}
+const layoutOf = (storage) => JSON.parse(storage.getItem("necro.layout.edit")).windows;
+const rect = { x: 0, y: 0, w: 0.5, h: 0.5 };
+
+test("desk: a detached window moves into a popup, is saved as detached, and docks when the popup closes", () => {
+  const { page, popups, storage, make } = fakePage();
+  storage.setItem("necro.layout.edit", serializeLayout([{ kind: "a", state: {}, rect }]));
+  const desktop = make();
+  desktop.start("edit");
+  const [id] = desktop.find("a");
+  desktop.detach(id);
+  assertEqual(popups.length, 1, "a popup opened");
+  const popup = popups[0];
+  assertEqual(popup.document.body.className, "detached", "the popup's body is marked");
+  assertEqual(popup.document.body.children.length, 1, "the window's body moved into it");
+  assertEqual(popup.document.title, "A", "the popup has the window's title");
+  desktop.saveNow();
+  assertEqual(layoutOf(storage)[0].detached, true, "saved as detached");
+  desktop.detach(id);
+  assertEqual(popups.length, 1, "detaching again opens nothing");
+  popup.close();
+  desktop.saveNow();
+  assertEqual(layoutOf(storage)[0].detached, false, "docked once its popup closed");
+  desktop.detach(id);
+  page.fire("pagehide");
+  assertEqual(popups[1].closed, true, "leaving the page closes its popups");
+  assertEqual(layoutOf(storage)[0].detached, true, "and the layout saved on leaving still says detached");
+});
+
+test("desk: a blocked popup leaves the window docked, with a toast", () => {
+  const { toasts, storage, make } = fakePage({ allowPopups: false });
+  storage.setItem("necro.layout.edit", serializeLayout([{ kind: "a", state: {}, rect }]));
+  const desktop = make();
+  desktop.start("edit");
+  desktop.detach(desktop.find("a")[0]);
+  assert(toasts.some((t) => /blocked/.test(t)), "the toast says the browser blocked it");
+  desktop.saveNow();
+  assertEqual(layoutOf(storage)[0].detached, false, "still docked");
+});
+
+test("desk: after a reload each window that was detached gets a taskbar entry that detaches it again", () => {
+  const { popups, storage, toasts, taskbar: bar, make } = fakePage();
+  storage.setItem("necro.layout.edit", serializeLayout([
+    { kind: "a", state: {}, rect, detached: true }, { kind: "b", state: {}, rect, detached: true },
+  ]));
+  const desktop = make();
+  const taskbar = () => bar.children;
+  desktop.start("edit");
+  assertEqual(popups.length, 0, "nothing opens by itself");
+  assert(toasts.some((t) => /2 windows were/.test(t)), "a toast says so: " + toasts.join(" | "));
+  const entries = taskbar();
+  assertEqual(entries.map((b) => b.textContent), ["⧉ A", "⧉ B"], "both entries are marked");
+  assert(entries.every((b) => b.classList.contains("pending")), "and dashed");
+  desktop.saveNow();
+  assertEqual(layoutOf(storage).map((w) => w.detached), [true, true], "they stay detached in the layout until then");
+  entries[1].onclick();
+  assertEqual(popups.length, 1, "a click detaches that one");
+  assertEqual(popups[0].document.title, "B", "the one clicked");
+  const after = taskbar();
+  assertEqual(after.map((b) => b.classList.contains("pending")), [true, false], "only the other is still waiting");
+  desktop.close(desktop.find("a")[0]);
+  desktop.saveNow();
+  assertEqual(layoutOf(storage).map((w) => [w.kind, w.detached]), [["b", true]], "a closed window is forgotten");
+});

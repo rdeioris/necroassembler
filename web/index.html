@@ -178,6 +178,9 @@
   #taskbar button { padding:1px 10px; font-size:12px; white-space:nowrap; }
   #taskbar button.on { border-color:var(--glow); color:var(--glow); }
   #taskbar button.min { color:var(--dim); font-style:italic; }
+  #taskbar button.pending { border-style:dashed; }
+  /* a window detached into a browser window of its own (web/desk/detach.js): its body fills it */
+  body.detached > .win-body { flex:1; }
 </style>
 </head>
 <body>

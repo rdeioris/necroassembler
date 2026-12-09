@@ -1,18 +1,21 @@
 // The playground's desktop: its windows, how they stack, and the taskbar. A window shows one panel
 // (web/panels/): open(kind, state) builds a window, mounts the panel into its body and lists it in
 // the taskbar. Each window gets a ResizeObserver from the document its body is in, which tells the
-// panel (at most once a frame) that its body changed size.
+// panel (at most once a frame) that its body changed size. A window can be detached into a browser
+// window of its own (detach.js): its body moves there, and comes back when that window closes.
 
 import { clampRect, snapMove, snapResize, raise, toFractions, fromFractions, tile } from "./geometry.js";
 import { createWindow } from "./window.js";
 import { defaultLayout, loadLayout, saveLayout, matchWindows } from "./layouts.js";
+import { detachBody } from "./detach.js";
 
 let nextId = 1;
 
 /** `root`: the desktop element; `taskbar`: the taskbar's element; `panels`: kind → panel module;
  * `context({ id, kind, state, signal, setTitle, close })` → the ctx a panel is mounted with;
- * `storage`: localStorage or a stand-in; `toast(text)`: a short message to the user. */
-export function createDesktop({ root, taskbar, panels, context, storage, toast = () => {} }) {
+ * `storage`: localStorage or a stand-in; `toast(text)`: a short message to the user; `keys`:
+ * { down(e), up(e), blur() }, the page's shortcuts, for the keys pressed in a detached window. */
+export function createDesktop({ root, taskbar, panels, context, storage, toast = () => {}, keys = { down() {}, up() {} } }) {
   const doc = root.ownerDocument;
   const wins = new Map(); // id -> { id, kind, frame, mounted, ac, state, rolled, minimized, detached, popup, observer }
   let order = []; // ids, bottom first
@@ -50,6 +53,7 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
   // contents change: a window that was inside the desktop is kept inside, smaller if it no longer
   // fits, and one the user left hanging off an edge keeps at least its title bar on it
   let lastDesk = null;
+  const pending = new Set(); // windows that were detached before a reload: their taskbar entry detaches them again
   function desktopResized() {
     if (!root.clientWidth || !root.clientHeight) return; // hidden: nothing to measure, keep what we had
     const d = deskSize(), was = lastDesk ?? d;
@@ -60,6 +64,14 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
   }
   new view.ResizeObserver(() => desktopResized()).observe(root);
   view.addEventListener("pagehide", saveNow);
+  // leaving the page closes its popups, once the layout (which says they were detached) is saved;
+  // their windows docking meanwhile is not the user's doing, so it isn't saved
+  let leaving = false;
+  view.addEventListener("pagehide", () => {
+    leaving = true;
+    for (const w of wins.values()) w.popup?.close();
+  });
+  view.addEventListener("pageshow", () => { leaving = false; });
 
   function open(kind, state = {}, { rect = null, rolled = false, minimized = false, reuse = false } = {}) {
     const panel = panels[kind];
@@ -92,10 +104,18 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
     root.append(w.frame.el);
     w.frame.place(clampRect(rect ?? cascade(), deskSize()));
     w.frame.setRolled(rolled);
+    w.frame.setDetachable(true);
     order = raise(order, id);
     try {
       w.mounted = panel.mount(w.frame.body, context({
-        id, kind, state, signal: w.ac.signal, setTitle: (t) => w.frame.setTitle(t), close: () => close(id),
+        id, kind, state, signal: w.ac.signal,
+        setTitle: (t) => {
+          if (w.frame.title === t) return;
+          w.frame.setTitle(t);
+          if (w.popup) w.popup.document.title = t;
+          renderTaskbar(topId());
+        },
+        close: () => close(id),
       })) ?? {};
     } catch (e) {
       w.frame.body.textContent = `This window failed to open: ${e.message}`;
@@ -111,6 +131,7 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
     const w = wins.get(id);
     if (!w) return;
     wins.delete(id);
+    pending.delete(id);
     order = order.filter((x) => x !== id);
     w.observer?.disconnect();
     w.ac.abort();
@@ -159,12 +180,42 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
     changed();
   }
 
-  // Task 8 makes this move the window into its own browser window
-  function detach() {}
+  /** Moves the window into its own browser window; it comes back when that window is closed. */
+  function detach(id) {
+    const w = wins.get(id);
+    if (!w || w.detached) return;
+    const popup = detachBody({
+      opener: view, body: w.frame.body, title: w.frame.title, rect: w.frame.rect, keys, onClosed: () => dock(id),
+    });
+    if (!popup) {
+      toast("The browser blocked the new window: allow pop-ups for this page to detach windows");
+      return;
+    }
+    pending.delete(id);
+    w.detached = true;
+    w.popup = popup;
+    observe(w);
+    redraw();
+    changed();
+  }
+
+  /** Takes a detached window's body back into its window on the desktop. */
+  function dock(id) {
+    const w = wins.get(id);
+    if (!w || !w.detached) return;
+    w.detached = false;
+    w.popup = null;
+    w.frame.el.insertBefore(doc.adoptNode(w.frame.body), w.frame.el.querySelector(".win-edge"));
+    observe(w);
+    redraw();
+    changed();
+  }
+
+  const topId = () => [...order].reverse().find((id) => shown(wins.get(id)));
 
   // hidden, stacked and highlighted as the order and the windows' states say; the taskbar with them
   function redraw() {
-    const top = [...order].reverse().find((id) => shown(wins.get(id)));
+    const top = topId();
     order.forEach((id, i) => {
       const w = wins.get(id);
       w.frame.setZ(i + 1);
@@ -182,6 +233,12 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
       b.classList.toggle("on", w.id === top);
       b.classList.toggle("min", w.minimized);
       b.onclick = () => (w.id === top && !w.minimized ? minimize(w.id) : restore(w.id));
+      if (pending.has(w.id)) {
+        b.textContent = "⧉ " + w.frame.title;
+        b.title = "It was in its own browser window: click to put it back there";
+        b.classList.add("pending");
+        b.onclick = () => detach(w.id);
+      }
       return b;
     });
     taskbar.replaceChildren(...buttons);
@@ -197,13 +254,13 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
     const d = deskSize();
     return order.map((id) => wins.get(id)).map((w) => ({
       kind: w.kind, state: stateOf(w), rect: toFractions(w.frame.rect, d),
-      rolled: w.rolled, minimized: w.minimized, detached: w.detached,
+      rolled: w.rolled, minimized: w.minimized, detached: w.detached || pending.has(w.id),
     }));
   }
 
   // a window changed: the mode's layout is saved a moment later, once for a burst of changes
   function changed() {
-    if (quiet) return;
+    if (quiet || leaving) return;
     view.clearTimeout(saveTimer);
     saveTimer = view.setTimeout(saveNow, 300);
   }
@@ -228,9 +285,13 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
         had.rolled = item.rolled;
         had.frame.setRolled(item.rolled);
         had.minimized = item.minimized;
+        // a window detached now stays so; a docked one is waiting to be detached if the layout says so
+        if (item.detached && !had.detached) pending.add(had.id);
+        else if (!item.detached) pending.delete(had.id);
         order = raise(order, had.id);
       } else {
-        open(item.kind, item.state, { rect, rolled: item.rolled, minimized: item.minimized });
+        const id = open(item.kind, item.state, { rect, rolled: item.rolled, minimized: item.minimized });
+        if (item.detached && id) pending.add(id);
       }
     });
     redraw();
@@ -242,6 +303,8 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
     quiet = true;
     try { applyLayout(loadLayout(storage, m)); } finally { quiet = false; }
     lastDesk = deskSize();
+    const n = pending.size;
+    if (n) toast(`${n} window${n === 1 ? " was" : "s were"} in a browser window of ${n === 1 ? "its" : "their"} own: click ⧉ in the taskbar to detach ${n === 1 ? "it" : "them"} again`);
   }
 
   /** Saves this mode's layout, closes the windows that don't belong to the next, and opens the
@@ -280,7 +343,9 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
   }
 
   return {
-    open, close, focus, minimize, restore, roll, start, setMode, reset, tile: tileAll, saveNow,
+    open, close, focus, minimize, restore, roll, detach, start, setMode, reset, tile: tileAll, saveNow,
+    /** The browser windows of the detached windows. */
+    popups: () => [...wins.values()].map((w) => w.popup).filter(Boolean),
     get mode() { return mode; },
     find: (kind) => [...wins.values()].filter((w) => w.kind === kind).map((w) => w.id),
     api: (kind) => [...wins.values()].find((w) => w.kind === kind)?.mounted,

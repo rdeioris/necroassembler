@@ -33,7 +33,7 @@ export default {
         const samples = S()?.audio(which);
         if (!samples) return;
         playing?.stop();
-        playing = playSamples(samples);
+        playing = playSamples(samples, root.ownerDocument.defaultView);
       },
       onMemory: (addr) => ctx.open("memory", { space: "spu", addr }, { reuse: true }),
     });

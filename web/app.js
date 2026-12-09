@@ -74,6 +74,8 @@ function panelContext({ id, kind, state, signal, setTitle, close }) {
 const desktop = createDesktop({
   root: $("desktop"), taskbar: $("taskbar"), panels: PANELS, context: panelContext, storage: localStorage,
   toast: (msg) => toast(msg),
+  // keys pressed in a detached window go to the page's shortcuts too
+  keys: { down: (e) => onKey(e), up: (e) => onKeyUp(e), blur: () => session?.pad.release() },
 });
 // The layout is restored (desktop.start) once WASM, the tools and the target are ready, near the end
 // of this file: a restored tool or reference window needs them. `editor` is set just before.
@@ -97,6 +99,7 @@ function jumpTo(line, column) {
   let pos = 0;
   for (let i = 0; i < line - 1 && i < lines.length; i++) pos += lines[i].length + 1;
   pos += Math.max(0, column - 1);
+  ta.ownerDocument.defaultView.focus(); // the editor may be in a browser window of its own
   ta.focus(); ta.setSelectionRange(pos, pos);
 }
 
@@ -119,7 +122,12 @@ function paint() {
   hl.innerHTML = (l ? highlight(ta.value, l) : esc(ta.value)) + "\n ";
   hl.scrollTop = ta.scrollTop; hl.scrollLeft = ta.scrollLeft;
 }
-function paintSoon() { cancelAnimationFrame(paintSoon.frame); paintSoon.frame = requestAnimationFrame(paint); }
+// on the frames of the window the editor is in: the page's may be hidden while a detached editor isn't
+function paintSoon() {
+  paintSoon.view?.cancelAnimationFrame(paintSoon.frame);
+  paintSoon.view = editor.ta.ownerDocument.defaultView;
+  paintSoon.frame = paintSoon.view.requestAnimationFrame(paint);
+}
 
 function run() {
   paint();
@@ -518,7 +526,7 @@ async function startDebugging() {
     session = createSession({
       Debugger, target, exe: lastResult.bytes, listing: lastResult.listing, desc,
       emit: (event, value) => bus.emit(event, value),
-      frame: (fn) => requestAnimationFrame(fn),
+      frame: nextFrame,
       gamepads: () => (navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : []),
       options: { bios, useBios },
     });
@@ -535,6 +543,18 @@ async function startDebugging() {
   } finally {
     starting = false;
   }
+}
+
+// The session's frames: those of a window that can be seen, the page or a detached window, since a
+// hidden window gets none (the page minimized while its debugger is stepped from a detached
+// window); with none to be seen, a timer's. A frame that was asked for just before its window was
+// hidden would never come, so a timer stands behind it.
+function nextFrame(fn) {
+  let done = false, timer = 0;
+  const once = () => { if (done) return; done = true; clearTimeout(timer); fn(); };
+  const shown = [window, ...desktop.popups()].find((w) => !w.closed && !w.document.hidden);
+  if (shown) shown.requestAnimationFrame(once);
+  timer = setTimeout(once, shown ? 250 : 16);
 }
 
 /** Closes the debugger: its windows go with the debugging layout, and the editor is editable again. */
@@ -591,6 +611,7 @@ function onKey(e) {
   const S = session;
   if (!S) return;
   if (e.ctrlKey || e.altKey || e.metaKey) return; // the browser's own shortcuts
+  // (by selector, not instanceof: the key may come from a detached window, a document of its own)
   if (e.target !== editor.ta && e.target.closest?.("input, select, textarea, [contenteditable]")) return;
   if (S.running && e.key !== "F5" && S.pad.key(e.code, true)) {
     e.preventDefault();
@@ -617,7 +638,7 @@ window.addEventListener("blur", () => session?.pad.release());
 $("download").onclick = download;
 editor.ta.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); run(); }
-  if (e.key === "Tab") { e.preventDefault(); document.execCommand("insertText", false, "\t"); }
+  if (e.key === "Tab") { e.preventDefault(); editor.ta.ownerDocument.execCommand("insertText", false, "\t"); }
 });
 $("run").disabled = false;
 debugReady();

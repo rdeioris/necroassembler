@@ -74,9 +74,10 @@ export function drawPeaks(g, peaks, x0, y, w, hgt) {
   }
 }
 
-/** Plays interleaved 16-bit stereo; returns something to stop it with. */
-export function playSamples(samples) {
-  const ctx = new AudioContext({ sampleRate: RATE });
+/** Plays interleaved 16-bit stereo in `view` (the window whose button was clicked: a browser
+ * lets a window play sound once it was clicked); returns something to stop it with. */
+export function playSamples(samples, view = globalThis) {
+  const ctx = new view.AudioContext({ sampleRate: RATE });
   const n = samples.length / 2;
   const buf = ctx.createBuffer(2, Math.max(1, n), RATE);
   const l = buf.getChannelData(0), r = buf.getChannelData(1);
@@ -119,7 +120,7 @@ export function mountSpuView($, signal, { onBreakpoints, onPlay, onMemory }) {
       $("dbgspuvoices").innerHTML = voiceRowsHtml(s);
       const W = canvas.width, H = canvas.height;
       const g = canvas.getContext("2d");
-      g.putImageData(new ImageData(stripImage(dbg.memory(0, RAM, "spu"), W, H), W, H), 0, 0);
+      g.putImageData(new canvas.ownerDocument.defaultView.ImageData(stripImage(dbg.memory(0, RAM, "spu"), W, H), W, H), 0, 0);
       const per = RAM / (W * H);
       for (const m of stripMarks(s)) {
         g.strokeStyle = MARKS[m.kind][0];
