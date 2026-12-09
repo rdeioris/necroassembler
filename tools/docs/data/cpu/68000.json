@@ -1148,7 +1148,7 @@
        "syntax": "ADDQ.W/.L #q,An",
        "example": "addq.w #q,a0",
        "cycles": "8 / 8",
-       "notes": "the whole 32-bit An changes, even with .W (the manual's 4 for .W is wrong)"
+       "notes": "the whole 32-bit An changes, even with .W; the manual's 4 for .W is wrong (Yacht, SingleStepTests' vectors), its 8 for .L right (Yacht, BlastEm 1.0)"
       },
       {
        "syntax": "ADDQ.B/.W/.L #q,<ea>",
@@ -1252,7 +1252,7 @@
        "syntax": "SUBQ.W/.L #q,An",
        "example": "subq.w #q,a0",
        "cycles": "8 / 8",
-       "notes": "the whole 32-bit An changes, even with .W (the manual's 4 for .W is wrong)"
+       "notes": "the whole 32-bit An changes, even with .W; the manual's 4 for .W is wrong (Yacht, SingleStepTests' vectors), its 8 for .L right (Yacht, BlastEm 1.0)"
       },
       {
        "syntax": "SUBQ.B/.W/.L #q,<ea>",

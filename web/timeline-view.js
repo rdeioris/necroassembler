@@ -3,7 +3,7 @@
 
 import { drawPeaks } from "./spu-view.js";
 
-/** The widest view the timeline draws (necro_vm::psx::session::EVENTS_MAX). */
+/** The widest view the timeline draws (necro_vm::session::EVENTS_MAX). */
 export const EVENTS_MAX = 500_000;
 export const LANE_H = 12, LABEL_W = 64, RULER_H = 18;
 export const laneH = (l) => (l === "Audio" ? 2 * LANE_H : LANE_H);

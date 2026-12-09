@@ -1,20 +1,28 @@
-// The PlayStation debugger in the playground (layout B): the source on the left with the line
-// of each pipeline stage tinted (WB the strongest), the machine's state on the right, and a
-// timeline of every lane at the bottom. It asks the WASM Debugger (crates/necro-wasm/src/
-// debugger.rs) for everything it shows and keeps no copy of the machine.
+// The cycle-level debugger in the playground (layout B): the source on the left with the lines
+// the machine is at tinted, the machine's state on the right, and a timeline of every lane at the
+// bottom. It asks the WASM Debugger (crates/necro-wasm/src/debugger.rs) for everything it shows and
+// keeps no copy of the machine. This module is what every machine shares: the toolbar, stepping,
+// breakpoints, search, the timeline (with the Audio lane's waveform and playback), the memory view
+// and the pad. A view module per machine (VIEWS) mounts that machine's own panels.
 //
 // Keys while it is open: ←/→ step by instruction, Shift+←/→ by cycle, F5 runs or stops, F9
 // sets or clears a breakpoint on the caret's line. While it runs, the pad's keys (web/pad.js)
 // press port 1's pad instead, and so does a gamepad; each change is recorded at the cycle it
 // reaches the machine, so going back and running again replays it.
 
-import { mountGpuView } from "./gpu-view.js";
-import { mountSpuView, playSamples } from "./spu-view.js";
+import { playSamples } from "./spu-view.js";
 import { EVENTS_MAX, LANE_H, LABEL_W, RULER_H, colourOf, drawTimeline as paintTimeline, cycleAt as cycleAtView } from "./timeline-view.js";
 import { padHtml, drawPad, padInput, heldNames, bit } from "./pad.js";
 
-export const STAGES = ["IF", "RD", "ALU", "MEM", "WB"];
-/** Cycles per animation frame while running (about 15 ms of PlayStation time). */
+export { STAGES, gteLines } from "./psx-view.js";
+
+/** The view module of each target the debugger knows; each exports mountView (see psx-view.js). */
+const VIEWS = {
+  psx: () => import("./psx-view.js"),
+  genesis: () => import("./md-view.js"),
+};
+/** Machine cycles per animation frame while running: about 15 ms of PlayStation time (33.87 MHz),
+ * 65 ms of Mega Drive time (the 68000's 7.67 MHz). */
 export const RUN_CHUNK = 500_000;
 export { EVENTS_MAX, colourOf };
 
@@ -48,18 +56,6 @@ export function dumpLines(base, bytes) {
   return out;
 }
 
-/** The GTE panel, from the state's `gte` object: whether it is busy and with
- * what, FLAG with its set bits by name, then the 64 registers by name, four to a line. */
-export function gteLines(g) {
-  const names = Object.keys(g.regs);
-  const flag = g.flag.length ? ` (${g.flag.join(" ")})` : "";
-  const lines = [`GTE ${g.busy ? `busy ${g.busy}: ${g.op}` : "idle"}  FLAG ${g.regs.flag}${flag}`];
-  for (let i = 0; i < names.length; i += 4) {
-    lines.push(names.slice(i, i + 4).map((n) => `${n.padEnd(9)}${g.regs[n]}`).join("  "));
-  }
-  return lines;
-}
-
 /** Where a search starts: where the last one stopped short, when it is the same search from
  * the same cursor (the user asked again to go on), otherwise at the cursor. */
 export function searchStart(last, search) {
@@ -74,69 +70,55 @@ export function stoppedText(forward, resume) {
     : `not found back to cycle ${resume - 1} — search again to continue`;
 }
 
-/** OpenBIOS from web/bios (tools/build-web.sh copies it there), or null. */
-async function loadBios() {
-  try {
-    const [rom, sym] = await Promise.all([fetch("bios/openbios.bin"), fetch("bios/openbios.sym")]);
-    if (!rom.ok) return null;
-    return { rom: new Uint8Array(await rom.arrayBuffer()), symbols: sym.ok ? await sym.text() : "" };
-  } catch {
-    return null;
-  }
-}
-
 let current = null;
-/** True while an open is waiting for the BIOS, so a double click doesn't open twice. */
+/** True while an open is waiting for its view (and the BIOS), so a double click doesn't open twice. */
 let opening = false;
 
 export function closeDebugger() {
   current?.close();
 }
 
-export async function openDebugger({ Debugger, $, exe, listing }) {
+export async function openDebugger({ Debugger, $, exe, listing, target = "psx" }) {
   if (opening) return current;
+  if (!VIEWS[target]) throw new Error(`no debugger for ${target}`);
   opening = true;
   closeDebugger();
   const ta = $("src"), canvas = $("dbgcanvas");
   const ac = new AbortController();
   const on = (el, ev, fn, opts = {}) => el.addEventListener(ev, fn, { ...opts, signal: ac.signal });
-  const gpuView = mountGpuView($, ac.signal);
-  on($("dbggpumode"), "change", () => refresh({ light: true }));
   let playing = null;
-  const spuView = mountSpuView($, ac.signal, {
-    onBreakpoints: applyBreakpoints,
-    onPlay: play,
-    onMemory: (a) => { $("dbgspace").value = "spu"; $("dbgaddr").value = a.toString(16).toUpperCase().padStart(8, "0"); drawMemory(); },
-  });
-  const tab = (name) => {
-    $("dbgtabgte").classList.toggle("on", name === "gte");
-    $("dbgtabspu").classList.toggle("on", name === "spu");
-    $("dbggte").hidden = name !== "gte";
-    $("dbgspu").hidden = name !== "spu";
-  };
-  on($("dbgtabgte"), "click", () => tab("gte"));
-  on($("dbgtabspu"), "click", () => { tab("spu"); refresh({ light: true }); });
   const lineAddr = lineAddresses(listing);
   const breakpoints = new Map(); // line -> address
-  const lanes = Debugger.lanes();
+  const lanes = Debugger.lanes(target);
   let dbg = null, running = false, prev = null, tempLine = null, hits = [], drag = null;
   let view = [0, 20_000];
   let lastSearch = null; // a search that stopped short, to go on with
   const queued = []; // steps waiting for the next frame (held arrow keys)
   let framePending = false;
 
-  let bios;
+  // the machine's own panels
+  let machine;
   try {
-    bios = await loadBios();
+    const { mountView } = await VIEWS[target]();
+    machine = await mountView({
+      $, signal: ac.signal, refresh, applyBreakpoints, play, restart: () => safeStart(), showMemory,
+    });
+  } catch (e) {
+    ac.abort();
+    throw e;
   } finally {
     opening = false;
   }
-  const biosBox = $("dbgbios");
-  biosBox.disabled = !bios;
-  $("dbgbioslabel").title = bios
-    ? "Restart through OpenBIOS: the kernel boots, then the program is side-loaded at its shell"
-    : "web/bios/openbios.bin is missing: build it with tools/bios/build-openbios.sh, then run tools/build-web.sh";
-  biosBox.checked = !!bios && localStorage.getItem("necro.openbios") === "1";
+  // the memory view keeps its space and address when the same machine opens again
+  const space = $("dbgspace"), was = space.value, sameMachine = space.dataset.target === target;
+  space.innerHTML = machine.spaces.map((sp) => `<option value="${sp}">${esc(machine.labels?.[sp] ?? sp)}</option>`).join("");
+  space.dataset.target = target;
+  if (sameMachine && machine.spaces.includes(was)) space.value = was;
+  else $("dbgaddr").value = machine.spaceAddress(space.value);
+  // the search's event kinds: [kind, label] from the view, the empty kind meaning any
+  const kind = $("dbgkind"), kindWas = kind.value, kinds = machine.kinds ?? [["", "any event"]];
+  kind.innerHTML = kinds.map(([k, label]) => `<option value="${esc(k)}">${esc(label)}</option>`).join("");
+  if (kinds.some(([k]) => k === kindWas)) kind.value = kindWas;
 
   function message(text, cls = "") {
     $("dbgstop").textContent = text;
@@ -145,8 +127,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   function showStop(stop) {
     if (!stop) return message("");
     message((stop.kind === "error" ? "Stopped: " : "Breakpoint: ") + stop.text, stop.kind === "error" ? "error" : "");
-    if (/^(SPU IRQ|key on|voice \d+ reached)/.test(stop.text)) tab("spu");
-    else if (/^GTE/.test(stop.text)) tab("gte");
+    machine.stopped?.(stop);
   }
 
   function start() {
@@ -156,18 +137,18 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     queued.length = 0;
     dbg?.free();
     dbg = null;
-    dbg = Debugger.load("psx", exe, listing, biosBox.checked ? { bios } : {});
+    dbg = Debugger.load(target, exe, listing, machine.options());
     prev = null;
     lastSearch = null;
     view = [0, 20_000];
     applyBreakpoints();
-    message(biosBox.checked ? "Booting OpenBIOS: run (F5) to reach the program" : "");
+    message(machine.startMessage());
     refresh();
   }
 
   function applyBreakpoints() {
     if (!dbg) return;
-    const list = ["unmapped", "gpufull", ...spuView.breakpoints(), ...[...breakpoints.values()].map((a) => "pc:" + hex8(a))];
+    const list = [...machine.breakpoints, ...[...breakpoints.values()].map((a) => "pc:" + hex8(a))];
     if (tempLine !== null && lineAddr.has(tempLine)) list.push("pc:" + hex8(lineAddr.get(tempLine)));
     dbg.set_breakpoints(list);
   }
@@ -175,13 +156,9 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   function refresh({ light = false } = {}) {
     if (!dbg) return;
     const s = JSON.parse(dbg.state());
-    $("dbgpos").textContent = `cycle ${s.cycle.toLocaleString()} · frame ${s.frame} · line ${s.scanline}`;
-    drawPipeline(s);
-    drawRegs(s);
-    drawSystem(s);
-    if (s.gpu) gpuView.draw(s, dbg);
-    if (s.spu && !$("dbgspu").hidden) spuView.draw(s, dbg); // the strip copies all of sound RAM
-    drawPad($("dbgpad"), padAt?.cycle === s.cycle ? padAt.held : s.pad);
+    $("dbgpos").textContent = `cycle ${s.cycle.toLocaleString()} · ${machine.position(s)}`;
+    machine.draw(s, prev, dbg, { light });
+    drawPad($("dbgpad"), padAt?.cycle === s.cycle ? padAt.held : s.pad, target);
     drawMemory();
     drawLines(s, !running);
     if (!light) {
@@ -203,41 +180,17 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     playing = playSamples(dbg.audio(a, Math.min(b, prev.frontier)));
   }
 
-  function drawPipeline(s) {
-    const rows = s.stages.map((st) => {
-      const where = st.file ? `${st.file}:${st.line}` : st.label || "";
-      const delay = st.delay ? ` <span class="t-dim">(delay slot)</span>` : "";
-      return `<tr><td class="stage">${st.stage}</td><td>${st.pc ?? ""}</td><td>${esc(st.text ?? "—")}${delay}</td><td class="t-dim">${esc(where)}</td></tr>`;
-    });
-    rows.push(`<tr><td class="stage">stall</td><td colspan="3">${esc(s.stall ?? "none")}</td></tr>`);
-    const wb = s.wbuf.length ? ` · write buffer: ${s.wbuf.map((w) => `${w.addr}=${w.value}`).join(", ")}` : "";
-    rows.push(`<tr><td class="stage">bus</td><td colspan="3">${esc(s.bus + wb)}</td></tr>`);
-    $("dbgpipe").innerHTML = rows.join("");
-  }
-
-  function drawRegs(s) {
-    const p = prev;
-    const cell = (name, v, old) => `<span class="${old !== undefined && old !== v ? "chg" : ""}">${name.padEnd(5)}${v}</span>`;
-    const items = Object.entries(s.named).map(([n, v]) => cell(n, v, p?.named[n]));
-    items.push(cell("hi", s.hi, p?.hi), cell("lo", s.lo, p?.lo), cell("pc", s.pc, p?.pc));
-    items.push(cell("sr", s.cop0.sr, p?.cop0.sr), cell("cause", s.cop0.cause, p?.cop0.cause), cell("epc", s.cop0.epc, p?.cop0.epc));
-    $("dbgregs").innerHTML = items.join("");
-  }
-
-  function drawSystem(s) {
-    const busy = s.dma.ch.map((c, n) => (parseInt(c.chcr, 16) & 0x01000000 ? `DMA${n} busy at ${c.madr}` : null)).filter(Boolean);
-    $("dbgsys").textContent = [
-      `I_STAT ${s.irq.stat}  I_MASK ${s.irq.mask}  GPUSTAT ${s.gpustat}`,
-      s.timers.map((t, n) => `T${n} ${t.value.slice(4)}/${t.target.slice(4)} mode ${t.mode.slice(4)}`).join("  "),
-      `DPCR ${s.dma.dpcr}  DICR ${s.dma.dicr}` + (busy.length ? "  " + busy.join(", ") : ""),
-      s.bios ? (s.sideloaded ? "OpenBIOS: program side-loaded" : "OpenBIOS: booting") : "no BIOS",
-    ].join("\n");
-    $("dbggte").textContent = gteLines(s.gte).join("\n");
-  }
-
   function drawMemory() {
+    if (!dbg) return; // nothing loaded, or the load failed
     const addr = (parseInt($("dbgaddr").value, 16) || 0) >>> 0;
     $("dbgmem").textContent = dumpLines(addr, dbg.memory(addr, 256, $("dbgspace").value)).join("\n");
+  }
+
+  // shows `addr` of `space` in the memory view (a view's panels ask for it)
+  function showMemory(space, addr) {
+    $("dbgspace").value = space;
+    $("dbgaddr").value = hex8(addr);
+    drawMemory();
   }
 
   function drawHere(s) {
@@ -245,21 +198,21 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     if (s.cycle > 0) {
       const ev = JSON.parse(dbg.events(s.cycle - 1, s.cycle, lanes, 1));
       for (const p of ev.points) items.push(`<li><span class="t-dim">${p.lane}</span> ${esc(p.text)}</li>`);
-      for (const r of ev.runs) if (!STAGES.includes(r.lane)) items.push(`<li><span class="t-dim">${r.lane}</span> ${esc(r.text)}</li>`);
+      for (const r of ev.runs) if (!machine.hereSkip.includes(r.lane)) items.push(`<li><span class="t-dim">${r.lane}</span> ${esc(r.text)}</li>`);
     }
     $("dbgevents").innerHTML = items.join("") || `<li class="t-dim">nothing else this cycle</li>`;
   }
 
-  // the tint behind each stage's line, and the breakpoints'
+  // the tint behind the lines the machine is at (the view says which), and the breakpoints'
   function drawLines(s, reveal) {
     const cs = getComputedStyle(ta);
     const lh = parseFloat(cs.lineHeight) || 20, top = parseFloat(cs.paddingTop) || 0;
     const bars = [...breakpoints.keys()].map((line) => [line, "dbg-bp"]);
-    s.stages.forEach((st, k) => { if (st.file === "main.s") bars.push([st.line, "dbg-s" + k]); });
+    bars.push(...machine.sourceLines(s));
     $("dbglines").innerHTML = bars
       .map(([line, cls]) => `<div class="${cls}" style="top:${top + (line - 1) * lh - ta.scrollTop}px;height:${lh}px"></div>`)
       .join("");
-    const focus = (s.stages[4]?.file === "main.s" ? s.stages[4] : s.stages.find((st) => st.file === "main.s"))?.line;
+    const focus = machine.focusLine(s);
     if (reveal && focus) {
       const y = top + (focus - 1) * lh;
       if (y < ta.scrollTop || y + lh > ta.scrollTop + ta.clientHeight) {
@@ -329,23 +282,23 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   // in what they hold is sent, so a run from an earlier cycle replays what was recorded until
   // something is pressed or let go. Paused, a click on the on-screen pad toggles that button
   // from the cursor on, and what was recorded after the cursor is gone.
-  const pad = padInput();
+  const pad = padInput(target);
   const gamepads = () => (navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : []);
   let lastHeld = 0;
   function sendPad() {
     const held = pad.held(gamepads());
     if (held === lastHeld) return;
     lastHeld = held;
-    dbg.set_buttons(held);
+    dbg.input(0, held);
   }
   // The buttons set at the cursor: the machine only takes them on its next cycle.
   let padAt = null;
   function togglePad(name) {
     const c = dbg.cycle();
-    const held = (padAt?.cycle === c ? padAt.held : JSON.parse(dbg.state()).pad) ^ bit(name);
-    dbg.set_buttons(held);
+    const held = (padAt?.cycle === c ? padAt.held : JSON.parse(dbg.state()).pad) ^ bit(name, target);
+    dbg.input(0, held);
     padAt = { cycle: c, held };
-    message(`Pad 1 from cycle ${c.toLocaleString()} on: ${heldNames(held)} held. What was recorded after it is gone.`);
+    message(`Pad 1 from cycle ${c.toLocaleString()} on: ${heldNames(held, target)} held. What was recorded after it is gone.`);
     refresh();
   }
 
@@ -413,7 +366,7 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
     $("dbgrun").textContent = "Run";
     tempLine = null;
     ac.abort();
-    gpuView.clear();
+    machine.close?.();
     playing?.stop();
     dbg?.free();
     dbg = null;
@@ -453,18 +406,14 @@ export async function openDebugger({ Debugger, $, exe, listing }) {
   $("dbgnext").onclick = () => find(true);
   $("dbgclose").onclick = close;
   on($("dbgquery"), "keydown", (e) => { if (e.key === "Enter") find(!e.shiftKey); });
-  on(biosBox, "change", () => {
-    localStorage.setItem("necro.openbios", biosBox.checked ? "1" : "0");
-    safeStart();
-  });
   on($("dbgaddr"), "change", drawMemory);
   on($("dbgspace"), "change", () => {
-    $("dbgaddr").value = $("dbgspace").value === "cpu" ? "80010000" : "00000000";
+    $("dbgaddr").value = machine.spaceAddress($("dbgspace").value);
     drawMemory();
   });
   on(ta, "scroll", () => prev && drawLines(prev, false));
   on(window, "resize", redrawTimeline);
-  $("dbgpad").innerHTML = padHtml();
+  $("dbgpad").innerHTML = padHtml(target);
   on($("dbgpad"), "pointerdown", (e) => {
     const b = e.target.closest("button[data-button]");
     if (!b || !dbg) return;

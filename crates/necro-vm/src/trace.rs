@@ -26,6 +26,28 @@ pub enum Lane {
     Cd,
     Pad,
     Bios,
+    /// The Mega Drive's 68000: one run per instruction.
+    M68k,
+    /// Clocks the 68000 spends waiting: DTACK held off, or the bus granted to another master.
+    Wait,
+    /// The 68000's exception processing.
+    Exception,
+    /// The Mega Drive's VDP.
+    Vdp,
+    /// The VDP's access slots on a line.
+    Slots,
+    /// The VDP's write FIFO.
+    Fifo,
+    /// The VDP's DMA.
+    VdpDma,
+    /// The VDP's lines.
+    Line,
+    /// The Mega Drive's Z80.
+    Z80,
+    /// The YM2612 FM synthesizer.
+    Ym,
+    /// The SN76489 PSG.
+    Psg,
 }
 
 impl Lane {
@@ -50,19 +72,22 @@ impl Lane {
             Lane::Cd => "CD".into(),
             Lane::Pad => "pad".into(),
             Lane::Bios => "BIOS".into(),
+            Lane::M68k => "68k".into(),
+            Lane::Wait => "wait".into(),
+            Lane::Exception => "exception".into(),
+            Lane::Vdp => "VDP".into(),
+            Lane::Slots => "slots".into(),
+            Lane::Fifo => "FIFO".into(),
+            Lane::VdpDma => "DMA".into(),
+            Lane::Line => "line".into(),
+            Lane::Z80 => "Z80".into(),
+            Lane::Ym => "YM".into(),
+            Lane::Psg => "PSG".into(),
         }
     }
-    pub fn parse(s: &str) -> Option<Lane> {
-        Lane::all().into_iter().find(|l| l.name() == s)
-    }
-    /// Every lane, in display order.
-    pub fn all() -> Vec<Lane> {
-        let mut v = vec![Lane::If, Lane::Rd, Lane::Alu, Lane::Mem, Lane::Wb, Lane::Gte, Lane::Stall, Lane::Bus];
-        v.extend((0..7).map(Lane::Dma));
-        v.push(Lane::Irq);
-        v.extend((0..3).map(Lane::Timer));
-        v.extend([Lane::Gpu, Lane::GpuFifo, Lane::Spu, Lane::Audio, Lane::Mdec, Lane::Cd, Lane::Pad, Lane::Bios]);
-        v
+    /// The lane of `lanes` called `s`.
+    pub fn parse(s: &str, lanes: &[Lane]) -> Option<Lane> {
+        lanes.iter().copied().find(|l| l.name() == s)
     }
 }
 
@@ -222,11 +247,44 @@ mod tests {
 
     #[test]
     fn lane_names_round_trip() {
-        for l in Lane::all() {
-            assert_eq!(Lane::parse(&l.name()), Some(l));
+        let all = crate::psx::lanes();
+        for &l in &all {
+            assert_eq!(Lane::parse(&l.name(), &all), Some(l));
         }
         assert_eq!(Lane::Dma(2).name(), "DMA2");
-        assert_eq!(Lane::all()[5], Lane::Gte, "after the pipeline");
+        assert_eq!(all[5], Lane::Gte, "after the pipeline");
+    }
+
+    #[test]
+    fn lanes_are_parsed_within_a_machine() {
+        let psx = crate::psx::lanes();
+        assert_eq!(Lane::parse("GPU", &psx), Some(Lane::Gpu));
+        assert_eq!(Lane::parse("VDP", &psx), None, "not a PlayStation lane");
+        let md = [Lane::M68k, Lane::Bus, Lane::Vdp, Lane::VdpDma];
+        assert_eq!(Lane::parse("VDP", &md), Some(Lane::Vdp));
+        assert_eq!(Lane::parse("DMA", &md), Some(Lane::VdpDma));
+        assert_eq!(Lane::parse("bus", &md), Some(Lane::Bus), "shared lanes keep their name");
+    }
+
+    #[test]
+    fn mega_drive_lane_names() {
+        let names: Vec<String> = [
+            Lane::M68k,
+            Lane::Wait,
+            Lane::Exception,
+            Lane::Vdp,
+            Lane::Slots,
+            Lane::Fifo,
+            Lane::VdpDma,
+            Lane::Line,
+            Lane::Z80,
+            Lane::Ym,
+            Lane::Psg,
+        ]
+        .iter()
+        .map(|l| l.name())
+        .collect();
+        assert_eq!(names, ["68k", "wait", "exception", "VDP", "slots", "FIFO", "DMA", "line", "Z80", "YM", "PSG"]);
     }
 
     #[test]

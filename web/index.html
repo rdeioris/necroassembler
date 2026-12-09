@@ -122,7 +122,10 @@
   #dbgpanels { flex:1; display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1.15fr); min-height:0; font-size:12px; }
   #dbgcpu { overflow:auto; padding:0 12px 12px; min-height:0; }
   #dbgcop { display:flex; flex-direction:column; min-height:0; overflow-y:auto; padding:0 12px 12px; border-left:1px solid var(--line); }
-  #dbgcop > h3, #dbggpu { flex:none; }
+  #dbgcop h3, #dbggpu, #dbgmdview { flex:none; }
+  /* each machine's own panels (web/psx-view.js, web/md-view.js): the wrappers don't change the layout */
+  .dbg-psx, .dbg-md { display:contents; }
+  .dbg-psx[hidden], .dbg-md[hidden] { display:none; }
   #dbggte { flex:1 0 auto; min-height:16em; overflow:auto; margin:0; white-space:pre; font-size:11px; }
   #dbgspu { flex:1 0 auto; min-height:20em; overflow:auto; font-size:11px; }
   #dbgspu[hidden] { display:none; }
@@ -139,12 +142,19 @@
     #dbgcop { display:block; border-left:0; }
   }
   #dbgpanels h3 { font-size:12px; color:var(--glow); margin:10px 0 4px; font-weight:600; }
-  #dbgpipe { border-collapse:collapse; } #dbgpipe td { padding:0 10px 0 0; white-space:pre; } #dbgpipe .stage { color:var(--dim); }
-  #dbgregs { display:grid; grid-template-columns:repeat(4, max-content); gap:0 16px; white-space:pre; }
-  #dbgregs .chg { color:var(--glow); }
-  #dbgsys, #dbgmem { margin:0; white-space:pre; }
+  #dbgpipe, #dbgmdcpu { border-collapse:collapse; } #dbgpipe td, #dbgmdcpu td { padding:0 10px 0 0; white-space:pre; }
+  #dbgpipe .stage, #dbgmdcpu .stage { color:var(--dim); }
+  #dbgregs, #dbgmdregs { display:grid; grid-template-columns:repeat(4, max-content); gap:0 16px; white-space:pre; }
+  #dbgregs .chg, #dbgmdregs .chg { color:var(--glow); }
+  #dbgsys, #dbgmdsys, #dbgmem { margin:0; white-space:pre; }
   #dbggpu canvas { width:100%; image-rendering:pixelated; background:#000; display:block; }
-  #dbggpu.big { position:fixed; inset:40px; z-index:20; background:var(--bg); border:1px solid var(--line); padding:8px; overflow:auto; }
+  /* the Mega Drive's VDP view (web/md-view.js), beside the GPU view's */
+  #dbgmdview canvas { width:100%; max-height:60vh; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  #dbgmdview.big canvas { max-height:calc(100vh - 160px); }
+  #dbgmdsprites { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:8em; overflow:auto; }
+  #dbgmdsprites[hidden], #dbgmdpal[hidden] { display:none; }
+  #dbgmdvdplines { margin:4px 0 0; white-space:pre; font-size:11px; max-height:16em; overflow:auto; }
+  #dbggpu.big, #dbgmdview.big { position:fixed; inset:40px; z-index:20; background:var(--bg); border:1px solid var(--line); padding:8px; overflow:auto; }
   #dbggpulegend { display:flex; flex-wrap:wrap; gap:2px 12px; margin:4px 0 2px; color:var(--dim); }
   #dbggpulegend[hidden] { display:none; }
   #dbgpad { flex:none; display:flex; flex-wrap:wrap; gap:3px; }
@@ -199,42 +209,49 @@
       <button id="dbgfwdi" title="Forward one instruction (→)">⟹</button>
       <button id="dbgrun" class="primary" title="Run until a breakpoint (F5)">Run</button>
       <button id="dbgcursor" title="Run to the line the caret is on">To caret</button>
-      <label id="dbgbioslabel" class="t-check"><input type="checkbox" id="dbgbios"> Boot with OpenBIOS</label>
+      <div class="dbg-psx"><label id="dbgbioslabel" class="t-check"><input type="checkbox" id="dbgbios"> Boot with OpenBIOS</label></div>
       <span id="dbgpos"></span>
       <button id="dbgclose">Close</button>
     </div>
     <div id="dbgfind">
-      <select id="dbgkind" aria-label="Event kind">
-        <option value="">any event</option><option value="irq">IRQ raised</option><option value="interrupt">interrupt taken</option>
-        <option value="exception">exception</option><option value="kcall">BIOS call</option><option value="gp0">GP0</option>
-        <option value="gp1">GP1</option><option value="start">DMA start</option><option value="stall">stall</option>
-        <option value="draw">GPU drawing</option><option value="lost">GP0 write lost</option>
-        <option value="unmapped">unmapped access</option><option value="instr">instruction</option>
-        <option value="gte">GTE command</option>
-        <option value="keyon">key on</option><option value="endx">voice loop end</option>
-        <option value="spuirq">SPU IRQ</option><option value="transfer">sound RAM transfer</option>
-      </select>
+      <select id="dbgkind" aria-label="Event kind"><option value="">any event</option></select>
       <input id="dbgquery" type="text" placeholder="text to find (Enter: next, Shift+Enter: previous)">
       <button id="dbgprev" title="Previous match">◀</button><button id="dbgnext" title="Next match">▶</button>
     </div>
     <div id="dbgstop"></div>
     <div id="dbgpanels">
      <div id="dbgcpu">
+      <div id="dbgpsx" class="dbg-psx">
       <h3>Pipeline</h3><table id="dbgpipe"></table>
       <h3>Registers</h3><div id="dbgregs"></div>
       <h3>System</h3><pre id="dbgsys"></pre>
-      <h3>Memory <select id="dbgspace"><option value="cpu">CPU (RAM, scratchpad, BIOS)</option><option value="vram">VRAM</option><option value="spu">sound RAM</option></select>
+      </div>
+      <div id="dbgmd" class="dbg-md" hidden>
+      <h3>68000</h3><table id="dbgmdcpu"></table>
+      <h3>Registers</h3><div id="dbgmdregs"></div>
+      <h3>System</h3><pre id="dbgmdsys"></pre>
+      </div>
+      <h3>Memory <select id="dbgspace" aria-label="Memory space"></select>
         <input id="dbgaddr" type="text" value="80010000" size="9" aria-label="Address"></h3>
       <pre id="dbgmem"></pre>
       <h3>This cycle</h3><ul id="dbgevents"></ul>
       <h3>Breakpoints</h3><ul id="dbgbps"></ul>
      </div>
      <div id="dbgcop">
+      <div id="dbgpsxgpu" class="dbg-psx">
       <h3>GPU <select id="dbggpumode"><option value="vram">VRAM</option><option value="display">display</option></select>
         <button id="dbggpubig" title="Enlarge">⤢</button></h3>
       <div id="dbggpu"><canvas id="dbggpucanvas" width="1024" height="512"></canvas><div id="dbggpulegend"></div><div id="dbggpuinfo" class="t-dim"></div><ul id="dbgfifo"></ul></div>
+      </div>
+      <div id="dbgmdvdp" class="dbg-md" hidden>
+      <h3 class="tabs" id="dbgmdtabs">VDP&nbsp; <button data-tab="display" class="on">Display</button><button data-tab="a">Plane A</button><button data-tab="b">Plane B</button><button data-tab="window">Window</button><button data-tab="sprites">Sprites</button><button data-tab="tiles">Tiles</button><button data-tab="cram">CRAM</button>
+        <select id="dbgmdpal" aria-label="The tiles' palette" hidden><option value="0">palette 0</option><option value="1">palette 1</option><option value="2">palette 2</option><option value="3">palette 3</option></select>
+        <button id="dbgmdbig" title="Enlarge">⤢</button></h3>
+      <div id="dbgmdview"><canvas id="dbgmdcanvas" width="320" height="224"></canvas><div id="dbgmdinfo" class="t-dim"></div><ul id="dbgmdsprites" hidden></ul><pre id="dbgmdvdplines"></pre></div>
+      </div>
       <h3>Pad 1 <span class="t-dim" id="dbgpadhint">keys and gamepads while running · paused, a click holds or lets go from the cursor on</span></h3>
       <div id="dbgpad"></div>
+      <div id="dbgpsxcop" class="dbg-psx">
       <h3 class="tabs"><button id="dbgtabgte" class="on">GTE</button><button id="dbgtabspu">SPU</button></h3>
       <pre id="dbggte"></pre>
       <div id="dbgspu" hidden>
@@ -247,6 +264,7 @@
           <label class="t-check"><input type="checkbox" id="dbgbpvoiceend"> loop end</label></div>
         <canvas id="dbgspustrip" width="512" height="16"></canvas><div id="dbgspulegend"></div>
         <table id="dbgspuvoices"></table>
+      </div>
       </div>
      </div>
     </div>
@@ -774,12 +792,13 @@ $("tools").disabled = false;
 showFiles();
 if (failedTools.length) toast(`${failedTools.length} tool module(s) failed to load: see the console`);
 $("run").onclick = run;
-// the cycle-level debugger (web/debugger.js), for the PlayStation so far
-const debugReady = () => { $("debug").disabled = $("target").value !== "psx"; };
+// the cycle-level debugger (web/debugger.js), for the targets that have a view module
+const DEBUG_TARGETS = ["psx", "genesis"];
+const debugReady = () => { $("debug").disabled = !DEBUG_TARGETS.includes($("target").value); };
 $("debug").onclick = () => {
   run();
   if (!lastResult?.ok) return;
-  openDebugger({ Debugger, $, exe: lastResult.bytes, listing: lastResult.listing }).catch((e) => toast(String(e)));
+  openDebugger({ Debugger, $, exe: lastResult.bytes, listing: lastResult.listing, target: $("target").value }).catch((e) => toast(String(e)));
 };
 $("download").onclick = download;
 $("src").addEventListener("keydown", (e) => {

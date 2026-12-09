@@ -1,23 +1,19 @@
-//! A debugging session on a PlayStation program, as the playground's debugger uses it through
-//! WASM (crates/necro-wasm/src/debugger.rs). It owns the timeline and the program's line table,
-//! and answers in JSON.
+//! A debugging session on a program, as the playground's debugger uses it through WASM
+//! (crates/necro-wasm/src/debugger.rs). It owns the timeline and the program's line table, and
+//! answers in JSON. It works on any machine that is `Debuggable`: what differs between machines
+//! (their lanes, memory spaces, breakpoints and state) the machine says itself.
 
-use super::breakpoint::Breakpoint;
-use super::bus::physical;
-use super::spu::SAMPLE_CYCLES;
-use super::{Bios, Psx};
 use crate::json::{arr, obj, str};
 use crate::timeline::Found;
-use crate::{merge, Lane, Stop, Timeline};
+use crate::{merge, Debuggable, Lane, Stop, Timeline};
 use std::collections::HashMap;
 
-/// The widest range `events` replays; wider views get nothing until zoomed in. The pipeline
-/// starts a run almost every cycle, so this many cycles already make a couple of million runs.
+/// The default widest range `events` replays (`Debuggable::EVENTS_MAX`); wider views get nothing
+/// until zoomed in. The PlayStation's pipeline starts a run almost every cycle, so this many cycles
+/// already make a couple of million runs.
 pub const EVENTS_MAX: u64 = 500_000;
 /// The most points `events` returns.
-const POINTS_MAX: usize = 5000;
-/// The most bytes `memory` returns in one call: VRAM's size, the largest space.
-const MEMORY_MAX: u32 = 1024 * 1024;
+pub const POINTS_MAX: usize = 5000;
 
 /// One line of the assembler's listing.
 pub struct Line {
@@ -26,15 +22,6 @@ pub struct Line {
     pub address: u32,
     pub length: u32,
 }
-
-/// The PlayStation as the debugger front ends see it: Call Stack entries (`frames`: the key of
-/// state()'s pipeline stages, shown last stage first), Variables scopes (the keys of state() each
-/// shows; an object or array among them is spread into its members), the breakpoint checkboxes,
-/// the status line's keys, how a call looks (for Step Over) and where it returns, and how many
-/// cycles one chunk of Continue runs (about a frame). `entry` is the breakpoint that marks the
-/// program's entry when booting a BIOS (the program is side-loaded there). `views`: the panels a
-/// front end may show; `memories`: for a view, the `memory()` space and size it draws from.
-pub const DESCRIPTION: &str = r#"{"machine":"psx","frames":"stages","status":{"cycle":"cycle","frame":"frame","line":"scanline"},"scopes":[{"name":"CPU","keys":["pc","named","hi","lo"]},{"name":"COP0","keys":["cop0"]},{"name":"GTE","keys":["gte"]},{"name":"Interrupts and DMA","keys":["irq","dma"]},{"name":"Timers","keys":["timers"]},{"name":"GPU","keys":["gpustat","gpu"]},{"name":"SPU","keys":["spu"]}],"breakpoints":[{"id":"unmapped","label":"Unmapped access","default":true},{"id":"spuirq","label":"SPU IRQ"},{"id":"keyon","label":"SPU key on"},{"id":"voiceend","label":"SPU voice end"},{"id":"gpufull","label":"GPU FIFO full"},{"id":"irq","label":"Interrupt","condition":"IRQ number, 0-10"}],"step":{"call":"^(jalr?|bltzal|bgezal) ","returnAfter":8,"returnRegister":"named.ra"},"memory":"cpu","chunk":564480,"entry":"sideload","views":["gpu","spu","pad","timeline"],"memories":{"gpu":["vram",1048576],"spu":["spu",524288]}}"#;
 
 fn stop_json(cycle: u64, stop: Option<Stop>) -> String {
     let stop = match stop {
@@ -45,26 +32,28 @@ fn stop_json(cycle: u64, stop: Option<Stop>) -> String {
     obj(&[("cycle", cycle.to_string()), ("stop", stop)])
 }
 
-pub struct Session {
-    pub t: Timeline<Psx>,
-    /// Physical address of each word of code or data -> (file, line).
+pub struct Session<M: Debuggable> {
+    pub t: Timeline<M>,
+    /// The line key (`Debuggable::line_key`) of each word of code or data -> (file, line).
     lines: HashMap<u32, (String, u32)>,
 }
 
-impl Session {
-    pub fn new(exe: &[u8], bios: Option<Bios>, listing: &[Line]) -> Result<Session, String> {
-        let psx = Psx::new(exe, bios)?;
+impl<M: Debuggable> Session<M> {
+    pub fn new(m: M, listing: &[Line]) -> Session<M> {
         let mut lines = HashMap::new();
         for l in listing.iter().filter(|l| l.length > 0) {
-            for k in (0..l.length).step_by(4) {
-                lines.entry(physical(l.address.wrapping_add(k))).or_insert_with(|| (l.file.clone(), l.line));
+            for k in (0..l.length).step_by(M::CODE_STEP as usize) {
+                lines.entry(M::line_key(l.address.wrapping_add(k))).or_insert_with(|| (l.file.clone(), l.line));
             }
         }
-        Ok(Session { t: Timeline::new(psx), lines })
+        let mut t = Timeline::new(m);
+        t.every = M::SNAPSHOT_EVERY;
+        t.find_budget = M::FIND_BUDGET;
+        Session { t, lines }
     }
 
     pub fn line_of(&self, pc: u32) -> Option<(String, u32)> {
-        self.lines.get(&physical(pc)).cloned()
+        self.lines.get(&M::line_key(pc)).cloned()
     }
 
     pub fn run(&mut self, max: u64) -> String {
@@ -103,10 +92,15 @@ impl Session {
         self.t.seek(cycle);
     }
 
-    /// Replaces the breakpoints (see Breakpoint::parse for the forms).
+    /// An input (a controller's buttons) from the cursor on. The change is recorded, so replays
+    /// see it; whatever was recorded after the cursor is gone.
+    pub fn set_input(&mut self, port: u32, value: u32) {
+        self.t.set_input(port, value);
+    }
+
+    /// Replaces the breakpoints (each machine parses its own forms).
     pub fn set_breakpoints(&mut self, list: &[String]) -> Result<(), String> {
-        self.t.m.breakpoints = list.iter().map(|s| Breakpoint::parse(s)).collect::<Result<_, _>>()?;
-        Ok(())
+        self.t.m.set_breakpoints(list)
     }
 
     pub fn state(&self) -> String {
@@ -117,8 +111,8 @@ impl Session {
     /// The audio log's samples made in cycles `from..to`, interleaved left and right.
     pub fn audio(&self, from: u64, to: u64) -> Vec<i16> {
         let log = &self.t.audio;
-        let a = ((from / SAMPLE_CYCLES) as usize * 2).min(log.len());
-        let b = ((to / SAMPLE_CYCLES) as usize * 2).min(log.len()).max(a);
+        let a = ((from / M::SAMPLE_CYCLES) as usize * 2).min(log.len());
+        let b = ((to / M::SAMPLE_CYCLES) as usize * 2).min(log.len()).max(a);
         log[a..b].to_vec()
     }
 
@@ -128,53 +122,44 @@ impl Session {
         let span = (to.saturating_sub(from)).max(1) as f64 / width.max(1) as f64;
         for px in 0..width as u64 {
             let a = from + (px as f64 * span) as u64;
-            let b = (from + ((px + 1) as f64 * span) as u64).max(a + SAMPLE_CYCLES);
+            let b = (from + ((px + 1) as f64 * span) as u64).max(a + M::SAMPLE_CYCLES);
             let s = self.audio(a, b);
             if s.is_empty() {
                 continue;
             }
             let (l, r): (Vec<i16>, Vec<i16>) = s.chunks(2).map(|c| (c[0], c[1])).unzip();
             let o = &mut out[px as usize * 4..px as usize * 4 + 4];
-            o.copy_from_slice(&[*l.iter().min().unwrap(), *l.iter().max().unwrap(), *r.iter().min().unwrap(), *r.iter().max().unwrap()]);
+            o.copy_from_slice(&[
+                *l.iter().min().unwrap(),
+                *l.iter().max().unwrap(),
+                *r.iter().min().unwrap(),
+                *r.iter().max().unwrap(),
+            ]);
         }
         out
     }
 
-    /// Bytes without side effects: "cpu" is the CPU's address space (RAM and its mirrors, the
-    /// scratchpad, the BIOS ROM; anything else reads 0), "vram" and "spu" are offsets into VRAM
-    /// and sound RAM. At most `MEMORY_MAX` bytes (VRAM's size) are read, so a huge `len` from the
-    /// page cannot exhaust the WASM memory.
+    /// Bytes without side effects from one of the machine's spaces (`Debuggable::spaces`; an
+    /// unknown one reads as the first, the CPU's). At most `MEMORY_MAX` bytes (the largest
+    /// space's size) are read, so a huge `len` from the page cannot exhaust the WASM memory.
     pub fn memory(&self, addr: u32, len: u32, space: &str) -> Vec<u8> {
-        let p = &self.t.m;
-        (0..len.min(MEMORY_MAX))
-            .map(|k| {
-                let a = addr.wrapping_add(k);
-                match space {
-                    "vram" => p.sys.gpu.vram.bytes().get(a as usize).copied().unwrap_or(0),
-                    "spu" => p.sys.spu.ram.bytes().get(a as usize).copied().unwrap_or(0),
-                    _ => match physical(a) {
-                        ph @ 0..=0x7F_FFFF => p.sys.ram.read8((ph & 0x1F_FFFF) as usize),
-                        ph @ 0x1F80_0000..=0x1F80_03FF => p.cpu.scratch.read8((ph & 0x3FF) as usize),
-                        ph @ 0x1FC0_0000..=0x1FC7_FFFF => p.sys.bios.get((ph & 0x7_FFFF) as usize).copied().unwrap_or(0),
-                        _ => 0,
-                    },
-                }
-            })
-            .collect()
+        let space = if M::spaces().contains(&space) { space } else { M::spaces()[0] };
+        (0..len.min(M::MEMORY_MAX)).map(|k| self.t.m.peek(space, addr.wrapping_add(k))).collect()
     }
 
     /// The runs (merged to `width` pixels) and points of `lanes` in cycles `from..to`, up to
     /// the furthest cycle reached.
     pub fn events(&mut self, from: u64, to: u64, lanes: &[String], width: u32) -> String {
         let empty = |wide: bool| obj(&[("runs", "[]".into()), ("points", "[]".into()), ("too_wide", wide.to_string())]);
-        if to.saturating_sub(from) > EVENTS_MAX {
+        if to.saturating_sub(from) > M::EVENTS_MAX {
             return empty(true);
         }
         let to = to.min(self.t.frontier().max(self.t.cycle()));
         if to <= from {
             return empty(false);
         }
-        let want: Vec<Lane> = lanes.iter().filter_map(|l| Lane::parse(l)).collect();
+        let all = M::lanes();
+        let want: Vec<Lane> = lanes.iter().filter_map(|l| Lane::parse(l, &all)).collect();
         let trace = self.t.events(from, to);
         let runs = trace.runs.iter().filter(|r| want.contains(&r.lane));
         let runs = arr(merge(runs, from, to - 1, width).iter().map(|r| {
@@ -187,7 +172,12 @@ impl Session {
             ])
         }));
         let points = arr(trace.points.iter().filter(|p| want.contains(&p.lane)).take(POINTS_MAX).map(|p| {
-            obj(&[("lane", str(&p.lane.name())), ("cycle", p.cycle.to_string()), ("kind", str(p.kind)), ("text", str(&p.text))])
+            obj(&[
+                ("lane", str(&p.lane.name())),
+                ("cycle", p.cycle.to_string()),
+                ("kind", str(p.kind)),
+                ("text", str(&p.text)),
+            ])
         }));
         obj(&[("runs", runs), ("points", points), ("too_wide", "false".into())])
     }
@@ -196,7 +186,9 @@ impl Session {
     /// contains `query` (any case); see Timeline::find, which stops after a budget of replays.
     pub fn find(&mut self, kind: &str, query: &str, from: u64, forward: bool) -> Found {
         let q = query.to_lowercase();
-        self.t.find(from, forward, &|k, text| (kind.is_empty() || k == kind) && (q.is_empty() || text.to_lowercase().contains(&q)))
+        self.t.find(from, forward, &|k, text| {
+            (kind.is_empty() || k == kind) && (q.is_empty() || text.to_lowercase().contains(&q))
+        })
     }
 }
 
@@ -204,20 +196,94 @@ impl Session {
 mod tests {
     use super::*;
     use crate::psx::exe::tests::exe_bytes;
+    use crate::psx::Psx;
+    use crate::{Machine, PagedMem, Reader, Trace, Writer};
+
+    /// A machine that only counts cycles, with its own snapshot interval and search budget.
+    struct Counter {
+        cycle: u64,
+        mem: PagedMem,
+    }
+
+    impl Machine for Counter {
+        fn cycle(&self) -> u64 {
+            self.cycle
+        }
+        fn tick(&mut self, _t: &mut Trace) {
+            self.cycle += 1;
+        }
+        fn retired(&self) -> Option<u32> {
+            None
+        }
+        fn take_stop(&mut self) -> Option<Stop> {
+            None
+        }
+        fn halted(&self) -> Option<String> {
+            None
+        }
+        fn save(&self, w: &mut Writer) {
+            w.u64(self.cycle);
+        }
+        fn restore(&mut self, r: &mut Reader) {
+            self.cycle = r.u64();
+        }
+        fn memories(&self) -> Vec<&PagedMem> {
+            vec![&self.mem]
+        }
+        fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
+            vec![&mut self.mem]
+        }
+    }
+
+    impl Debuggable for Counter {
+        const TARGET: &'static str = "counter";
+        const CODE_STEP: u32 = 1;
+        const SNAPSHOT_EVERY: u64 = 100;
+        const FIND_BUDGET: u64 = 3;
+        const SAMPLE_CYCLES: u64 = 1;
+        const MEMORY_MAX: u32 = 16;
+        fn lanes() -> Vec<Lane> {
+            vec![]
+        }
+        fn line_key(addr: u32) -> u32 {
+            addr
+        }
+        fn spaces() -> &'static [&'static str] {
+            &["cpu"]
+        }
+        fn peek(&self, _space: &str, _addr: u32) -> u8 {
+            0
+        }
+        fn state_json(&self, _line_of: &dyn Fn(u32) -> Option<(String, u32)>) -> String {
+            "{}".to_string()
+        }
+        fn set_breakpoints(&mut self, _list: &[String]) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_machines_snapshot_interval_and_search_budget_reach_its_timeline() {
+        let mut s = Session::new(Counter { cycle: 0, mem: PagedMem::new(16) }, &[]);
+        assert_eq!((s.t.every, s.t.find_budget), (100, 3));
+        assert_ne!(Counter::FIND_BUDGET, crate::timeline::FIND_BUDGET);
+        // nothing ever matches: one search replays 3 intervals of 100 cycles, and says where it got to
+        assert_eq!(s.find("nothing", "", 1, true), Found::Stopped(301));
+    }
 
     fn words(w: &[u32]) -> Vec<u8> {
         w.iter().flat_map(|v| v.to_le_bytes()).collect()
     }
 
     /// li $t0, 0x12345 (two words, line 3); loop: addiu $t1, $t1, 1 (line 4); b loop; nop
-    fn session() -> Session {
+    fn session() -> Session<Psx> {
         let code = [0x3C08_0001, 0x3508_2345, 0x2529_0001, 0x1000_FFFE, 0];
         let listing = [
             Line { file: "main.s".into(), line: 3, address: 0x8001_0000, length: 8 },
             Line { file: "main.s".into(), line: 4, address: 0x8001_0008, length: 4 },
             Line { file: "main.s".into(), line: 2, address: 0x8001_0000, length: 0 }, // a label
         ];
-        Session::new(&exe_bytes(0x8001_0000, 0x8001_0000, &words(&code)), None, &listing).unwrap()
+        Session::new(Psx::new(&exe_bytes(0x8001_0000, 0x8001_0000, &words(&code)), None).unwrap(), &listing)
     }
 
     #[test]
@@ -234,7 +300,7 @@ mod tests {
         let back = s.run_back();
         assert!(back.contains("\"kind\":\"breakpoint\"") && back.contains("80010008"), "{back}");
         assert_eq!(s.step_cycle(0), hit);
-        assert!(DESCRIPTION.contains("\"machine\":\"psx\""));
+        assert!(Psx::DESCRIPTION.unwrap().contains("\"machine\":\"psx\""));
     }
 
     #[test]
@@ -273,13 +339,13 @@ mod tests {
     #[test]
     fn audio_ranges_and_peaks() {
         let exe = crate::psx::exe::tests::exe_bytes(0x8001_0000, 0x8001_0000, &[0xFF, 0xFF, 0x00, 0x10, 0, 0, 0, 0]);
-        let mut s = Session::new(&exe, None, &[]).unwrap();
+        let mut s = Session::new(Psx::new(&exe, None).unwrap(), &[]);
         s.t.run(768 * 10);
         assert_eq!(s.audio(0, 768 * 10).len(), 20);
         assert_eq!(s.audio(768 * 2, 768 * 5).len(), 6);
         assert_eq!(s.audio(768 * 8, 768 * 20).len(), 4, "only what the log has");
         assert_eq!(s.audio_peaks(0, 768 * 10, 5).len(), 20);
-        assert!(Lane::all().contains(&Lane::Audio));
+        assert!(crate::psx::lanes().contains(&Lane::Audio));
     }
 
     #[test]
@@ -315,7 +381,7 @@ mod tests {
     fn gte_commands_are_runs_on_the_gte_lane_and_found_by_kind() {
         // lui $t0, 4000h; mtc0 $t0, $12 (COP2 usable); nop; loop: rtpt; b loop; nop
         let code = [0x3C08_4000, 0x4088_6000, 0, 0x4A08_0030, 0x1000_FFFE, 0];
-        let mut s = Session::new(&exe_bytes(0x8001_0000, 0x8001_0000, &words(&code)), None, &[]).unwrap();
+        let mut s = Session::new(Psx::new(&exe_bytes(0x8001_0000, 0x8001_0000, &words(&code)), None).unwrap(), &[]);
         s.t.every = 1000;
         assert_eq!(s.run(2000), "{\"cycle\":2000,\"stop\":null}");
         let e = s.events(0, 2000, &["GTE".into()], 2000);
@@ -323,5 +389,11 @@ mod tests {
         let Found::At(first) = s.find("gte", "rtpt", 0, true) else { panic!("not found") };
         assert!(matches!(s.find("gte", "", first, true), Found::At(c) if c > first + 23), "the next command's run");
         assert!(matches!(s.find("gte", "mvmva", 0, true), Found::Stopped(_) | Found::NotFound));
+    }
+
+    #[test]
+    fn the_memory_view_lists_the_machines_spaces() {
+        assert_eq!(<Psx as Debuggable>::spaces(), ["cpu", "vram", "spu"]);
+        assert_eq!(<Psx as Debuggable>::TARGET, "psx");
     }
 }

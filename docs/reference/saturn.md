@@ -843,7 +843,7 @@ A MOVE's time is the destination's figure below plus the source's effective addr
 | **ADDI** | `ADDI.B/.W/.L #imm,Dn` | 4 / 6 | 8 / 16 | `X N Z V C` | Add the source to the destination, with an immediate value |
 |  | `ADDI.B/.W/.L #imm,<ea>` | 4+ext / 6+ext | 12+ea / 20+ea |  | data alterable memory modes |
 | **ADDQ** | `ADDQ.B/.W/.L #q,Dn` | 2 | 4 / 8 | `X N Z V C (none for An)` | Add the source to the destination, with a value of 1-8 held in the opcode |
-|  | `ADDQ.W/.L #q,An` | 2 | 8 / 8 |  | the whole 32-bit An changes, even with .W (the manual's 4 for .W is wrong) |
+|  | `ADDQ.W/.L #q,An` | 2 | 8 / 8 |  | the whole 32-bit An changes, even with .W; the manual's 4 for .W is wrong (Yacht, SingleStepTests' vectors), its 8 for .L right (Yacht, BlastEm 1.0) |
 |  | `ADDQ.B/.W/.L #q,<ea>` | 2+ext | 8+ea / 12+ea |  | alterable memory modes |
 | **ADDX** | `ADDX.B/.W/.L Dy,Dx` | 2 | 4 / 8 | `X N Z V C` | Add the source to the destination, plus X, for multi-precision arithmetic. Z is only ever cleared, so after a chain it tells whether the whole result is 0 |
 |  | `ADDX.B/.W/.L -(Ay),-(Ax)` | 2 | 18 / 30 |  | works from the high addresses down |
@@ -853,7 +853,7 @@ A MOVE's time is the destination's figure below plus the source's effective addr
 | **SUBI** | `SUBI.B/.W/.L #imm,Dn` | 4 / 6 | 8 / 16 | `X N Z V C` | Subtract the source from the destination, with an immediate value |
 |  | `SUBI.B/.W/.L #imm,<ea>` | 4+ext / 6+ext | 12+ea / 20+ea |  | data alterable memory modes |
 | **SUBQ** | `SUBQ.B/.W/.L #q,Dn` | 2 | 4 / 8 | `X N Z V C (none for An)` | Subtract the source from the destination, with a value of 1-8 held in the opcode |
-|  | `SUBQ.W/.L #q,An` | 2 | 8 / 8 |  | the whole 32-bit An changes, even with .W (the manual's 4 for .W is wrong) |
+|  | `SUBQ.W/.L #q,An` | 2 | 8 / 8 |  | the whole 32-bit An changes, even with .W; the manual's 4 for .W is wrong (Yacht, SingleStepTests' vectors), its 8 for .L right (Yacht, BlastEm 1.0) |
 |  | `SUBQ.B/.W/.L #q,<ea>` | 2+ext | 8+ea / 12+ea |  | alterable memory modes |
 | **SUBX** | `SUBX.B/.W/.L Dy,Dx` | 2 | 4 / 8 | `X N Z V C` | Subtract the source from the destination, minus X, for multi-precision arithmetic. Z is only ever cleared, so after a chain it tells whether the whole result is 0 |
 |  | `SUBX.B/.W/.L -(Ay),-(Ax)` | 2 | 18 / 30 |  | works from the high addresses down |

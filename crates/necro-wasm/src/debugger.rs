@@ -1,28 +1,70 @@
 //! The debugger behind the playground's Debug button (web/debugger.js): a session on a
-//! PlayStation program, cycle by cycle, with snapshots for going back. Cycles are numbers;
-//! state, run results and events are JSON text (JSON.parse them). See necro_vm::psx::session.
+//! PlayStation or Mega Drive program, cycle by cycle, with snapshots for going back. Cycles are
+//! numbers; state, run results and events are JSON text (JSON.parse them). See necro_vm::session.
 //!
 //! ```js
 //! const r = assemble(source, "psx", {});
 //! const d = Debugger.load("psx", r.bytes, r.listing, {});   // or { bios: { rom, symbols } }
+//! Debugger.lanes("psx");                                    // the timeline's lane names
 //! d.set_breakpoints(["unmapped", "pc:80010010"]);
 //! JSON.parse(d.run(1_000_000));   // { cycle, stop: null | { kind, text } }
 //! d.step_instr(-1);               // one instruction back
 //! d.audio(0, 768 * 100);            // an Int16Array: 44.1 kHz stereo, interleaved L,R
 //! d.audio_peaks(0, 768 * 100, 400); // per pixel: minL, maxL, minR, maxR
 //! JSON.parse(d.state());          // registers, the GTE, the 5 stages, bus, timers, DMA...
+//!
+//! const md = Debugger.load("genesis", rom.bytes, rom.listing, {}); // a Mega Drive cartridge
+//! md.memory(0, 128, "cram");      // spaces: Debugger.spaces("genesis")
 //! ```
 
 use js_sys::{Array, Reflect, Uint8Array};
-use necro_vm::psx::session::{Line, Session};
+use necro_vm::session::{Line, Session};
+use necro_vm::Debuggable;
+use necro_vm::genesis::Genesis;
 use necro_vm::psx::symbols::Symbols;
-use necro_vm::psx::Bios;
+use necro_vm::psx::{Bios, Psx};
 use necro_vm::timeline::Found;
-use necro_vm::Lane;
 use wasm_bindgen::prelude::*;
 
 fn get(o: &JsValue, key: &str) -> JsValue {
     Reflect::get(o, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
+}
+
+/// What the bindings need from a session, whatever the machine.
+trait DebugSession {
+    fn run(&mut self, max: u64) -> String;
+    fn run_back(&mut self) -> String;
+    fn step_cycle(&mut self, n: i64) -> u64;
+    fn step_instr(&mut self, n: i64) -> u64;
+    fn seek(&mut self, c: u64);
+    fn set_breakpoints(&mut self, list: &[String]) -> Result<(), String>;
+    fn state(&self) -> String;
+    fn memory(&self, addr: u32, len: u32, space: &str) -> Vec<u8>;
+    fn audio(&self, from: u64, to: u64) -> Vec<i16>;
+    fn audio_peaks(&self, from: u64, to: u64, width: u32) -> Vec<i16>;
+    fn events(&mut self, from: u64, to: u64, lanes: &[String], width: u32) -> String;
+    fn find(&mut self, kind: &str, query: &str, from: u64, forward: bool) -> Found;
+    fn set_input(&mut self, port: u32, value: u32);
+    fn cycle(&self) -> u64;
+    fn frontier(&self) -> u64;
+}
+
+impl<M: Debuggable> DebugSession for Session<M> {
+    fn run(&mut self, max: u64) -> String { Session::run(self, max) }
+    fn run_back(&mut self) -> String { Session::run_back(self) }
+    fn step_cycle(&mut self, n: i64) -> u64 { Session::step_cycle(self, n) }
+    fn step_instr(&mut self, n: i64) -> u64 { Session::step_instr(self, n) }
+    fn seek(&mut self, c: u64) { Session::seek(self, c) }
+    fn set_breakpoints(&mut self, l: &[String]) -> Result<(), String> { Session::set_breakpoints(self, l) }
+    fn state(&self) -> String { Session::state(self) }
+    fn memory(&self, a: u32, n: u32, s: &str) -> Vec<u8> { Session::memory(self, a, n, s) }
+    fn audio(&self, f: u64, t: u64) -> Vec<i16> { Session::audio(self, f, t) }
+    fn audio_peaks(&self, f: u64, t: u64, w: u32) -> Vec<i16> { Session::audio_peaks(self, f, t, w) }
+    fn events(&mut self, f: u64, t: u64, l: &[String], w: u32) -> String { Session::events(self, f, t, l, w) }
+    fn find(&mut self, k: &str, q: &str, f: u64, fw: bool) -> Found { Session::find(self, k, q, f, fw) }
+    fn set_input(&mut self, p: u32, v: u32) { Session::set_input(self, p, v) }
+    fn cycle(&self) -> u64 { self.t.cycle() }
+    fn frontier(&self) -> u64 { self.t.frontier() }
 }
 
 thread_local! {
@@ -49,19 +91,20 @@ pub fn last_panic() -> Option<String> {
 
 #[wasm_bindgen]
 pub struct Debugger {
-    s: Session,
+    s: Box<dyn DebugSession>,
     /// Where the last search stopped short, to go on from.
     resume: Option<u64>,
 }
 
 #[wasm_bindgen]
 impl Debugger {
-    /// A session on `exe` (a PS-X EXE). `listing` is assemble()'s, for source lines.
-    /// `options.bios`, `{ rom: Uint8Array, symbols: string }`, boots OpenBIOS first.
+    /// A session on `exe`: a PS-X EXE for "psx", a cartridge ROM for "genesis". `listing` is
+    /// assemble()'s, for source lines. For "psx", `options.bios`, `{ rom: Uint8Array, symbols:
+    /// string }`, boots OpenBIOS first.
     pub fn load(target: &str, exe: &[u8], listing: JsValue, options: JsValue) -> Result<Debugger, JsValue> {
         install_panic_hook();
-        if target != "psx" {
-            return Err(JsValue::from_str(&format!("the debugger only knows the PlayStation (psx) so far, not '{target}'")));
+        if target != "psx" && target != "genesis" {
+            return Err(JsValue::from_str(&format!("the debugger knows psx and genesis, not '{target}'")));
         }
         let lines: Vec<Line> = if Array::is_array(&listing) {
             Array::from(&listing)
@@ -78,17 +121,35 @@ impl Debugger {
         } else {
             vec![]
         };
+        if target == "genesis" {
+            let md = Genesis::new(exe).map_err(|e| JsValue::from_str(&e))?;
+            return Ok(Debugger { s: Box::new(Session::new(md, &lines)), resume: None });
+        }
         let b = if options.is_object() { get(&options, "bios") } else { JsValue::UNDEFINED };
         let bios = b.is_object().then(|| Bios {
             rom: Uint8Array::new(&get(&b, "rom")).to_vec(),
             symbols: Symbols::parse(&get(&b, "symbols").as_string().unwrap_or_default()),
         });
-        Session::new(exe, bios, &lines).map(|s| Debugger { s, resume: None }).map_err(|e| JsValue::from_str(&e))
+        let psx = Psx::new(exe, bios).map_err(|e| JsValue::from_str(&e))?;
+        Ok(Debugger { s: Box::new(Session::new(psx, &lines)), resume: None })
     }
 
-    /// The timeline's lane names, in display order.
-    pub fn lanes() -> Vec<String> {
-        Lane::all().iter().map(|l| l.name()).collect()
+    /// The timeline's lane names for `target`, in display order (empty for an unknown target).
+    pub fn lanes(target: &str) -> Vec<String> {
+        match target {
+            "psx" => <Psx as Debuggable>::lanes().iter().map(|l| l.name()).collect(),
+            "genesis" => <Genesis as Debuggable>::lanes().iter().map(|l| l.name()).collect(),
+            _ => vec![],
+        }
+    }
+
+    /// The memory spaces `memory()` can read for `target` (empty for an unknown target).
+    pub fn spaces(target: &str) -> Vec<String> {
+        match target {
+            "psx" => <Psx as Debuggable>::spaces().iter().map(|s| s.to_string()).collect(),
+            "genesis" => <Genesis as Debuggable>::spaces().iter().map(|s| s.to_string()).collect(),
+            _ => vec![],
+        }
     }
 
     /// Back to the last breakpoint hit before the cursor (JSON like run()); with none, the start.
@@ -96,12 +157,16 @@ impl Debugger {
         self.s.run_back()
     }
 
-    /// The machine description for `target`, as JSON (see necro_vm::psx::session::DESCRIPTION).
+    /// The machine description for `target`, as JSON (see `Debuggable::DESCRIPTION`): what the
+    /// VS Code debugger shows and how it steps. The Mega Drive has none yet.
     pub fn describe(target: &str) -> Result<String, JsValue> {
-        match target {
-            "psx" => Ok(necro_vm::psx::session::DESCRIPTION.to_string()),
-            _ => Err(JsValue::from_str(&format!("the debugger only knows the PlayStation (psx) so far, not '{target}'"))),
-        }
+        let d = match target {
+            "psx" => <Psx as Debuggable>::DESCRIPTION,
+            "genesis" => <Genesis as Debuggable>::DESCRIPTION,
+            _ => return Err(JsValue::from_str(&format!("the debugger knows psx and genesis, not '{target}'"))),
+        };
+        d.map(str::to_string)
+            .ok_or_else(|| JsValue::from_str(&format!("the VS Code debugger does not describe '{target}' yet")))
     }
 
     /// Runs up to `max_cycles`; JSON `{ cycle, stop }`.
@@ -119,10 +184,17 @@ impl Debugger {
         self.s.step_instr(n as i64) as f64
     }
 
-    /// Port 1's pad from the cursor on: its buttons, 1 = pressed (bit 0 Select ... 15 Square).
-    /// The press is recorded, so replays see it; whatever was recorded after the cursor is gone.
+    /// Port 1's pad from the cursor on: its buttons, 1 = pressed, as the machine's `Machine::input`
+    /// for port 0 reads them (the PlayStation: bit 0 Select ... 15 Square; the Mega Drive: bit 0
+    /// Up ... 7 Start). The press is recorded, so replays see it; whatever was recorded after the
+    /// cursor is gone.
     pub fn set_buttons(&mut self, buttons: u32) {
-        self.s.t.set_input(0, buttons & 0xFFFF)
+        self.s.set_input(0, buttons & 0xFFFF)
+    }
+
+    /// Input `value` on `port` from the cursor on (what it means depends on the machine).
+    pub fn input(&mut self, port: u32, value: u32) {
+        self.s.set_input(port, value)
     }
 
     pub fn seek(&mut self, cycle: f64) {
@@ -138,7 +210,9 @@ impl Debugger {
         self.s.state()
     }
 
-    /// `len` bytes at `addr`; `space` is "cpu" (the default), "vram" or "spu".
+    /// `len` bytes at `addr` in `space`, "cpu" (the default) or one of the machine's other spaces as
+    /// `Debugger.spaces(target)` lists them (the PlayStation's vram and spu, the Mega Drive's vram,
+    /// cram, vsram, z80 and frame).
     pub fn memory(&self, addr: u32, len: u32, space: Option<String>) -> Vec<u8> {
         self.s.memory(addr, len, space.as_deref().unwrap_or("cpu"))
     }
@@ -179,10 +253,10 @@ impl Debugger {
     }
 
     pub fn cycle(&self) -> f64 {
-        self.s.t.cycle() as f64
+        self.s.cycle() as f64
     }
 
     pub fn frontier(&self) -> f64 {
-        self.s.t.frontier() as f64
+        self.s.frontier() as f64
     }
 }

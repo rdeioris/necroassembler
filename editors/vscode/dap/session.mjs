@@ -151,7 +151,7 @@ export class Session {
   }
 
   lanes() {
-    return this.necro.Debugger.lanes();
+    return this.necro.Debugger.lanes(this.desc.machine);
   }
 
   /** What a panel draws: the state, the memories of the views asked for, and a timeline window. */

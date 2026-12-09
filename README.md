@@ -190,6 +190,35 @@ tests (`cargo test -p necro-vm`), by test programs in `tests/vm/psx`, and agains
 `tools/vm/compare.py`, which compares the instructions executed and the RAM. The PlayStation
 emulator tests also run under OpenBIOS in MAME.
 
+For the Mega Drive (`genesis`), **Debug** runs the program on a 68000 that is exact to the bus
+cycle and a VDP with the timing of its access slots. The editor tints the line of the instruction
+running strongly and the one already prefetched faintly; a column shows the instruction with its bus
+cycle and what the 68000 waits for, D0-D7, A0-A7, USP, SSP, SR with its flags, IRD and IRC, the
+system's lines (the interrupt level, the bus owner, the Z80's bus, reset and bank, the pad, TMSS)
+and memory (the 68000's space, VRAM, CRAM, VSRAM, the Z80's RAM and the frame buffer). The VDP
+column has tabs over one canvas: Display, with the beam's line and pixel marked; Plane A, Plane B
+and the window, unscrolled; Sprites, outlined over the display and listed in link order; the 2048
+tiles in a chosen palette; and CRAM. Hovering shows the pixel with the tile, palette and priority of
+the plane or sprite it comes from, and a button enlarges the view. Under it are the 24 registers
+decoded, the command latch, the FIFO's entries and the DMA in progress. The timeline's lanes are
+the 68000, the bus (with its owner: the 68000 or a VDP DMA), its waits and exceptions, interrupts,
+VDP commands and register writes, the access slots, the FIFO, DMA, the line (active, hblank,
+vblank), the Z80, the YM2612, the PSG and the pad. Its 3-button pad answers to the arrow keys, Z X C
+(A, B, C) and Enter (Start), a gamepad and the on-screen buttons, recorded and replayed as on the
+PlayStation; `examples/genesis/input.s` lights a label per button. The Z80 and the sound chips record
+what the 68000 gives them (bus requests, resets, banks, register writes) but don't run or play yet.
+A TAS instruction's write is lost, as on the console. The breakpoints `unmapped` and `tmss` (the VDP
+touched before TMSS is unlocked) are always on. The machine is checked by its own tests and by the
+test programs in `tests/vm/genesis`, and against MAME and BlastEm 1.0 with
+`tools/vm/compare.py --target genesis`, which compares the instructions executed, the cycles they
+took, work RAM, VRAM, CRAM and VSRAM, and with `--picture` MAME's picture; the timings no Sega
+document gives (DRAM refresh, the V counter's step) are measured against BlastEm.
+
+The Mega Drive's 68000 is also checked against SingleStepTests' vectors, which are never committed:
+`python3 tools/vm/fetch-68000-tests.py` downloads them into `target/68000-tests`, and
+`cargo test -p necro-vm --release --test m68k_vectors -- --nocapture` runs them (it skips when they
+are missing; `M68K_ONLY=MOVE.w,LEA` runs only those files, `M68K_SHOW=5` prints five failures per file).
+
 ## Hardware reference
 
 [docs/reference](docs/reference/README.md) has one document per target: the hardware, its memory

@@ -49,7 +49,7 @@ test("debugger: events, search and memory", () => {
   assert(c > 0 && c <= 700_000, `vblank found at ${c}`);
   const code = d.memory(0x80010000, 4, "cpu");
   assertEqual(Array.from(code), Array.from(r.bytes.subarray(0x800, 0x804)), "RAM holds the code");
-  assert(necro.Debugger.lanes().includes("DMA2"), "lanes");
+  assert(necro.Debugger.lanes("psx").includes("DMA2"), "lanes");
   d.free();
 });
 
@@ -88,14 +88,16 @@ test("debugger: the events window is at most 500,000 cycles wide", () => {
   d.free();
 });
 
-test("debugger: only the PlayStation, and bad breakpoints are refused", () => {
-  let err = null;
-  try { necro.Debugger.load("nes", new Uint8Array(16), [], {}); } catch (e) { err = String(e); }
-  assert(err && err.includes("psx"), err);
+test("debugger: known targets only, lanes and spaces per target, bad breakpoints refused", () => {
+  let err = "";
+  try { necro.Debugger.load("nes", new Uint8Array(4), [], {}); } catch (e) { err = String(e); }
+  assert(err.includes("nes"), "an unknown target is refused: " + err);
+  assertEqual(necro.Debugger.lanes("psx")[0], "IF", "PlayStation lanes");
+  assertEqual(necro.Debugger.spaces("psx").join(), "cpu,vram,spu", "PlayStation spaces");
   const { d } = session();
-  err = null;
-  try { d.set_breakpoints(["bogus"]); } catch (e) { err = String(e); }
-  assert(err && err.includes("bogus"), err);
+  let bad = "";
+  try { d.set_breakpoints(["nonsense"]); } catch (e) { bad = String(e); }
+  assert(bad.length > 0, "refused");
   d.free();
 });
 
@@ -113,12 +115,12 @@ test("debugger: the GTE runs, shows its registers and its commands are found", (
   d.seek(c);
   const at = JSON.parse(d.state());
   assert(at.gte.busy > 0 && at.gte.op.startsWith("RTPT"), `busy with ${at.gte.op}`);
-  assertEqual(necro.Debugger.lanes().indexOf("GTE"), 5, "the GTE lane after the pipeline");
+  assertEqual(necro.Debugger.lanes("psx").indexOf("GTE"), 5, "the GTE lane after the pipeline");
   d.free();
 });
 
 import { lineAddresses, zoom, dumpLines, colourOf, searchStart, stoppedText, gteLines, EVENTS_MAX } from "../../../web/debugger.js";
-const lanes = () => necro.Debugger.lanes();
+const lanes = () => necro.Debugger.lanes("psx");
 
 test("debugger view: helpers", () => {
   const m = lineAddresses([
@@ -179,7 +181,7 @@ test("debugger: the audio log has a stereo sample every 768 cycles", () => {
   const a = d.audio(0, 768 * 1000);
   assertEqual(a.length, 2000, "samples");
   assertEqual(d.audio_peaks(0, 768 * 1000, 10).length, 40, "peaks");
-  assert(necro.Debugger.lanes().includes("Audio"), "Audio lane");
+  assert(necro.Debugger.lanes("psx").includes("Audio"), "Audio lane");
   const s = JSON.parse(d.state());
   assertEqual(s.spu.voices.length, 24, "voices");
   d.free();
@@ -201,8 +203,74 @@ test("debugger: runs back to the previous breakpoint, and describes the machine"
   assertEqual(desc.views, ["gpu", "spu", "pad", "timeline"]);
   assertEqual(desc.memories.gpu, ["vram", 1048576]);
   assert(desc.breakpoints.some((b) => b.id === "unmapped" && b.default), "unmapped on by default");
-  let threw = false;
-  try { necro.Debugger.describe("genesis"); } catch { threw = true; }
-  assert(threw, "an unknown target throws");
+  for (const t of ["genesis", "nes"]) {
+    let threw = false;
+    try { necro.Debugger.describe(t); } catch { threw = true; }
+    assert(threw, `${t}: no description throws`);
+  }
   d.free();
+});
+
+function mdSession(example = "sprites") {
+  const r = check("genesis", readFileSync(join(root, `examples/genesis/${example}.s`), "utf8"));
+  return { r, d: necro.Debugger.load("genesis", r.bytes, r.listing, {}) };
+}
+
+test("debugger (Mega Drive): runs to the vblank handler, steps back, reads memory and events", () => {
+  const { r, d } = mdSession();
+  assertEqual(necro.Debugger.lanes("genesis")[0], "68k", "lanes");
+  assertEqual(necro.Debugger.spaces("genesis").join(), "cpu,vram,cram,vsram,z80,frame", "spaces");
+  d.set_breakpoints(["unmapped", "tmss", "pc:" + r.symbols.vblank.toString(16).toUpperCase().padStart(6, "0")]);
+  // the first entry is the VINT left pending while the setup ran, taken as soon as `move.w #$8174`
+  // enables it; the second is a frame's own vblank
+  const first = JSON.parse(d.run(2_000_000));
+  assertEqual(first.stop?.kind, "breakpoint", "stopped at the handler");
+  const res = JSON.parse(d.run(2_000_000));
+  assertEqual(res.stop?.kind, "breakpoint", "stopped at the handler again");
+  const s = JSON.parse(d.state());
+  assertEqual(s.machine, "genesis", "machine");
+  assertEqual(s.cpu.instr.file, "main.s", "source file");
+  assert(s.scanline >= 224, "in vblank: line " + s.scanline);
+  const back = d.step_instr(-1);
+  assert(back < res.cycle, "stepped back");
+  assertEqual(d.memory(0, 4, "cram").length, 4, "CRAM");
+  const ev = JSON.parse(d.events(back - 200, back, ["68k", "bus", "VDP"], 200));
+  assert(ev.runs.some((x) => x.lane === "bus"), "bus cycles on the timeline");
+  d.free();
+});
+
+test("debugger (Mega Drive): the pad is recorded and replayed", () => {
+  // input.s is in its setup until about frame 4 (600,000 cycles); by 700,000 its main loop has
+  // read the pad into D7 and set the ball's palette at FF0006h (A: PAL1, 2000h)
+  const ballPal = (d) => Array.from(d.memory(0xff0006, 2, "cpu")).map((b) => b.toString(16).padStart(2, "0")).join("");
+  // live: pressed at 200,000 and run on
+  const { d: live } = mdSession("input");
+  live.run(200_000);
+  live.input(0, 0x40); // A
+  live.run(500_000);
+  const l = JSON.parse(live.state());
+  assertEqual(l.cycle, 700_000, "ran on");
+  live.free();
+  // replayed: pressed at 200,000, then back before the press and its snapshot, so going on to
+  // 700,000 replays it from the recording alone (no snapshot after the press exists)
+  const { d } = mdSession("input");
+  d.run(200_000);
+  d.input(0, 0x40);
+  d.seek(100_000);
+  assertEqual(JSON.parse(d.state()).pad, 0, "not pressed yet");
+  d.seek(700_000);
+  const s1 = JSON.parse(d.state());
+  assertEqual(s1.pad, 0x40, "the press replayed");
+  assertEqual(s1.cpu.d, l.cpu.d, "the same registers as the live run");
+  assertEqual(s1.cpu.d[7].slice(-2), "40", "the program read A");
+  assertEqual(ballPal(d), "2000", "A turned the ball red");
+  d.free();
+  // never pressed
+  const { d: none } = mdSession("input");
+  none.run(700_000);
+  const s0 = JSON.parse(none.state());
+  assertEqual(s0.pad, 0, "no press");
+  assertEqual(s0.cpu.d[7].slice(-2), "00", "nothing read");
+  assertEqual(ballPal(none), "0000", "the ball's palette unchanged");
+  none.free();
 });

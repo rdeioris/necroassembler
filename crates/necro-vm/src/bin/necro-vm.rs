@@ -7,7 +7,17 @@
 //! instruction that finishes, from the first time the EXE's entry point does on, then the 2 MB
 //! of RAM. With --wav, the SPU's samples (one every 768 cycles) go to a 16-bit stereo 44 100 Hz
 //! WAV file. Stops early, with the reason on stderr, if the machine halts.
+//!
+//!     necro-vm --target genesis ROM.BIN [--frames N] [--trace FILE] [--dump DIR]
+//!
+//! Runs the Mega Drive from reset for N frames of time (default 2; a frame is 262 lines of 3420
+//! master clocks) and writes "cycle pc" for every instruction that finishes (the cycle of its last
+//! clock; a first line "# first instruction starts at cycle N" says when reset ended), then work
+//! RAM, VRAM, CRAM, VSRAM and the frame buffer to DIR as ram.bin, vram.bin, cram.bin, vsram.bin
+//! and frame.bin (320x240 big-endian words: bits 8-0 BBBGGGRRR, bits 10-9 the shade).
 
+use necro_vm::genesis::timing::{LINES, MCLK_PER_CPU, MCLK_PER_LINE};
+use necro_vm::genesis::Genesis;
 use necro_vm::psx::symbols::Symbols;
 use necro_vm::psx::{Bios, Psx};
 use necro_vm::{Machine, Trace};
@@ -19,34 +29,103 @@ fn fail(msg: &str) -> ! {
     exit(1)
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) != Some("trace") || args.len() < 2 {
-        fail(concat!(
-            "usage: necro-vm trace PROGRAM.EXE [--bios FILE --symbols FILE] [--cycles N] [--out FILE] [--ram FILE] ",
-            "[--wav FILE]"
-        ));
-    }
+/// The options after the positional arguments, `--name value` each.
+fn options(args: &[String]) -> std::collections::HashMap<String, String> {
     let mut opt = std::collections::HashMap::new();
-    let mut k = 2;
+    let mut k = 0;
     while k < args.len() {
         let Some(name) = args[k].strip_prefix("--") else { fail(&format!("unexpected argument '{}'", args[k])) };
         let Some(v) = args.get(k + 1) else { fail(&format!("--{name} needs a value")) };
         opt.insert(name.to_string(), v.clone());
         k += 2;
     }
+    opt
+}
+
+fn create(p: &str) -> Box<dyn Write> {
+    Box::new(std::io::BufWriter::new(std::fs::File::create(p).unwrap_or_else(|e| fail(&format!("{p}: {e}")))))
+}
+
+/// The 68000 clocks in `frames` frames from reset, rounded up.
+fn genesis_cycles(frames: u64) -> u64 {
+    (frames * LINES as u64 * MCLK_PER_LINE as u64).div_ceil(MCLK_PER_CPU as u64)
+}
+
+fn genesis(args: &[String]) {
+    const USAGE: &str = "usage: necro-vm --target genesis ROM.BIN [--frames N] [--trace FILE] [--dump DIR]";
+    let Some(rom) = args.first() else { fail(USAGE) };
+    let opt = options(&args[1..]);
+    let rom = std::fs::read(rom).unwrap_or_else(|e| fail(&format!("{rom}: {e}")));
+    let frames: u64 =
+        opt.get("frames").map(|c| c.parse().unwrap_or_else(|_| fail("--frames: not a number"))).unwrap_or(2);
+    let mut g = Genesis::new(&rom).unwrap_or_else(|e| fail(&e));
+    g.breakpoints.clear();
+    let mut out = opt.get("trace").map(|p| create(p));
+    let mut trace = Trace::default();
+    let cycles = genesis_cycles(frames);
+    let mut started = false;
+    while g.cycle() < cycles {
+        g.tick(&mut trace);
+        if !started && g.cpu.opcode().is_some() {
+            started = true;
+            if let Some(out) = out.as_mut() {
+                writeln!(out, "# first instruction starts at cycle {}", g.cycle() - 1).unwrap();
+            }
+        }
+        if let Some(why) = g.halted() {
+            eprintln!("necro-vm: stopped at cycle {}: {why}", g.cycle());
+            break;
+        }
+        if let (Some(pc), Some(out)) = (g.retired(), out.as_mut()) {
+            writeln!(out, "{} {pc:08X}", g.cycle() - 1).unwrap();
+        }
+    }
+    if let Some(out) = out.as_mut() {
+        out.flush().unwrap();
+    }
+    if let Some(dir) = opt.get("dump") {
+        std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("{dir}: {e}")));
+        let v = &g.sys.vdp;
+        for (name, mem) in
+            [("ram", &g.sys.ram), ("vram", &v.vram), ("cram", &v.cram), ("vsram", &v.vsram), ("frame", &v.frame_buffer)]
+        {
+            let p = std::path::Path::new(dir).join(format!("{name}.bin"));
+            std::fs::write(&p, mem.bytes()).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--target") {
+        match args.get(1).map(String::as_str) {
+            Some("genesis") => return genesis(&args[2..]),
+            Some("psx") => {}
+            _ => fail("--target: genesis or psx"),
+        }
+    }
+    let args: Vec<String> =
+        if args.first().map(String::as_str) == Some("--target") { args[2..].to_vec() } else { args };
+    if args.first().map(String::as_str) != Some("trace") || args.len() < 2 {
+        fail(concat!(
+            "usage: necro-vm trace PROGRAM.EXE [--bios FILE --symbols FILE] [--cycles N] [--out FILE] [--ram FILE] ",
+            "[--wav FILE]"
+        ));
+    }
+    let opt = options(&args[2..]);
     let read = |p: &str| std::fs::read(p).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
     let exe = read(&args[1]);
     let bios = opt.get("bios").map(|p| Bios {
         rom: read(p),
         symbols: opt.get("symbols").map(|s| Symbols::parse(&String::from_utf8_lossy(&read(s)))).unwrap_or_default(),
     });
-    let cycles: u64 = opt.get("cycles").map(|c| c.parse().unwrap_or_else(|_| fail("--cycles: not a number"))).unwrap_or(2 * 571_212);
+    let cycles: u64 =
+        opt.get("cycles").map(|c| c.parse().unwrap_or_else(|_| fail("--cycles: not a number"))).unwrap_or(2 * 571_212);
     let mut psx = Psx::new(&exe, bios).unwrap_or_else(|e| fail(&e));
     psx.breakpoints.clear();
     let entry = psx.exe.pc;
     let mut out: Box<dyn Write> = match opt.get("out") {
-        Some(p) => Box::new(std::io::BufWriter::new(std::fs::File::create(p).unwrap_or_else(|e| fail(&format!("{p}: {e}"))))),
+        Some(p) => create(p),
         None => Box::new(std::io::BufWriter::new(std::io::stdout())),
     };
     let mut trace = Trace::default();
@@ -99,7 +178,13 @@ fn wav(samples: &[i16]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::wav;
+    use super::{genesis_cycles, wav};
+
+    #[test]
+    fn a_genesis_frame_is_262_lines_of_3420_master_clocks() {
+        assert_eq!(genesis_cycles(1), 128_006, "128,005.7 rounded up");
+        assert_eq!(genesis_cycles(7), 896_040);
+    }
 
     #[test]
     fn a_wav_header_and_the_samples_after_it() {
