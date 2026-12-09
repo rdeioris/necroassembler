@@ -161,7 +161,61 @@ test("desk: every panel is registered under its kind and has what a window needs
     assertEqual(PANELS[kind].multi, true, kind + " can be opened more than once");
     assertEqual(PANELS[kind].modes, ["edit", "psx", "md"], kind + " in every mode");
   }
-  for (const w of defaultLayout("edit")) assert(PANELS[w.kind], "edit layout: " + w.kind);
+  for (const mode of ["edit", "psx"]) for (const w of defaultLayout(mode)) assert(PANELS[w.kind], `${mode} layout: ${w.kind}`);
+  for (const w of defaultLayout("md")) if (w.kind !== "md-vdp") assert(PANELS[w.kind], "md layout: " + w.kind);
+  assertEqual(PANELS.memory.multi, true, "memory can be opened more than once");
+  for (const kind of ["registers", "stop", "find", "timeline", "pad"]) assertEqual(PANELS[kind].modes, ["psx", "md"], kind + " when debugging");
+  for (const kind of ["psx-gpu", "psx-gte", "psx-spu"]) assertEqual(PANELS[kind].modes, ["psx"], kind + " for the PlayStation");
+  assert(!PANELS["legacy-debugger"], "the old debugger window is gone");
+});
+
+// A stand-in for a window's body, permissive enough for a panel to build into: every element a
+// panel looks for is a stub of its own, the same one each time it asks with the same selector.
+function fakeElement(doc) {
+  const found = new Map();
+  return {
+    ownerDocument: doc, innerHTML: "", textContent: "", value: "", title: "", className: "", hidden: false,
+    dataset: {}, style: {}, offsetParent: null, clientWidth: 0, clientHeight: 0, scrollTop: 0, width: 0, height: 0,
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    addEventListener() {}, removeEventListener() {}, append() {}, replaceChildren() {}, setAttribute() {},
+    setPointerCapture() {}, focus() {}, closest: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+    getContext: () => new Proxy({}, { get: () => () => {} }),
+    querySelector(sel) {
+      if (!found.has(sel)) found.set(sel, fakeElement(doc));
+      return found.get(sel);
+    },
+    querySelectorAll: () => [],
+  };
+}
+function fakeRoot() {
+  const view = {
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: () => 0, devicePixelRatio: 1,
+    getComputedStyle: () => ({ lineHeight: "20px", paddingTop: "0px" }),
+  };
+  const doc = { defaultView: view };
+  doc.createElement = () => fakeElement(doc);
+  return fakeElement(doc);
+}
+
+test("panels: every panel mounts, unmounts and gives its state", async () => {
+  for (const [kind, panel] of Object.entries(PANELS)) {
+    const ac = new AbortController();
+    const ctx = {
+      id: 1, kind, state: {}, signal: ac.signal, session: () => null,
+      on() {}, setTitle() {}, close() {}, open() {},
+      app: {
+        toolContext: () => ({}), target: () => "psx", toast() {}, jumpTo() {},
+        referenceIndex: () => Promise.resolve(null),
+      },
+    };
+    const mounted = panel.mount(fakeRoot(), ctx) ?? {};
+    if (mounted.state) assert(typeof mounted.state() === "object" && mounted.state() !== null, kind + ": state is an object");
+    ac.abort();
+    mounted.unmount?.();
+  }
+  await new Promise((r) => setTimeout(r, 0)); // what the panels queued (a missing tool closes itself)
 });
 
 test("desk: a layout reuses the open windows of its kinds, each once, and leaves the rest to open", () => {

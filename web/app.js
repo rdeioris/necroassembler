@@ -2,7 +2,10 @@
 // the tools and the reference, the menus, and starting and stopping the debugger.
 
 import init, { assemble, targets, mnemonics, symbols, Debugger } from "./pkg/necro_wasm.js";
-import { openDebugger } from "./debugger.js";
+import { createSession } from "./debugger.js";
+import { PSX, loadBios } from "./psx-view.js";
+import { MD } from "./md-view.js";
+import { MODE_OF } from "./desk/layouts.js";
 import { toolsFor, syntax, cpuOf, consoleOf } from "./tools/core.js";
 import { loadTools } from "./tools/index.js";
 import { wordAt } from "./tools/refsearch.js";
@@ -56,12 +59,16 @@ const app = {
   jumpTo: (line, column) => jumpTo(line, column),
   referenceIndex: () => (refIndex ??= fetch("reference/index.json").then((r) => (r.ok ? r.json() : null)).catch(() => null)),
 };
+// the cycle-level debugger (web/debugger.js): one session at a time, its windows in web/panels/
+const MACHINES = { psx: PSX, genesis: MD };
+let session = null;
+let bios; // OpenBIOS (web/bios), looked for the first time the PlayStation is debugged; null if missing
 function panelContext({ id, kind, state, signal, setTitle, close }) {
   return {
     id, kind, state, signal, setTitle, close, app,
     on: (event, fn) => bus.on(event, fn, signal),
     open: (k, s, o) => desktop.open(k, s, o),
-    session: () => null,
+    session: () => session,
   };
 }
 const desktop = createDesktop({
@@ -423,7 +430,7 @@ function showWindowMenu() {
   if (!menu.hidden) { menu.hidden = true; return; }
   menu.replaceChildren();
   for (const p of Object.values(PANELS)) {
-    if (!p.modes.includes(desktop.mode) || p.kind === "legacy-debugger" || p.kind === "tool") continue;
+    if (!p.modes.includes(desktop.mode) || p.kind === "tool") continue;
     const b = document.createElement("button");
     b.textContent = p.title;
     b.onclick = () => { menu.hidden = true; desktop.open(p.kind); };
@@ -493,25 +500,120 @@ $("tools").disabled = false;
 showFiles();
 if (failedTools.length) toast(`${failedTools.length} tool module(s) failed to load: see the console`);
 $("run").onclick = run;
-// the cycle-level debugger (web/debugger.js), for the targets that have a view module
-const DEBUG_TARGETS = ["psx", "genesis"];
-const debugReady = () => { $("debug").disabled = !DEBUG_TARGETS.includes($("target").value); };
-$("debug").onclick = async () => {
-  run();
-  if (!lastResult?.ok) return;
-  desktop.open("legacy-debugger");
+// the cycle-level debugger (web/debugger.js), for the targets it has a description of (MACHINES)
+const debugReady = () => { $("debug").disabled = !MACHINES[$("target").value]; };
+let starting = false; // while OpenBIOS is looked for: a second click doesn't start a second session
+async function startDebugging() {
+  if (starting) return;
+  starting = true;
   try {
-    await openDebugger({ Debugger, $, exe: lastResult.bytes, listing: lastResult.listing, target: $("target").value });
-    $("dbgclose").onclick = stopDebugging;
-  } catch (e) {
-    toast(String(e));
+    run();
+    if (!lastResult?.ok) return;
+    const target = $("target").value, desc = MACHINES[target];
+    if (!desc) return;
     stopDebugging();
+    if (target === "psx" && bios === undefined) bios = await loadBios();
+    if (!lastResult?.ok || $("target").value !== target) return; // changed while OpenBIOS was looked for
+    const useBios = target === "psx" && !!bios && localStorage.getItem("necro.openbios") === "1";
+    session = createSession({
+      Debugger, target, exe: lastResult.bytes, listing: lastResult.listing, desc,
+      emit: (event, value) => bus.emit(event, value),
+      frame: (fn) => requestAnimationFrame(fn),
+      gamepads: () => (navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : []),
+      options: { bios, useBios },
+    });
+    $("dbgbioslabel").hidden = target !== "psx";
+    $("dbgbios").disabled = !bios;
+    $("dbgbios").checked = useBios;
+    $("dbgbioslabel").title = bios
+      ? "Restart through OpenBIOS: the kernel boots, then the program is side-loaded at its shell"
+      : "web/bios/openbios.bin is missing: build it with tools/bios/build-openbios.sh, then run tools/build-web.sh";
+    $("dbgbar").hidden = false;
+    editor.setReadOnly(true);
+    desktop.setMode(MODE_OF[target]);
+    session.restart();
+  } finally {
+    starting = false;
   }
-};
-/** Closes the debugger and its window. */
-function stopDebugging() {
-  for (const id of desktop.find("legacy-debugger")) desktop.close(id);
 }
+
+/** Closes the debugger: its windows go with the debugging layout, and the editor is editable again. */
+function stopDebugging() {
+  if (!session) return;
+  const s = session;
+  session = null;
+  desktop.setMode("edit");
+  s.close();
+  $("dbgbar").hidden = true;
+  editor.setReadOnly(false);
+  editor.setBars([]);
+}
+
+// the editor follows the machine: the lines it is at and the breakpoints, tinted; paused, the
+// line it is at is scrolled into view
+function drawLines(s) {
+  if (!session || !s) return;
+  editor.setBars([...session.breakpoints.map(([line]) => [line, "dbg-bp"]), ...session.desc.sourceLines(s)]);
+}
+bus.on("refresh", ({ s }) => {
+  if (!session) return;
+  $("dbgpos").textContent = `cycle ${s.cycle.toLocaleString()} · ${session.desc.position(s)}`;
+  drawLines(s);
+  if (!session.running) {
+    const line = session.desc.focusLine(s);
+    if (line) editor.reveal(line);
+  }
+});
+bus.on("breakpoints", () => drawLines(session?.state));
+bus.on("running", (on) => { $("dbgrun").textContent = on ? "Stop" : "Run"; });
+bus.on("stop", (stop) => {
+  const kind = session?.desc.stopWindow(stop);
+  if (kind) desktop.open(kind);
+});
+
+$("debug").onclick = () => startDebugging().catch((e) => toast(String(e)));
+$("dbgbacki").onclick = () => session?.stepInstr(-1);
+$("dbgbackc").onclick = () => session?.stepCycle(-1);
+$("dbgfwdc").onclick = () => session?.stepCycle(1);
+$("dbgfwdi").onclick = () => session?.stepInstr(1);
+$("dbgrun").onclick = () => session?.toggleRun();
+$("dbgcursor").onclick = () => session?.runToLine(editor.caretLine());
+$("dbgclose").onclick = stopDebugging;
+$("dbgbios").onchange = () => {
+  localStorage.setItem("necro.openbios", $("dbgbios").checked ? "1" : "0");
+  session?.restart({ bios, useBios: $("dbgbios").checked });
+};
+
+// Keys while debugging: ←/→ step by instruction, Shift+←/→ by cycle, F5 runs or stops, F9 sets
+// or clears a breakpoint on the caret's line. While it runs, the pad's keys (web/pad.js) press
+// port 1's pad instead.
+function onKey(e) {
+  const S = session;
+  if (!S) return;
+  if (e.ctrlKey || e.altKey || e.metaKey) return; // the browser's own shortcuts
+  if (e.target !== editor.ta && e.target.closest?.("input, select, textarea, [contenteditable]")) return;
+  if (S.running && e.key !== "F5" && S.pad.key(e.code, true)) {
+    e.preventDefault();
+    return;
+  }
+  if (e.key === "F5") {
+    e.preventDefault();
+    S.toggleRun();
+  } else if (e.key === "F9") {
+    e.preventDefault();
+    S.toggleBreakpoint(editor.caretLine());
+  } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    e.preventDefault();
+    const n = e.key === "ArrowLeft" ? -1 : 1;
+    if (e.shiftKey) S.stepCycle(n); else S.stepInstr(n);
+  }
+}
+function onKeyUp(e) {
+  if (session?.running) session.pad.key(e.code, false);
+}
+document.addEventListener("keydown", onKey);
+document.addEventListener("keyup", onKeyUp);
+window.addEventListener("blur", () => session?.pad.release());
 $("download").onclick = download;
 editor.ta.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); run(); }

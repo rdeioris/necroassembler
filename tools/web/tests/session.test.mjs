@@ -183,3 +183,64 @@ test("session: the Mega Drive's session and description", () => {
   assertEqual(MD.stopWindow({ text: "anything" }), null, "no window for stops");
   h.s.close();
 });
+
+test("session: run, stop and run again before a frame make one run, not two", () => {
+  const h = psx();
+  h.s.restart();
+  h.s.run();
+  h.s.stop();
+  h.s.run();
+  assertEqual(h.frames.length, 2, "two ticks asked for");
+  h.frames.splice(0).forEach((f) => f());
+  assertEqual(h.frames.length, 1, "one run goes on");
+  h.s.stop();
+  h.flush();
+  h.s.close();
+});
+
+test("session: closed while a run or a step waits for its frame, nothing happens on it", () => {
+  const h = psx();
+  h.s.restart();
+  h.s.run();
+  h.s.close();
+  const before = h.events.length;
+  h.flush();
+  assertEqual(h.events.length, before, "the run's tick does nothing");
+  const k = psx();
+  k.s.restart();
+  k.s.stepInstr(1);
+  k.s.close();
+  const was = k.events.length;
+  k.flush();
+  assertEqual(k.events.length, was, "the step does nothing");
+});
+
+test("session: a run or a step that throws stops and says why", () => {
+  const h = psx();
+  h.s.restart();
+  h.s.dbg.run = () => { throw new Error("boom"); };
+  h.s.run();
+  h.flush();
+  assertEqual(h.s.running, false, "not running");
+  assertEqual(h.last("running"), false, "announced");
+  assertEqual(h.last("message").cls, "error", "an error");
+  assert(h.last("message").text.includes("boom"), "the error: " + h.last("message").text);
+  h.s.dbg.step_instr = () => { throw new Error("bang"); };
+  h.s.stepInstr(1);
+  h.flush();
+  assert(h.last("message").text.includes("bang"), "the step's error: " + h.last("message").text);
+  assertEqual(h.last("message").cls, "error", "an error");
+  h.s.close();
+});
+
+test("session: a restart that fails to load leaves no state of the program before", () => {
+  const desc = { ...PSX, options: (o) => { if (o.fail) throw new Error("no such BIOS"); return {}; } };
+  const h = harness("psx", "examples/psx/interrupts.s", desc);
+  h.s.restart();
+  assert(h.s.state, "a state");
+  h.s.restart({ fail: true });
+  assertEqual(h.s.state, null, "no state");
+  assertEqual(h.s.dbg, null, "no machine");
+  assertEqual(h.last("message").cls, "error", "said so");
+  h.s.close();
+});
