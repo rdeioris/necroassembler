@@ -24,7 +24,7 @@
   h3 { font-size:12px; color:var(--glow); margin:10px 0 4px; font-weight:600; }
   .t-dim { color:var(--dim); }
   .t-check { display:inline-flex; gap:4px; align-items:center; }
-  .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:4px 0; }
+  .dbg-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:4px 0; }
   #tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); padding:6px 0 0; }
   #tabs button { border:0; border-bottom:2px solid transparent; border-radius:0; background:none; color:var(--dim); padding:2px 10px; }
   #tabs button.on { color:var(--bone); border-bottom-color:var(--glow); }
@@ -40,6 +40,7 @@
   #dbgfifo .head { color:var(--dim); } #dbgfifo .full { color:var(--err); } #dbgfifo .cmd { color:var(--glow); }
   #dbgfifo .now { color:var(--warn); } #dbgfifo .word { padding-left:12px; }
   #dbgspu { font-size:11px; }
+  .spu-break { display:none; }
   #dbgspuhead { margin:0; white-space:pre; overflow-x:auto; }
   #dbgspustrip { width:100%; height:32px; image-rendering:pixelated; display:block; }
   #dbgspuvoices { border-collapse:collapse; }
@@ -62,24 +63,11 @@
 <nav id="tabs"></nav>
 <div id="status"></div>
 
-<section id="gpu" hidden>
-  <h3>GPU <select id="dbggpumode"><option value="vram">VRAM</option><option value="display">display</option></select>
-    <button id="dbggpubig" title="Enlarge">⤢</button></h3>
-  <div id="dbggpu"><canvas id="dbggpucanvas" width="1024" height="512"></canvas><div id="dbggpulegend"></div><div id="dbggpuinfo" class="t-dim"></div><ul id="dbgfifo"></ul></div>
-</section>
+<section id="gpu" hidden></section>
 
 <section id="spu" hidden>
   <h3>SPU</h3>
-  <div id="dbgspu">
-    <pre id="dbgspuhead"></pre>
-    <div class="row"><button id="dbgspuplay" title="Play the timeline's visible range">▶</button>
-      <button id="dbgspuplaycur" title="Play from the cursor to the furthest cycle reached">▶|</button>
-      <span hidden><label class="t-check"><input type="checkbox" id="dbgbpspuirq"> SPU IRQ</label>
-      <label class="t-check"><input type="checkbox" id="dbgbpkeyon"> key on</label>
-      <label class="t-check"><input type="checkbox" id="dbgbpvoiceend"> loop end</label></span></div>
-    <canvas id="dbgspustrip" width="512" height="16"></canvas><div id="dbgspulegend"></div>
-    <table id="dbgspuvoices"></table>
-  </div>
+  <div id="dbgspu"></div>
 </section>
 
 <h3>Pad 1 <span class="t-dim" id="dbgpadhint">keys and gamepads while running · paused, a click holds or lets go from the cursor on</span></h3>

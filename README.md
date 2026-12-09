@@ -143,17 +143,26 @@ the editor. Project files are kept in the browser and passed to the assembler fo
 `.include`. [web/tools/README.md](web/tools/README.md) explains how the tools are built;
 `node tools/web/run_tests.mjs` checks that what they emit assembles.
 
+The playground is a desktop: the editor, the output, every tool, the reference and each of the
+debugger's panels is a window that moves, resizes, snaps to the desktop's edges and to the other
+windows, rolls up to its title bar (double-click it) and minimizes to the taskbar. ⧉ detaches a
+window into a browser window of its own, where it keeps working: keys pressed there still step the
+debugger, and closing it puts the window back. **Windows** opens the mode's windows, tiles them or
+resets the layout. The layout is remembered per mode: one for editing and one for debugging each
+machine. Below 800 pixels of width, one window shows at a time.
+
 ### Debugger
 
 For the PlayStation, the playground's **Debug** button runs the program on a cycle-level machine
 (`crates/necro-vm`): the editor tints the line of the instruction in each of the R3000A's five
-pipeline stages, a column shows the stages with the cause of any stall, the registers, the
-system's state and memory (RAM, scratchpad, VRAM, sound RAM), the column beside it always shows
-the GPU's VRAM or display and, in tabs, the GTE's registers and the SPU's voices, and the bottom strip is a
-timeline of the pipeline, the bus, DMA, interrupts, timers, the GPU, SPU, an Audio lane with the SPU's output (the SPU tab plays it), MDEC, CD-ROM and
+pipeline stages, the CPU window shows the stages with the cause of any stall, the registers and the
+system's state, Memory windows show RAM, scratchpad, VRAM or sound RAM, the GPU, GTE and SPU windows show
+the GPU's VRAM or display, the GTE's registers and the SPU's voices, the Status window why it stopped and the
+breakpoints, and the Timeline window is a
+timeline of the pipeline, the bus, DMA, interrupts, timers, the GPU, SPU, an Audio lane with the SPU's output (the SPU window plays it), MDEC, CD-ROM and
 controller ports. ←/→ step by instruction and Shift+←/→ by cycle, both ways (the machine keeps
 snapshots and replays from them); clicking the timeline jumps to a cycle and dragging its ruler
-scrubs through time; F5 runs to a breakpoint, set with F9 on a line. The GTE is
+scrubs through time; F5 runs to a breakpoint, set with F9 on a line. The debugger's buttons are in the menu bar while it runs. The GTE is
 emulated bit for bit, checked against ps1-tests' 1,150 hardware cases and MAME: a GTE lane shows
 each command for as long as it keeps the GTE busy, and the GTE panel shows its registers.
 The SPU is emulated sample by sample (24 ADPCM voices, ADSR, the reverb, the capture buffers, the
@@ -165,7 +174,7 @@ a noise snare on R2, with a scope drawn from the capture buffers of voices 1 and
 
 A digital pad is plugged into port 1. While the program runs, the arrow keys, Z X A S (Cross,
 Circle, Square, Triangle), Q W E R (L1, R1, L2, R2), Enter (Start) and Backspace (Select) press
-it, and so does a gamepad; the on-screen pad under the GPU view lights the buttons held at the
+it, and so does a gamepad; the Pad 1 window lights the buttons held at the
 cursor. Every change is recorded at the cycle it happens and shows on the pad lane, so going
 back and running again replays the same presses, until a key is pressed or let go: that
 records a new future from there. Paused, a click on the on-screen pad holds or lets go of a

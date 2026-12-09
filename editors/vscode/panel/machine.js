@@ -3,17 +3,23 @@
 // own: it says what it wants on every refresh ("want"), and asks the extension to seek, press the
 // pad's buttons and play the audio. See protocol.mjs for the messages.
 //
-// The build copies this file, protocol.mjs (as protocol.js) and the views from web/ into the
-// extension's lib/views/, the page's <base href>.
+// The build copies this file, protocol.mjs (as protocol.js), the views from web/ and the panels'
+// web/panels/psx-gpu.js and psx-spu.js (into lib/views/panels/) into the extension's lib/views/,
+// the page's <base href>.
 
 import { mountGpuView } from "./gpu-view.js";
 import { mountSpuView, playSamples } from "./spu-view.js";
+import { html as gpuHtml } from "./panels/psx-gpu.js";
+import { html as spuHtml } from "./panels/psx-spu.js";
 import { padHtml, drawPad, padInput, heldNames, bit } from "./pad.js";
 import { LANE_H, LABEL_W, RULER_H, laneH, drawTimeline, cycleAt } from "./timeline-view.js";
 import { wantFor, zoomView, followCursor, memoryProxy, ALWAYS_SHOWN } from "./protocol.js";
 
 const vscode = acquireVsCodeApi();
 const $ = (id) => document.getElementById(id);
+// the GPU and SPU tabs' markup is the playground's windows' (web/panels/)
+$("gpu").innerHTML = gpuHtml;
+$("dbgspu").innerHTML = spuHtml;
 const canvas = $("timeline"), tip = $("tip");
 
 let description = null, lanes = [], tab = null;
