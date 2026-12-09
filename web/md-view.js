@@ -1,17 +1,14 @@
-// The Mega Drive's panels in the debugger (web/debugger.js keeps what every machine shares): the
-// 68000's instruction, prefetch, bus cycle and wait with their lines tinted in the editor, its
-// registers and SR, the system's lines (IPL, the bus owner, the Z80's bus, reset and bank, the
-// pad, TMSS), and the VDP column: the display, the planes, the window, the sprites, the tiles and
-// CRAM over one canvas, decoded here from the VDP's memories, with its registers, latch, FIFO and
-// DMA under it.
-//
-// The VDP's memories are read only on a full refresh, and only those the open tab draws: while
-// the program runs (light refreshes) the picture keeps the last one read, with the beam moving.
+// The Mega Drive as the debugger describes it (MD, below; web/debugger.js keeps what every
+// machine shares): the 68000's instruction, prefetch, bus cycle and wait with their lines tinted
+// in the editor, its registers and SR, the system's lines (IPL, the bus owner, the Z80's bus,
+// reset and bank, the pad, TMSS), and the decoding of the VDP's memories: CRAM colours, the
+// frame buffer, tiles, planes, sprites, and the pixel's source. The VDP's window, which draws
+// them, is web/panels/md-vdp.js.
 
 import { heldNames } from "./pad.js";
 
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
-const hex = (v, n) => (v >>> 0).toString(16).toUpperCase().padStart(n, "0");
+export const hex = (v, n) => (v >>> 0).toString(16).toUpperCase().padStart(n, "0");
 const be16 = (m, a) => (m[a & 0xFFFF] << 8) | m[(a + 1) & 0xFFFF];
 
 /** The search's event kinds: [kind, label]. Some kinds are emitted on two lanes, and the search
@@ -69,7 +66,7 @@ export function frameRgba(bytes, w, h, stride = w, out = new Uint8ClampedArray(w
 }
 
 /** Pixel (px, py) of 4-bit tile `n` (32 bytes in VRAM, the left pixel in the high nibble). */
-function nibble(vram, n, px, py) {
+export function nibble(vram, n, px, py) {
   const b = vram[((n & 0x7FF) * 32 + py * 4 + (px >> 1)) & 0xFFFF];
   return px & 1 ? b & 15 : b >> 4;
 }
@@ -90,7 +87,7 @@ function entryPixel(vram, e, px, py) {
 }
 
 /** A name table's word for cell (cx, cy); the table wraps within 8 KB, as the VDP reads it. */
-const cellEntry = (vram, base, wCells, cx, cy) => be16(vram, base | (((cy * wCells + cx) * 2) & 0x1FFF));
+export const cellEntry = (vram, base, wCells, cx, cy) => be16(vram, base | (((cy * wCells + cx) * 2) & 0x1FFF));
 
 /** A plane (from its name-table base, size in cells) as palette-and-index pixels, without
  *  scrolling: what the "Plane A/B/Window" tabs show. */
@@ -220,248 +217,18 @@ export function vdpLines(vdp) {
 }
 
 /** CRAM's 64 words as [r, g, b] each, flat. */
-function cramTable(cram) {
+export function cramTable(cram) {
   const t = new Uint8Array(64 * 3);
   for (let i = 0; i < 64; i++) t.set(cramRgb((cram[i * 2] << 8) | cram[i * 2 + 1]), i * 3);
   return t;
 }
 
 /** CRAM indexes as RGBA; colour 0 of a palette shows `bg` (a CRAM index) when it is not null. */
-function indexRgba(pixels, pal, bg, out) {
+export function indexRgba(pixels, pal, bg, out) {
   for (let i = 0; i < pixels.length; i++) {
     const c = (bg !== null && !(pixels[i] & 15) ? bg : pixels[i]) * 3, o = i * 4;
     out[o] = pal[c]; out[o + 1] = pal[c + 1]; out[o + 2] = pal[c + 2]; out[o + 3] = 255;
   }
-}
-
-const TILES_ROW = 64; // tiles per row in the Tiles tab: 2048 tiles are 512x256 pixels
-const SWATCH = 16;
-
-/** Mounts the Mega Drive's panels. `ctx` gives the page's $, the session's abort signal and what
- *  the panels call back into the shared page (see psx-view.js). */
-export async function mountView({ $, signal, refresh }) {
-  const listen = (el, ev, fn) => el.addEventListener(ev, fn, { signal });
-  for (const el of document.querySelectorAll(".dbg-psx")) el.hidden = true;
-  for (const el of document.querySelectorAll(".dbg-md")) el.hidden = false;
-
-  const canvas = $("dbgmdcanvas"), ctx = canvas.getContext("2d"), info = $("dbgmdinfo");
-  const palSelect = $("dbgmdpal"), spriteUl = $("dbgmdsprites"), view = $("dbgmdview");
-  let tab = "display";
-  // the last full draw: its picture, what draws over it, and what hovering asks
-  let pic = null;
-  const images = new Map(); // ImageData by size, reused
-  const imageOf = (w, h) => {
-    const k = w + "x" + h;
-    if (!images.has(k)) images.set(k, new ImageData(w, h));
-    return images.get(k);
-  };
-  let planeBuf = null;
-
-  // the tab's buttons and the controls only it has; the page keeps them across sessions, so a
-  // new session starts by showing its own tab
-  function applyTab(name) {
-    tab = name;
-    for (const b of document.querySelectorAll("#dbgmdtabs [data-tab]")) b.classList.toggle("on", b.dataset.tab === name);
-    palSelect.hidden = name !== "tiles";
-    spriteUl.hidden = name !== "sprites";
-    info.textContent = "";
-  }
-  function setTab(name) {
-    applyTab(name);
-    refresh();
-  }
-  applyTab(tab);
-  for (const b of document.querySelectorAll("#dbgmdtabs [data-tab]")) listen(b, "click", () => setTab(b.dataset.tab));
-  listen(palSelect, "change", () => refresh());
-  listen($("dbgmdbig"), "click", () => view.classList.toggle("big"));
-
-  // canvas pixel under the pointer: the canvas keeps its aspect (object-fit: contain)
-  listen(canvas, "mousemove", (e) => {
-    if (!pic?.hover) return;
-    const r = canvas.getBoundingClientRect();
-    const k = Math.min(r.width / canvas.width, r.height / canvas.height);
-    const x = Math.floor((e.clientX - r.left - (r.width - canvas.width * k) / 2) / k);
-    const y = Math.floor((e.clientY - r.top - (r.height - canvas.height * k) / 2) / k);
-    info.textContent = x >= 0 && y >= 0 && x < canvas.width && y < canvas.height ? pic.hover(x, y) : "";
-  });
-  listen(canvas, "mouseleave", () => { info.textContent = ""; });
-
-  function show(img, overlay, hover) {
-    if (canvas.width !== img.width) canvas.width = img.width;
-    if (canvas.height !== img.height) canvas.height = img.height;
-    pic = { img, overlay, hover };
-  }
-  function paint(s) {
-    if (!pic) return;
-    ctx.putImageData(pic.img, 0, 0);
-    pic.overlay?.(s);
-  }
-
-  const regsOf = (s) => s.vdp.regs.map((h) => parseInt(h, 16));
-  const pri = (p) => (p ? "high" : "low");
-  const sourceText = (q) => (q.tile === null ? `${q.layer}: palette ${q.pal} colour ${q.index & 15}`
-    : `${q.layer}: tile ${hex(q.tile, 3)} palette ${q.pal} colour ${q.index & 15} ${pri(q.pri)}`);
-
-  // the frame buffer, with what the Display and Sprites tabs need for hovering
-  function drawFrame(s, dbg, outline) {
-    const r = regsOf(s), L = layout(r);
-    const frame = dbg.memory(0, 320 * 240 * 2, "frame"), vram = dbg.memory(0, 0x10000, "vram");
-    const vsram = dbg.memory(0, 80, "vsram");
-    const img = imageOf(L.width, L.height);
-    frameRgba(frame, L.width, L.height, 320, img.data);
-    const sprites = spriteList(vram, L.sprites, L.h40);
-    const overlay = (now) => {
-      if (outline) {
-        ctx.strokeStyle = "#ff4fd8";
-        for (const sp of sprites) ctx.strokeRect(sp.x + 0.5, sp.y + 0.5, sp.w - 1, sp.h - 1);
-      }
-      // the beam: its line and, on it, its pixel
-      const line = now.vdp.line, px = now.vdp.pixel;
-      if (line < L.height) {
-        ctx.fillStyle = "#7dff4f80";
-        ctx.fillRect(0, line, L.width, 1);
-        if (px < L.width) { ctx.fillStyle = "#ffffff"; ctx.fillRect(px - 1, line - 1, 3, 3); }
-      }
-    };
-    show(img, overlay, (x, y) => {
-      const w = (frame[(y * 320 + x) * 2] << 8) | frame[(y * 320 + x) * 2 + 1];
-      const shade = ["", " shadow", " highlight", ""][(w >> 9) & 3];
-      return `(${x},${y}) BGR ${hex(w & 0x1FF, 3)}${shade} · ${sourceText(pixelSource(vram, vsram, r, sprites, x, y))}`;
-    });
-    if (outline) {
-      spriteUl.innerHTML = sprites.map((sp) => `<li>#${String(sp.n).padEnd(3)} (${sp.x},${sp.y}) ${sp.w}x${sp.h} tile ${hex(sp.tile, 3)} `
-        + `palette ${sp.pal} ${pri(sp.pri)}${sp.hflip ? " H" : ""}${sp.vflip ? " V" : ""} → ${sp.link}</li>`).join("")
-        || `<li class="t-dim">no sprites</li>`;
-    }
-  }
-
-  function drawPlane(s, dbg) {
-    const r = regsOf(s), L = layout(r);
-    const vram = dbg.memory(0, 0x10000, "vram"), pal = cramTable(dbg.memory(0, 128, "cram"));
-    const [base, w, h, name] = tab === "window" ? [L.window, L.windowW, 32, "window"]
-      : tab === "a" ? [L.planeA, L.planeW, L.planeH, "plane A"] : [L.planeB, L.planeW, L.planeH, "plane B"];
-    const p = planePixels(vram, base, w, h, planeBuf);
-    planeBuf = p.pixels;
-    const img = imageOf(p.width, p.height);
-    indexRgba(p.pixels, pal, L.bg, img.data);
-    show(img, null, (x, y) => {
-      const cx = x >> 3, cy = y >> 3, e = cellEntry(vram, base, w, cx, cy);
-      return `${name} (${x},${y}) cell ${cx},${cy} at ${hex(base | (((cy * w + cx) * 2) & 0x1FFF), 4)}: tile ${hex(e & 0x7FF, 3)} `
-        + `palette ${(e >> 13) & 3} colour ${p.pixels[y * p.width + x] & 15} ${pri(e & 0x8000)}`
-        + `${e & 0x800 ? " H" : ""}${e & 0x1000 ? " V" : ""}`;
-    });
-  }
-
-  function drawTiles(dbg) {
-    const vram = dbg.memory(0, 0x10000, "vram"), pal = cramTable(dbg.memory(0, 128, "cram"));
-    const p = +palSelect.value, W = TILES_ROW * 8;
-    const img = imageOf(W, (2048 / TILES_ROW) * 8), d = img.data;
-    for (let n = 0; n < 2048; n++) {
-      const ox = (n % TILES_ROW) * 8, oy = Math.floor(n / TILES_ROW) * 8;
-      for (let i = 0; i < 64; i++) {
-        const c = (p * 16 + nibble(vram, n, i & 7, i >> 3)) * 3, o = ((oy + (i >> 3)) * W + ox + (i & 7)) * 4;
-        d[o] = pal[c]; d[o + 1] = pal[c + 1]; d[o + 2] = pal[c + 2]; d[o + 3] = 255;
-      }
-    }
-    show(img, null, (x, y) => {
-      const n = (y >> 3) * TILES_ROW + (x >> 3);
-      return `tile ${hex(n, 3)} at ${hex(n * 32, 4)} · (${x & 7},${y & 7}) colour ${nibble(vram, n, x & 7, y & 7)}`;
-    });
-  }
-
-  function drawCram(dbg) {
-    const cram = dbg.memory(0, 128, "cram"), pal = cramTable(cram), img = imageOf(16 * SWATCH, 4 * SWATCH), d = img.data;
-    for (let y = 0; y < img.height; y++) {
-      for (let x = 0; x < img.width; x++) {
-        const c = ((y / SWATCH | 0) * 16 + (x / SWATCH | 0)) * 3, o = (y * img.width + x) * 4;
-        d[o] = pal[c]; d[o + 1] = pal[c + 1]; d[o + 2] = pal[c + 2]; d[o + 3] = 255;
-      }
-    }
-    show(img, null, (x, y) => {
-      const i = (y / SWATCH | 0) * 16 + (x / SWATCH | 0), w = (cram[i * 2] << 8) | cram[i * 2 + 1];
-      return `palette ${i >> 4} colour ${i & 15} (CRAM ${hex(i * 2, 2)}): ${hex(w, 4)} · R${(w >> 1) & 7} G${(w >> 5) & 7} B${(w >> 9) & 7}`;
-    });
-  }
-
-  function drawVdp(s, dbg, light) {
-    if (!light) {
-      if (tab === "display" || tab === "sprites") drawFrame(s, dbg, tab === "sprites");
-      else if (tab === "tiles") drawTiles(dbg);
-      else if (tab === "cram") drawCram(dbg);
-      else drawPlane(s, dbg);
-    }
-    paint(s);
-    $("dbgmdvdplines").textContent = vdpLines(s.vdp).join("\n");
-  }
-
-  function drawCpu(s) {
-    const c = s.cpu, where = (x) => (x?.file ? `${x.file}:${x.line}` : "");
-    const row = (name, text, at = "") => `<tr><td class="stage">${name}</td><td>${esc(text)}</td><td class="t-dim">${esc(at)}</td></tr>`;
-    $("dbgmdcpu").innerHTML = [
-      ...(c.exception ? [row("exception", c.exception)] : []),
-      row("instruction", c.instr ? `${c.instr.pc}  ${c.instr.text}` : "—", where(c.instr)),
-      row("next", c.next ? c.next.pc : "—", where(c.next)),
-      row("bus", c.bus ?? "idle"),
-      row("wait", c.wait ?? "none"),
-      row("SR", `${c.sr}  ${c.flags}`),
-    ].join("");
-  }
-
-  function drawRegs(s, p) {
-    const c = s.cpu, q = p?.cpu;
-    const cell = (name, v, old) => `<span class="${old !== undefined && old !== v ? "chg" : ""}">${name.padEnd(4)}${v}</span>`;
-    const items = [];
-    c.d.forEach((v, i) => items.push(cell("d" + i, v, q?.d[i])));
-    c.a.forEach((v, i) => items.push(cell("a" + i, v, q?.a[i])));
-    for (const k of ["usp", "ssp", "pc", "sr", "ird", "irc"]) items.push(cell(k, c[k], q?.[k]));
-    $("dbgmdregs").innerHTML = items.join("");
-  }
-
-  function drawSystem(s) {
-    const z = s.z80;
-    $("dbgmdsys").textContent = [
-      `IPL ${s.irq.ipl} · VINT ${s.vdp.vint ? "pending" : "-"} · HINT ${s.vdp.hint ? "pending" : "-"} · bus owner ${s.busowner}`,
-      `Z80 ${z.granted ? "bus taken by the 68000" : z.busreq ? "bus asked for, not granted (held in reset)" : "has its bus"} · ${z.reset ? "held in reset" : "out of reset"} · bank ${z.bank}`,
-      `pad 1: ${heldNames(s.pad, "genesis")} · TMSS ${s.tmss ? "unlocked" : "locked"}`,
-      `frame ${s.frame} · line ${s.scanline} · pixel ${s.pixel}`,
-    ].join("\n");
-  }
-
-  return {
-    target: "genesis",
-    spaces: ["cpu", "vram", "cram", "vsram", "z80", "frame"],
-    labels: { cpu: "68000 (ROM, RAM)", vram: "VRAM", cram: "CRAM", vsram: "VSRAM", z80: "Z80 RAM", frame: "frame buffer" },
-    spaceAddress: (space) => (space === "cpu" ? "00FF0000" : "00000000"),
-    /** Always on. */
-    breakpoints: ["unmapped", "tmss"],
-    kinds: KINDS,
-    options: () => ({}),
-    startMessage: () => "",
-    draw(s, prev, dbg, { light = false } = {}) {
-      drawCpu(s);
-      drawRegs(s, prev);
-      drawSystem(s);
-      drawVdp(s, dbg, light);
-    },
-    /** The instruction's line the strongest, the prefetched one's faintly. */
-    sourceLines(s) {
-      const bars = [];
-      if (main(s.cpu.next) !== undefined) bars.push([s.cpu.next.line, "dbg-s1"]);
-      if (main(s.cpu.instr) !== undefined) bars.push([s.cpu.instr.line, "dbg-s4"]);
-      return bars;
-    },
-    focusLine: (s) => main(s.cpu.instr) ?? main(s.cpu.next),
-    position: (s) => `frame ${s.frame} · line ${s.scanline}`,
-    hereSkip: ["68k", "bus"],
-    close() {
-      pic = null;
-      images.clear();
-      planeBuf = null;
-      info.textContent = "";
-      spriteUl.innerHTML = "";
-      view.classList.remove("big");
-    },
-  };
 }
 
 const main = (x) => (x?.file === "main.s" ? x.line : undefined);

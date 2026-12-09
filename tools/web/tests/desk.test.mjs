@@ -162,7 +162,8 @@ test("desk: every panel is registered under its kind and has what a window needs
     assertEqual(PANELS[kind].modes, ["edit", "psx", "md"], kind + " in every mode");
   }
   for (const mode of ["edit", "psx"]) for (const w of defaultLayout(mode)) assert(PANELS[w.kind], `${mode} layout: ${w.kind}`);
-  for (const w of defaultLayout("md")) if (w.kind !== "md-vdp") assert(PANELS[w.kind], "md layout: " + w.kind);
+  for (const w of defaultLayout("md")) assert(PANELS[w.kind], "md layout: " + w.kind);
+  assertEqual(PANELS["md-vdp"].modes, ["md"], "the VDP for the Mega Drive");
   assertEqual(PANELS.memory.multi, true, "memory can be opened more than once");
   for (const kind of ["registers", "stop", "find", "timeline", "pad"]) assertEqual(PANELS[kind].modes, ["psx", "md"], kind + " when debugging");
   for (const kind of ["psx-gpu", "psx-gte", "psx-spu"]) assertEqual(PANELS[kind].modes, ["psx"], kind + " for the PlayStation");

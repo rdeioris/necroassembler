@@ -1,6 +1,6 @@
 // web/md-view.js: CRAM colours, the frame buffer, tiles, planes, sprites and the VDP panel.
 import { test, assertEqual } from "../harness.mjs";
-import { cramRgb, frameRgba, tilePixels, planePixels, spriteList, vdpLines, pixelSource, layout, KINDS, mountView } from "../../../web/md-view.js";
+import { cramRgb, frameRgba, tilePixels, planePixels, spriteList, vdpLines, pixelSource, layout, KINDS } from "../../../web/md-view.js";
 
 test("md view: CRAM colours, shadow and highlight", () => {
   assertEqual(cramRgb(0x000E).join(), "252,0,0", "red at full: 7 steps of 36");
@@ -61,31 +61,6 @@ test("md view: the sprite table's base ignores bit 0 of register 5 in H40", () =
   assertEqual(layout(regs).sprites, 0xF200, "H32: every bit");
   regs[12] = 0x81;
   assertEqual(layout(regs).sprites, 0xF000, "H40: bit 0 ignored");
-});
-
-test("md view: a new session starts on the Display tab, whatever the page shows", async () => {
-  const el = (extra = {}) => {
-    const classes = new Set();
-    return { hidden: false, textContent: "", innerHTML: "", value: "0", width: 320, height: 224, dataset: {}, ...extra,
-      classList: { contains: (c) => classes.has(c), toggle(c, v) { (v ?? !classes.has(c)) ? classes.add(c) : classes.delete(c); }, remove(c) { classes.delete(c); } },
-      addEventListener() {}, getContext: () => ({}) };
-  };
-  const tabs = ["display", "a", "b", "window", "sprites", "tiles", "cram"].map((t) => el({ dataset: { tab: t } }));
-  const els = {};
-  const $ = (id) => (els[id] ??= el());
-  const saved = globalThis.document;
-  globalThis.document = { querySelectorAll: (q) => (q.includes("data-tab") ? tabs : []) };
-  try {
-    // what the last session left: the Tiles tab with its palette select
-    tabs[5].classList.toggle("on", true);
-    $("dbgmdpal").hidden = false;
-    $("dbgmdsprites").hidden = false;
-    await mountView({ $, signal: new AbortController().signal, refresh() {} });
-    assertEqual(tabs.filter((b) => b.classList.contains("on")).map((b) => b.dataset.tab).join(), "display", "the lit tab");
-    assertEqual($("dbgmdpal").hidden && $("dbgmdsprites").hidden, true, "the Tiles and Sprites controls hidden");
-  } finally {
-    globalThis.document = saved;
-  }
 });
 
 test("md view: the VDP panel decodes the registers", () => {

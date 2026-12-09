@@ -12,9 +12,10 @@ import pad from "./pad.js";
 import psxGpu from "./psx-gpu.js";
 import psxGte from "./psx-gte.js";
 import psxSpu from "./psx-spu.js";
+import mdVdp from "./md-vdp.js";
 import tool from "./tool.js";
 import reference from "./reference.js";
 
 export const PANELS = Object.fromEntries(
-  [editor, output, registers, memory, stop, find, timeline, pad, psxGpu, psxGte, psxSpu, tool, reference].map((p) => [p.kind, p]),
+  [editor, output, registers, memory, stop, find, timeline, pad, psxGpu, psxGte, psxSpu, mdVdp, tool, reference].map((p) => [p.kind, p]),
 );
