@@ -405,3 +405,69 @@ test("desk: on a small screen one window shows at a time, nothing is saved, and 
   assertEqual(saved.a, rect, "a is where it was");
   assertEqual(saved.b, { x: 0.5, y: 0.5, w: 0.5, h: 0.5 }, "b is where it was");
 });
+
+// a desktop whose size and media query the test drives, with its resize observer's callback kept
+function narrowPage(panelKinds = ["a", "b"], modesOf = () => ["edit", "psx"]) {
+  const f = fakePage();
+  let observed = null;
+  f.page.ResizeObserver = class { constructor(cb) { observed = cb; } observe() {} disconnect() {} };
+  const root = f.page.document.createElement("main");
+  const panels = Object.fromEntries(panelKinds.map((k) => [k, { kind: k, title: k.toUpperCase(), modes: modesOf(k), mount: () => ({}) }]));
+  const desktop = createDesktop({ root, taskbar: f.taskbar, panels, context: (c) => c, storage: f.storage, toast: (t) => f.toasts.push(t), keys: { down() {}, up() {} } });
+  const size = (w) => { root.clientWidth = w; observed?.(); };
+  return { ...f, root, desktop, size };
+}
+const rectOf = (desktop, kind) => desktop.rects()[kind];
+
+test("desk: a desktop started on a small screen keeps its layout when it widens", () => {
+  const t = narrowPage();
+  t.root.clientWidth = 375;
+  t.page.narrow(true);
+  const stored = serializeLayout([{ kind: "a", state: {}, rect }, { kind: "b", state: {}, rect: { x: 0.5, y: 0.5, w: 0.5, h: 0.5 } }]);
+  t.storage.setItem("necro.layout.edit", stored);
+  t.desktop.start("edit");
+  t.size(375);
+  t.size(1200);
+  t.page.narrow(false);
+  assertEqual(rectOf(t.desktop, "a"), { x: 0, y: 0, w: 600, h: 300 }, "a is half the wide desktop");
+  assertEqual(rectOf(t.desktop, "b"), { x: 600, y: 300, w: 600, h: 300 }, "b is the other half");
+  t.desktop.saveNow();
+  assertEqual(layoutOf(t.storage).find((w) => w.kind === "a").rect, rect, "and what is saved is the layout's fractions");
+});
+
+test("desk: changing mode on a small screen places the new windows at the wide size", () => {
+  const t = narrowPage();
+  const other = serializeLayout([{ kind: "a", state: {}, rect: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 } }]);
+  t.storage.setItem("necro.layout.psx", other);
+  t.desktop.start("edit");
+  t.page.narrow(true);
+  t.root.clientWidth = 375;
+  t.desktop.setMode("psx");
+  t.root.clientWidth = 1000;
+  t.size(1000);
+  t.page.narrow(false);
+  assertEqual(rectOf(t.desktop, "a"), { x: 250, y: 150, w: 500, h: 300 }, "a is where the psx layout puts it");
+});
+
+test("desk: on a small screen only the top window shows", () => {
+  const t = narrowPage();
+  t.storage.setItem("necro.layout.edit", serializeLayout([{ kind: "a", state: {}, rect }, { kind: "b", state: {}, rect }]));
+  t.desktop.start("edit");
+  t.page.narrow(true);
+  const hid = () => t.desktop.find("a").concat(t.desktop.find("b")).map((id) => t.desktop.hidden(id));
+  assertEqual(hid().filter((h) => !h).length, 1, "one window shows");
+  t.taskbar.children[0].onclick();
+  assertEqual(hid().filter((h) => !h).length, 1, "still one after the taskbar switches");
+  t.page.narrow(false);
+  assertEqual(hid().filter((h) => !h).length, 2, "both show again when wide");
+});
+
+test("desk: a pending detach entry says it is unavailable on a small screen", () => {
+  const t = narrowPage();
+  t.storage.setItem("necro.layout.edit", serializeLayout([{ kind: "a", state: {}, rect, detached: true }]));
+  t.desktop.start("edit");
+  t.page.narrow(true);
+  t.taskbar.children[0].onclick();
+  assert(t.toasts.some((x) => /small screens/.test(x)), "toast: " + t.toasts.join("|"));
+  assertEqual(t.popups.length, 0, "nothing detached");
+});

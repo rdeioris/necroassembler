@@ -24,10 +24,16 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
   // below 800 px of width: one window at a time, filling the desktop, switched from the taskbar
   const narrow = view.matchMedia("(max-width: 799.98px)");
   const compact = () => narrow.matches;
+  let lastDesk = null; // the desktop's size the windows' rects were last made for
   let quiet = false; // while a layout is being applied: what changes is not the user's
   let saveTimer = 0;
 
-  const deskSize = () => ({ w: root.clientWidth || 1, h: root.clientHeight || 1 });
+  // while compact the desktop is narrow, but the windows keep living at the wide size they were
+  // made for: the last one (lastDesk), or a wide guess if the page started narrow
+  const deskSize = () => {
+    if (compact() && !lastDesk) lastDesk = { w: Math.max(root.clientWidth, 800), h: root.clientHeight || 1 };
+    return compact() ? lastDesk : { w: root.clientWidth || 1, h: root.clientHeight || 1 };
+  };
   const shown = (w) => !w.minimized && !w.detached;
   const others = (id) => [...wins.values()].filter((w) => w.id !== id && shown(w)).map((w) => w.frame.rect);
 
@@ -55,7 +61,6 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
   // the desktop changes size with the page and with the menu bar above it, which wraps as its
   // contents change: a window that was inside the desktop is kept inside, smaller if it no longer
   // fits, and one the user left hanging off an edge keeps at least its title bar on it
-  let lastDesk = null;
   const pending = new Set(); // windows that were detached before a reload: their taskbar entry detaches them again
   // (not while compact: the windows keep their places under the CSS that fills the desktop, and
   // lastDesk stays the last wide size, so widening again rescales from it and distorts nothing)
@@ -250,7 +255,7 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
         b.textContent = "⧉ " + w.frame.title;
         b.title = "It was in its own browser window: click to put it back there";
         b.classList.add("pending");
-        b.onclick = () => detach(w.id);
+        b.onclick = () => (compact() ? toast("Detach is unavailable on small screens") : detach(w.id));
       }
       return b;
     });
@@ -287,9 +292,7 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
    * most once: the one of the same kind (for kinds opened more than once, the one with the same
    * state), which moves; only what is left is opened. */
   function applyLayout(list) {
-    // while compact the desktop is narrow: the rects are worked out against the last wide size
-    // (the first, if there was none), so widening rescales them from the size they were made for
-    const d = compact() ? lastDesk ?? deskSize() : deskSize();
+    const d = deskSize();
     if (!compact()) lastDesk = d;
     const found = matchWindows([...wins.values()], list, (k) => panels[k]?.multi, stateOf);
     list.forEach((item, i) => {
@@ -364,6 +367,9 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
     popups: () => [...wins.values()].map((w) => w.popup).filter(Boolean),
     get mode() { return mode; },
     find: (kind) => [...wins.values()].filter((w) => w.kind === kind).map((w) => w.id),
+    /** Each window's rect by kind, and whether a window is hidden: what a test looks at. */
+    rects: () => Object.fromEntries([...wins.values()].map((w) => [w.kind, { ...w.frame.rect }])),
+    hidden: (id) => wins.get(id).frame.el.hidden,
     api: (kind) => [...wins.values()].find((w) => w.kind === kind)?.mounted,
   };
 }
