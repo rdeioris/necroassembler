@@ -122,3 +122,39 @@ test("desk: layouts are kept per mode, and a stored one that doesn't parse is th
   saveLayout(full, "edit", mine);
   assertEqual(loadLayout(full, "edit"), defaultLayout("edit"), "storage refusing");
 });
+
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { PANELS } from "../../../web/panels/index.js";
+
+const web = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "web");
+
+test("desk: nothing in web/desk or web/panels uses the global document or window", () => {
+  const bad = [];
+  for (const dir of ["desk", "panels"]) {
+    for (const f of readdirSync(join(web, dir)).filter((f) => f.endsWith(".js"))) {
+      readFileSync(join(web, dir, f), "utf8").split("\n").forEach((line, i) => {
+        const t = line.trim();
+        if (t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")) return;
+        if (/(^|[^.\w$/])(document|window)\s*[.[(]/.test(line)) bad.push(`${dir}/${f}:${i + 1}: ${line.trim()}`);
+      });
+    }
+  }
+  assertEqual(bad, [], "uses of the global document or window");
+});
+
+test("desk: every panel is registered under its kind and has what a window needs", () => {
+  for (const [kind, p] of Object.entries(PANELS)) {
+    assertEqual(p.kind, kind, "kind");
+    assert(typeof p.title === "string" && p.title, kind + ": a title");
+    assert(typeof p.mount === "function", kind + ": mount");
+    assert(Array.isArray(p.modes) && p.modes.length, kind + ": modes");
+    assert(p.modes.every((m) => ["edit", "psx", "md"].includes(m)), kind + ": known modes");
+  }
+  for (const kind of ["editor", "output"]) {
+    assertEqual(PANELS[kind].closable, false, kind + " can't be closed");
+    assertEqual(PANELS[kind].modes, ["edit", "psx", "md"], kind + " in every mode");
+  }
+  for (const w of defaultLayout("edit")) assert(PANELS[w.kind], "edit layout: " + w.kind);
+});

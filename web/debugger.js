@@ -370,7 +370,6 @@ export async function openDebugger({ Debugger, $, exe, listing, target = "psx" }
     playing?.stop();
     dbg?.free();
     dbg = null;
-    document.body.classList.remove("debugging");
     $("dbg").hidden = true;
     $("dbgtl").hidden = true;
     $("dbglines").innerHTML = "";
@@ -386,7 +385,6 @@ export async function openDebugger({ Debugger, $, exe, listing, target = "psx" }
     }
   }
 
-  document.body.classList.add("debugging");
   $("dbg").hidden = false;
   $("dbgtl").hidden = false;
   ta.readOnly = true;
