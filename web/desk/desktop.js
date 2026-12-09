@@ -51,6 +51,7 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
   // fits, and one the user left hanging off an edge keeps at least its title bar on it
   let lastDesk = null;
   function desktopResized() {
+    if (!root.clientWidth || !root.clientHeight) return; // hidden: nothing to measure, keep what we had
     const d = deskSize(), was = lastDesk ?? d;
     lastDesk = d;
     if (d.w === was.w && d.h === was.h) return;

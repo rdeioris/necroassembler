@@ -67,8 +67,8 @@ const desktop = createDesktop({
   toast: (msg) => toast(msg),
 });
 desktop.start("edit");
-desktop.open("editor");
-desktop.open("output");
+// a stored layout without them still gets the page its source and its result
+for (const kind of ["editor", "output"]) if (!desktop.find(kind).length) desktop.open(kind);
 const editor = desktop.api("editor");
 const O = (id) => desktop.api("output").$(id);
 
