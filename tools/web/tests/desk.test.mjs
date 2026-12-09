@@ -207,7 +207,7 @@ test("panels: every panel mounts, unmounts and gives its state", async () => {
       id: 1, kind, state: {}, signal: ac.signal, session: () => null,
       on() {}, setTitle() {}, close() {}, open() {},
       app: {
-        toolContext: () => ({}), target: () => "psx", toast() {}, jumpTo() {},
+        toolContext: () => ({}), target: () => "psx",
         referenceIndex: () => Promise.resolve(null),
       },
     };

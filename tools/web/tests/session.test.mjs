@@ -244,3 +244,24 @@ test("session: a restart that fails to load leaves no state of the program befor
   assertEqual(h.last("message").cls, "error", "said so");
   h.s.close();
 });
+
+test("session: a machine that throws while seeking, searching, setting the pad or refreshing after steps shows the error", () => {
+  const h = psx();
+  h.s.restart();
+  const boom = () => { throw new Error("boom"); };
+  h.s.dbg.seek = boom;
+  h.s.seek(100);
+  assertEqual(h.last("message"), { text: "Error: boom", cls: "error" }, "seek");
+  h.s.dbg.find = boom;
+  h.s.find("pc", "0", true);
+  assertEqual(h.last("message").cls, "error", "find");
+  h.s.dbg.input = boom;
+  h.s.togglePad(PADS.psx.buttons[0]);
+  assertEqual(h.last("message").cls, "error", "the pad");
+  h.s.dbg.state = boom;
+  h.s.stepInstr(1);
+  h.flush();
+  assertEqual(h.last("message").cls, "error", "the refresh after a step");
+  delete h.s.dbg.state;
+  h.s.close();
+});

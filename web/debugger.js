@@ -93,6 +93,11 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     emit("message", note);
   }
 
+  // what the user asks of the machine: if it fails, the status line says so, as a run's tick does
+  const guarded = (fn) => (...args) => {
+    try { return fn(...args); } catch (e) { message(String(e), "error"); }
+  };
+
   function applyBreakpoints() {
     if (!dbg) return;
     const list = [...desc.alwaysBreak, ...extra, ...[...breakpoints.values()].map((a) => "pc:" + hex8(a))];
@@ -149,7 +154,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
       } catch (e) {
         message(String(e), "error");
       }
-      refresh();
+      try { refresh(); } catch (e) { message(String(e), "error"); }
     });
   }
 
@@ -299,8 +304,8 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     set view(v) { view = v; },
     get breakpoints() { return sorted(); },
     get options() { return opts; },
-    restart, run, stop, toggleRun, runToLine, toggleBreakpoint, setExtraBreakpoints, find, seek,
-    togglePad, audio, refresh, close,
+    restart, run, stop, toggleRun, runToLine, toggleBreakpoint, setExtraBreakpoints,
+    find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), audio, refresh, close,
     padShown: (s) => (padAt?.cycle === s.cycle ? padAt.held : s.pad),
     stepInstr: (n) => step((d) => d.step_instr(n)),
     stepCycle: (n) => step((d) => d.step_cycle(n)),

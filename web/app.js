@@ -55,8 +55,6 @@ let refIndex = null;
 const app = {
   toolContext: () => toolContext(),
   target: () => $("target").value,
-  toast: (msg) => toast(msg),
-  jumpTo: (line, column) => jumpTo(line, column),
   referenceIndex: () => (refIndex ??= fetch("reference/index.json").then((r) => (r.ok ? r.json() : null)).catch(() => null)),
 };
 // the cycle-level debugger (web/debugger.js): one session at a time, its windows in web/panels/
@@ -249,8 +247,6 @@ function download() {
   a.click();
   URL.revokeObjectURL(a.href);
 }
-
-// ------------------------------------------------------------------- project files
 
 // ------------------------------------------------------------------------------ examples
 // web/examples (written by tools/web/examples.mjs from examples/) holds a program for each
@@ -586,8 +582,9 @@ bus.on("refresh", ({ s }) => {
 });
 bus.on("breakpoints", () => drawLines(session?.state));
 bus.on("running", (on) => { $("dbgrun").textContent = on ? "Stop" : "Run"; });
+// a stop is about a window, brought to the front; an error with none is shown in the Status window
 bus.on("stop", (stop) => {
-  const kind = session?.desc.stopWindow(stop);
+  const kind = session?.desc.stopWindow(stop) ?? (stop.kind === "error" ? "stop" : null);
   if (kind) desktop.open(kind);
 });
 
