@@ -74,9 +74,11 @@ export function drawPeaks(g, peaks, x0, y, w, hgt) {
   }
 }
 
-/** Plays interleaved 16-bit stereo; returns something to stop it with. */
-export function playSamples(samples) {
-  const ctx = new AudioContext({ sampleRate: RATE });
+/** Plays interleaved 16-bit stereo; returns something to stop it with. `ctx`: an audio context
+ *  opened earlier, during the click that asked for the sound, for samples that arrive later (the
+ *  autoplay policy keeps a context opened outside a user gesture silent). It is closed at the end. */
+export function playSamples(samples, ctx = new AudioContext({ sampleRate: RATE })) {
+  ctx.resume?.().catch(() => {});
   const n = samples.length / 2;
   const buf = ctx.createBuffer(2, Math.max(1, n), RATE);
   const l = buf.getChannelData(0), r = buf.getChannelData(1);

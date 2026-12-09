@@ -7,7 +7,7 @@
 // extension's lib/views/, the page's <base href>.
 
 import { mountGpuView } from "./gpu-view.js";
-import { mountSpuView, playSamples } from "./spu-view.js";
+import { mountSpuView, playSamples, RATE } from "./spu-view.js";
 import { padHtml, drawPad, padInput, heldNames, bit } from "./pad.js";
 import { LANE_H, LABEL_W, RULER_H, laneH, drawTimeline, cycleAt } from "./timeline-view.js";
 import { wantFor, zoomView, followCursor, memoryProxy, ALWAYS_SHOWN } from "./protocol.js";
@@ -18,7 +18,7 @@ const canvas = $("timeline"), tip = $("tip");
 
 let description = null, lanes = [], tab = null;
 let snap = null, running = false, ended = false;
-let view = [0, 20_000], hits = [], drag = null, playing = null, note = "";
+let view = [0, 20_000], hits = [], drag = null, playing = null, audioCtx = null, note = "";
 let gpuView = null, spuView = null, mounted = null;
 
 const post = (m) => { if (!ended) vscode.postMessage(m); };
@@ -160,9 +160,14 @@ function drawTl() {
 function play(which) {
   playing?.stop();
   playing = null;
+  audioCtx?.close().catch(() => {});
+  audioCtx = null;
   if (!snap) return;
   const s = snap.state;
   const [a, b] = which === "view" ? view : [s.cycle, s.frontier];
+  // the samples come back later, outside this click: open the output now, while it is a user
+  // gesture, or the webview's autoplay policy keeps it silent
+  audioCtx = new AudioContext({ sampleRate: RATE });
   post({ type: "play", from: a, to: Math.min(b, s.frontier) });
 }
 
@@ -183,7 +188,9 @@ window.addEventListener("message", (e) => {
   else if (msg.type === "snapshot") onSnapshot(msg);
   else if (msg.type === "audio") {
     playing?.stop();
-    playing = playSamples(msg.samples);
+    const ctx = audioCtx;
+    audioCtx = null;
+    if (ctx) playing = playSamples(msg.samples, ctx);
   } else if (msg.type === "ended") end();
 });
 // the listener is in place: the extension can send "init"
