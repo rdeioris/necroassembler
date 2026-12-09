@@ -234,7 +234,7 @@ export function indexRgba(pixels, pal, bg, out) {
 const main = (x) => (x?.file === "main.s" ? x.line : undefined);
 const changedCell = (name, v, old) => `<span class="${old !== undefined && old !== v ? "chg" : ""}">${name.padEnd(4)}${v}</span>`;
 
-// MD.cpuSections replaces the old view's drawCpu and drawSystem, which Task 7 removes with mountView.
+// MD.cpuSections replaces the old view's drawCpu and drawSystem.
 /** The Mega Drive as the debugger's session and windows see it. No DOM. */
 export const MD = {
   target: "genesis",

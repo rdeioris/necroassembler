@@ -42,8 +42,7 @@ export default {
     };
     let planeBuf = null;
 
-    // the tab's buttons and the controls only it has; the page keeps them across sessions, so a
-    // new session starts by showing its own tab
+    // shows the tab: its button lit, and the controls only it has (the palette for Tiles, the list for Sprites)
     function applyTab(name) {
       tab = name;
       for (const b of root.querySelectorAll("#dbgmdtabs [data-tab]")) b.classList.toggle("on", b.dataset.tab === name);

@@ -61,12 +61,16 @@ export function saveLayout(storage, mode, windows) {
  * (for kinds opened more than once, one whose state is the item's), each window at most once.
  * `windows`: [{ kind }]; `multi(kind)`; `stateOf(window)`. */
 export function matchWindows(windows, items, multi, stateOf) {
-  const taken = new Set();
-  return items.map((item) => {
-    const same = multi(item.kind) ? JSON.stringify(item.state ?? {}) : null;
-    const w = windows.find((x) => x.kind === item.kind && !taken.has(x)
-      && (same === null || JSON.stringify(stateOf(x) ?? {}) === same));
-    if (w) taken.add(w);
-    return w ?? null;
+  const taken = new Set(), result = items.map(() => null);
+  const claim = (i, ok) => {
+    const w = windows.find((x) => x.kind === items[i].kind && !taken.has(x) && ok(x));
+    if (w) { taken.add(w); result[i] = w; }
+  };
+  const key = (v) => JSON.stringify(v ?? {});
+  items.forEach((item, i) => claim(i, multi(item.kind) ? (x) => key(stateOf(x)) === key(item.state) : () => true));
+  // an item with no state of its own (the default layout's Memory) takes any window of its kind still open
+  items.forEach((item, i) => {
+    if (!result[i] && multi(item.kind) && key(item.state) === "{}") claim(i, () => true);
   });
+  return result;
 }

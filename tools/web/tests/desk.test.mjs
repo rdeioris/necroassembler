@@ -233,4 +233,8 @@ test("desk: a layout reuses the open windows of its kinds, each once, and leaves
   assertEqual(matchWindows(ws, items, multi, stateOf).map((w) => w?.id ?? null), [1, 3, 2, null, 4, null], "matches");
   const mem = [{ kind: "memory", state: {} }];
   assertEqual(matchWindows([ws[1]], [mem[0], mem[0]], multi, () => ({})).map((w) => w?.id ?? null), [2, null], "the same window is not claimed twice");
+  const open = { id: 9, kind: "memory", s: { space: "cpu", addr: 64 } };
+  assertEqual(matchWindows([open], [{ kind: "memory", state: {} }], multi, stateOf).map((w) => w?.id ?? null), [9], "an empty-state item reuses a Memory window with an address");
+  assertEqual(matchWindows([open], [{ kind: "memory" }, { kind: "memory", state: {} }], multi, stateOf).map((w) => w?.id ?? null), [9, null], "two empty-state items claim one window once");
+  assertEqual(matchWindows([{ id: 8, kind: "tool", s: { id: 1 } }], [{ kind: "tool", state: { id: 2 } }], multi, stateOf).map((w) => w?.id ?? null), [null], "a tool with another id doesn't match");
 });
