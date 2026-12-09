@@ -56,3 +56,17 @@ export function loadLayout(storage, mode) {
 export function saveLayout(storage, mode, windows) {
   try { storage.setItem(layoutKey(mode), serializeLayout(windows)); } catch { /* storage full or refused */ }
 }
+
+/** For each item of a layout, the open window it should reuse, or null: a window of the same kind
+ * (for kinds opened more than once, one whose state is the item's), each window at most once.
+ * `windows`: [{ kind }]; `multi(kind)`; `stateOf(window)`. */
+export function matchWindows(windows, items, multi, stateOf) {
+  const taken = new Set();
+  return items.map((item) => {
+    const same = multi(item.kind) ? JSON.stringify(item.state ?? {}) : null;
+    const w = windows.find((x) => x.kind === item.kind && !taken.has(x)
+      && (same === null || JSON.stringify(stateOf(x) ?? {}) === same));
+    if (w) taken.add(w);
+    return w ?? null;
+  });
+}

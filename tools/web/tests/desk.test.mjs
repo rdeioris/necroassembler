@@ -5,7 +5,7 @@ import {
   tile, raise, serializeLayout, parseLayout,
 } from "../../../web/desk/geometry.js";
 import { createBus } from "../../../web/desk/bus.js";
-import { DEFAULTS, MODE_OF, defaultLayout, layoutKey, loadLayout, saveLayout } from "../../../web/desk/layouts.js";
+import { DEFAULTS, MODE_OF, defaultLayout, layoutKey, loadLayout, saveLayout, matchWindows } from "../../../web/desk/layouts.js";
 
 const desk = { w: 1000, h: 600 };
 
@@ -157,4 +157,20 @@ test("desk: every panel is registered under its kind and has what a window needs
     assertEqual(PANELS[kind].modes, ["edit", "psx", "md"], kind + " in every mode");
   }
   for (const w of defaultLayout("edit")) assert(PANELS[w.kind], "edit layout: " + w.kind);
+});
+
+test("desk: a layout reuses the open windows of its kinds, each once, and leaves the rest to open", () => {
+  const ws = [
+    { id: 1, kind: "editor", s: {} }, { id: 2, kind: "memory", s: { address: 16 } },
+    { id: 3, kind: "memory", s: { address: 32 } }, { id: 4, kind: "tool", s: { name: "a" } },
+  ];
+  const multi = (k) => k === "memory" || k === "tool", stateOf = (w) => w.s;
+  const items = [
+    { kind: "editor", state: {} }, { kind: "memory", state: { address: 32 } },
+    { kind: "memory", state: { address: 16 } }, { kind: "memory", state: { address: 48 } },
+    { kind: "tool", state: { name: "a" } }, { kind: "tool", state: { name: "a" } },
+  ];
+  assertEqual(matchWindows(ws, items, multi, stateOf).map((w) => w?.id ?? null), [1, 3, 2, null, 4, null], "matches");
+  const mem = [{ kind: "memory", state: {} }];
+  assertEqual(matchWindows([ws[1]], [mem[0], mem[0]], multi, () => ({})).map((w) => w?.id ?? null), [2, null], "the same window is not claimed twice");
 });

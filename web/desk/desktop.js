@@ -3,9 +3,9 @@
 // the taskbar. Each window gets a ResizeObserver from the document its body is in, which tells the
 // panel (at most once a frame) that its body changed size.
 
-import { clampRect, snapMove, snapResize, raise, fromFractions } from "./geometry.js";
+import { clampRect, snapMove, snapResize, raise, toFractions, fromFractions, tile } from "./geometry.js";
 import { createWindow } from "./window.js";
-import { defaultLayout } from "./layouts.js";
+import { defaultLayout, loadLayout, saveLayout, matchWindows } from "./layouts.js";
 
 let nextId = 1;
 
@@ -17,6 +17,9 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
   const wins = new Map(); // id -> { id, kind, frame, mounted, ac, state, rolled, minimized, detached, popup, observer }
   let order = []; // ids, bottom first
   let mode = "edit";
+  const view = doc.defaultView;
+  let quiet = false; // while a layout is being applied: what changes is not the user's
+  let saveTimer = 0;
 
   const deskSize = () => ({ w: root.clientWidth || 1, h: root.clientHeight || 1 });
   const shown = (w) => !w.minimized && !w.detached;
@@ -50,16 +53,12 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
   function desktopResized() {
     const d = deskSize(), was = lastDesk ?? d;
     lastDesk = d;
-    for (const w of wins.values()) {
-      const r = w.frame.rect;
-      const inside = r.x >= 0 && r.y >= 0 && r.x + r.w <= was.w && r.y + r.h <= was.h;
-      if (!inside) { w.frame.place(clampRect(r, d)); continue; }
-      const nw = Math.min(r.w, d.w), nh = Math.min(r.h, d.h);
-      w.frame.place(clampRect({ x: Math.min(r.x, d.w - nw), y: Math.min(r.y, d.h - nh), w: nw, h: nh }, d));
-    }
+    if (d.w === was.w && d.h === was.h) return;
+    for (const w of wins.values()) w.frame.place(clampRect(fromFractions(toFractions(w.frame.rect, was), d), d));
+    changed();
   }
-  const deskView = doc.defaultView;
-  new deskView.ResizeObserver(() => desktopResized()).observe(root);
+  new view.ResizeObserver(() => desktopResized()).observe(root);
+  view.addEventListener("pagehide", saveNow);
 
   function open(kind, state = {}, { rect = null, rolled = false, minimized = false, reuse = false } = {}) {
     const panel = panels[kind];
@@ -187,18 +186,42 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
     taskbar.replaceChildren(...buttons);
   }
 
-  // Task 3 saves the layout here
-  function changed() {}
+  // what a window reopens with: the panel's own state if it has one
+  function stateOf(w) {
+    try { return w.mounted?.state?.() ?? w.state; } catch { return w.state; }
+  }
 
-  /** Opens the windows of a layout (rects in fractions), or moves the open window of the same kind. */
+  /** The open windows as a layout, bottom first. */
+  function snapshot() {
+    const d = deskSize();
+    return order.map((id) => wins.get(id)).map((w) => ({
+      kind: w.kind, state: stateOf(w), rect: toFractions(w.frame.rect, d),
+      rolled: w.rolled, minimized: w.minimized, detached: w.detached,
+    }));
+  }
+
+  // a window changed: the mode's layout is saved a moment later, once for a burst of changes
+  function changed() {
+    if (quiet) return;
+    view.clearTimeout(saveTimer);
+    saveTimer = view.setTimeout(saveNow, 300);
+  }
+
+  function saveNow() {
+    view.clearTimeout(saveTimer);
+    if (!quiet) saveLayout(storage, mode, snapshot());
+  }
+
+  /** Opens the windows of a layout (rects in fractions). Windows already open are reused, each at
+   * most once: the one of the same kind (for kinds opened more than once, the one with the same
+   * state), which moves; only what is left is opened. */
   function applyLayout(list) {
     const d = deskSize();
     lastDesk = d;
-    for (const item of list) {
-      const panel = panels[item.kind];
-      if (!panel) continue;
-      const rect = fromFractions(item.rect, d);
-      const had = !panel.multi && [...wins.values()].find((w) => w.kind === item.kind);
+    const found = matchWindows([...wins.values()], list, (k) => panels[k]?.multi, stateOf);
+    list.forEach((item, i) => {
+      if (!panels[item.kind]) return;
+      const rect = fromFractions(item.rect, d), had = found[i];
       if (had) {
         had.frame.place(clampRect(rect, d));
         had.rolled = item.rolled;
@@ -208,18 +231,55 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
       } else {
         open(item.kind, item.state, { rect, rolled: item.rolled, minimized: item.minimized });
       }
-    }
+    });
     redraw();
   }
 
-  /** Opens the mode's layout. */
+  /** Opens the mode's stored layout (or its default). */
   function start(m = "edit") {
     mode = m;
-    applyLayout(defaultLayout(m));
+    quiet = true;
+    try { applyLayout(loadLayout(storage, m)); } finally { quiet = false; }
+    lastDesk = deskSize();
+  }
+
+  /** Saves this mode's layout, closes the windows that don't belong to the next, and opens the
+   * next's: the windows both have (the editor, the output, tools) stay open and move. */
+  function setMode(next) {
+    if (next === mode) return;
+    saveNow();
+    quiet = true;
+    try {
+      mode = next;
+      for (const w of [...wins.values()]) if (!panels[w.kind].modes.includes(next)) close(w.id);
+      applyLayout(loadLayout(storage, next));
+    } finally {
+      quiet = false;
+    }
+  }
+
+  /** The mode's default layout: its windows go back to their places, missing ones open, and the
+   * others (tools, a second memory window...) stay where they are. */
+  function reset() {
+    quiet = true;
+    try { applyLayout(defaultLayout(mode)); } finally { quiet = false; }
+    saveNow();
+  }
+
+  /** The windows that are shown, rolled down, in a grid over the whole desktop. */
+  function tileAll() {
+    const d = deskSize(), ids = order.filter((id) => shown(wins.get(id))), rects = tile(ids.length, d);
+    ids.forEach((id, i) => {
+      const w = wins.get(id);
+      w.rolled = false;
+      w.frame.setRolled(false);
+      w.frame.place(clampRect(rects[i], d));
+    });
+    changed();
   }
 
   return {
-    open, close, focus, minimize, restore, roll, start,
+    open, close, focus, minimize, restore, roll, start, setMode, reset, tile: tileAll, saveNow,
     get mode() { return mode; },
     find: (kind) => [...wins.values()].filter((w) => w.kind === kind).map((w) => w.id),
     api: (kind) => [...wins.values()].find((w) => w.kind === kind)?.mounted,

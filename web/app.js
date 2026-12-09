@@ -447,6 +447,17 @@ function showWindowMenu() {
     b.onclick = () => { menu.hidden = true; desktop.open(p.kind); };
     menu.append(b);
   }
+  const sep = document.createElement("div");
+  sep.className = "sep";
+  const tileB = document.createElement("button");
+  tileB.textContent = "Tile";
+  tileB.title = "Arrange the windows in a grid over the desktop";
+  tileB.onclick = () => { menu.hidden = true; desktop.tile(); };
+  const resetB = document.createElement("button");
+  resetB.textContent = "Reset layout";
+  resetB.title = "Put this mode's windows back where they start";
+  resetB.onclick = () => { menu.hidden = true; desktop.reset(); };
+  menu.append(sep, tileB, resetB);
   placeMenu(menu, $("windows"));
 }
 $("windows").onclick = showWindowMenu;
