@@ -427,8 +427,6 @@ export async function mountView({ $, signal, refresh }) {
     ].join("\n");
   }
 
-  const main = (x) => (x?.file === "main.s" ? x.line : undefined);
-
   return {
     target: "genesis",
     spaces: ["cpu", "vram", "cram", "vsram", "z80", "frame"],
@@ -465,3 +463,61 @@ export async function mountView({ $, signal, refresh }) {
     },
   };
 }
+
+const main = (x) => (x?.file === "main.s" ? x.line : undefined);
+const changedCell = (name, v, old) => `<span class="${old !== undefined && old !== v ? "chg" : ""}">${name.padEnd(4)}${v}</span>`;
+
+// MD.cpuSections replaces the old view's drawCpu and drawSystem, which Task 7 removes with mountView.
+/** The Mega Drive as the debugger's session and windows see it. No DOM. */
+export const MD = {
+  target: "genesis",
+  cpu: "68000",
+  spaces: ["cpu", "vram", "cram", "vsram", "z80", "frame"],
+  labels: { cpu: "68000 (ROM, RAM)", vram: "VRAM", cram: "CRAM", vsram: "VSRAM", z80: "Z80 RAM", frame: "frame buffer" },
+  spaceAddress: (space) => (space === "cpu" ? "00FF0000" : "00000000"),
+  kinds: KINDS,
+  /** Always on. */
+  alwaysBreak: ["unmapped", "tmss"],
+  options: () => ({}),
+  startMessage: () => "",
+  /** The CPU window: the 68000's instruction, prefetch, bus and wait, its registers, the system. */
+  cpuSections(s, p) {
+    const c = s.cpu, q = p?.cpu, where = (x) => (x?.file ? `${x.file}:${x.line}` : "");
+    const row = (name, text, at = "") => `<tr><td class="stage">${name}</td><td>${esc(text)}</td><td class="t-dim">${esc(at)}</td></tr>`;
+    const rows = [
+      ...(c.exception ? [row("exception", c.exception)] : []),
+      row("instruction", c.instr ? `${c.instr.pc}  ${c.instr.text}` : "—", where(c.instr)),
+      row("next", c.next ? c.next.pc : "—", where(c.next)),
+      row("bus", c.bus ?? "idle"),
+      row("wait", c.wait ?? "none"),
+      row("SR", `${c.sr}  ${c.flags}`),
+    ];
+    const regs = [];
+    c.d.forEach((v, i) => regs.push(changedCell("d" + i, v, q?.d[i])));
+    c.a.forEach((v, i) => regs.push(changedCell("a" + i, v, q?.a[i])));
+    for (const k of ["usp", "ssp", "pc", "sr", "ird", "irc"]) regs.push(changedCell(k, c[k], q?.[k]));
+    const z = s.z80;
+    const system = [
+      `IPL ${s.irq.ipl} · VINT ${s.vdp.vint ? "pending" : "-"} · HINT ${s.vdp.hint ? "pending" : "-"} · bus owner ${s.busowner}`,
+      `Z80 ${z.granted ? "bus taken by the 68000" : z.busreq ? "bus asked for, not granted (held in reset)" : "has its bus"} · ${z.reset ? "held in reset" : "out of reset"} · bank ${z.bank}`,
+      `pad 1: ${heldNames(s.pad, "genesis")} · TMSS ${s.tmss ? "unlocked" : "locked"}`,
+      `frame ${s.frame} · line ${s.scanline} · pixel ${s.pixel}`,
+    ];
+    return [
+      { title: "68000", html: `<table class="dbg-table">${rows.join("")}</table>` },
+      { title: "Registers", html: `<div class="dbg-regs">${regs.join("")}</div>` },
+      { title: "System", html: `<pre class="dbg-pre">${esc(system.join("\n"))}</pre>` },
+    ];
+  },
+  /** The instruction's line the strongest, the prefetched one's faintly. */
+  sourceLines(s) {
+    const bars = [];
+    if (main(s.cpu.next) !== undefined) bars.push([s.cpu.next.line, "dbg-s1"]);
+    if (main(s.cpu.instr) !== undefined) bars.push([s.cpu.instr.line, "dbg-s4"]);
+    return bars;
+  },
+  focusLine: (s) => main(s.cpu.instr) ?? main(s.cpu.next),
+  position: (s) => `frame ${s.frame} · line ${s.scanline}`,
+  hereSkip: ["68k", "bus"],
+  stopWindow: () => null,
+};

@@ -527,3 +527,233 @@ export async function openDebugger({ Debugger, $, exe, listing, target = "psx" }
   current = { close };
   return current;
 }
+
+/**
+ * A debugging session of one program: the WASM Debugger, the user's breakpoints, running in
+ * chunks of RUN_CHUNK cycles a frame, stepping (the steps asked for before a frame are applied
+ * together, with one refresh, so a held key can't pile redraws up), search, the timeline's view,
+ * port 1's pad and the audio. No DOM: what changes is announced with emit(event, value):
+ *   "refresh"     { s, prev, light }  the machine's state after anything moved it (light while running)
+ *   "message"     { text, cls }       the status line; "" clears it
+ *   "stop"        stop                a run stopped on a breakpoint or an error
+ *   "running"     boolean
+ *   "breakpoints" [[line, address]]
+ * `desc` is the machine's description (PSX in psx-view.js, MD in md-view.js); `frame(fn)` calls fn
+ * on the next animation frame; `gamepads()` lists the connected gamepads.
+ */
+export function createSession({ Debugger, target, exe, listing, desc, emit, frame, gamepads = () => [], options = {} }) {
+  const lineAddr = lineAddresses(listing);
+  const breakpoints = new Map(); // line -> address
+  const lanes = Debugger.lanes(target);
+  const pad = padInput(target);
+  const queued = [];
+  let dbg = null, running = false, prev = null, tempLine = null, lastSearch = null, padAt = null;
+  let extra = [], view = [0, 20_000], opts = options, lastHeld = 0, framePending = false;
+  let note = { text: "", cls: "" };
+
+  function message(text, cls = "") {
+    note = { text, cls };
+    emit("message", note);
+  }
+
+  function applyBreakpoints() {
+    if (!dbg) return;
+    const list = [...desc.alwaysBreak, ...extra, ...[...breakpoints.values()].map((a) => "pc:" + hex8(a))];
+    if (tempLine !== null && lineAddr.has(tempLine)) list.push("pc:" + hex8(lineAddr.get(tempLine)));
+    dbg.set_breakpoints(list);
+  }
+
+  function refresh({ light = false } = {}) {
+    if (!dbg) return;
+    const s = JSON.parse(dbg.state());
+    if (!light && (s.cycle < view[0] || s.cycle > view[1])) {
+      const w = view[1] - view[0], a = Math.max(0, s.cycle - Math.round(w * 0.8));
+      view = [a, a + w];
+    }
+    const p = prev;
+    prev = s;
+    emit("refresh", { s, prev: p, light });
+  }
+
+  function start() {
+    running = false;
+    tempLine = null;
+    queued.length = 0;
+    lastSearch = null;
+    padAt = null;
+    dbg?.free();
+    dbg = null;
+    emit("running", false);
+    dbg = Debugger.load(target, exe, listing, desc.options(opts));
+    prev = null;
+    view = [0, 20_000];
+    applyBreakpoints();
+    message(desc.startMessage(opts));
+    refresh();
+  }
+
+  function restart(newOptions = opts) {
+    opts = newOptions;
+    try { start(); } catch (e) { message(String(e), "error"); }
+  }
+
+  function step(f) {
+    if (running || !dbg) return;
+    queued.push(f);
+    if (framePending) return;
+    framePending = true;
+    frame(() => {
+      framePending = false;
+      if (!dbg || running) return void (queued.length = 0);
+      const fs = queued.splice(0);
+      try {
+        for (const g of fs) g(dbg);
+      } finally {
+        refresh();
+      }
+    });
+  }
+
+  // While running, port 1's buttons follow the keys, the on-screen pad and any gamepad: a change
+  // in what they hold is sent, so a run from an earlier cycle replays what was recorded until
+  // something is pressed or let go.
+  function sendPad() {
+    const held = pad.held(gamepads());
+    if (held === lastHeld) return;
+    lastHeld = held;
+    dbg.input(0, held);
+  }
+
+  function run() {
+    if (running || !dbg) return;
+    lastHeld = pad.held(gamepads());
+    running = true;
+    emit("running", true);
+    message("");
+    const tick = () => {
+      if (!running || !dbg) return;
+      sendPad();
+      const r = JSON.parse(dbg.run(RUN_CHUNK));
+      if (r.stop) {
+        stop();
+        message((r.stop.kind === "error" ? "Stopped: " : "Breakpoint: ") + r.stop.text, r.stop.kind === "error" ? "error" : "");
+        emit("stop", r.stop);
+        refresh();
+        return;
+      }
+      refresh({ light: true });
+      frame(tick);
+    };
+    frame(tick);
+  }
+
+  function stop() {
+    pad.release();
+    if (!running) return;
+    running = false;
+    emit("running", false);
+    if (tempLine !== null) {
+      tempLine = null;
+      applyBreakpoints();
+    }
+  }
+
+  function toggleRun() {
+    if (running) {
+      stop();
+      refresh();
+    } else run();
+  }
+
+  function runToLine(line) {
+    if (running || !dbg) return;
+    tempLine = line;
+    applyBreakpoints();
+    run();
+  }
+
+  const sorted = () => [...breakpoints].sort((p, q) => p[0] - q[0]);
+
+  function toggleBreakpoint(line) {
+    let l = line;
+    while (!lineAddr.has(l) && l < line + 20) l++; // the next line with code
+    if (!lineAddr.has(l)) return;
+    if (breakpoints.has(l)) breakpoints.delete(l);
+    else breakpoints.set(l, lineAddr.get(l));
+    applyBreakpoints();
+    emit("breakpoints", sorted());
+  }
+
+  function setExtraBreakpoints(list) {
+    extra = list;
+    applyBreakpoints();
+  }
+
+  function find(kind, query, forward) {
+    if (running || !dbg) return;
+    const search = { kind, query, forward, cursor: dbg.cycle() };
+    const c = dbg.find(kind, query, searchStart(lastSearch, search), forward);
+    lastSearch = null;
+    if (c === undefined || c === null) {
+      const resume = dbg.resume();
+      if (resume === undefined || resume === null) return message("no match");
+      lastSearch = { ...search, resume };
+      return message(stoppedText(forward, resume));
+    }
+    dbg.seek(c);
+    message("");
+    refresh();
+  }
+
+  function seek(c) {
+    if (!dbg || running) return;
+    if (c !== dbg.cycle()) dbg.seek(c);
+    refresh();
+  }
+
+  // Paused, a click on the on-screen pad toggles that button from the cursor on, and what was
+  // recorded after the cursor is gone. The machine only takes it on its next cycle, so until the
+  // cursor moves, what is shown is what was set here.
+  function togglePad(name) {
+    if (!dbg) return;
+    const c = dbg.cycle();
+    const held = (padAt?.cycle === c ? padAt.held : JSON.parse(dbg.state()).pad) ^ bit(name, target);
+    dbg.input(0, held);
+    padAt = { cycle: c, held };
+    message(`Pad 1 from cycle ${c.toLocaleString()} on: ${heldNames(held, target)} held. What was recorded after it is gone.`);
+    refresh();
+  }
+
+  function audio(which) {
+    if (!dbg || !prev) return null;
+    const [a, b] = which === "view" ? view : [prev.cycle, prev.frontier];
+    return dbg.audio(a, Math.min(b, prev.frontier));
+  }
+
+  function close() {
+    running = false;
+    queued.length = 0;
+    tempLine = null;
+    pad.release();
+    dbg?.free();
+    dbg = null;
+    emit("running", false);
+  }
+
+  return {
+    target, desc, lanes, pad,
+    get dbg() { return dbg; },
+    get state() { return prev; },
+    get running() { return running; },
+    get note() { return note; },
+    get view() { return view; },
+    set view(v) { view = v; },
+    get breakpoints() { return sorted(); },
+    get options() { return opts; },
+    restart, run, stop, toggleRun, runToLine, toggleBreakpoint, setExtraBreakpoints, find, seek,
+    togglePad, audio, refresh, close,
+    padShown: (s) => (padAt?.cycle === s.cycle ? padAt.held : s.pad),
+    stepInstr: (n) => step((d) => d.step_instr(n)),
+    stepCycle: (n) => step((d) => d.step_cycle(n)),
+  };
+}

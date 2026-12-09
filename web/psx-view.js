@@ -30,8 +30,19 @@ export function gteLines(g) {
   return lines;
 }
 
+/** The system's lines: interrupts, GPUSTAT, the timers, DMA, and whether OpenBIOS booted. */
+export function systemLines(s) {
+  const busy = s.dma.ch.map((c, n) => (parseInt(c.chcr, 16) & 0x01000000 ? `DMA${n} busy at ${c.madr}` : null)).filter(Boolean);
+  return [
+    `I_STAT ${s.irq.stat}  I_MASK ${s.irq.mask}  GPUSTAT ${s.gpustat}`,
+    s.timers.map((t, n) => `T${n} ${t.value.slice(4)}/${t.target.slice(4)} mode ${t.mode.slice(4)}`).join("  "),
+    `DPCR ${s.dma.dpcr}  DICR ${s.dma.dicr}` + (busy.length ? "  " + busy.join(", ") : ""),
+    s.bios ? (s.sideloaded ? "OpenBIOS: program side-loaded" : "OpenBIOS: booting") : "no BIOS",
+  ];
+}
+
 /** OpenBIOS from web/bios (tools/build-web.sh copies it there), or null. */
-async function loadBios() {
+export async function loadBios() {
   try {
     const [rom, sym] = await Promise.all([fetch("bios/openbios.bin"), fetch("bios/openbios.sym")]);
     if (!rom.ok) return null;
@@ -98,13 +109,7 @@ export async function mountView({ $, signal, refresh, applyBreakpoints, play, re
   }
 
   function drawSystem(s) {
-    const busy = s.dma.ch.map((c, n) => (parseInt(c.chcr, 16) & 0x01000000 ? `DMA${n} busy at ${c.madr}` : null)).filter(Boolean);
-    $("dbgsys").textContent = [
-      `I_STAT ${s.irq.stat}  I_MASK ${s.irq.mask}  GPUSTAT ${s.gpustat}`,
-      s.timers.map((t, n) => `T${n} ${t.value.slice(4)}/${t.target.slice(4)} mode ${t.mode.slice(4)}`).join("  "),
-      `DPCR ${s.dma.dpcr}  DICR ${s.dma.dicr}` + (busy.length ? "  " + busy.join(", ") : ""),
-      s.bios ? (s.sideloaded ? "OpenBIOS: program side-loaded" : "OpenBIOS: booting") : "no BIOS",
-    ].join("\n");
+    $("dbgsys").textContent = systemLines(s).join("\n");
     $("dbggte").textContent = gteLines(s.gte).join("\n");
   }
 
@@ -148,3 +153,58 @@ export async function mountView({ $, signal, refresh, applyBreakpoints, play, re
     },
   };
 }
+
+const changed = (name, v, old, width) => `<span class="${old !== undefined && old !== v ? "chg" : ""}">${name.padEnd(width)}${v}</span>`;
+
+// PSX.cpuSections and the other functions here replace the old view's drawPipeline, drawRegs and
+// drawSystem, which Task 6 removes with mountView.
+/** The PlayStation as the debugger's session and windows see it. No DOM. */
+export const PSX = {
+  target: "psx",
+  cpu: "R3000A",
+  spaces: ["cpu", "vram", "spu"],
+  /** The memory window's name for each space. */
+  labels: { cpu: "CPU (RAM, scratchpad, BIOS)", vram: "VRAM", spu: "sound RAM" },
+  /** Where the memory window starts when its space is chosen. */
+  spaceAddress: (space) => (space === "cpu" ? "80010000" : "00000000"),
+  kinds: KINDS,
+  /** Always on; the SPU window adds the ones its boxes check. */
+  alwaysBreak: ["unmapped", "gpufull"],
+  /** `{ bios, useBios }`: OpenBIOS (loadBios()'s) and whether to boot through it. */
+  options: ({ bios = null, useBios = false } = {}) => (useBios && bios ? { bios } : {}),
+  startMessage: ({ bios = null, useBios = false } = {}) => (useBios && bios ? "Booting OpenBIOS: run (F5) to reach the program" : ""),
+  /** The CPU window: the pipeline, the registers (changed ones lit) and the system. */
+  cpuSections(s, p) {
+    const rows = s.stages.map((st) => {
+      const where = st.file ? `${st.file}:${st.line}` : st.label || "";
+      const delay = st.delay ? ` <span class="t-dim">(delay slot)</span>` : "";
+      return `<tr><td class="stage">${st.stage}</td><td>${st.pc ?? ""}</td><td>${esc(st.text ?? "—")}${delay}</td><td class="t-dim">${esc(where)}</td></tr>`;
+    });
+    rows.push(`<tr><td class="stage">stall</td><td colspan="3">${esc(s.stall ?? "none")}</td></tr>`);
+    const wb = s.wbuf.length ? ` · write buffer: ${s.wbuf.map((w) => `${w.addr}=${w.value}`).join(", ")}` : "";
+    rows.push(`<tr><td class="stage">bus</td><td colspan="3">${esc(s.bus + wb)}</td></tr>`);
+    const regs = Object.entries(s.named).map(([n, v]) => changed(n, v, p?.named[n], 5));
+    regs.push(changed("hi", s.hi, p?.hi, 5), changed("lo", s.lo, p?.lo, 5), changed("pc", s.pc, p?.pc, 5));
+    regs.push(changed("sr", s.cop0.sr, p?.cop0.sr, 5), changed("cause", s.cop0.cause, p?.cop0.cause, 5), changed("epc", s.cop0.epc, p?.cop0.epc, 5));
+    return [
+      { title: "Pipeline", html: `<table class="dbg-table">${rows.join("")}</table>` },
+      { title: "Registers", html: `<div class="dbg-regs">${regs.join("")}</div>` },
+      { title: "System", html: `<pre class="dbg-pre">${esc(systemLines(s).join("\n"))}</pre>` },
+    ];
+  },
+  /** The line of each stage in main.s, IF the faintest and WB the strongest. */
+  sourceLines(s) {
+    const bars = [];
+    s.stages.forEach((st, k) => { if (st.file === "main.s") bars.push([st.line, "dbg-s" + k]); });
+    return bars;
+  },
+  focusLine: (s) => (s.stages[4]?.file === "main.s" ? s.stages[4] : s.stages.find((st) => st.file === "main.s"))?.line,
+  position: (s) => `frame ${s.frame} · line ${s.scanline}`,
+  hereSkip: STAGES,
+  /** The window a stop is about, brought to the front. */
+  stopWindow(stop) {
+    if (/^(SPU IRQ|key on|voice \d+ reached)/.test(stop.text)) return "psx-spu";
+    if (/^GTE/.test(stop.text)) return "psx-gte";
+    return null;
+  },
+};
