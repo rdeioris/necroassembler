@@ -281,6 +281,9 @@ function fakeView() {
     ResizeObserver: class { observe() {} disconnect() {} },
     requestAnimationFrame: () => 0, setTimeout: () => 0, clearTimeout() {}, focus() {},
   });
+  const media = fakeEvents({ matches: false });
+  view.matchMedia = () => media;
+  view.narrow = (on) => { media.matches = on; media.fire("change"); };
   view.document = fakeDom(view);
   return view;
 }
@@ -369,4 +372,36 @@ test("desk: after a reload each window that was detached gets a taskbar entry th
   desktop.close(desktop.find("a")[0]);
   desktop.saveNow();
   assertEqual(layoutOf(storage).map((w) => [w.kind, w.detached]), [["b", true]], "a closed window is forgotten");
+});
+
+test("desk: on a small screen one window shows at a time, nothing is saved, and widening restores the rects", () => {
+  const { page, popups, storage, taskbar, make } = fakePage();
+  storage.setItem("necro.layout.edit", serializeLayout([
+    { kind: "a", state: {}, rect }, { kind: "b", state: {}, rect: { x: 0.5, y: 0.5, w: 0.5, h: 0.5 } },
+  ]));
+  const root = page.document.createElement("main");
+  const desktop = createDesktop({
+    root, taskbar, panels: { a: { kind: "a", title: "A", modes: ["edit"], mount: () => ({}) }, b: { kind: "b", title: "B", modes: ["edit"], mount: () => ({}) } },
+    context: (c) => c, storage, toast() {}, keys: { down() {}, up() {} },
+  });
+  desktop.start("edit");
+  const [a] = desktop.find("a"), [b] = desktop.find("b");
+  const before = storage.getItem("necro.layout.edit");
+  page.narrow(true);
+  assert(root.classList.contains("compact"), "the desktop is marked compact");
+  taskbar.children[0].onclick();
+  desktop.detach(a);
+  desktop.tile();
+  desktop.saveNow();
+  page.fire("pagehide");
+  assertEqual(popups.length, 0, "nothing detaches while compact");
+  assertEqual(storage.getItem("necro.layout.edit"), before, "nothing is saved while compact");
+  root.clientWidth = 500; // the desktop is narrow while compact, and widens again
+  root.clientWidth = 1000;
+  page.narrow(false);
+  assert(!root.classList.contains("compact"), "leaving compact clears the mark");
+  desktop.saveNow();
+  const saved = Object.fromEntries(layoutOf(storage).map((w) => [w.kind, w.rect]));
+  assertEqual(saved.a, rect, "a is where it was");
+  assertEqual(saved.b, { x: 0.5, y: 0.5, w: 0.5, h: 0.5 }, "b is where it was");
 });

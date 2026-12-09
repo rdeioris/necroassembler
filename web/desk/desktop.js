@@ -21,6 +21,9 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
   let order = []; // ids, bottom first
   let mode = "edit";
   const view = doc.defaultView;
+  // below 800 px of width: one window at a time, filling the desktop, switched from the taskbar
+  const narrow = view.matchMedia("(max-width: 799.98px)");
+  const compact = () => narrow.matches;
   let quiet = false; // while a layout is being applied: what changes is not the user's
   let saveTimer = 0;
 
@@ -54,7 +57,10 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
   // fits, and one the user left hanging off an edge keeps at least its title bar on it
   let lastDesk = null;
   const pending = new Set(); // windows that were detached before a reload: their taskbar entry detaches them again
+  // (not while compact: the windows keep their places under the CSS that fills the desktop, and
+  // lastDesk stays the last wide size, so widening again rescales from it and distorts nothing)
   function desktopResized() {
+    if (compact()) return;
     if (!root.clientWidth || !root.clientHeight) return; // hidden: nothing to measure, keep what we had
     const d = deskSize(), was = lastDesk ?? d;
     lastDesk = d;
@@ -63,6 +69,11 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
     changed();
   }
   new view.ResizeObserver(() => desktopResized()).observe(root);
+  // narrowing or widening: one window shows or all do again, at the rects they kept
+  narrow.addEventListener("change", () => {
+    redraw();
+    desktopResized();
+  });
   view.addEventListener("pagehide", saveNow);
   // leaving the page closes its popups, once the layout (which says they were detached) is saved;
   // their windows docking meanwhile is not the user's doing, so it isn't saved
@@ -95,6 +106,7 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
       onDetach: () => detach(id),
       onClose: () => close(id),
       onDrag: (r, edges) => {
+        if (compact()) return w.frame.rect;
         const d = deskSize();
         return clampRect(edges ? snapResize(r, edges, others(id), d) : snapMove(r, others(id), d), d);
       },
@@ -174,7 +186,7 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
 
   function roll(id) {
     const w = wins.get(id);
-    if (!w) return;
+    if (!w || compact()) return;
     w.rolled = !w.rolled;
     w.frame.setRolled(w.rolled);
     changed();
@@ -183,7 +195,7 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
   /** Moves the window into its own browser window; it comes back when that window is closed. */
   function detach(id) {
     const w = wins.get(id);
-    if (!w || w.detached) return;
+    if (!w || w.detached || compact()) return;
     const popup = detachBody({
       opener: view, body: w.frame.body, title: w.frame.title, rect: w.frame.rect, keys, onClosed: () => dock(id),
     });
@@ -215,11 +227,12 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
 
   // hidden, stacked and highlighted as the order and the windows' states say; the taskbar with them
   function redraw() {
+    root.classList.toggle("compact", compact());
     const top = topId();
     order.forEach((id, i) => {
       const w = wins.get(id);
       w.frame.setZ(i + 1);
-      w.frame.setHidden(!shown(w));
+      w.frame.setHidden(!shown(w) || (compact() && id !== top));
       w.frame.setActive(id === top);
     });
     renderTaskbar(top);
@@ -260,22 +273,24 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
 
   // a window changed: the mode's layout is saved a moment later, once for a burst of changes
   function changed() {
-    if (quiet || leaving) return;
+    if (quiet || leaving || compact()) return;
     view.clearTimeout(saveTimer);
     saveTimer = view.setTimeout(saveNow, 300);
   }
 
   function saveNow() {
     view.clearTimeout(saveTimer);
-    if (!quiet) saveLayout(storage, mode, snapshot());
+    if (!quiet && !compact()) saveLayout(storage, mode, snapshot());
   }
 
   /** Opens the windows of a layout (rects in fractions). Windows already open are reused, each at
    * most once: the one of the same kind (for kinds opened more than once, the one with the same
    * state), which moves; only what is left is opened. */
   function applyLayout(list) {
-    const d = deskSize();
-    lastDesk = d;
+    // while compact the desktop is narrow: the rects are worked out against the last wide size
+    // (the first, if there was none), so widening rescales them from the size they were made for
+    const d = compact() ? lastDesk ?? deskSize() : deskSize();
+    if (!compact()) lastDesk = d;
     const found = matchWindows([...wins.values()], list, (k) => panels[k]?.multi, stateOf);
     list.forEach((item, i) => {
       if (!panels[item.kind]) return;
@@ -302,7 +317,7 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
     mode = m;
     quiet = true;
     try { applyLayout(loadLayout(storage, m)); } finally { quiet = false; }
-    lastDesk = deskSize();
+    if (!compact()) lastDesk = deskSize();
     const n = pending.size;
     if (n) toast(`${n} window${n === 1 ? " was" : "s were"} in a browser window of ${n === 1 ? "its" : "their"} own: click ⧉ in the taskbar to detach ${n === 1 ? "it" : "them"} again`);
   }
@@ -332,6 +347,7 @@ export function createDesktop({ root, taskbar, panels, context, storage, toast =
 
   /** The windows that are shown, rolled down, in a grid over the whole desktop. */
   function tileAll() {
+    if (compact()) return; // one window fills the desktop: nothing to tile
     const d = deskSize(), ids = order.filter((id) => shown(wins.get(id))), rects = tile(ids.length, d);
     ids.forEach((id, i) => {
       const w = wins.get(id);

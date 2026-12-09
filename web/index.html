@@ -179,6 +179,11 @@
   #taskbar button.on { border-color:var(--glow); color:var(--glow); }
   #taskbar button.min { color:var(--dim); font-style:italic; }
   #taskbar button.pending { border-style:dashed; }
+  /* small screens (web/desk/desktop.js): one window at a time, filling the desktop */
+  #desktop.compact .win { left:0 !important; top:0 !important; right:0; bottom:0; width:auto !important; height:auto !important; border-radius:0; }
+  #desktop.compact .win.rolled .win-body { display:block; }
+  #desktop.compact .win-edge, #desktop.compact .win-roll, #desktop.compact .win-detach { display:none; }
+  #desktop.compact .win-title { cursor:default; border-radius:0; }
   /* a window detached into a browser window of its own (web/desk/detach.js): its body fills it */
   body.detached > .win-body { flex:1; }
 </style>
