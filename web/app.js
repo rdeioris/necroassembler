@@ -5,8 +5,7 @@ import init, { assemble, targets, mnemonics, symbols, Debugger } from "./pkg/nec
 import { openDebugger } from "./debugger.js";
 import { toolsFor, syntax, cpuOf, consoleOf } from "./tools/core.js";
 import { loadTools } from "./tools/index.js";
-import { render as renderMarkdown } from "./tools/markdown.js";
-import { wordAt, findRow } from "./tools/refsearch.js";
+import { wordAt } from "./tools/refsearch.js";
 import { mnemonicOf, matchForm, formCycles, sumCycles } from "./tools/cycles.js";
 import { language, cpuFor, highlight } from "./tools/highlight.js";
 import { createDesktop } from "./desk/desktop.js";
@@ -48,11 +47,14 @@ const files = new Map();
 // Every panel is a window (web/desk/desktop.js, web/panels/). The editor and the output are always
 // open: `editor` and `O(id)` reach into them wherever they are.
 const bus = createBus();
+// the reference's index.json, fetched once (a promise, or null before the first look)
+let refIndex = null;
 const app = {
   toolContext: () => toolContext(),
   target: () => $("target").value,
   toast: (msg) => toast(msg),
   jumpTo: (line, column) => jumpTo(line, column),
+  referenceIndex: () => (refIndex ??= fetch("reference/index.json").then((r) => (r.ok ? r.json() : null)).catch(() => null)),
 };
 function panelContext({ id, kind, state, signal, setTitle, close }) {
   return {
@@ -66,10 +68,9 @@ const desktop = createDesktop({
   root: $("desktop"), taskbar: $("taskbar"), panels: PANELS, context: panelContext, storage: localStorage,
   toast: (msg) => toast(msg),
 });
-desktop.start("edit");
-// a stored layout without them still gets the page its source and its result
-for (const kind of ["editor", "output"]) if (!desktop.find(kind).length) desktop.open(kind);
-const editor = desktop.api("editor");
+// The layout is restored (desktop.start) once WASM, the tools and the target are ready, near the end
+// of this file: a restored tool or reference window needs them. `editor` is set there too.
+let editor;
 const O = (id) => desktop.api("output").$(id);
 
 function hexdump(bytes) {
@@ -379,31 +380,12 @@ function toolContext() {
     assemble() { run(); return lastResult; },
     lastResult: () => lastResult,
     toast,
-    close: closeTool,
   };
 }
 
-let toolCleanup = null;
 function openTool(tool) {
   $("toolmenu").hidden = true;
-  closeTool();
-  $("tooltitle").textContent = tool.name;
-  $("tooldesc").textContent = tool.description || "";
-  const body = $("toolbody");
-  body.replaceChildren();
-  $("toolwin").hidden = false;
-  try {
-    toolCleanup = tool.open(toolContext(), body) || null;
-  } catch (e) {
-    body.textContent = `This tool failed to open: ${e.message}`;
-    console.error(e);
-  }
-}
-
-function closeTool() {
-  if (toolCleanup) { try { toolCleanup(); } catch (e) { console.error(e); } toolCleanup = null; }
-  $("toolwin").hidden = true;
-  $("toolbody").replaceChildren();
+  desktop.open("tool", { id: tool.id });
 }
 
 function showToolMenu() {
@@ -441,7 +423,7 @@ function showWindowMenu() {
   if (!menu.hidden) { menu.hidden = true; return; }
   menu.replaceChildren();
   for (const p of Object.values(PANELS)) {
-    if (!p.modes.includes(desktop.mode) || p.kind === "legacy-debugger") continue;
+    if (!p.modes.includes(desktop.mode) || p.kind === "legacy-debugger" || p.kind === "tool") continue;
     const b = document.createElement("button");
     b.textContent = p.title;
     b.onclick = () => { menu.hidden = true; desktop.open(p.kind); };
@@ -463,100 +445,19 @@ function showWindowMenu() {
 $("windows").onclick = showWindowMenu;
 
 // ------------------------------------------------------------------ hardware reference
-// docs/reference, copied to web/reference by tools/docs/build.mjs.
-let refIndex = null;
-async function openReference(word) {
-  $("toolmenu").hidden = true;
-  closeTool();
-  $("tooltitle").textContent = "Hardware reference";
-  $("tooldesc").textContent = "instructions, cycles, memory maps and registers";
-  $("toolwin").hidden = false;
-  const body = $("toolbody");
-  if (!refIndex) refIndex = await fetch("reference/index.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  if (!refIndex) { body.textContent = "The reference has not been built: run node tools/docs/build.mjs."; return; }
-  const bar = document.createElement("div");
-  bar.className = "ref-bar";
-  const pick = document.createElement("select");
-  pick.setAttribute("aria-label", "Document");
-  for (const [doc, title] of Object.entries(refIndex.titles)) pick.append(new Option(`${doc} — ${title}`, doc));
-  const find = document.createElement("input");
-  find.type = "text";
-  find.placeholder = "Find an instruction or register…";
-  const count = document.createElement("span");
-  count.className = "t-dim";
-  bar.append(pick, find, count);
-  const page = document.createElement("article");
-  page.className = "ref";
-  body.replaceChildren(bar, page);
-
-  const jump = (id) => { const el = id && page.querySelector("#" + CSS.escape(id)); if (el) el.scrollIntoView(); else body.scrollTop = 0; };
-  async function show(doc, section) {
-    pick.value = doc;
-    const text = await fetch(`reference/${doc}.md`).then((r) => (r.ok ? r.text() : null)).catch(() => null);
-    page.innerHTML = text ? renderMarkdown(text) : `<p>reference/${doc}.md is missing.</p>`;
-    filter();
-    jump(section);
-  }
-  // Rows without an instruction name continue the instruction above, so they show and hide with it.
-  function filter() {
-    const q = find.value.trim().toLowerCase();
-    let hits = 0;
-    for (const table of page.querySelectorAll("table")) {
-      let group = [], any = false, visible = 0;
-      const close = () => { for (const r of group) r.classList.toggle("hidden", !!q && !any); if (any || !q) visible += group.length; group = []; any = false; };
-      for (const row of table.tBodies[0].rows) {
-        if (row.cells[0].textContent.trim()) close();
-        const hit = !!q && row.textContent.toLowerCase().includes(q);
-        row.classList.toggle("hit", hit);
-        if (hit) { any = true; hits++; }
-        group.push(row);
-      }
-      close();
-      table.classList.toggle("hidden", !visible);
-    }
-    count.textContent = q ? `${hits} matching row${hits === 1 ? "" : "s"}` : "";
-    if (q) page.querySelector("tr.hit")?.scrollIntoView({ block: "center" });
-  }
-  pick.onchange = () => show(pick.value);
-  find.oninput = filter;
-  page.onclick = (e) => {
-    const a = e.target.closest("a");
-    const href = a?.getAttribute("href") || "";
-    if (href.startsWith("#")) { e.preventDefault(); jump(href.slice(1)); }
-    else if (/^[\w-]+\.md(#.*)?$/.test(href)) { e.preventDefault(); const [f, s] = href.split("#"); show(f.slice(0, -3), s); }
-  };
-  // The row for a word of the source: its whole instruction (the rows below without a name) lights up.
-  function locate(w) {
-    const rows = [...page.querySelectorAll("table")].flatMap((t) => [...t.tBodies[0].rows]);
-    const head = where.section && page.querySelector("#" + CSS.escape(where.section));
-    const from = head ? rows.findIndex((r) => head.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING) : 0;
-    const i = findRow(w, rows.map((r) => [r.cells[0]?.textContent || "", r.cells[1]?.textContent || ""]), Math.max(0, from));
-    if (i < 0) { find.value = w; filter(); return; }
-    let j = i;
-    while (j > 0 && !rows[j].cells[0].textContent.trim()) j--;
-    rows[j].classList.add("hit");
-    for (let k = j + 1; k < rows.length && rows[k].parentNode === rows[j].parentNode && !rows[k].cells[0].textContent.trim(); k++) rows[k].classList.add("hit");
-    rows[i].scrollIntoView({ block: "center" });
-    count.textContent = w;
-  }
-  const where = refIndex.targets[$("target").value] || { doc: Object.keys(refIndex.titles)[0] };
-  await show(where.doc, where.section);
-  if (typeof word === "string" && word) locate(word);
-  find.focus({ preventScroll: true });
-}
+// The Reference window is web/panels/reference.js.
 
 /** Opens the reference at the instruction or register under the editor's cursor. */
 function referenceAtCursor() {
   const ta = editor.ta;
   const w = wordAt(ta.value, ta.selectionStart);
-  if (w) openReference(w);
+  if (w) desktop.open("reference", { word: w }, { reuse: true });
 }
 
 document.addEventListener("mousedown", (e) => {
   if (!$("toolmenu").hidden && !e.target.closest("#toolmenu, #tools")) $("toolmenu").hidden = true;
   if (!$("winmenu").hidden && !e.target.closest("#winmenu, #windows")) $("winmenu").hidden = true;
 });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("toolwin").hidden) closeTool(); });
 
 await init();
 const failedTools = await loadTools();
@@ -569,15 +470,21 @@ for (const t of targets()) {
 loadState();
 const savedTarget = localStorage.getItem("necro.target");
 $("target").value = savedTarget && [...$("target").options].some((o) => o.value === savedTarget) ? savedTarget : "nes";
-editor.ta.value = localStorage.getItem("necro.src") ?? EXAMPLES[$("target").value] ?? "";
-$("target").onchange = () => { stopDebugging(); editor.ta.value = EXAMPLES[$("target").value] || ""; fillExamples(); saveState(); run(); debugReady(); };
+const savedSrc = localStorage.getItem("necro.src") ?? EXAMPLES[$("target").value] ?? "";
+// now the saved layout can be restored: tools and the target are there for its windows
+desktop.start("edit");
+// a stored layout without them still gets the page its source and its result; a window already
+// open must not be opened again (that would raise it and spoil the restored stacking)
+for (const kind of ["editor", "output"]) if (!desktop.find(kind).length) desktop.open(kind);
+editor = desktop.api("editor");
+editor.ta.value = savedSrc;
+$("target").onchange = () => { stopDebugging(); for (const id of desktop.find("tool")) desktop.close(id); editor.ta.value = EXAMPLES[$("target").value] || ""; fillExamples(); saveState(); run(); debugReady(); };
 $("example").onchange = (e) => { stopDebugging(); loadExample(e); };
 loadExampleIndex();
 editor.ta.addEventListener("input", paintSoon);
 editor.ta.addEventListener("input", () => { clearTimeout(saveState.timer); saveState.timer = setTimeout(saveState, 500); });
 $("tools").onclick = showToolMenu;
-$("toolclose").onclick = closeTool;
-$("reference").onclick = () => openReference();
+$("reference").onclick = () => desktop.open("reference");
 // Ctrl+click (Cmd+click) or F1 on a word of the source looks it up in the reference.
 editor.ta.addEventListener("click", (e) => { if (e.ctrlKey || e.metaKey) referenceAtCursor(); });
 editor.ta.addEventListener("keydown", (e) => { if (e.key === "F1") { e.preventDefault(); referenceAtCursor(); } });

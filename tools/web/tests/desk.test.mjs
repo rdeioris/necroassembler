@@ -156,6 +156,11 @@ test("desk: every panel is registered under its kind and has what a window needs
     assertEqual(PANELS[kind].closable, false, kind + " can't be closed");
     assertEqual(PANELS[kind].modes, ["edit", "psx", "md"], kind + " in every mode");
   }
+  for (const kind of ["tool", "reference"]) {
+    assert(PANELS[kind], kind + " is registered");
+    assertEqual(PANELS[kind].multi, true, kind + " can be opened more than once");
+    assertEqual(PANELS[kind].modes, ["edit", "psx", "md"], kind + " in every mode");
+  }
   for (const w of defaultLayout("edit")) assert(PANELS[w.kind], "edit layout: " + w.kind);
 });
 

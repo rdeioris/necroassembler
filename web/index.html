@@ -12,9 +12,7 @@
   #menubar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:6px 12px; border-bottom:1px solid var(--line); flex:none; }
   #menubar img { width:28px; height:28px; image-rendering:pixelated; }
   #menubar h1 { font-size:15px; margin:0 8px 0 0; font-weight:600; }
-  #menubar .spacer, #toolwin .spacer { flex:1; }
-  #toolwin > header { display:flex; align-items:center; gap:12px; padding:8px 14px; border-bottom:1px solid var(--line); }
-  #toolwin h1 { font-size:16px; margin:0; } #toolwin .tag { color:var(--dim); font-size:12px; }
+  #menubar .spacer { flex:1; }
   #target { max-width:min(420px, 100%); text-overflow:ellipsis; }
   select, button { font:inherit; background:var(--panel); color:var(--bone); border:1px solid var(--line); border-radius:4px; padding:5px 10px; }
   button { cursor:pointer; }
@@ -57,9 +55,8 @@
   .menu button:hover { background:var(--line); }
   .menu .sep { border-top:1px solid var(--line); margin:4px 0; }
   .menu button small { display:block; color:var(--dim); }
-  #toolwin { position:fixed; inset:3vh 3vw; z-index:30; background:var(--bg); border:1px solid var(--glow); border-radius:8px; display:flex; flex-direction:column; box-shadow:0 10px 60px #000c; }
-  #toolwin[hidden] { display:none; }
-  #toolbody { flex:1; overflow:auto; padding:12px 16px; }
+  .padded { padding:12px 16px; }
+  .tool-desc { margin:0 0 8px; }
   #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--panel); border:1px solid var(--glow); color:var(--glow); padding:6px 14px; border-radius:4px; z-index:40; transition:opacity .3s; opacity:0; pointer-events:none; }
   /* tool widgets */
   .t-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:4px 0; }
@@ -220,7 +217,6 @@
 <footer id="taskbar"></footer>
 <div id="toolmenu" class="menu" hidden></div>
 <div id="winmenu" class="menu" hidden></div>
-<div id="toolwin" hidden><header><h1 id="tooltitle"></h1><span class="tag" id="tooldesc"></span><div class="spacer"></div><button id="toolclose">Close</button></header><div id="toolbody"></div></div>
 <div id="toast"></div>
 <script type="module" src="app.js"></script>
 </body>
