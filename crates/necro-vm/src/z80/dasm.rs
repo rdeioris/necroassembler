@@ -472,6 +472,58 @@ mod tests {
         assemble_str(&format!(".org ${pc:04X}\n{text}\n"), "z80", &NoFs).ok().map(|o| o.bytes)
     }
 
+    /// The bytes the assembler gives for the undocumented forms it spells one way.
+    fn alias(prefix: &[u8], op: u8, want: &[u8]) -> Option<Vec<u8>> {
+        match prefix {
+            [0xED] => {
+                let canonical = match op {
+                    0x4C | 0x54 | 0x5C | 0x64 | 0x6C | 0x74 | 0x7C => 0x44,
+                    0x55 | 0x5D | 0x65 | 0x6D | 0x75 | 0x7D => 0x45,
+                    0x4E | 0x66 | 0x6E => 0x46,
+                    0x76 => 0x56,
+                    0x7E => 0x5E,
+                    0x63 | 0x6B => return Some([&[if op == 0x63 { 0x22 } else { 0x2A }][..], &want[2..]].concat()),
+                    _ => return None,
+                };
+                Some(vec![0xED, canonical])
+            }
+            // BIT's copies in the register slots test the same bit as the (IX+d) form
+            [_, 0xCB] if op & 0xC0 == 0x40 && op & 7 != 6 => Some(vec![want[0], 0xCB, want[2], op & 0xF8 | 6]),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn index_cb_copies_name_their_register() {
+        for (prefix, name) in [(0xDD, "IX"), (0xFD, "IY")] {
+            for op in 0..=255u8 {
+                for d in [0x00, 0x05, 0x7F, 0x80, 0xFF] {
+                    let (text, len) = at(&[prefix, 0xCB, d, op], 0);
+                    assert_eq!(len, 4);
+                    let (x, y, z) = (op >> 6, op >> 3 & 7, op & 7);
+                    let disp =
+                        if (d as i8) < 0 { format!("-${:02X}", -(d as i8 as i16)) } else { format!("+${d:02X}") };
+                    let mem = format!("({name}{disp})");
+                    let copy = if z == 6 {
+                        String::new()
+                    } else {
+                        format!(",{}", ["B", "C", "D", "E", "H", "L", "", "A"][z as usize])
+                    };
+                    let want = match x {
+                        0 => format!(
+                            "{} {mem}{copy}",
+                            ["RLC", "RRC", "RL", "RR", "SLA", "SRA", "SLL", "SRL"][y as usize]
+                        ),
+                        1 => format!("BIT {y},{mem}"),
+                        2 => format!("RES {y},{mem}{copy}"),
+                        _ => format!("SET {y},{mem}{copy}"),
+                    };
+                    assert_eq!(text, want, "{prefix:02X} CB {d:02X} {op:02X}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_opcode_assembles_back_to_its_bytes() {
         let pc = 0x0100u16;
@@ -495,13 +547,8 @@ mod tests {
                     }
                     match assemble(&text, pc) {
                         Some(got) if got == want => checked += 1,
-                        // a copy of an instruction the assembler spells one way: the bytes it
-                        // gives must read back as the same text
-                        Some(got) if prefix == [0xED] || prefix.len() == 2 => {
-                            let (again, n) = at(&got, pc);
-                            assert_eq!((again.as_str(), n as usize), (text.as_str(), got.len()), "{want:02X?}");
-                            copies += 1;
-                        }
+                        // the known aliases only, each assembling to its one canonical form
+                        Some(got) if alias(prefix, op, want) == Some(got.clone()) => copies += 1,
                         other => refused.push(format!("{want:02X?} -> {text} -> {other:02X?}")),
                     }
                 }
