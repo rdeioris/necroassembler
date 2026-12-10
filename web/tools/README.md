@@ -1,8 +1,8 @@
 # Playground tools
 
-The playground's **Tools** menu lists tools for the selected target; each opens in a window of its
-own, and several can be open at once: asset converters, editors and sound designers for each
-console, plus tools for any target. Every tool ends in assembler source (tables in the target's
+The playground's **Tools** menu lists tools for the selected target; each opens in a tab of its own,
+which can float, and several can be open at once: asset converters, editors and sound designers for
+each console, plus tools for any target. Every tool ends in assembler source (tables in the target's
 syntax, `.incbin` of a project file, constants) that it inserts into the editor, so nothing is
 hidden: what a tool makes is code you can read and change.
 
@@ -36,7 +36,7 @@ register({
     const st = { a4: 440 };
     const out = codeOutput(ctx, () => source(ctx.target, st));   // Insert / Copy buttons
     root.append(split(field("A4 (Hz)", number(440, { oninput: (v) => { st.a4 = v; out.refresh(); } })), out));
-    return () => {};                   // optional cleanup when the window closes
+    return () => {};                   // optional cleanup when the tab closes
   },
 });
 
