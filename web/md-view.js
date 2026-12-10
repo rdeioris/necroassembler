@@ -307,8 +307,6 @@ export function dasmAround(dasm, pc, before = 8, count = 24) {
 
 // ---- the Sound window (web/panels/md-sound.js): the YM2612 and the PSG ----
 
-/** The YM2612's sample rate, as the machine's description gives it (`audio.rate`). */
-const YM_HZ = 53267;
 /** Samples per step of the LFO's 7-bit counter, by rate ($22 bits 2-0), as genesis/sound/ym/lfo.rs. */
 const LFO_PERIODS = [108, 77, 71, 67, 62, 44, 8, 5];
 /** An operator's attenuation at its quietest (10 bits), and the PSG's volume that is off. */
@@ -361,13 +359,14 @@ export function channelSilent(ch, n, dacOn) {
 }
 
 /** The YM2612's global state as lines: the LFO, the timers with their counters, channel 3's
- *  mode, the DAC and busy. `ym` is the state's `sound.ym`. */
-export function ymHeader(ym) {
-  const lfoHz = YM_HZ / (128 * LFO_PERIODS[ym.lfo.rate & 7]);
+ *  mode, the DAC and busy. `ym` is the state's `sound.ym`; `rate` the YM2612's sample rate (the
+ *  description's `audio.rate`), which gives the LFO's frequency (left out without it). */
+export function ymHeader(ym, rate) {
+  const lfoHz = rate ? ` (${(rate / (128 * LFO_PERIODS[ym.lfo.rate & 7])).toFixed(2)} Hz)` : "";
   const timer = (name, t, top) => `timer ${name} period ${t.period} · count ${t.counter}/${top} · `
     + `${t.load ? "counting" : "stopped"} · flag ${t.enabled ? "enabled" : "disabled"}${t.overflowed ? " · overflowed" : ""}`;
   return [
-    `LFO ${yes(ym.lfo.on)} · rate ${ym.lfo.rate} (${lfoHz.toFixed(2)} Hz) · channel 3 ${ym.ch3mode} · `
+    `LFO ${yes(ym.lfo.on)} · rate ${ym.lfo.rate}${lfoHz} · channel 3 ${ym.ch3mode} · `
       + `DAC ${yes(ym.dac.on)} · ${ym.busy ? "busy" : "ready"}`,
     timer("A", ym.timers.a, 1024),
     timer("B", ym.timers.b, 256),
@@ -401,11 +400,14 @@ export function dacRow(ym) {
 }
 
 /** The PSG's rows: three tones (period, Hz, volume bar) and the noise (white or periodic, rate,
- *  volume bar). A volume of 15 is off: dimmed. `psg` is the state's `sound.psg`. */
+ *  volume bar). Tones are numbered 0-2, as the state, the PSG lane and the noise's "tone 2" name
+ *  them. A volume of 15 is off: dimmed. Periods 0 and 1 make no tone: Sega's chip holds the
+ *  output high (genesis/sound/psg.rs), so they show "held high", not the state's Hz.
+ *  `psg` is the state's `sound.psg`. */
 export function psgRows(psg) {
   const vol = (v) => `${bar((PSG_OFF - v) / PSG_OFF)} ${v === PSG_OFF ? "off" : v ? `-${v * 2} dB` : "0 dB"}`;
-  const tones = psg.tones.map((t, n) => `<tr class="psg-tone${t.volume >= PSG_OFF ? " off" : ""}"><td>tone ${n + 1}</td>`
-    + `<td>period ${t.period}</td><td>${Number(t.hz).toFixed(2)} Hz</td><td>${vol(t.volume)}</td></tr>`);
+  const tones = psg.tones.map((t, n) => `<tr class="psg-tone${t.volume >= PSG_OFF ? " off" : ""}"><td>tone ${n}</td>`
+    + `<td>period ${t.period}</td><td>${t.period <= 1 ? "— held high" : `${Number(t.hz).toFixed(2)} Hz`}</td><td>${vol(t.volume)}</td></tr>`);
   const z = psg.noise;
   const rate = /^\d+$/.test(z.rate) ? `period ${z.rate}` : `rate of ${z.rate}`;
   return tones.join("") + `<tr class="psg-noise${z.volume >= PSG_OFF ? " off" : ""}"><td>noise</td><td>${esc(z.mode)}</td>`
@@ -413,10 +415,10 @@ export function psgRows(psg) {
 }
 
 /** The Sound window's body from the state's `sound`: the YM2612's header, its six channels and
- *  the DAC, then the PSG. */
-export function soundHtml(sound) {
+ *  the DAC, then the PSG. `rate` as ymHeader's. */
+export function soundHtml(sound, rate) {
   const ym = sound.ym;
-  return `<pre class="ym-head">${esc(ymHeader(ym).join("\n"))}</pre>`
+  return `<pre class="ym-head">${esc(ymHeader(ym, rate).join("\n"))}</pre>`
     + `<h3>YM2612</h3><table class="ym-chs">${ymChannelRows(ym)}${dacRow(ym)}</table>`
     + `<h3>PSG</h3><table class="psg">${psgRows(sound.psg)}</table>`;
 }

@@ -49,7 +49,8 @@ const fixture = () => JSON.parse(JSON.stringify({
 const rows = (html, cls) => html.split("<tr").slice(1).filter((r) => new RegExp(`class="${cls}( off)?"`).test(r));
 
 test("md sound: the header has the LFO, the timers with their counters, channel 3's mode, the DAC and busy", () => {
-  const [top, a, b] = ymHeader(fixture().ym);
+  const [top, a, b] = ymHeader(fixture().ym, 53267);
+  assert(ymHeader(fixture().ym)[0].startsWith("LFO on · rate 3 · channel 3"), "no rate given: no Hz");
   assertEqual(top, "LFO on · rate 3 (6.21 Hz) · channel 3 special · DAC off · busy", "the LFO's rate: 53267 / (128 * 67)");
   assertEqual(a, "timer A period 512 · count 700/1024 · counting · flag enabled", "timer A");
   assertEqual(b, "timer B period 200 · count 13/256 · stopped · flag disabled · overflowed", "timer B");
@@ -92,10 +93,17 @@ test("md sound: the DAC row and the PSG's tones and noise", () => {
   assert(psg[2].includes("width:21px") && psg[2].includes("-14 dB"), "volume 7: 8/15 of the bar, 2 dB a step");
   assertEqual(noise.length, 1, "the noise");
   assert(/^ class="psg-noise off"><td>noise<\/td><td>white<\/td><td>rate of tone 2<\/td>/.test(noise[0]), noise[0]);
+  assertEqual(psg.map((r) => r.match(/<td>(tone \d)<\/td>/)[1]), ["tone 0", "tone 1", "tone 2"], "numbered 0-2, as the state and the PSG lane");
+  assert(psg.find((r) => r.includes("<td>tone 2</td>")).includes("period 100"), "the noise's \"tone 2\" is the row with the state's tones[2]");
+  assert(psg[1].includes("<td>— held high</td>") && !psg[1].includes("111860"), "period 0 makes no tone: held high");
+  const one = fixture().psg;
+  one.tones[0].period = 1;
+  assert(rows(psgRows(one), "psg-tone")[0].includes("— held high"), "period 1 too");
   const z = fixture().psg;
   z.noise = { mode: "periodic", rate: "64", volume: 3 };
   assert(/<tr class="psg-noise"><td>noise<\/td><td>periodic<\/td><td>period 64<\/td>/.test(psgRows(z)), "a fixed rate");
-  const all = soundHtml(fixture());
+  const all = soundHtml(fixture(), 53267);
+  assert(all.includes("(6.21 Hz)"), "the rate reaches the header");
   assert(all.includes("<h3>YM2612</h3>") && all.includes("<h3>PSG</h3>") && all.includes("timer A"), "the whole window");
 });
 

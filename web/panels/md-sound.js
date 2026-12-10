@@ -68,7 +68,7 @@ export default {
       if (!s?.sound) return;
       last = s;
       if (root.offsetParent === null) return;
-      body.innerHTML = soundHtml(s.sound)
+      body.innerHTML = soundHtml(s.sound, S()?.sampling?.rate)
         + (s.audiofull ? `<div class="t-dim">audio log full (10 minutes): later sound isn't kept</div>` : "");
     }
     ctx.on("refresh", ({ s }) => draw(s));

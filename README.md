@@ -226,19 +226,20 @@ FMS, and each operator's key, envelope phase and level as a bar; the DAC; and th
 (period, Hz, volume) and its noise (white or periodic, rate, volume). Silent channels and operators
 are dimmed. Its ▶, ▶|, ■, loop and WAV play and save the sound as the PlayStation's SPU window does
 (Shift+drag on the timeline selects it), at the YM2612's 53,267 Hz, and its "break on" adds `ymkey`
-(any channel or one) and `ymtimer` (A, B or both). The timeline's lanes are the 68000, the bus
-(with its owner: the 68000 or a VDP DMA), its waits and exceptions, interrupts, VDP commands and
-register writes, the access slots, the FIFO, DMA, the line (active, hblank, vblank), the Z80, the
-YM2612, the PSG, an Audio lane with the YM2612's and the PSG's output, and the pad. Its 3-button pad answers to the
-arrow keys, Z X C (A, B, C) and Enter (Start), a gamepad and the Pad 1 window's buttons, recorded
-and replayed as on the PlayStation; `examples/genesis/input.s` lights a label per button. The Z80
-and the sound chips record what the 68000 gives them (bus requests, resets, banks, register writes)
-but don't run or play yet. A TAS instruction's write is lost, as on the console. The breakpoints
-`unmapped` and `tmss` (the VDP touched before TMSS is unlocked) are always on. The machine is
-checked by its own tests and by the test programs in `tests/vm/genesis`, and against MAME and
-BlastEm 1.0 with `tools/vm/compare.py --target genesis`, which compares the instructions executed,
-the cycles they took, work RAM, VRAM, CRAM and VSRAM, and with `--picture` MAME's picture; the
-timings no Sega document gives (DRAM refresh, the V counter's step) are measured against BlastEm.
+(any channel or one) and `ymtimer` (A, B or both). The timeline's lanes are the 68000, the bus (with
+its owner: the 68000 or a VDP DMA), its waits and exceptions, interrupts, VDP commands and register
+writes, the access slots, the FIFO, DMA, the line (active, hblank, vblank), the Z80, the YM2612, the
+PSG, an Audio lane with the YM2612's and the PSG's output, and the pad. Its 3-button pad answers to
+the arrow keys, Z X C (A, B, C) and Enter (Start), a gamepad and the Pad 1 window's buttons,
+recorded and replayed as on the PlayStation; `examples/genesis/input.s` lights a label per button.
+The Z80 and the sound chips record what the 68000 gives them (bus requests, resets, banks, register
+writes) but don't run or play yet. A TAS instruction's write is lost, as on the console. The
+breakpoints `unmapped` and `tmss` (the VDP touched before TMSS is unlocked) are always on. The
+machine is checked by its own tests and by the test programs in `tests/vm/genesis`, and against MAME
+and BlastEm 1.0 with `tools/vm/compare.py --target genesis`, which compares the instructions
+executed, the cycles they took, work RAM, VRAM, CRAM and VSRAM, and with `--picture` MAME's picture;
+the timings no Sega document gives (DRAM refresh, the V counter's step) are measured against
+BlastEm.
 
 The Mega Drive's 68000 is also checked against SingleStepTests' vectors, which are never committed:
 `python3 tools/vm/fetch-68000-tests.py` downloads them into `target/68000-tests`, and
