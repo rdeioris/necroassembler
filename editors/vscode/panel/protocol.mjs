@@ -1,13 +1,15 @@
 // The Machine panel's pure logic, shared by its webview script (machine.js) and its tests
 // (tools/editors/test-panel.mjs): what the panel asks the extension for on every refresh, the
-// timeline's zoom and cursor following, and a snapshot's memories as the playground's views read
-// them through `dbg.memory(addr, len, space)`.
+// timeline's zoom and cursor following, a snapshot's memories as the playground's views read
+// them through `dbg.memory(addr, len, space)`, and the playground's windows (web/panels/: the
+// Mega Drive's VDP, Z80 and Sound) mounted on the panel's snapshots instead of a session.
 //
-// Messages, extension -> panel: { type: "init", description, lanes }, { type: "snapshot",
+// Messages, extension -> panel: { type: "init", description, target, lanes }, { type: "snapshot",
 // snapshot, running }, { type: "audio", samples }, { type: "ended" }.
 // Messages, panel -> extension: { type: "ready" } once its script listens (and "init" can come),
 // { type: "want", views, timeline: { from, to, width, lanes } },
-// { type: "seek", cycle }, { type: "buttons", buttons }, { type: "play", from, to }.
+// { type: "seek", cycle }, { type: "buttons", buttons }, { type: "play", from, to },
+// { type: "breakpoints", owner, list } (a view's breakpoints, replacing those it set before).
 
 /** The views that are tabs of their own: the pad and the timeline are always shown. */
 export const ALWAYS_SHOWN = ["pad", "timeline"];
@@ -38,16 +40,22 @@ export function followCursor(view, cycle) {
   return [na, na + w];
 }
 
+/** A view's memories in the description: one [space, size], or a list of them (the VDP's four). */
+export const spacesOf = (m) => (!m ? [] : Array.isArray(m[0]) ? m : [m]);
+
+/** Whether the snapshot carries every memory the description gives `view` (one without any has
+ *  all it needs). */
+export const fetched = (snapshot, description, view) =>
+  spacesOf(description?.memories?.[view]).every(([space]) => !!snapshot?.memories?.[space]);
+
 /** Something with `memory(addr, len, space)` that reads the snapshot's memories, for the views'
- *  `draw(state, dbg)`: `description.memories` maps a view to its [space, size], and the snapshot
- *  carries the memory of each view asked for. A memory the snapshot lacks reads as zeros. */
-export function memoryProxy(snapshot, description) {
+ *  `draw(state, dbg)`: the snapshot carries, by space, the memories of the views asked for (the
+ *  description's `memories`). A memory the snapshot lacks reads as zeros. */
+export function memoryProxy(snapshot) {
   const memories = snapshot?.memories ?? {};
-  const byView = description?.memories ?? {};
-  const viewOf = (space) => Object.keys(byView).find((v) => byView[v][0] === space) ?? space;
   return {
     memory(addr, len, space) {
-      const m = memories[viewOf(space)];
+      const m = memories[space];
       if (!m) return new Uint8Array(len);
       const out = m.subarray(addr, addr + len);
       if (out.length === len) return out;
@@ -55,5 +63,67 @@ export function memoryProxy(snapshot, description) {
       padded.set(out);
       return padded;
     },
+  };
+}
+
+/** `dasm(addr, n)` over the one block of instructions the snapshot carries for a view
+ *  (`snapshot.disassembly[view]`, { pc, bytes, text } each): the n from the one at addr, or none
+ *  when the block has no instruction there. web/md-view.js's dasmAround, given it, finds the
+ *  block's own lines around the PC. */
+export function blockDasm(lines) {
+  return (addr, n) => {
+    const i = (lines ?? []).findIndex((l) => parseInt(l.pc, 16) === addr);
+    return i < 0 ? [] : lines.slice(i, i + n);
+  };
+}
+
+/** What the playground's windows call their session (web/debugger.js's), over the panel's
+ *  snapshots: `h` gives { snapshot(), description(), running(), post(message), play(which, loop)
+ *  (true when it asked), stop(), playing() }. The memories are the snapshot's, the Z80's
+ *  disassembly its block, a view's breakpoints a "breakpoints" message, and the sound plays
+ *  through the panel. There is no running from here (Step Z80): VS Code runs the program. */
+export function viewSession(h) {
+  let token = null;
+  return {
+    get dbg() {
+      const snap = h.snapshot();
+      if (!snap) return null;
+      const { memory } = memoryProxy(snap);
+      const z80 = blockDasm(snap.disassembly?.z80);
+      return { memory, z80_dasm: (addr, n) => JSON.stringify(z80(addr, n)) };
+    },
+    get state() { return h.snapshot()?.state ?? null; },
+    get running() { return h.running(); },
+    get sampling() { return h.description()?.audio ?? null; },
+    setExtraBreakpoints(list, owner = "") { h.post({ type: "breakpoints", owner, list: [...list] }); },
+    run() {},
+    audioRange(which) { return h.snapshot() && h.description()?.audio ? which : null; },
+    play(which, _out, { loop = false } = {}) {
+      token = h.play(which, loop) ? { p: { stop: () => h.stop() } } : null;
+      return token;
+    },
+    get playback() { return token && h.playing() ? token : null; },
+    set playback(v) {
+      if (v) return;
+      token = null;
+      h.stop();
+    },
+  };
+}
+
+/** Mounts a playground window (`panel`: web/panels/'s `{ mount(root, ctx) }`) in `root` on
+ *  `session` (a viewSession): `emit("refresh", { s, prev, light })` and `emit("running", on)`
+ *  reach it as the playground's events do; opening another window does nothing here. */
+export function mountWebPanel(panel, root, { session, signal, state = {} }) {
+  const handlers = new Map();
+  const ctx = {
+    state, signal, session: () => session, app: { toast() {} }, open() {}, setTitle() {},
+    on: (event, fn) => { if (!handlers.has(event)) handlers.set(event, []); handlers.get(event).push(fn); },
+  };
+  const m = panel.mount(root, ctx) || {};
+  return {
+    emit: (event, value) => (handlers.get(event) || []).forEach((fn) => fn(value)),
+    resized: () => m.resized?.(),
+    unmount: () => m.unmount?.(),
   };
 }

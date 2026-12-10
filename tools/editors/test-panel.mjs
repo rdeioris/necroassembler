@@ -1,6 +1,7 @@
 // Tests the pure part of the VS Code debugger's Machine panel (editors/vscode/panel/protocol.mjs):
-// what it asks the extension for, zooming and following the cursor on the timeline, and the
-// memories of a snapshot as the views read them.
+// what it asks the extension for, zooming and following the cursor on the timeline, the memories
+// of a snapshot as the views read them, and the playground's Mega Drive windows mounted on the
+// panel's snapshots.
 //
 //   node tools/editors/test-panel.mjs
 
@@ -10,7 +11,7 @@ import { test, assert, assertEqual, runTests } from "../web/harness.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const url = (...p) => "file://" + join(root, ...p).replace(/\\/g, "/");
-const { wantFor, zoomView, followCursor, memoryProxy } = await import(url("editors", "vscode", "panel", "protocol.mjs"));
+const { wantFor, zoomView, followCursor, memoryProxy, fetched, blockDasm, viewSession, mountWebPanel } = await import(url("editors", "vscode", "panel", "protocol.mjs"));
 const { zoom } = await import(url("web", "debugger.js"));
 
 const DESCRIPTION = {
@@ -58,15 +59,32 @@ test("panel: followCursor keeps a view that holds the cursor, else centres it", 
 });
 
 test("panel: memoryProxy reads the snapshot's memories by address space", () => {
-  const snapshot = { state: {}, memories: { gpu: new Uint8Array([10, 11, 12, 13, 14, 15]), spu: new Uint8Array([1, 2, 3, 4]) } };
-  const m = memoryProxy(snapshot, DESCRIPTION);
+  const snapshot = { state: {}, memories: { vram: new Uint8Array([10, 11, 12, 13, 14, 15]), spu: new Uint8Array([1, 2, 3, 4]) } };
+  const m = memoryProxy(snapshot);
   assertEqual(JSON.stringify([...m.memory(2, 3, "vram")]), "[12,13,14]");
   assertEqual(JSON.stringify([...m.memory(0, 2, "spu")]), "[1,2]");
   const missing = m.memory(0, 4, "cpu");
   assert(missing instanceof Uint8Array && missing.length === 4 && missing.every((b) => b === 0), "an absent memory reads as zeros");
   assertEqual(JSON.stringify([...m.memory(4, 4, "vram")]), "[14,15,0,0]", "a read past the end is padded with zeros");
-  const none = memoryProxy({ state: {}, memories: {} }, DESCRIPTION).memory(0, 3, "vram");
+  const none = memoryProxy({ state: {}, memories: {} }).memory(0, 3, "vram");
   assertEqual(none.length, 3);
+});
+
+test("panel: a view is drawn once the snapshot carries all its memories", () => {
+  const md = { memories: { vdp: [["vram", 4], ["cram", 2]] } };
+  assertEqual(fetched({ memories: { vram: new Uint8Array(4) } }, md, "vdp"), false, "CRAM missing");
+  assertEqual(fetched({ memories: { vram: new Uint8Array(4), cram: new Uint8Array(2) } }, md, "vdp"), true);
+  assertEqual(fetched({ memories: { vram: new Uint8Array(4) } }, DESCRIPTION, "gpu"), true, "the PlayStation's one [space, size]");
+  assertEqual(fetched({ memories: {} }, md, "z80"), true, "a view without memories");
+});
+
+test("panel: blockDasm reads the one block a snapshot carries, as dasmAround asks", async () => {
+  const { dasmAround } = await import(url("web", "md-view.js"));
+  const lines = ["0010", "0011", "0013", "0016", "0017"].map((pc) => ({ pc, bytes: "", text: "op" }));
+  const d = blockDasm(lines);
+  assertEqual(d(0x11, 2).map((l) => l.pc), ["0011", "0013"]);
+  assertEqual(d(0x12, 2).length, 0, "no instruction starts there");
+  assertEqual(dasmAround(d, 0x13, 8, 5).map((l) => l.pc), ["0010", "0011", "0013", "0016", "0017"], "the block, as the session found it");
 });
 
 // ---------------------------------------------------------------- the extension's side (relay.mjs)
@@ -360,6 +378,99 @@ test("relay: on a real adapter, the panel follows a launch, a breakpoint's stop 
 
   await req("disconnect");
   assertEqual(posted.at(-1).type, "ended");
+});
+
+// ---------------------------------------------------------------- the Mega Drive's windows
+
+/** Stubs for a playground window: every selector finds one element of its own (ids are unique). */
+function fakeRoot() {
+  const els = new Map();
+  const puts = [];
+  const el = () => ({
+    innerHTML: "", textContent: "", value: "0", checked: false, title: "", hidden: false, dataset: {}, listeners: {},
+    width: 320, height: 224, classList: { add() {}, toggle() {} }, offsetParent: {},
+    addEventListener(t, f) { (this.listeners[t] ||= []).push(f); },
+    fire(t, e) { for (const f of this.listeners[t] || []) f(e); },
+    getContext: () => ({ putImageData: (img) => puts.push(img), strokeRect() {}, fillRect() {} }),
+    querySelectorAll: () => [],
+  });
+  const r = el();
+  r.ownerDocument = { defaultView: { ImageData: class { constructor(w, h) { this.width = w; this.height = h; this.data = new Uint8ClampedArray(w * h * 4); } } } };
+  const find = (sel) => { if (!els.has(sel)) { const e = el(); e.querySelector = find; els.set(sel, e); } return els.get(sel); };
+  r.querySelector = find;
+  r.puts = puts;
+  return r;
+}
+
+test("panel: the Mega Drive's VDP, Z80 and Sound windows render from an engine's snapshot", async () => {
+  const dap = (f) => url("editors", "vscode", "dap", f);
+  const { Session } = await import(dap("session.mjs"));
+  const host = await import(dap("node-host.mjs"));
+  const s = new Session({ necro: host.necro, prepare: host.prepare, emit() {} });
+  const { description, target } = await s.launch({ program: join(root, "tools", "editors", "fixtures", "calls.genesis.s"), stopOnEntry: true });
+  assertEqual(target, "genesis");
+  assertEqual(description.views, ["vdp", "z80", "sound", "pad", "timeline"]);
+  const vdp = (await import(url("web", "panels", "md-vdp.js"))).default;
+  const z80 = (await import(url("web", "panels", "md-z80.js"))).default;
+  const sound = (await import(url("web", "panels", "md-sound.js"))).default;
+
+  let snap = null;
+  const posted = [];
+  const session = viewSession({
+    snapshot: () => snap, description: () => description, running: () => false,
+    post: (m) => posted.push(m), play: () => true, stop() {}, playing: () => false,
+  });
+  const signal = new AbortController().signal;
+  const roots = { vdp: fakeRoot(), z80: fakeRoot(), sound: fakeRoot() };
+  const views = {
+    vdp: mountWebPanel(vdp, roots.vdp, { session, signal }),
+    z80: mountWebPanel(z80, roots.z80, { session, signal }),
+    sound: mountWebPanel(sound, roots.sound, { session, signal }),
+  };
+  for (const v of ["vdp", "z80", "sound"]) {
+    snap = s.snapshot({ views: [v] }); // what the panel asks for with the view's tab open
+    assert(fetched(snap, description, v), `${v}: the snapshot has what the view draws from`);
+    views[v].emit("refresh", { s: snap.state, prev: null, light: false });
+  }
+  assertEqual(roots.vdp.puts.length > 0, true, "the VDP drew its picture");
+  assert(/reg 0 = /.test(roots.vdp.querySelector("#dbgmdvdplines").textContent), "and its registers");
+  const z80Body = roots.z80.querySelector("#dbgz80body").innerHTML;
+  assert(z80Body.includes("<h3>Disassembly</h3>") && (z80Body.match(/<tr data-pc=/g) || []).length === 24, "the Z80's disassembly, 24 lines");
+  assert(/class="cur"/.test(z80Body), "the Z80's instruction marked");
+  const soundBody = roots.sound.querySelector("#dbgsndbody").innerHTML;
+  assert(soundBody.includes("<h3>YM2612</h3>") && soundBody.includes("<h3>PSG</h3>"), "the sound chips");
+
+  // a click on a Z80 line sets a breakpoint there, as a "breakpoints" message the relay passes on
+  posted.length = 0;
+  const pc = /data-pc="([0-9A-F]{4})"/.exec(z80Body)[1];
+  roots.z80.querySelector("#dbgz80body").fire("click", { target: { closest: (sel) => (sel === "[data-pc]" ? { dataset: { pc } } : null) } });
+  assertEqual(JSON.stringify(posted.at(-1)), JSON.stringify({ type: "breakpoints", owner: "md-z80", list: ["z80pc:" + pc] }));
+  views.z80.unmount();
+  assertEqual(JSON.stringify(posted.at(-1)), JSON.stringify({ type: "breakpoints", owner: "md-z80", list: [] }), "closing takes them away");
+});
+
+test("relay: a view's breakpoints reach the engine; a closed panel's are taken away", async () => {
+  const { r, calls, launch } = relay();
+  launch();
+  r.message({ type: "ready" });
+  await sleep(5);
+  r.message({ type: "breakpoints", owner: "md-z80", list: ["z80pc:0038"] });
+  await sleep(5);
+  assertEqual(JSON.stringify(calls.filter((c) => c[0] === "setPanelBreakpoints").at(-1)[1]), JSON.stringify({ owner: "md-z80", list: ["z80pc:0038"] }));
+  r.detach();
+  await sleep(5);
+  assertEqual(JSON.stringify(calls.filter((c) => c[0] === "setPanelBreakpoints").at(-1)[1]), JSON.stringify({ owner: null }));
+});
+
+test("relay: init carries the launch's target, for the pad", async () => {
+  const posted = [];
+  const client = { call: async (m) => (m === "lanes" ? ["68k"] : undefined) };
+  const r = new MachineRelay({ client, description: () => ({ machine: "genesis" }), target: () => "genesis" });
+  r.attach((m) => posted.push(m), { ready: true });
+  r.request({ type: "request", command: "launch", arguments: {} });
+  r.sent({ type: "response", command: "launch", success: true });
+  await sleep(5);
+  assertEqual(posted[0].target, "genesis");
 });
 
 const failed = await runTests();

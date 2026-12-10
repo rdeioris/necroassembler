@@ -6,6 +6,9 @@
   registers, memory and the cycle count.
 - The Machine panel beside a debug session: the GPU's VRAM, the SPU's voices with playback, the
   pad and a timeline to click through, following every stop and refreshing while running.
+- Debug Mega Drive programs the same way: the 68000, VDP, Z80, YM2612 and PSG in Variables, Step
+  Over and Step Out through `bsr`, `jsr` and `rts`, and the VDP, Z80 and Sound views in the
+  Machine panel.
 
 ## 0.2.0
 

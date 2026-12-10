@@ -48,22 +48,33 @@ in your settings, and set the target:
 
 ## Debugging
 
-Press F5 on a PlayStation source to debug it in the necro-vm, with VS Code's own debugger and
-no emulator needed. The file is built first; a failed build shows in Problems and doesn't start.
+Press F5 on a PlayStation or Mega Drive source to debug it in the necro-vm, with VS Code's own
+debugger and no emulator needed. The file is built first; a failed build shows in Problems and
+doesn't start.
 
-* Gutter breakpoints work in every necro language. Step Over treats a call and its delay slot as
-  one step.
+* Gutter breakpoints work in every necro language. A breakpoint stops once its line's instruction
+  has run.
+* Step Over runs a call through: on the PlayStation a `jal` and its delay slot, on the Mega Drive
+  a `bsr` or `jsr`, to the instruction after it. Step Out runs to `$ra` on the PlayStation, and
+  on the Mega Drive until the function's `rts` has run.
 * Step Back and Reverse Continue go backwards through the timeline.
-* The Call Stack shows the pipeline, WB first.
-* The Variables view shows the CPU, COP0, GTE, interrupts and DMA, timers, GPU and SPU.
-* The Breakpoints view's checkboxes break on unmapped accesses, SPU IRQs, key on, voice end, a
-  full GPU FIFO, or an interrupt by number.
+* The Call Stack shows the PlayStation's pipeline, WB first; on the Mega Drive the instruction
+  that has run, the one running and the one prefetched.
+* The Variables view shows the PlayStation's CPU, COP0, GTE, interrupts and DMA, timers, GPU and
+  SPU; the Mega Drive's 68000, its status (the beam, the bus owner, the interrupt level, TMSS),
+  VDP, Z80, YM2612, PSG and pad.
+* The Breakpoints view's checkboxes break, on the PlayStation, on unmapped accesses, SPU IRQs, key
+  on, voice end, a full GPU FIFO, or an interrupt by number; on the Mega Drive on unmapped
+  accesses, the VDP used while TMSS is locked, an interrupt level, a VDP register write, a VDP DMA,
+  a Z80 address, a Z80 interrupt, the Z80's bank window, a YM2612 key on or timer overflow.
+* Hovering a symbol shows the word at its address (big-endian on the Mega Drive).
 * `"bios"` in a launch configuration takes the path of a BIOS ROM to boot through; the program
   stops when it is side-loaded. `"bios": "openbios"` works only in a build of the extension made
   after building OpenBIOS with `tools/bios/build-openbios.sh`; the published VSIX does not carry it.
 * The status bar shows the cycle, frame, scanline and the cycles since the last stop.
 
-Other editors can run `node dap/necro-dap.mjs --target psx` as a debug adapter.
+Other editors can run `node dap/necro-dap.mjs --target psx` (or `--target genesis`) as a debug
+adapter. A target the debugger does not describe yet answers the launch with an error.
 
 ### The Machine panel
 
@@ -75,13 +86,23 @@ second while the program runs:
 * **SPU**: the voices, sound RAM and a playback, once or in a loop, of the timeline's selection
   (Shift+drag on it; Shift+click drops it), its visible range or from the cursor on, with a playhead
   on the timeline.
+* **VDP** (Mega Drive): the display, the planes, the window, the sprites, the tiles and CRAM,
+  hovering says what is under the pointer, with the VDP's registers, latch, FIFO and DMA.
+* **Z80** (Mega Drive): its registers and bus state, and a disassembly around its PC; a click on a
+  line sets or clears a Z80 breakpoint there, and "break on" stops on a Z80 interrupt or a bank
+  window access.
+* **Sound** (Mega Drive): the YM2612's channels, operators, LFO, timers and DAC, and the PSG; the
+  playback is the SPU's, at 53,267 Hz, and "break on" stops on a key on or a timer overflow.
 * **The timeline**: the mouse wheel zooms (so the lanes scroll with the scrollbar), dragging pans,
   and a click goes to that cycle, which the Call Stack, Variables and the highlighted line follow.
   While paused, dragging the ruler scrubs through time; the view follows the cursor while running.
 * **Pad 1**: the keyboard and gamepads while running; paused, a click on a button holds or lets
   go of it from the cursor on. What the pad does is recorded on the timeline. The keys are the
   playground's: the arrows, Z X A S (Cross, Circle, Square, Triangle), Q W E R (L1, R1, L2, R2),
-  Enter (Start) and Backspace (Select).
+  Enter (Start) and Backspace (Select); on the Mega Drive the arrows, Z X C (A, B, C) and Enter
+  (Start).
+
+The breakpoints the panel's views set last as long as the panel: closing it takes them away.
 
 Closing the panel doesn't end the session; when the session ends the panel dims, and the
 next session (a restart too) takes it over. Turn
