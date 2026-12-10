@@ -87,6 +87,8 @@ export function createDesktop({ root, panels, context, storage, toast = () => {}
   /** Redraws the strips, shows the selected bodies, and places everything. */
   function render() {
     if (compact() && (compactSel === null || !tabs.has(compactSel))) compactSel = mainTab();
+    // an area emptied by a close or a drag can't stay the active one
+    if (!docked[active].ids.length) active = AREAS.find((a) => docked[a].ids.length) ?? active;
     for (const a of AREAS) {
       const sel = selectedId(a);
       areas[a].render(docked[a].ids.map((id) => info(tabs.get(id), id === sel)));
@@ -194,6 +196,7 @@ export function createDesktop({ root, panels, context, storage, toast = () => {}
     const t = mount(kind, state, openArea(mode, kind));
     select(t.id, true);
     render();
+    reveal(t.id);
     changed();
     return t.id;
   }
@@ -234,8 +237,17 @@ export function createDesktop({ root, panels, context, storage, toast = () => {}
     const before = compact() ? compactSel : selectedId(t.area);
     select(id);
     render();
+    reveal(id);
     if (t.detached) t.popup?.focus();
     if (before !== id) changed();
+  }
+
+  // a tab selected from outside (a stop, the Windows menu) scrolls into view in its strip
+  function reveal(id) {
+    const t = tabs.get(id);
+    if (!t) return;
+    const el = compact() ? strip.tabEl(id) : areas[t.area].tabEl(id);
+    el?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
 
   // a click on a tab: selects it; a detached one comes forward, and a pending one detaches again
@@ -317,6 +329,7 @@ export function createDesktop({ root, panels, context, storage, toast = () => {}
   let drag = null; // { id, ghost, targets: Map(element -> area), over }
 
   function dragStart(id, e, tabEl) {
+    if (drag) endDrag();
     if (compact() || !tabs.has(id)) return;
     const ghost = doc.createElement("div");
     ghost.className = "tab-ghost " + tabEl.className.split(" ").filter((c) => c.startsWith("cat-")).join(" ");

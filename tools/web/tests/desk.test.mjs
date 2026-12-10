@@ -205,6 +205,7 @@ function fakeDom(view) {
         return e.box ?? { left: n(e.style.left), top: n(e.style.top), width: n(e.style.width), height: n(e.style.height) };
       },
       querySelectorAll: () => [], querySelector: () => null, closest: () => null, setPointerCapture() {},
+      scrollIntoView(o) { e.scrolled = o; },
     });
     return e;
   };
@@ -213,6 +214,7 @@ function fakeDom(view) {
   doc.importNode = (n) => n;
   doc.head = el("head");
   doc.body = el("body");
+  doc.body.parentElement = doc; // events bubble up to the document
   return doc;
 }
 function fakeView() {
@@ -266,6 +268,7 @@ function fakePage({ allowPopups = true, narrow = false } = {}) {
   const store = new Map();
   const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
   const root = page.document.createElement("main");
+  page.document.body.append(root);
   if (narrow) page.narrow(true);
   const panels = fakePanels(log);
   const make = () => createDesktop({
@@ -1065,4 +1068,100 @@ test("docks: a kind opens where the mode's default has it, else in its home area
   assertEqual(docks.openArea("edit", "reference"), "right", "not in the default: home");
   assertEqual(docks.openArea("psx", "memory"), "bottom", "memory");
   assertEqual(docks.openArea("nonsense", "editor"), "left", "an unknown mode is editing's");
+});
+
+// ---- fix round 1: drags that outlive their tab, the active area, scrolling into view, splitters ----
+
+const dragLeft = (t) => !t.root.children.some((c) => c.classList.contains("tab-ghost") || c.classList.contains("drop-strip"))
+  && !t.root.classList.contains("dragging") && docks.AREAS.every((a) => !t.root.children.some((c) => c.dataset?.area === a && c.children[0]?.classList.contains("drop")));
+
+test("desk: a redraw in the middle of a tab drag doesn't lose its drop", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory"] }));
+  const d = started(t);
+  const doc = t.page.document;
+  dragTab(t, tabEl(d, "center", "memory"), 100, d.area("left").strip, { end: null });
+  d.open("reference"); // a stop opening a panel mid-drag redraws every strip
+  doc.fire("pointermove", { clientX: 120, clientY: 10 });
+  doc.fire("pointerup", { clientX: 120, clientY: 10 });
+  assertEqual(kindsIn(d).left, ["editor", "memory"], "the drop lands");
+  assert(dragLeft(t), "ghost, drop strips, .dragging and .drop are cleared");
+  doc.fire("pointerup", { clientX: 120, clientY: 10 });
+  assertEqual(kindsIn(d).left, ["editor", "memory"], "a later pointerup does nothing");
+});
+
+test("desk: a cancelled pointer or a narrowing page ends a tab drag", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory"] }));
+  const d = started(t);
+  const mem = tabEl(d, "center", "memory");
+  dragTab(t, mem, 100, d.area("left").strip, { end: "pointercancel" });
+  assert(dragLeft(t), "pointercancel clears the drag");
+  assertEqual(kindsIn(d).center, ["output", "memory"], "and moves nothing");
+  const mem2 = tabEl(d, "center", "memory");
+  dragTab(t, mem2, 100, d.area("left").strip, { end: null });
+  t.page.narrow(true);
+  assert(!t.root.children.some((c) => c.classList.contains("tab-ghost") || c.classList.contains("drop-strip")), "narrowing clears the drag");
+  mem2.fire("pointerup", { clientX: 100, clientY: 10 });
+  t.page.narrow(false);
+  assertEqual(kindsIn(d).center, ["output", "memory"], "and the pointerup after it moves nothing");
+  assert(dragLeft(t), "all clear");
+});
+
+test("desk: a tab dropped on the folded center's strip unfolds the center", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], right: ["output", "memory"] }));
+  const d = started(t);
+  dragTab(t, tabEl(d, "right", "memory"), 400, null, { end: null });
+  const strip = t.root.children.find((c) => c.classList.contains("drop-strip") && c.dataset.area === "center");
+  assert(strip, "the center's drop strip");
+  t.page.document.pointAt(() => strip);
+  t.page.document.fire("pointerup", { clientX: 400, clientY: 10 });
+  assertEqual(kindsIn(d).center, ["memory"], "docked in the center");
+  assert(!d.area("center").el.hidden && !d.splitter("right").hidden, "which unfolds, with the splitter beside right");
+});
+
+test("desk: an area emptied by a close or a drag isn't left active", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output"], right: ["memory"] }));
+  const d = started(t);
+  tabEl(d, "right", "memory").fire("click");
+  assertEqual(d.dump().active, "right", "right active");
+  d.close(d.find("memory")[0]);
+  assert(d.dump().active !== "right" && d.dump().areas[d.dump().active].kinds.length, "a closing empties it: an area with tabs is");
+  d.open("memory"); // into the bottom, its home
+  dragTab(t, tabEl(d, "bottom", "memory"), 100, d.area("left").strip);
+  assertEqual(d.dump().active, "left", "a drag: the area it went to");
+  d.area("center").el.fire("pointerdown");
+  dragTab(t, tabEl(d, "center", "output"), 100, d.area("left").strip);
+  assertEqual(d.dump().active, "left", "the center emptied by a drag isn't active");
+});
+
+test("desk: a tab selected from outside scrolls into view in its strip", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output"], bottom: ["memory", "reference"] }));
+  const d = started(t);
+  d.focus(d.find("memory")[0]);
+  assertEqual(tabEl(d, "bottom", "memory").scrolled, { block: "nearest", inline: "nearest" }, "focus");
+  d.open("reference", {}, { reuse: true });
+  assertEqual(tabEl(d, "bottom", "reference").scrolled, { block: "nearest", inline: "nearest" }, "open");
+  t.page.narrow(true);
+  d.open("memory", {}, { reuse: true });
+  const c = d.area("compact").strip.children.find((x) => x.dataset.kind === "memory");
+  assertEqual(c.scrolled, { block: "nearest", inline: "nearest" }, "in the compact strip");
+});
+
+test("desk: a splitter keeps where it was grabbed, and a double-click resets only its own size", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output"], right: ["memory"], bottom: ["reference"] }, { sizes: { left: 0.3, right: 0.26, bottom: 0.28 } }));
+  const d = started(t);
+  const s = d.splitter("left");
+  s.fire("pointerdown", { clientX: 301, clientY: 50 }); // 2 px left of its centre
+  s.fire("pointermove", { clientX: 401, clientY: 50 });
+  assertEqual(d.dump().sizes.left, 0.4, "moved by exactly the pointer's 100 px");
+  s.fire("pointerup", { clientX: 401, clientY: 50 });
+  d.splitter("bottom").fire("dblclick");
+  assertEqual(d.dump().sizes, { left: 0.4, right: 0.26, bottom: docks.defaultLayout("edit").sizes.bottom }, "bottom back to edit's default, the others kept");
+  d.splitter("right").fire("dblclick");
+  assertEqual(d.dump().sizes.right, docks.defaultLayout("edit").sizes.right, "right too");
 });

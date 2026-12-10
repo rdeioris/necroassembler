@@ -77,15 +77,18 @@ export function createArea(doc, name, cb) {
   }
 
   // a pointer down on a tab: past DRAG_START pixels it picks the tab up, and the desktop takes the
-  // drag from there; the pointer is captured, so the drag goes on outside the strip
+  // drag from there. The pointer is captured, so the drag goes on outside the strip, and the drag
+  // is followed on the document: a redraw that replaces the tab mid-drag doesn't lose its end.
   let suppressClick = false;
   function track(e, id, tab) {
     if (e.target?.closest?.("button")) return;
     suppressClick = false;
-    const x0 = e.clientX, y0 = e.clientY;
+    const x0 = e.clientX, y0 = e.clientY, pointer = e.pointerId;
     let dragging = false;
-    try { tab.setPointerCapture(e.pointerId); } catch { /* a stand-in pointer */ }
+    try { tab.setPointerCapture(pointer); } catch { /* a stand-in pointer */ }
+    const mine = (ev) => ev.pointerId === undefined || pointer === undefined || ev.pointerId === pointer;
     const move = (ev) => {
+      if (!mine(ev)) return;
       if (!dragging) {
         if (Math.hypot(ev.clientX - x0, ev.clientY - y0) <= DRAG_START) return;
         dragging = true;
@@ -95,18 +98,18 @@ export function createArea(doc, name, cb) {
       cb.dragMove(ev);
     };
     const end = (ev) => {
-      tab.removeEventListener("pointermove", move);
-      tab.removeEventListener("pointerup", up);
-      tab.removeEventListener("pointercancel", cancel);
+      doc.removeEventListener("pointermove", move);
+      doc.removeEventListener("pointerup", up);
+      doc.removeEventListener("pointercancel", cancel);
       if (!dragging) return;
       if (ev) cb.dragEnd(ev);
       else cb.dragCancel();
     };
-    const up = (ev) => end(ev);
-    const cancel = () => end(null);
-    tab.addEventListener("pointermove", move);
-    tab.addEventListener("pointerup", up);
-    tab.addEventListener("pointercancel", cancel);
+    const up = (ev) => { if (mine(ev)) end(ev); };
+    const cancel = (ev) => { if (mine(ev)) end(null); };
+    doc.addEventListener("pointermove", move);
+    doc.addEventListener("pointerup", up);
+    doc.addEventListener("pointercancel", cancel);
   }
 
   return {
