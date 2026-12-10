@@ -122,8 +122,9 @@ from a fixed delay.
 
 ### Interrupts
 
-The VDP asserts the Z80's INT at the start of vertical blank and holds it for one line (the
-duration MAME and BlastEm agree on, else an estimate). A Z80 with interrupts disabled for the whole
+The VDP asserts the Z80's INT at the start of vertical blank and holds it for 2,610 master clocks
+(174 T-states, about three quarters of a line): BlastEm's measured re-entries fix it, MAME takes one
+interrupt per INT whatever the handler, so it stays an estimate. A Z80 with interrupts disabled for the whole
 line misses it. Mode 1 jumps to $38; modes 0 and 2 do what the Z80 does with the data bus the Mega
 Drive leaves at $FF.
 
