@@ -768,3 +768,90 @@ test("docks: compactOrder lists left, center, right and bottom tabs, then the fl
     ["editor", "output", "psx-gpu", "registers", "psx-gte", "psx-spu", "pad", "timeline", "stop", "memory", "find", "tool"], "order");
   assertEqual(docks.compactOrder(docks.defaultLayout("edit")).map((t) => t.kind), ["editor", "output"], "edit");
 });
+
+test("docks: areaRects clamps the sizes first, and nothing is negative", () => {
+  assertEqual(docks.areaRects({ left: 0.01, right: 0.95, bottom: 2 }, all, desk),
+    docks.areaRects(docks.clampSizes({ left: 0.01, right: 0.95, bottom: 2 }, all, desk), all, desk), "the same as clamped");
+  assertEqual(docks.areaRects({ left: 0.01, right: 0.01, bottom: 0.01 }, all, desk).left.w, 160, "left at its minimum");
+  for (const d of [{ w: 0, h: 0 }, { w: 3, h: 2 }, { w: 10, h: 700 }]) {
+    const r = docks.areaRects({ left: 0.9, right: 0.9, bottom: 0.9 }, all, d);
+    for (const x of [r.left, r.center, r.right, r.bottom, ...r.splitters]) assert(x.w >= 0 && x.h >= 0, `non-negative on ${d.w}x${d.h}`);
+  }
+});
+
+test("docks: a tab's state is kept only when it is an object", () => {
+  const text = JSON.stringify({
+    version: 2, sizes: sz,
+    areas: { left: { tabs: [{ kind: "a", state: 5 }, { kind: "b", state: [1] }, { kind: "c", state: null }, { kind: "d", state: { x: 1 } }] } },
+  });
+  assertEqual(docks.parseLayout(text).areas.left.tabs.map((t) => t.state), [{}, {}, {}, { x: 1 }], "states");
+});
+
+test("docks: inserting or moving a tab keeps the same tab selected", () => {
+  // a list a b c d with c (2) selected
+  assertEqual(docks.selectAfterInsert(2, 0), 3, "inserted before: shifts");
+  assertEqual(docks.selectAfterInsert(2, 2), 3, "inserted at it: shifts");
+  assertEqual(docks.selectAfterInsert(2, 3), 2, "inserted after: unchanged");
+  const check = (sel, from, to) => {
+    const list = ["a", "b", "c", "d"], moved = docks.move(list, from, to);
+    assertEqual(moved[docks.selectAfterMove(sel, from, to)], list[sel], `select ${sel}, move ${from} to ${to}`);
+  };
+  for (let sel = 0; sel < 4; sel++) for (let from = 0; from < 4; from++) for (let to = 0; to < 4; to++) check(sel, from, to);
+  assertEqual(docks.selectAfterMove(1, 1, 3), 3, "the selected tab moved: it follows");
+});
+
+test("docks: a drop goes after the tabs whose centres are left of the pointer", () => {
+  assertEqual(docks.insertionIndex([50, 150, 250], 10), 0, "before all");
+  assertEqual(docks.insertionIndex([50, 150, 250], 100), 1, "between the first two");
+  assertEqual(docks.insertionIndex([50, 150, 250], 900), 3, "after all");
+  assertEqual(docks.insertionIndex([], 900), 0, "an empty strip");
+});
+
+test("docks: a splitter dragged to the pointer puts its centre line there, clamped", () => {
+  const S = docks.SPLITTER;
+  // the splitters' centres as areaRects places them, for sizes in range
+  const r = docks.areaRects(sz, all, desk);
+  const centre = (id) => { const s = r.splitters.find((x) => x.id === id); return { x: s.x + s.w / 2, y: s.y + s.h / 2 }; };
+  for (const id of ["left", "right", "bottom"]) {
+    assertEqual(docks.sizeFromDrag(id, centre(id), desk, all, sz), sz, id + ": its own centre changes nothing");
+  }
+  assertEqual(docks.sizeFromDrag("left", { x: 400 + S / 2, y: 0 }, desk, all, sz).left, 0.4, "left = (x - S/2)/W");
+  assertEqual(docks.sizeFromDrag("right", { x: 700 - S / 2, y: 0 }, desk, all, sz).right, 0.3, "right = (W - x - S/2)/W");
+  assertEqual(docks.sizeFromDrag("bottom", { x: 0, y: 420 - S / 2 }, desk, all, sz).bottom, 0.3, "bottom = (H - y - S/2)/H");
+  assertEqual(docks.sizeFromDrag("left", { x: -50, y: 0 }, desk, all, sz).left, 0.16, "clamped to the minimum");
+  assertEqual(docks.sizeFromDrag("bottom", { x: 0, y: 2 }, desk, all, sz).bottom, 474 / 600, "clamped to what the others need");
+  const moved = docks.sizeFromDrag("left", { x: 403, y: 0 }, desk, all, sz);
+  assertEqual([moved.right, moved.bottom], [sz.right, sz.bottom], "the other sizes stay");
+  assertEqual(docks.sizeFromDrag("left", { x: 3, y: 0 }, { w: 0, h: 0 }, all, sz).left, 0, "an empty desktop");
+});
+
+test("docks: folded areas show drop strips where they would be, without overlapping", () => {
+  const D = docks.DROP;
+  assertEqual(docks.dropStrips(sz, all, desk), {}, "nothing folded");
+  const edit = docks.defaultLayout("edit");
+  const occ = { left: true, center: true, right: false, bottom: false };
+  assertEqual(docks.dropStrips(edit.sizes, occ, desk), {
+    bottom: { x: 506, y: 600 - D, w: 494, h: D },
+    right: { x: 1000 - D, y: 0, w: D, h: 600 - D },
+  }, "edit: right and bottom");
+  const onlyLeft = docks.dropStrips(sz, { left: true, center: false, right: false, bottom: false }, desk);
+  assertEqual(onlyLeft.center, { x: 306, y: 0, w: 1000 - 306 - D, h: D }, "center: the top of the right-hand part");
+  const none = docks.dropStrips(sz, { left: false, center: false, right: false, bottom: true }, desk);
+  assertEqual(none.left, { x: 0, y: 0, w: D, h: 600 }, "left at the left edge");
+  assertEqual(none.center.x, D, "center starts after left's strip");
+  assertEqual(none.right.h, 600 - 168 - 6, "right runs down to the bottom area");
+  const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  const occs = [occ, { left: false, center: false, right: false, bottom: false }, { left: true, center: false, right: true, bottom: false }];
+  for (const o of occs) {
+    const list = Object.values(docks.dropStrips(sz, o, desk));
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) assert(!overlap(list[i], list[j]), "overlap in " + JSON.stringify(o));
+  }
+});
+
+test("docks: a kind opens where the mode's default has it, else in its home area", () => {
+  assertEqual(docks.openArea("edit", "output"), "center", "the output beside the editor when editing");
+  assertEqual(docks.openArea("psx", "output"), "left", "under the editor's strip when debugging");
+  assertEqual(docks.openArea("edit", "reference"), "right", "not in the default: home");
+  assertEqual(docks.openArea("psx", "memory"), "bottom", "memory");
+  assertEqual(docks.openArea("nonsense", "editor"), "left", "an unknown mode is editing's");
+});

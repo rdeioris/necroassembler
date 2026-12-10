@@ -54,10 +54,19 @@ const px = (f, total) => Math.round(f * total);
 /**
  * Where each area is, in pixels, and the splitters between the shown ones. `sizes` are fractions
  * ({ left, right, bottom }), `occupied` says which areas have tabs ({ left, center, right, bottom }).
- * An area with no tabs is null and its space goes to the others; a splitter is
+ * The sizes go through clampSizes first, so any sizes give areas at their minimums; no width or
+ * height is negative. An area with no tabs is null and its space goes to the others; a splitter is
  * { id: "left" | "right" | "bottom", x, y, w, h, vertical }.
  */
 export function areaRects(sizes, occupied, desk) {
+  const out = layoutRects(clampSizes(sizes, occupied, desk), occupied, desk);
+  for (const r of [out.left, out.center, out.right, out.bottom, ...out.splitters]) {
+    if (r) { r.w = Math.max(0, r.w); r.h = Math.max(0, r.h); }
+  }
+  return out;
+}
+
+function layoutRects(sizes, occupied, desk) {
   const S = SPLITTER, out = { left: null, center: null, right: null, bottom: null, splitters: [] };
   const L = px(sizes.left, desk.w), R = px(sizes.right, desk.w), B = px(sizes.bottom, desk.h);
   const hasRest = occupied.center || occupied.right || occupied.bottom;
@@ -134,7 +143,7 @@ export const serializeLayout = (l) => JSON.stringify({
 
 const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 const isNum = (n) => typeof n === "number" && Number.isFinite(n);
-const toItem = (t) => ({ kind: t.kind, state: t.state ?? {}, detached: !!t.detached });
+const toItem = (t) => ({ kind: t.kind, state: isObject(t.state) ? t.state : {}, detached: !!t.detached });
 
 /** The layout stored as text, or null when it doesn't parse, is another version (the free windows
  * of version 1 included) or has a malformed shape. Items without a kind are dropped; an area that's
@@ -207,6 +216,68 @@ export function selectAfterRemove(selected, removed, length) {
   if (removed < selected) return selected - 1;
   if (removed > selected) return Math.min(selected, length - 1);
   return Math.min(removed, length - 1);
+}
+
+/** The selected index once a tab that isn't selected has gone in at index `at`: a selection at or
+ * after it shifts up with the list, so the same tab stays selected. */
+export const selectAfterInsert = (selected, at) => (at <= selected ? selected + 1 : selected);
+
+/** The selected index once the tab at `from` has moved to `to` (as move() does it): the moved tab
+ * if it was the selected one, else the same tab as before, wherever the move left it. */
+export function selectAfterMove(selected, from, to) {
+  if (selected === from) return to;
+  const s = from < selected ? selected - 1 : selected;
+  return to <= s ? s + 1 : s;
+}
+
+/** Where a tab dropped at `x` goes in a strip whose other tabs' centres are `midpoints` (left to
+ * right): after every tab whose centre is left of it. */
+export const insertionIndex = (midpoints, x) => midpoints.filter((m) => m < x).length;
+
+/**
+ * The sizes once splitter `id` is dragged to `pointer` ({ x, y }, in the desktop's pixels), with
+ * the pointer standing for the splitter's centre line, as areaRects places it: left = (x - S/2)/W,
+ * right = (W - x - S/2)/W, bottom = (H - y - S/2)/H, where S is the splitter's thickness. The other
+ * sizes are kept, and the whole goes through clampSizes.
+ */
+export function sizeFromDrag(id, pointer, desk, occupied, sizes) {
+  const half = SPLITTER / 2, out = { ...sizes };
+  const frac = (v, total) => (total > 0 ? v / total : 0);
+  if (id === "left") out.left = frac(pointer.x - half, desk.w);
+  else if (id === "right") out.right = frac(desk.w - pointer.x - half, desk.w);
+  else if (id === "bottom") out.bottom = frac(desk.h - pointer.y - half, desk.h);
+  return clampSizes(out, occupied, desk);
+}
+
+/** The thickness of the strip a folded area shows while a tab is dragged. */
+export const DROP = 32;
+
+/**
+ * Where each folded area shows its drop strip while a tab is dragged, in pixels: left at the left
+ * edge, right at the right edge (down to the bottom area), bottom at the bottom edge (right of the
+ * left area), and center along the top of the right-hand part, where it would be. Shown areas have
+ * none. The strips don't overlap.
+ */
+export function dropStrips(sizes, occupied, desk) {
+  const s = clampSizes(sizes, occupied, desk), D = DROP, S = SPLITTER, W = desk.w, H = desk.h, out = {};
+  const pos = (r) => ({ x: r.x, y: r.y, w: Math.max(0, r.w), h: Math.max(0, r.h) });
+  // where the right-hand part starts, and where the top row ends
+  const x0 = occupied.left ? Math.max(0, Math.min(px(s.left, W) + S, W - 2 * D)) : D;
+  const top = occupied.bottom ? Math.max(D, H - px(s.bottom, H) - S) : H - D;
+  if (!occupied.left) out.left = pos({ x: 0, y: 0, w: D, h: H });
+  if (!occupied.bottom) out.bottom = pos({ x: x0, y: H - D, w: W - x0, h: D });
+  if (!occupied.right) out.right = pos({ x: W - D, y: 0, w: D, h: top });
+  if (!occupied.center) {
+    const w = occupied.right ? W - x0 - px(s.right, W) - S : W - x0 - D;
+    out.center = pos({ x: x0, y: 0, w: Math.max(D, w), h: D });
+  }
+  return out;
+}
+
+/** The area a kind opens in for a mode: where the mode's default layout has it, else its home. */
+export function openArea(mode, kind) {
+  const l = DEFAULTS[mode] ?? DEFAULTS.edit;
+  return AREAS.find((a) => l.areas[a].tabs.some((t) => t.kind === kind)) ?? homeOf(kind);
 }
 
 /** For each item of a layout, the open tab it should reuse, or null: a tab of the same kind (for
