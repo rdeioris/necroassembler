@@ -12,7 +12,7 @@
 
 import {
   AREAS, areaRects, clampSizes, sizeFromDrag, dropStrips, insertionIndex, defaultLayout, loadLayout,
-  saveLayout, matchTabs, openArea, homeOf, insertAt, removeAt, move, selectAfterRemove, LAYOUT_VERSION,
+  saveLayout, matchTabs, compactOrder, openArea, homeOf, insertAt, removeAt, move, selectAfterRemove, LAYOUT_VERSION,
 } from "./docks.js";
 import { createArea } from "./area.js";
 import { createFloat } from "./float.js";
@@ -321,7 +321,7 @@ export function createDesktop({ root, panels, context, storage, toast = () => {}
   }
 
   // the tabs as the compact strip lists them: left's, center's, right's, bottom's, then the floating ones
-  const compactIds = () => [...AREAS.flatMap((a) => docked[a].ids), ...floating];
+  const compactIds = () => compactOrder({ areas: Object.fromEntries(AREAS.map((a) => [a, { tabs: docked[a].ids }])), floating });
   // the mode's main tab, shown first on a small screen: the editor when editing, the CPU when debugging
   const mainTab = () => find(mode === "edit" ? "editor" : "registers")[0] ?? compactIds()[0] ?? null;
 
@@ -429,6 +429,7 @@ export function createDesktop({ root, panels, context, storage, toast = () => {}
 
   // a floating window was moved or resized by the user: its fractions follow
   function floatPlaced(id) {
+    if (compact()) return; // let go after narrowing: the window didn't move, its fractions stay
     const t = tabs.get(id);
     if (!t?.float) return;
     t.float.frac = deskFrac(t.float.win.rect) ?? t.float.frac;

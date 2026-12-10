@@ -169,7 +169,24 @@ function fakeEvents(o) {
 function fakeDom(view) {
   const doc = fakeEvents({ defaultView: view, title: "", baseURI: "http://127.0.0.1/" });
   let hit = () => null;
-  doc.elementFromPoint = (x, y) => hit(x, y);
+  // what the test says is under the pointer, except that a floating window placed over the point
+  // is on top of it; and as CSS has it, an element is not hit when it or an ancestor is
+  // pointer-events:none: .moving, a .float while the desktop is .dragging, or an inline style
+  const up = (e) => { const out = []; for (let n = e; n && n !== doc; n = n.parentElement) out.push(n); return out; };
+  const cls = (n, c) => n.classList?.contains(c);
+  const hittable = (e) => !up(e).some((n) => n.style?.pointerEvents === "none" || cls(n, "moving")
+    || (cls(n, "float") && up(n).some((a) => cls(a, "dragging"))));
+  const all = (n) => [n, ...(n.children ?? []).flatMap(all)];
+  const over = (e, x, y) => {
+    const r = e.getBoundingClientRect();
+    return x >= r.left && x < r.left + r.width && y >= r.top && y < r.top + r.height;
+  };
+  doc.elementFromPoint = (x, y) => {
+    const floats = all(doc.body).filter((e) => cls(e, "float") && !e.hidden && hittable(e) && over(e, x, y));
+    if (floats.length) return floats.sort((a, b) => Number(b.style.zIndex) - Number(a.style.zIndex))[0];
+    const h = hit(x, y);
+    return h && hittable(h) ? h : null;
+  };
   doc.pointAt = (fn) => { hit = fn; };
   const el = (tag) => {
     const classes = new Set();
@@ -1293,8 +1310,9 @@ test("desk: a floating window dragged elsewhere moves, clamped, and stays floati
   floatTab(d, "center", "memory");
   const w = win(d, "memory");
   w.bar.fire("pointerdown", { clientX: 300, clientY: 130 });
-  w.bar.fire("pointerup", { clientX: 300, clientY: 130 });
+  t.page.document.fire("pointerup", { clientX: 300, clientY: 130 });
   assert(!d.area("left").strip.classList.contains("drop"), "a click on the title lights nothing");
+  assertEqual(t.page.document.listeners("pointermove").length, 0, "and leaves no listener");
   dragBar(t, w, 300, 130, 400, 180, d.area("center").host);
   assertEqual(w.rect, { x: 360, y: 170, w: 480, h: 360 }, "moved with the pointer");
   assertEqual(d.dump().floating, ["memory"], "still floating");
@@ -1540,4 +1558,76 @@ test("desk: closing a floating tab takes its window away", () => {
   assertEqual(d.dump().floating, [], "nothing floats");
   d.saveNow();
   assertEqual(saved(t.storage).floating, [], "saved");
+});
+
+// ---- fix round 1: a floating window's move that ends without a release over a strip ----
+
+const listening = (t) => ["pointermove", "pointerup", "pointercancel"].reduce((n, x) => n + t.page.document.listeners(x).length, 0);
+
+test("desk: a floating window's move ended by a lost release, a pointercancel or narrowing is cleared and docks nothing", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor", "output"], center: ["memory", "reference"] }));
+  const d = started(t);
+  floatTab(d, "center", "memory");
+  const w = win(d, "memory"), doc = t.page.document;
+  const check = (what) => {
+    assert(!w.el.classList.contains("moving"), what + ": no longer click-through");
+    assert(dragLeft(t), what + ": nothing lit");
+    assertEqual(listening(t), 0, what + ": no listener left");
+    assertEqual(d.dump().floating, ["memory"], what + ": still floating");
+  };
+  dragBar(t, w, 300, 130, 120, 10, d.area("left").strip, { end: null });
+  doc.fire("pointermove", { clientX: 130, clientY: 10, buttons: 0 });
+  check("a move with no button held");
+  doc.fire("pointerup", { clientX: 130, clientY: 10 });
+  assertEqual(kindsIn(d).left, ["editor", "output"], "a later release docks nothing");
+  dragBar(t, w, 120, 10, 130, 12, d.area("left").strip, { end: "pointercancel" });
+  check("pointercancel");
+  dragBar(t, w, 130, 12, 140, 14, d.area("left").strip, { end: null });
+  w.bar.fire("lostpointercapture");
+  check("lost capture");
+  const before = w.rect;
+  dragBar(t, w, 140, 14, 300, 200, d.area("left").strip, { end: null });
+  t.page.narrow(true);
+  assert(dragLeft(t), "narrowing: nothing lit");
+  doc.fire("pointermove", { clientX: 400, clientY: 300 });
+  doc.fire("pointerup", { clientX: 400, clientY: 300 });
+  assertEqual(listening(t), 0, "narrowing: no listener left after the release");
+  t.page.narrow(false);
+  assertEqual(d.dump().floating, ["memory"], "narrowing: still floating");
+  t.resize(2000, 1200);
+  t.resize(1000, 600);
+  assertEqual(w.rect, before, "its fractions weren't touched by the release while compact: where its last finished move left it");
+});
+
+test("desk: a tab drag whose release was lost is cancelled", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory"] }));
+  const d = started(t);
+  dragTab(t, tabEl(d, "center", "memory"), 100, d.area("left").strip, { end: null });
+  t.page.document.fire("pointermove", { clientX: 110, clientY: 10, buttons: 0 });
+  assert(dragLeft(t), "the drag is over");
+  assertEqual(listening(t), 0, "no listener left");
+  t.page.document.fire("pointerup", { clientX: 110, clientY: 10 });
+  assertEqual(kindsIn(d).center, ["output", "memory"], "nothing moved");
+  assertEqual(d.dump().floating, [], "nothing floats");
+});
+
+test("desk: during a drag other floating windows don't hide the strips under them", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor", "output"], center: ["memory", "reference"] }));
+  const d = started(t);
+  floatTab(d, "center", "reference");
+  const r = win(d, "reference");
+  dragBar(t, r, 300, 130, 120 + 180, 10 + 120 + 20, null); // its title bar now over the left strip's corner
+  assertEqual(r.rect, { x: 260, y: 140, w: 480, h: 360 }, "placed");
+  t.page.document.pointAt(() => d.area("left").strip);
+  assert(t.page.document.elementFromPoint(300, 200) === r.el, "the window covers the point");
+  boxes(d, "center", 400);
+  dragTab(t, tabEl(d, "center", "memory"), 300, d.area("left").strip, { y: 200 });
+  assertEqual(kindsIn(d).left, ["editor", "output", "memory"], "a tab dropped there docks in the strip under the window");
+  floatTab(d, "left", "memory");
+  const m = win(d, "memory");
+  dragBar(t, m, 300, 130, 300, 210, d.area("left").strip);
+  assertEqual(kindsIn(d).left, ["editor", "output", "memory"], "so does a floating window");
 });

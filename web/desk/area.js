@@ -105,6 +105,8 @@ export function createArea(doc, name, cb) {
     const mine = (ev) => ev.pointerId === undefined || pointer === undefined || ev.pointerId === pointer;
     const move = (ev) => {
       if (!mine(ev)) return;
+      // no button held: the release was lost (focus lost, a context menu, an alert): it ends here
+      if (ev.buttons === 0 && ev.pointerType !== "touch") { end(null); return; }
       if (!dragging) {
         if (Math.hypot(ev.clientX - x0, ev.clientY - y0) <= DRAG_START) return;
         dragging = true;

@@ -69,6 +69,8 @@ export function createFloat(doc, kind, cb) {
     let moved = false;
     const move = (ev) => {
       if (!mine(ev)) return;
+      // no button held: the release was lost (focus lost, a context menu, an alert): it ends here
+      if (ev.buttons === 0 && ev.pointerType !== "touch") { end(null); return; }
       const dx = ev.clientX - x0, dy = ev.clientY - y0;
       if (!moved) {
         if (Math.hypot(dx, dy) <= MOVE_START) return;
@@ -90,16 +92,21 @@ export function createFloat(doc, kind, cb) {
       doc.removeEventListener("pointermove", move);
       doc.removeEventListener("pointerup", up);
       doc.removeEventListener("pointercancel", cancel);
+      handle.removeEventListener("lostpointercapture", lost);
+      // the window is still click-through while the desktop looks for the strip under the pointer
+      if (moved) {
+        if (how) cb.resizeEnd();
+        else cb.moveEnd(ev);
+      }
       el.classList.remove("moving");
-      if (!moved) return;
-      if (how) cb.resizeEnd();
-      else cb.moveEnd(ev);
     };
     const up = (ev) => { if (mine(ev)) end(ev); };
     const cancel = (ev) => { if (mine(ev)) end(null); };
+    const lost = (ev) => { if (mine(ev)) end(null); };
     doc.addEventListener("pointermove", move);
     doc.addEventListener("pointerup", up);
     doc.addEventListener("pointercancel", cancel);
+    handle.addEventListener("lostpointercapture", lost);
   }
   bar.addEventListener("pointerdown", (e) => drag(e, ""));
   for (const h of edges) h.addEventListener("pointerdown", (e) => drag(e, h.dataset.edge));

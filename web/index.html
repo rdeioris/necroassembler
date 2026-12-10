@@ -190,6 +190,8 @@
   .float { position:absolute; z-index:10; display:flex; flex-direction:column; min-width:0; min-height:0; background:var(--bg); border:1px solid var(--cat); box-shadow:0 10px 32px #000c; }
   .float[hidden] { display:none; }
   .float.moving { pointer-events:none; opacity:.85; }
+  /* during any drag the strips under every floating window can be reached */
+  #desktop.dragging .float { pointer-events:none; }
   .float-title { display:flex; align-items:center; gap:2px; height:26px; flex:none; padding:0 4px 0 10px; background:var(--cat); color:var(--bg); font-size:12px; font-weight:600; cursor:move; user-select:none; touch-action:none; }
   .float-name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .float.detached .float-name { font-style:italic; }
