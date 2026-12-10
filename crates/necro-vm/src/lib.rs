@@ -10,6 +10,7 @@ pub mod psx;
 pub mod session;
 pub mod timeline;
 pub mod trace;
+pub mod z80;
 
 pub use component::{Component, Reader, Writer};
 pub use mem::PagedMem;
