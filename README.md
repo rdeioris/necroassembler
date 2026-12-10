@@ -198,12 +198,12 @@ Under it, the FIFO's words are grouped by command, each with its role. A CPU wri
 examples wait for GPUSTAT bit 28 before each word. The search finds "GPU drawing" and "GP0 write
 lost" events.
 
-Programs start directly, without a BIOS, or through OpenBIOS, PCSX-Redux's free BIOS (MIT
-licence), which `tools/bios/build-openbios.sh` builds from source in the tools image into
-`build/bios` (`tools/build-web.sh` copies it to `web/bios`). The machine is checked by its own
-tests (`cargo test -p necro-vm`), by test programs in `tests/vm/psx`, and against MAME with
-`tools/vm/compare.py`, which compares the instructions executed and the RAM. The PlayStation
-emulator tests also run under OpenBIOS in MAME.
+Programs start directly, without a BIOS, or through OpenBIOS, PCSX-Redux's free BIOS (MIT licence),
+which `tools/bios/build-openbios.sh` builds from source in the tools image into `build/bios`
+(`tools/build-web.sh` copies it to `web/bios`, and the published playground carries it). The machine
+is checked by its own tests (`cargo test -p necro-vm`), by test programs in `tests/vm/psx`, and
+against MAME with `tools/vm/compare.py`, which compares the instructions executed and the RAM. The
+PlayStation emulator tests also run under OpenBIOS in MAME.
 
 For the Mega Drive (`genesis`), **Debug** runs the program on a 68000 that is exact to the bus cycle
 and a VDP with the timing of its access slots. The editor tints the line of the instruction running

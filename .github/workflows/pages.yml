@@ -1,5 +1,6 @@
 # Builds the browser playground (web/) with the WebAssembly assembler and the hardware
-# reference, tests it, and publishes it on GitHub Pages.
+# reference, builds OpenBIOS for the PlayStation debugger, tests it, and publishes it on GitHub
+# Pages.
 name: Playground
 
 on:
@@ -32,7 +33,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Build the WebAssembly module and the reference
+      # OpenBIOS for the debugger's "Boot with OpenBIOS": built from the nugget commit pinned in
+      # tools/bios/build-openbios.sh, and kept in the cache until that script changes
+      - id: openbios
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/bios/openbios.bin
+            build/bios/openbios.sym
+            build/bios/LICENSE
+          key: openbios-${{ hashFiles('tools/bios/build-openbios.sh') }}
+      - name: Build OpenBIOS
+        if: steps.openbios.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends g++-mipsel-linux-gnu
+          sh tools/bios/build-openbios.sh
+      - name: Build the WebAssembly module, the reference and the BIOS folder
         run: sh tools/build-web.sh
       - name: Test the playground tools and the reference
         run: node tools/web/run_tests.mjs
