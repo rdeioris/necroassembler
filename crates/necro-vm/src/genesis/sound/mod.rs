@@ -1,6 +1,7 @@
-//! The sound chips' registers, decoded. There is no synthesis: the YM2612's and the PSG's writes
-//! are stored and turned into text on the `YM` and `PSG` lanes, and the YM's status always reads
-//! 0 (not busy, its timers stopped).
+//! The sound chips' registers, decoded. The YM2612 has no synthesis yet: its writes are stored and
+//! turned into text on the `YM` lane, and its status always reads 0 (not busy, its timers
+//! stopped). The PSG's writes are decoded the same way onto the `PSG` lane and also synthesised by
+//! `psg.rs`, which `Sound::psg_step` clocks.
 //!
 //! The YM2612 has two ports of 256 registers each: a write to the address port ($A04000 for port
 //! 0, $A04002 for port 1) selects a register, a write to the data port ($A04001, $A04003) sets it.
@@ -13,7 +14,10 @@
 //! gives a tone's high 6 bits (a volume's or the noise's data are in the 4 or 3 low bits).
 //! Channel 3 is the noise: its `t` = 0 register is the noise control.
 
+pub mod psg;
+
 use crate::{Component, Lane, Reader, Trace, Writer};
+use psg::Psg;
 
 pub struct Sound {
     /// The register each YM2612 port selected last.
@@ -24,12 +28,20 @@ pub struct Sound {
     pub psg_latch: u8,
     /// The PSG's registers: tone periods 0-2, noise control, volumes of tones 0-2 and of the noise.
     pub psg: [u16; 8],
+    /// The PSG's synthesis, fed the same bytes.
+    pub synth: Psg,
 }
 
 impl Default for Sound {
     fn default() -> Sound {
         // the PSG powers up with every volume off (15)
-        Sound { ym_addr: [0; 2], ym: [[0; 256]; 2], psg_latch: 0, psg: [0, 0, 0, 0, 15, 15, 15, 15] }
+        Sound {
+            ym_addr: [0; 2],
+            ym: [[0; 256]; 2],
+            psg_latch: 0,
+            psg: [0, 0, 0, 0, 15, 15, 15, 15],
+            synth: Psg::default(),
+        }
     }
 }
 
@@ -163,8 +175,14 @@ impl Sound {
         }
     }
 
+    /// One Z80 clock for the PSG.
+    pub fn psg_step(&mut self) {
+        self.synth.step();
+    }
+
     /// A byte written to the PSG: a latch byte (`1cctdddd`) or a data byte (`0xdddddd`).
     pub fn psg_write(&mut self, v: u8, trace: &mut Trace, cycle: u64) {
+        self.synth.write(v);
         let latch = v & 0x80 != 0;
         if latch {
             self.psg_latch = v;
@@ -209,6 +227,7 @@ impl Component for Sound {
         for r in self.psg {
             w.u16(r);
         }
+        self.synth.save(w);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -222,6 +241,7 @@ impl Component for Sound {
         for v in self.psg.iter_mut() {
             *v = r.u16();
         }
+        self.synth.restore(r);
     }
 }
 
@@ -305,6 +325,25 @@ mod tests {
         assert_eq!(s.psg[5], 10);
     }
 
+    #[test]
+    fn psg_writes_reach_the_synth_and_its_state_is_saved() {
+        let mut a = Sound::default();
+        let mut t = Trace::default();
+        for b in [0x80 | 0x0C, 0x1A, 0x90] {
+            a.psg_write(b, &mut t, 0);
+        }
+        for _ in 0..16 * 100 + 5 {
+            a.psg_step();
+        }
+        assert_eq!(a.synth.count, 100);
+        let mut w = Writer::new();
+        a.save(&mut w);
+        let mut b = Sound::default();
+        let mut r = Reader::new(&w.buf);
+        b.restore(&mut r);
+        assert!(r.done());
+        assert_eq!(a.synth, b.synth);
+    }
     #[test]
     fn save_and_restore() {
         let mut a = Sound::default();

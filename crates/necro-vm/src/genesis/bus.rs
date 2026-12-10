@@ -194,6 +194,10 @@ impl System {
     /// it. A Z80 held in reset doesn't run (its clock does).
     pub fn z80_tick(&mut self, m68k_free: bool, trace: &mut Trace, cycle: u64) {
         let due = self.z80.due(MCLK_PER_CPU);
+        // the PSG runs on the Z80's clock whether or not the Z80 is held in reset
+        for _ in 0..due {
+            self.sound.psg_step();
+        }
         if self.z80.reset {
             return;
         }
