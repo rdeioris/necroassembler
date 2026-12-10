@@ -43,6 +43,7 @@
 
 pub mod bus;
 mod decode;
+pub mod dasm;
 pub mod exec;
 #[cfg(test)]
 mod tests;
