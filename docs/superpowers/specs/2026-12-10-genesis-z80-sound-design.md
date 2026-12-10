@@ -235,7 +235,7 @@ The PlayStation's behaviour does not change.
   VDP, Z80, YM2612, PSG, Pad), the breakpoint list, the views (`vdp`, `z80`, `sound`, `pad`,
   `timeline`), its memories and its audio entry. `Debugger.describe("genesis")` returns it.
 - Step over: the description's `step` gains a form for machines that return through the stack:
-  `{"call":"^(jsr|bsr)","returnAt":"cpu.next"}` runs to the address of the instruction after the
+  `{"call":"^(jsr|bsr)","returnAt":"cpu.retired.after","return":"^(rts|rtr|rte)","returnStack":"cpu.a.7"}` (Step Out runs to a `return:SP` breakpoint) runs to the address of the instruction after the
   call. The PlayStation's form stays.
 - The adapter keeps the launch's `target` for `lanes` and the rest, instead of the description's
   `machine`, and `necro-dap --target genesis` reports a DAP error instead of crashing when a target

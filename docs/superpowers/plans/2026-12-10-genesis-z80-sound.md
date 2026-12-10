@@ -422,7 +422,7 @@ list), tests `tools/web/tests/mdz80.test.mjs`.
 `editors/vscode/dap/{session.mjs,necro-dap.mjs,...}`, `editors/vscode/panel/{machine.js,
 machine.html}`, `editors/vscode/README.md`, tests in `tools/editors/`.
 
-- `step` form `{"call":"^(jsr|bsr)","returnAt":"cpu.next"}`: the adapter's step over runs to the
+- `step` form `{"call":"^(jsr|bsr)","returnAt":"cpu.retired.after","return":"^(rts|rtr|rte)","returnStack":"cpu.a.7"}` (Step Out runs to a `return:SP` breakpoint): the adapter's step over runs to the
   address in that state path; the PlayStation's `returnAfter`/`returnRegister` form unchanged.
 - The adapter stores the launch `target` and uses it for `lanes`, `spaces`, `input`; `necro-dap
   --target X` without a description answers the launch with a DAP error.

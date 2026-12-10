@@ -228,7 +228,7 @@ Write a register by writing its number to a port's address register and then its
 
 | Register | Bits | Function |
 |---|---|---|
-| $22 LFO | 3 on, 2-0 rate | The LFO for AM and PM: rates 0-7 are 3.98, 5.56, 6.02, 6.37, 6.88, 9.63, 48.1 and 72.2 Hz |
+| $22 LFO | 3 on, 2-0 rate | The LFO for AM and PM: rates 0-7 are 3.85, 5.40, 5.86, 6.21, 6.71, 9.46, 52.0 and 83.2 Hz on NTSC (the sample rate / 128 / 108, 77, 71, 67, 62, 44, 8, 5; the datasheet's 3.98-72.2 Hz are at its 8 MHz clock) |
 | $24, $25 timer A | $24 7-0, $25 1-0 | 10 bits ($24 the high 8): overflows every 1024 - A samples |
 | $26 timer B | 7-0 | Overflows every (256 - B) x 16 samples |
 | $27 timers | 7-6 mode, 5 reset B, 4 reset A, 3 enable B, 2 enable A, 1 load B, 0 load A | Channel 3's mode: 00 normal, 01 special (each operator its own frequency), 10 CSM (special, and each timer A overflow keys channel 3 on). Load runs a timer, enable lets its overflow set its status flag, a 1 in a reset bit clears the flag |
@@ -248,7 +248,7 @@ Write a register by writing its number to a port's address register and then its
 | $B0-$B2 | 5-3 FB, 2-0 ALG | Operator 1's feedback, the algorithm |
 | $B4-$B6 | 7 L, 6 R, 5-4 AMS, 2-0 FMS | Output to the left and the right, the LFO's AM and PM depth |
 
-The operator registers ($30-$9F) add the channel (0-2) and the operator: +0 operator 1, +4 operator 3, +8 operator 2, +$C operator 4 (the chip's order). The channel registers ($A0-$B6) add the channel; an address ending in 3 is no channel. A note's frequency is F-number x 2^block x 53,267 / 2^21 Hz on NTSC (times the operator's multiple): 440 Hz is block 4, F-number 1082.
+The operator registers ($30-$9F) add the channel (0-2) and the operator: +0 operator 1, +4 operator 3, +8 operator 2, +$C operator 4 (the chip's order). The channel registers ($A0-$B6) add the channel; an address ending in 3 is no channel. A note's frequency is F-number x 2^block x 53,267 / 2^21 Hz on NTSC (times the operator's multiple): 440 Hz is block 4, F-number 1083 (440.13 Hz).
 
 | Algorithm | Operators | Heard (carriers) |
 |---|---|---|
