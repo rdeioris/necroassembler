@@ -53,10 +53,12 @@ const EXPECTED: &[(&str, u64)] = &[
     ("sprites.s", 16107997880816244018),
     // checked against MAME's snapshot, 2026-12-08: every pixel agrees
     ("video.s", 5973504152266142647),
-    // checked against MAME's snapshot, 2026-12-08: every pixel agrees but the step display's 93
-    // (the two digits and the lit box): the Z80 does not run here (a stub, `genesis::z80`), so the
-    // step stays $00 and box 0 is lit; MAME's Z80 plays the tune and shows step $03
-    ("z80.s", 1407924220554227221),
+    // checked against MAME's snapshot, 2026-12-08: every pixel agreed but the step display's 93
+    // (the two digits and the lit box), the Z80 being a stub then (step $00, box 0 lit, where
+    // MAME's Z80 played the tune and showed step $03). 2026-12-10, the Z80 running: it plays the
+    // tune and the display shows step $03 with box 3 lit; the picture differs from the stub's in
+    // exactly those 93 pixels
+    ("z80.s", 7430494653391338961),
 ];
 
 /// The frame buffer as a PPM: each 3-bit level times 36, a shadow halving it, a highlight adding

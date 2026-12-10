@@ -1,5 +1,7 @@
 //! The Mega Drive's lanes, in display order: the 68000 and its bus first, then the VDP, the Z80,
-//! the sound chips and the pad. `bus`, `IRQ` and `pad` are shared with the PlayStation.
+//! the sound chips and the pad. `bus`, `IRQ` and `pad` are shared with the PlayStation. The `Z80`
+//! lane has a run per Z80 instruction, its stops for the bus request and its bank window's waits,
+//! and points for its interrupts, bus requests, resets and bank writes.
 
 use crate::Lane;
 

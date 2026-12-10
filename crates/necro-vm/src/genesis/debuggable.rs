@@ -44,7 +44,8 @@ impl Debuggable for Genesis {
     fn state_json(&self, line_of: &dyn Fn(u32) -> Option<(String, u32)>) -> String {
         Genesis::state_json(self, line_of)
     }
-    /// The list replaces the breakpoints; the view adds `unmapped` and `tmss` itself.
+    /// The list replaces the breakpoints; the view adds `unmapped` and `tmss` itself. A `z80step`
+    /// in it is one-shot: the machine drops it once a Z80 instruction has retired.
     fn set_breakpoints(&mut self, list: &[String]) -> Result<(), String> {
         self.breakpoints = list.iter().map(|s| Breakpoint::parse(s)).collect::<Result<_, _>>()?;
         Ok(())
@@ -89,6 +90,12 @@ mod tests {
         let mut g = Genesis::new(&rom()).unwrap();
         g.set_breakpoints(&["pc:000202".to_string(), "dma".to_string()]).unwrap();
         assert_eq!(g.breakpoints, [Breakpoint::Pc(0x202), Breakpoint::Dma]);
+        g.set_breakpoints(&["z80pc:0038".to_string(), "z80bank:FF0000-FFFFFF".to_string(), "z80step".to_string()])
+            .unwrap();
+        assert_eq!(
+            g.breakpoints,
+            [Breakpoint::Z80Pc(0x38), Breakpoint::Z80Bank(Some((0xFF_0000, 0xFF_FFFF))), Breakpoint::Z80Step]
+        );
         assert!(g.set_breakpoints(&["nonsense".to_string()]).is_err());
     }
 }

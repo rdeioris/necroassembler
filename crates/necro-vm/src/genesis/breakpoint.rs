@@ -4,6 +4,11 @@
 //! when VDP register NN is written; `dma` when a VDP DMA starts; `unmapped` on an access nothing
 //! answers and `tmss` on the VDP touched while TMSS is locked (both always on).
 //!
+//! The Z80's: `z80pc:0038` when the Z80 instruction there retires (16 bits); `z80int` when the Z80
+//! takes an interrupt; `z80bank` when the Z80 accesses the 68000's bus through its bank window
+//! (`z80bank:A00000-A0FFFF` when the 68000 address is in the range); `z80step` when the next Z80
+//! instruction retires, once: the machine removes it when it hits.
+//!
 //! The 68000's PC has 32 bits but only A23-A1 go out, and Mega Drive code often runs at $FFxxxx
 //! with a PC of $00FFxxxx or $FFFFxxxx: every address here is 24 bits.
 //!
@@ -25,6 +30,11 @@ pub enum Breakpoint {
     Dma,
     Unmapped,
     Tmss,
+    Z80Pc(u16),
+    Z80Int,
+    /// An inclusive range of 68000 addresses, or any.
+    Z80Bank(Option<(u32, u32)>),
+    Z80Step,
 }
 
 const MASK: u32 = 0xFF_FFFF;
@@ -76,9 +86,17 @@ impl Breakpoint {
             "dma" if arg.is_empty() => Breakpoint::Dma,
             "unmapped" if arg.is_empty() => Breakpoint::Unmapped,
             "tmss" if arg.is_empty() => Breakpoint::Tmss,
+            "z80pc" => {
+                let pc = hex(arg)?;
+                Breakpoint::Z80Pc(u16::try_from(pc).map_err(|_| format!("'{s}': expected a Z80 address, 0000-FFFF"))?)
+            }
+            "z80int" if arg.is_empty() => Breakpoint::Z80Int,
+            "z80bank" if arg.is_empty() => Breakpoint::Z80Bank(None),
+            "z80bank" => Breakpoint::Z80Bank(Some(range(arg)?)),
+            "z80step" if arg.is_empty() => Breakpoint::Z80Step,
             _ => {
                 return Err(format!(
-                    "unknown breakpoint '{s}': expected pc:ADDR, read:A-B, write:A-B, irq:N, vdpreg:NN, dma, unmapped or tmss"
+                    "unknown breakpoint '{s}': expected pc:ADDR, read:A-B, write:A-B, irq:N, vdpreg:NN, dma, unmapped, tmss, z80pc:ADDR, z80int, z80bank, z80bank:A-B or z80step"
                 ))
             }
         })
@@ -108,6 +126,18 @@ impl Breakpoint {
             Breakpoint::Dma => h.dma.then(|| "VDP DMA started".to_string()),
             Breakpoint::Unmapped => h.unmapped.clone(),
             Breakpoint::Tmss => h.tmss.clone(),
+            Breakpoint::Z80Pc(a) => (h.z80_pc? == a).then(|| format!("Z80 breakpoint at ${a:04X}")),
+            Breakpoint::Z80Int => h.z80_int.map(|v| format!("Z80 interrupt taken: handler at ${v:04X}")),
+            Breakpoint::Z80Bank(r) => {
+                let (addr, a, write) = h.z80_bank?;
+                let (lo, hi) = r.unwrap_or((0, MASK));
+                let (x, _) = in_ram((a, a));
+                (x >= lo && x <= hi).then(|| {
+                    let what = if write { "write" } else { "read" };
+                    format!("Z80 bank window {what} at ${addr:04X}: 68000 address {a:06X}")
+                })
+            }
+            Breakpoint::Z80Step => h.z80_pc.map(|pc| format!("Z80 step: the instruction at ${pc:04X} retired")),
         }
     }
 }
@@ -135,7 +165,43 @@ mod tests {
         assert!(Breakpoint::parse("read:FF0003-FF0000").is_err());
         assert!(Breakpoint::parse("pc:zz").is_err());
         let e = Breakpoint::parse("gp0:28").unwrap_err();
-        assert!(e.contains("gp0:28") && e.contains("vdpreg"), "{e}");
+        assert!(e.contains("gp0:28") && e.contains("vdpreg") && e.contains("z80step"), "{e}");
+    }
+
+    #[test]
+    fn parses_the_z80s_forms() {
+        assert_eq!(Breakpoint::parse("z80pc:0038"), Ok(Breakpoint::Z80Pc(0x38)));
+        assert_eq!(Breakpoint::parse("z80pc:$FFFF"), Ok(Breakpoint::Z80Pc(0xFFFF)));
+        assert_eq!(Breakpoint::parse("z80int"), Ok(Breakpoint::Z80Int));
+        assert_eq!(Breakpoint::parse("z80bank"), Ok(Breakpoint::Z80Bank(None)));
+        assert_eq!(Breakpoint::parse("z80bank:A00000-A0FFFF"), Ok(Breakpoint::Z80Bank(Some((0xA0_0000, 0xA0_FFFF)))));
+        assert_eq!(Breakpoint::parse("z80bank:E01234"), Ok(Breakpoint::Z80Bank(Some((0xFF_1234, 0xFF_1234)))));
+        assert_eq!(Breakpoint::parse("z80step"), Ok(Breakpoint::Z80Step));
+        let e = Breakpoint::parse("z80pc:10000").unwrap_err();
+        assert!(e.contains("z80pc:10000") && e.contains("0000-FFFF"), "{e}");
+        assert!(Breakpoint::parse("z80pc:zz").is_err());
+        assert!(Breakpoint::parse("z80bank:FF0010-FF0000").is_err());
+        assert!(Breakpoint::parse("z80int:1").is_err());
+        assert!(Breakpoint::parse("z80step:1").is_err());
+    }
+
+    #[test]
+    fn the_z80s_breakpoints_look_at_what_the_z80_did() {
+        let mut g = Genesis::new(&rom(&[0x60, 0xFE])).unwrap();
+        assert_eq!(Breakpoint::Z80Pc(0x38).hit(&g), None);
+        g.sys.happened.z80_pc = Some(0x38);
+        assert_eq!(Breakpoint::Z80Pc(0x38).hit(&g), Some("Z80 breakpoint at $0038".into()));
+        assert_eq!(Breakpoint::Z80Pc(0x39).hit(&g), None);
+        assert!(Breakpoint::Z80Step.hit(&g).is_some());
+        assert_eq!(Breakpoint::Z80Int.hit(&g), None);
+        g.sys.happened.z80_int = Some(0x38);
+        assert_eq!(Breakpoint::Z80Int.hit(&g), Some("Z80 interrupt taken: handler at $0038".into()));
+        // a write through the window onto work RAM's mirror at E01234h
+        g.sys.happened.z80_bank = Some((0x9234, 0xE0_1234, true));
+        let want = Some("Z80 bank window write at $9234: 68000 address E01234".to_string());
+        assert_eq!(Breakpoint::Z80Bank(None).hit(&g), want);
+        assert_eq!(Breakpoint::parse("z80bank:FF1200-FF12FF").unwrap().hit(&g), want, "work RAM's mirrors");
+        assert_eq!(Breakpoint::parse("z80bank:000000-3FFFFF").unwrap().hit(&g), None);
     }
 
     /// Vectors: SSP FFFE00h, PC 200h; `code` at 200h.

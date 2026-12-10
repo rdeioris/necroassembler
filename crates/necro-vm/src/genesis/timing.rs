@@ -46,10 +46,26 @@ pub const CPU_PER_FRAME: u64 = 128_005;
 pub const REFRESH_EVERY: u64 = 128;
 pub const REFRESH_FIRST: u64 = 24 + 124;
 pub const REFRESH_CLOCKS: u8 = 2;
-/// 68000 clocks between a write of 1 to $A11100 bit 8 and the Z80 granting its bus. ESTIMATE: no
-/// public document gives it (the Z80 finishes its current machine cycle first, a few Z80 clocks at
-/// most; BlastEm grants after the Z80's current instruction). 0 for now: granted at once.
-pub const BUSREQ_GRANT_CLOCKS: u32 = 0;
+/// Master clocks per Z80 T-state: the Z80 runs at master / 15 (3.58 MHz), 7 T-states every 15
+/// 68000 clocks. The bus request's grant takes no constant: the Z80 grants it when it stops before
+/// its next memory or I/O cycle (`z80::Z80`'s BUSREQ, sampled at T1 of that cycle).
+pub const MCLK_PER_Z80: u32 = 15;
+/// Wait states a Z80 access through the bank window ($8000-$FFFF) takes once it has the 68000's
+/// bus, on top of the wait for the 68000 to end the bus cycle it is in. ESTIMATE: Sega's documents
+/// only say the access is slow; the commonly given figure is about 3 Z80 clocks. Task 7 measures
+/// it against MAME and BlastEm (tests/vm/genesis/z80_bank.s).
+pub const Z80_BANK_WAIT: u8 = 3;
+/// 68000 clocks the 68000 is kept off its bus from the clock the Z80's bank window access takes
+/// it (and at least until the access ends): a bus cycle it starts meanwhile waits ("Z80 bank
+/// access" on the Wait lane). ESTIMATE: no public document gives it; 11 covers the Z80's access
+/// (3 T-states and `Z80_BANK_WAIT`, about 13 68000 clocks from its start, of which about 11 are
+/// after the take) and is the commonly given figure. Task 7 measures it.
+pub const M68K_BANK_STALL: u8 = 11;
+/// Lines the VDP holds the Z80's INT asserted from the start of vertical blank (the pixel where
+/// the 68000's VINT is raised): `Z80_INT_LINES * MCLK_PER_LINE` master clocks. ESTIMATE: one line
+/// is the commonly given figure (a Z80 with interrupts disabled for a whole line misses it). Task
+/// 7 measures it (tests/vm/genesis/z80_int.s).
+pub const Z80_INT_LINES: u32 = 1;
 
 // The VDP's beam. Index 0 of each pair is H32, index 1 H40. A pixel index counts from the pixel
 // where the H counter reads 00h; the counter jumps (H32: 127h to 1D2h, H40: 16Ch to 1C9h, 9 bits,

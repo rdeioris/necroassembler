@@ -3,14 +3,19 @@
 //! with their source lines, the bus cycle in progress, the wait cause, the exception being
 //! processed), the VDP (its 24 registers raw and decoded, the command latch, the FIFO's entries, the
 //! DMA in progress, the status, the HV counter, the beam, the pending interrupts), the bus owner
-//! (the 68000 or a VDP DMA), the interrupt level on IPL, the Z80's BUSREQ, RESET and bank, the pad and TMSS.
+//! (the 68000, a VDP DMA or the Z80's bank window), the interrupt level on IPL, the Z80 (its
+//! registers, the instruction running and the next, its INT line, what it waits for, BUSREQ,
+//! RESET and the bank), the pad and TMSS.
 //!
 //! Every address and PC is 24 bits, written as 6 hex digits: only A23-A1 go out.
 
 use super::m68k::bus::Kind;
 use super::m68k::kind_name;
+use super::z80::BankAccess;
 use super::Genesis;
 use crate::json::{arr, hex, obj, str};
+use crate::z80::dasm::dasm;
+use crate::z80::{flags as z80_flags, Wait};
 
 const MASK: u32 = 0xFF_FFFF;
 
@@ -133,10 +138,62 @@ impl Genesis {
             ("vint", vdp.vint_pending.to_string()),
             ("hint", vdp.hint_pending.to_string()),
         ]);
-        // a DMA from the 68000's bus holds it while the 68000 has granted it; the Z80 does not run
-        // yet, so it never takes the 68000's bus
-        let owner = if vdp.wants_bus() && cpu.bus_granted() { "VDP DMA" } else { "68000" };
+        // a DMA from the 68000's bus holds it while the 68000 has granted it; the Z80's bank window
+        // while it holds it
+        let owner = if matches!(sys.z80.bank_access, BankAccess::Holding(_)) {
+            "Z80 bank window"
+        } else if vdp.wants_bus() && cpu.bus_granted() {
+            "VDP DMA"
+        } else {
+            "68000"
+        };
         let z80 = &sys.z80;
+        let core = &z80.core;
+        let z80_wait = match (core.wait, z80.bank_access) {
+            (Some(Wait::BusReq), _) => str("busreq"),
+            (_, BankAccess::Waiting) => str("bank window: the 68000's bus cycle"),
+            (_, BankAccess::Holding(_)) => str("bank window: wait states"),
+            (Some(Wait::Bus), _) => str("wait"),
+            _ => "null".to_string(),
+        };
+        // the instruction after the one running, in address order
+        let next_pc = core.instr_pc().wrapping_add(dasm(|a| sys.z80_peek(a), core.instr_pc()).1);
+        let z80_json = obj(&[
+            ("af", h4(core.af)),
+            ("bc", h4(core.bc)),
+            ("de", h4(core.de)),
+            ("hl", h4(core.hl)),
+            ("af2", h4(core.af2)),
+            ("bc2", h4(core.bc2)),
+            ("de2", h4(core.de2)),
+            ("hl2", h4(core.hl2)),
+            ("ix", h4(core.ix)),
+            ("iy", h4(core.iy)),
+            ("sp", h4(core.sp)),
+            ("pc", h4(core.pc)),
+            ("i", h2(core.i)),
+            ("r", h2(core.r)),
+            ("im", core.im.to_string()),
+            ("iff1", core.iff1.to_string()),
+            ("iff2", core.iff2.to_string()),
+            ("memptr", h4(core.memptr)),
+            ("flags", str(&z80_flags(core.f()))),
+            ("halted", core.halted.to_string()),
+            ("instr", obj(&[("pc", h4(core.instr_pc())), ("text", str(&sys.z80_instr_text()))])),
+            (
+                "next",
+                obj(&[
+                    ("pc", h4(next_pc)),
+                    ("text", str(&format!("${next_pc:04X} {}", dasm(|a| sys.z80_peek(a), next_pc).0))),
+                ]),
+            ),
+            ("int", vdp.z80_int().to_string()),
+            ("wait", z80_wait),
+            ("busreq", z80.busreq.to_string()),
+            ("granted", z80.granted.to_string()),
+            ("reset", z80.reset.to_string()),
+            ("bank", h6(z80.bank_address())),
+        ]);
         obj(&[
             ("machine", str("genesis")),
             ("cycle", self.cycle.to_string()),
@@ -147,15 +204,7 @@ impl Genesis {
             ("busowner", str(owner)),
             ("vdp", vdp_json),
             ("irq", obj(&[("ipl", vdp.ipl().to_string())])),
-            (
-                "z80",
-                obj(&[
-                    ("busreq", z80.busreq.to_string()),
-                    ("granted", z80.granted.to_string()),
-                    ("reset", z80.reset.to_string()),
-                    ("bank", h6(z80.bank_address())),
-                ]),
-            ),
+            ("z80", z80_json),
             ("pad", sys.io.pad.to_string()),
             ("tmss", sys.io.tmss_unlocked.to_string()),
         ])
@@ -199,7 +248,15 @@ mod tests {
         assert!(s.contains("\"regs\":[\"00\","), "{s}");
         assert!(s.contains("\"decoded\":[\"reg 0 = 00h: "), "{s}");
         assert!(s.contains("\"dma\":null"), "{s}");
-        assert!(s.contains("\"z80\":{\"busreq\":false,\"granted\":false,\"reset\":true,\"bank\":\"000000\"}"), "{s}");
+        assert!(s.contains("\"z80\":{\"af\":\"FFFF\",\"bc\":\"FFFF\","), "{s}");
+        assert!(s.contains("\"pc\":\"0000\",\"i\":\"00\",\"r\":\"00\",\"im\":0,\"iff1\":false"), "{s}");
+        assert!(s.contains("\"instr\":{\"pc\":\"0000\",\"text\":\"$0000 NOP\"},\"next\":{\"pc\":\"0001\""), "{s}");
+        assert!(
+            s.contains(
+                "\"int\":false,\"wait\":null,\"busreq\":false,\"granted\":false,\"reset\":true,\"bank\":\"000000\"}"
+            ),
+            "{s}"
+        );
         assert!(s.contains("\"pad\":0,\"tmss\":false"), "{s}");
         assert_eq!(s.matches('{').count(), s.matches('}').count());
         assert_eq!(s.matches('[').count(), s.matches(']').count());

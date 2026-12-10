@@ -36,7 +36,7 @@ start:          move.w  #$2700,sr
                 move.w  #$0100,BUSREQ
                 btst    #0,BUSREQ               ; the Z80 is in reset: not granted
                 beq.w   fail
-                move.w  #$0100,RESET            ; released: the Z80 isn't emulated, it stays stopped
+                move.w  #$0100,RESET            ; released: the Z80 stops for the request at its first fetch
 .wait:          btst    #0,BUSREQ
                 bne.s   .wait
 
