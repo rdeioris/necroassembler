@@ -110,7 +110,9 @@ start:          move.w  #$2700,sr
                 clr.l   flash
                 clr.l   notes
                 clr.w   drum_left
-                move.b  #$B6,YM2612+2           ; part II $B6: channel 6 (the DAC) on both speakers
+.pan_address:   btst    #7,YM2612               ; part II $B6: channel 6 (the DAC) on both speakers
+                bne.s   .pan_address
+                move.b  #$B6,YM2612+2
 .pan:           btst    #7,YM2612
                 bne.s   .pan
                 move.b  #$C0,YM2612+3

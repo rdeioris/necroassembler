@@ -76,11 +76,13 @@ pub const MCLK_PER_Z80: u32 = 15;
 ///
 /// The Z80's VDP port accesses take the same costs: a read of the HV counter at $7F08 was
 /// measured (BlastEm 1.0 times it as its window accesses); other accesses there are assumed to
-/// cost the same, except the PSG's writes ($7F10-$7F17), which cost nothing on either side.
-/// Measured with tests/vm/genesis/ym_timers.s (2026-12-10): a Z80 loop of 37 T-states counted
-/// through 24 samples of timer A runs 44 times writing its RAM and 44 writing the PSG in MAME
-/// 0.276, 45 and 44 in BlastEm 1.0 (under a T-state a write, the loops' own jitter); with this
-/// wait it ran 43 and 40 here, now 43 and 42.
+/// cost the same, except the PSG's writes ($7F10-$7F17), which are taken to cost nothing.
+/// ESTIMATE, from BlastEm 1.0 alone: tests/vm/genesis/ym_timers.s (2026-12-10) counts a Z80 loop
+/// of 37 T-states through 24 samples of timer A, 45 times writing its RAM and 44 writing the PSG
+/// in BlastEm (about 0.8 T-states a write, within the loops' jitter: far less than its 3.3 for
+/// the window); MAME 0.276's 44 and 44 say nothing, as it charges no Z80 access to the 68000's
+/// bus anything. With this wait it ran 43 and 40 here, now 43 and 42. The 68000's side is
+/// assumed (not measured): a PSG write doesn't stall it.
 pub const Z80_BANK_WAIT: u8 = 2;
 /// 68000 clocks the 68000 is kept off its bus from the clock a Z80 access takes it (and at least
 /// until the access ends): a bus cycle it starts meanwhile waits ("Z80 bank access" or "Z80 VDP
@@ -184,27 +186,43 @@ pub const PSG_LEVEL: i32 = 5;
 //   the first overflow came 78, 56, 34, 12 polling loops (5.5 a sample) after the load in MAME
 //   0.276 and 73, 52, 31, 9 in BlastEm 1.0; 87, 87, 87, 86 here when a load restarted it, now 76,
 //   54, 32, 10.
-// - Timer A, loaded right after timer B's overflow, overflows at the next sample's end here and in
-//   MAME 0.276 (5 and 6 loops for a load of 1023); BlastEm 1.0's comes a sample later (10 loops).
-//   Kept, as MAME; from one overflow to the next all three agree (1024 − A samples).
+// - Timer A's period: from one overflow to the next all three agree, 1024 − A samples (128, 130
+//   and 123 loops at 1000 here, in MAME 0.276 and in BlastEm 1.0, whose loops are longer).
+//   ESTIMATE, the references disagreeing: the phase of its first count after a load. Loaded right
+//   after timer B's overflow, it overflows at the next sample's end here and in MAME 0.276 (5 and
+//   6 loops for a load of 1023; 10, 22, 130, 544 and 12, 23, 134, 555 for 1022-924), a sample
+//   later in BlastEm 1.0 (10; 15, 26, 131, 529). Both model it, so Ruling Z1 (BlastEm where MAME
+//   doesn't model a timing) doesn't decide; MAME is followed as it matches the documented count
+//   (once a sample from the load), which this model already had, and nothing documents BlastEm's
+//   extra sample.
 // - CSM: a timer A overflow keys channel 3 on with only its load bit set (not its enable bit),
 //   as both references do (sound_levels.s: channel 3 sounds with $27 = $81 as with $85).
 // ESTIMATE, the references disagreeing: the status at port 1's addresses. Here, as in BlastEm
 // 1.0, every address reads it ($80 busy, $03 both flags, at $A04000-$A04003 and $4000-$4003);
 // MAME 0.276 reads 0 at all but $A04000 and $4000 (a KNOWN difference in compare.py).
 //
-// The LFO, settled with sound_levels.s (compare.py --wav, 2026-12-10; `genesis::sound::ym::lfo`):
-// - The AM triangle starts at its peak (the most attenuation) and falls, and a disabled LFO holds
-//   there: an AM-on operator at AMS 3 with the LFO off plays at 0.271 of its level with AM off in
-//   MAME 0.276 and 0.270 in BlastEm 1.0 (−11.4 dB; 0.265 here at the documented 11.8 dB), and an
-//   LFO switched on starts its tremolo from that trough in both. It was 0 at counter 0 here, so
-//   an AM-on operator wasn't attenuated with the LFO off.
+// The LFO, from sound_levels.s (compare.py --wav, 2026-12-10; `genesis::sound::ym::lfo`):
+// - Settled: the AM triangle starts at its peak (the most attenuation) and falls. An AM-on
+//   operator at AMS 3 with the LFO never enabled (segment 12) plays at 0.271 of its level with AM
+//   off in MAME 0.276 and 0.270 in BlastEm 1.0 (−11.4 dB; 0.265 here at the documented 11.8 dB),
+//   and an LFO switched on starts its tremolo from that trough in both. It was 0 at counter 0
+//   here, so an AM-on operator wasn't attenuated with the LFO off.
+// - ESTIMATE, the references against a hardware report: what a disable does to the counter. Here,
+//   as both references play it, it goes back to 0 (AM at the trough). Segment 14 switches the
+//   LFO off after a second of tremolo, its AM partway up from the trough: the level jumps straight
+//   to segment 12's, from 1470 to 936 in MAME 0.276 (segment 12: 935) and from 3335 to 1848 in
+//   BlastEm 1.0 (1850), from 2247 to 1427 here (1430), and holds. Eke, relaying Nemesis's
+//   hardware tests (SpritesMind, "New Documentation: An authoritative reference on the YM2612",
+//   p=9175, 2009), has the counter held where it stopped while disabled, and reset when enabled
+//   again; neither reference does so, and the references are followed.
 // - PM: a 3327 Hz tone at FMS 7 (F-number 2047, block 6) and a 3329 Hz one (1024, block 7), their
 //   pitch measured cycle by cycle: both references move F-number 1024 by 0, 0, 16, 24, 32, 32,
 //   40, 48 over the quarter wave's 8 steps (0, 0, 2, 3, 4, 4, 5, 6 sixths of the peak; this was
 //   linear), and 2047 by 0, 0, 31, 47, 63, 63, 79, 95 below it (FMS 7's peak 3/4 of F-number
 //   bits 10-4: 79.4 cents, the documented 80). Above it 2047 wraps: the moved F-number keeps 11
-//   bits (both fall to about 150 Hz there; it kept 12 bits here, rising to 3484 Hz).
+//   bits (both fall to about 150 Hz there; it kept 12 bits here, rising to 3484 Hz). Recorded at
+//   F-numbers 1024 and 2047 only: how F-numbers between round step by step, and the shape at FMS
+//   1-6, are ESTIMATE (the model scales the peak's steps in proportion).
 // - The F-number's high byte latch: each register has its own, as Nemesis's hardware tests have it
 //   and BlastEm 1.0 plays it (channel 2's $A5, then channel 1's $A4, then channel 2's $A1: 880 Hz);
 //   MAME 0.276 shares one between the channels (220 Hz, channel 1's block). The hardware's is kept.

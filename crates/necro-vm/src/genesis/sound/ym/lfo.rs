@@ -17,10 +17,14 @@
 //!
 //! The documentation gives only the depths and frequencies; the rest is as MAME 0.276 and BlastEm
 //! 1.0 play it (tests/vm/genesis/sound_levels.s recorded with tools/vm/compare.py --wav; the
-//! numbers are in `timing.rs`): the PM steps' shape, the AM triangle starting at its peak, and a
-//! disabled LFO holding its counter (and the samples towards the next step) at 0, so PM is 0 and
-//! AM at its peak while it is off: an AM-on operator is attenuated by its AMS's full depth.
-//! ESTIMATE: the shape at FMS 1-6, recorded at FMS 7 only.
+//! numbers are in `timing.rs`): the PM steps' shape at FMS 7 for F-numbers 1024 and 2047, and the
+//! AM triangle starting at its peak, so an AM-on operator is attenuated by its AMS's full depth
+//! while the LFO has never run.
+//! ESTIMATE: a disabled LFO resets its counter (and the samples towards the next step) to 0 and
+//! holds it there, so PM is 0 and AM at its peak while it is off. Both references play a disable
+//! mid-tremolo so, but Eke, relaying Nemesis's hardware tests (SpritesMind p=9175, 2009), has the
+//! counter held where it stopped and reset only when enabled again; the references are followed.
+//! Also ESTIMATE: the PM shape at FMS 1-6 and at other F-numbers (scaled in proportion here).
 
 use crate::{Reader, Writer};
 

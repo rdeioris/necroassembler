@@ -29,8 +29,13 @@ BlastEm's, from a third BlastEm run without the debugger, whose output SDL's dis
 writes to a file (16-bit stereo, 48 kHz; BlastEm has no WAV output of its own for the mix, only
 `-y`'s per-channel YM2612 logs). Each is taken from its first sound (they start at different
 times: BlastEm's after its boot) with its constant removed, and correlated with necro-vm's within
-+-1024 samples at 44 100 Hz; each reference's level (RMS) against necro-vm's is printed too, for
-information only.
++-1024 samples at 44 100 Hz, over the first 65 536 samples only (about 1.5 s from the first
+sound; a longer program's later sounds don't count); each reference's level (RMS) against
+necro-vm's is printed too, for information only. A software-timed sound drifts against necro-vm's
+where a reference runs the loop in other times (MAME 0.276 has no DRAM refresh), lowering the
+figure (tests/vm/genesis/sound_levels.s: −0.16 against MAME, 0.98 against BlastEm). And
+examples/genesis/z80.s, the PSG alone, correlates at about −0.88 against BlastEm 1.0: its PSG's
+output has the other polarity (0.88 against MAME 0.276).
 """
 
 import argparse

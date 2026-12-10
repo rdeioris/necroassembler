@@ -24,8 +24,10 @@
 //! The VDP's ports at $7F00-$7F1F are on the 68000's bus too: an access there takes the bus the
 //! same way, with the same wait and the same 68000 stall (`Z80::vdp_port` tells the two apart for
 //! the lanes and the state), but the `z80bank` breakpoint doesn't see it. A write to the PSG
-//! ($7F10-$7F17) is the exception: it lands at once, with no wait on either side, as MAME 0.276
-//! and BlastEm 1.0 both time it (tests/vm/genesis/ym_timers.s; `timing::Z80_BANK_WAIT`).
+//! ($7F10-$7F17) is the exception: it lands at once, with no wait on either side. ESTIMATE: the
+//! Z80's side follows BlastEm 1.0's timing (tests/vm/genesis/ym_timers.s; MAME 0.276 charges no
+//! Z80 access to the 68000's bus anything, so it can't tell), the 68000's is assumed
+//! (`timing::Z80_BANK_WAIT`).
 
 use super::bus::System;
 use super::m68k::bus::Kind;
@@ -511,9 +513,10 @@ mod tests {
     }
 
     #[test]
-    fn a_psg_write_doesnt_take_the_68000s_bus() {
-        // LD A,$9F ; LD ($7F11),A ; JR 0: the PSG written forever, the 68000 busy on its bus
-        // (MAME 0.276 and BlastEm 1.0 charge it nothing: tests/vm/genesis/ym_timers.s, timing.rs)
+    fn a_psg_write_is_taken_not_to_wait_for_the_68000s_bus() {
+        // LD A,$9F ; LD ($7F11),A ; JR 0: the PSG written forever, the 68000 busy on its bus. An
+        // ESTIMATE: the Z80's side as BlastEm 1.0 times it (tests/vm/genesis/ym_timers.s), the
+        // 68000's assumed, not measured (timing::Z80_BANK_WAIT)
         let psg_write = [0x3E, 0x9F, 0x32, 0x11, 0x7F, 0x18, 0xF9];
         let mut g = machine(&COUNTING, &psg_write);
         let mut t = Trace::on();

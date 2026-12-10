@@ -15,10 +15,12 @@
 //! apart by an offset ([`ladder`], [`YM_LADDER`] added to an output ≥ 0 and [`YM_LADDER_NEGATIVE`]
 //! subtracted from one < 0). The offset is there for every channel's slot of the multiplex, a
 //! silent one's included: "when you mute a channel, you still ear the distorted part at lower
-//! volume" (Aly James, the same thread, p=19907, May 2013), and that post puts a just-negative
-//! output about 1/50 of a channel's full scale below silence. Silence (an output of 0) sits at
+//! volume" (Aly James, the same thread, p=19907, May 2013). That post puts a just-negative output
+//! about 1/50 of a channel's full scale below silence (about 5 levels), but as a setting of his
+//! emulator that "can be adjusted", not a measurement. Silence (an output of 0) sits at
 //! +[`YM_LADDER`] and the mix takes it away, so −1 lands `1 + YM_LADDER + YM_LADDER_NEGATIVE`
-//! levels below silence: 8, the size MAME 0.276 and BlastEm 1.0 agree on (recorded, `timing.rs`).
+//! levels below silence: 8 (about 1/32 of full scale), the size MAME 0.276 and BlastEm 1.0 agree
+//! on (recorded, `timing.rs`), which is followed rather than Aly's setting.
 //! In this model a silent channel adds only the constant offset, which the mix removes, so it is
 //! not heard distorted unless its output dithers between 0 and −1 (which the two's-complement
 //! negative half doesn't give), short of Aly's observation. ESTIMATE: whether a panned-off side

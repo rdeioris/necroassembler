@@ -2,7 +2,9 @@
 ; with it): a run of segments, each half a second of one sound and a sixth of a second of silence
 ; after it, to be measured in each machine's recording. The 68000 holds the Z80's bus and drives
 ; the YM2612 and the PSG itself; the vertical blank interrupt counts the frames. Nothing is
-; checked here: $FF0000 holds $600D when the last segment is over.
+; checked here: $FF0000 holds $600D when the last segment is over. Recorded with compare.py --wav
+; --frames 900, which exits 1 only because BlastEm's 900-frame trace ends partway round a loop
+; (its memories match both references'): not a regression.
 ;
 ;  0  a sync beep: the PSG's tone 0 at 200 Hz, volume 0 (loudest), for 10 frames; the segments
 ;     are timed from its start
