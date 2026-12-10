@@ -99,7 +99,9 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   const pad = padInput(target);
   const queued = [];
   let dbg = null, running = false, prev = null, tempLine = null, lastSearch = null, padAt = null;
-  let extra = [], view = [0, 20_000], opts = options, lastHeld = 0, framePending = false;
+  // the breakpoints windows add (the SPU's boxes, the Z80's lines...), by window
+  const extra = new Map();
+  let view = [0, 20_000], opts = options, lastHeld = 0, framePending = false;
   // the timeline's selection [from, to] (cycles) or null, and the sound playing ({ from, to,
   // cycle() } from play(), cycle() the playhead or null once it ended) or null
   let selection = null, playback = null;
@@ -120,7 +122,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
 
   function applyBreakpoints() {
     if (!dbg) return;
-    const list = [...desc.alwaysBreak, ...extra, ...[...breakpoints.values()].map((a) => "pc:" + hex8(a))];
+    const list = [...desc.alwaysBreak, ...[...extra.values()].flat(), ...[...breakpoints.values()].map((a) => "pc:" + hex8(a))];
     if (tempLine !== null && lineAddr.has(tempLine)) list.push("pc:" + hex8(lineAddr.get(tempLine)));
     dbg.set_breakpoints(list);
   }
@@ -259,8 +261,11 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     emit("breakpoints", sorted());
   }
 
-  function setExtraBreakpoints(list) {
-    extra = list;
+  /** The breakpoints a window adds (`owner` names it), replacing those it added before and
+   * leaving other windows' alone: an empty list takes its own away. */
+  function setExtraBreakpoints(list, owner = "") {
+    if (list.length) extra.set(owner, list);
+    else extra.delete(owner);
     applyBreakpoints();
   }
 

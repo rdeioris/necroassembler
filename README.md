@@ -207,13 +207,19 @@ and a VDP with the timing of its access slots. The editor tints the line of the 
 strongly and the one already prefetched faintly; the CPU window shows the instruction with its bus
 cycle and what the 68000 waits for, D0-D7, A0-A7, USP, SSP, SR with its flags, IRD and IRC, the
 system's lines (the interrupt level, the bus owner, the Z80's bus, reset and bank, the pad, TMSS),
-and Memory windows show memory (the 68000's space, VRAM, CRAM, VSRAM, the Z80's RAM and the frame
-buffer). The VDP window has tabs over one canvas: Display, with the beam's line and pixel marked;
-Plane A, Plane B and the window, unscrolled; Sprites, outlined over the display and listed in link
-order; the 2048 tiles in a chosen palette; and CRAM. Hovering shows the pixel with the tile, palette
-and priority of the plane or sprite it comes from, and resizing the window enlarges the view. Under
-it are the 24 registers decoded, the command latch, the FIFO's entries and the DMA in progress. The
-timeline's lanes are the 68000, the bus (with its owner: the 68000 or a VDP DMA), its waits and
+and Memory windows show memory (the 68000's space, VRAM, CRAM, VSRAM, the Z80's 64 KB as it sees
+them and the frame buffer). The VDP window has tabs over one canvas: Display, with the beam's line
+and pixel marked; Plane A, Plane B and the window, unscrolled; Sprites, outlined over the display
+and listed in link order; the 2048 tiles in a chosen palette; and CRAM. Hovering shows the pixel
+with the tile, palette and priority of the plane or sprite it comes from, and resizing the window
+enlarges the view. Under it are the 24 registers decoded, the command latch, the FIFO's entries and
+the DMA in progress. The Z80 window shows the Z80's instruction, whether it runs, is halted, waits
+for the 68000's bus or is stopped by the bus request or held in reset, its registers with the
+alternate set, I, R, IM, the interrupt enables, MEMPTR and the INT line, and 24 lines of disassembly
+around the PC with the current one marked: a click on a line sets or clears a `z80pc` breakpoint,
+**Step Z80** runs until the next Z80 instruction retires, an address opens a memory window there,
+and "break on" adds `z80int`, `z80bank`, `ymkey` (any channel or one) and `ymtimer` (A, B or both).
+The timeline's lanes are the 68000, the bus (with its owner: the 68000 or a VDP DMA), its waits and
 exceptions, interrupts, VDP commands and register writes, the access slots, the FIFO, DMA, the line
 (active, hblank, vblank), the Z80, the YM2612, the PSG and the pad. Its 3-button pad answers to the
 arrow keys, Z X C (A, B, C) and Enter (Start), a gamepad and the Pad 1 window's buttons, recorded

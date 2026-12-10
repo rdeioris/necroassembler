@@ -1,9 +1,10 @@
 // The Mega Drive as the debugger describes it (MD, below; web/debugger.js keeps what every
 // machine shares): the 68000's instruction, prefetch, bus cycle and wait with their lines tinted
 // in the editor, its registers and SR, the system's lines (IPL, the bus owner, the Z80's bus,
-// reset and bank, the pad, TMSS), and the decoding of the VDP's memories: CRAM colours, the
-// frame buffer, tiles, planes, sprites, and the pixel's source. The VDP's window, which draws
-// them, is web/panels/md-vdp.js.
+// reset and bank, the pad, TMSS), the decoding of the VDP's memories: CRAM colours, the frame
+// buffer, tiles, planes, sprites, and the pixel's source, and the Z80's registers, bus state and
+// disassembly. The VDP's window, which draws them, is web/panels/md-vdp.js; the Z80's is
+// web/panels/md-z80.js.
 
 import { heldNames } from "./pad.js";
 
@@ -12,19 +13,23 @@ export const hex = (v, n) => (v >>> 0).toString(16).toUpperCase().padStart(n, "0
 const be16 = (m, a) => (m[a & 0xFFFF] << 8) | m[(a + 1) & 0xFFFF];
 
 /** The search's event kinds: [kind, label]. Some kinds are emitted on two lanes, and the search
- *  finds both: "read" is a bus read (`bus`) and a VDP read-ahead (`FIFO`); "fill" and "copy" are a
+ *  finds both: "instr" is the 68000's instruction and the Z80's; "read" is a bus read (`bus`) and a
+ *  VDP read-ahead (`FIFO`); "wait" is the 68000 waiting (`wait`) and the Z80 waiting for, or
+ *  holding, the 68000's bus at its bank window or the VDP's ports (`Z80`); "fill" and "copy" are a
  *  DMA's span (`DMA`) and each byte or word it writes (`slots`). */
 export const KINDS = [
-  ["", "any event"], ["instr", "instruction"], ["exception", "exception"], ["irq", "interrupt raised"],
+  ["", "any event"], ["instr", "instruction (68000 or Z80)"], ["exception", "exception"], ["irq", "interrupt raised"],
   ["iack", "interrupt acknowledged"], ["fetch", "bus fetch"], ["read", "read (bus or VDP)"],
-  ["write", "bus write"], ["tas", "TAS"], ["wait", "68000 waiting"], ["reg", "VDP register"],
+  ["write", "bus write"], ["tas", "TAS"], ["wait", "waiting (68000, or Z80 at the bank window or VDP port)"], ["reg", "VDP register"],
   ["command", "VDP command"], ["data", "VDP data ignored"], ["push", "FIFO entry written"],
   ["drain", "FIFO entry drained"], ["full", "FIFO full"], ["dma", "DMA bus cycle"],
   ["68000", "DMA from the 68000"], ["fill", "DMA fill"], ["copy", "DMA copy"],
   ["external", "external slot"], ["refresh", "refresh slot"], ["name", "name table slot"],
   ["pattern", "pattern slot"], ["sprite", "sprite slot"], ["H-scroll", "H-scroll slot"], ["idle", "idle slot"],
   ["active", "active line"], ["vblank", "vblank line"], ["hblank", "hblank"], ["interlace", "interlace"], ["z80", "Z80 bus, reset, bank"],
-  ["ym", "YM2612 write"], ["psg", "PSG write"], ["pad", "pad"],
+  ["busreq", "Z80 stopped by the bus request"], ["int", "Z80 interrupt taken"],
+  ["ym", "YM2612 write"], ["key", "YM2612 key on or off"], ["timer", "YM2612 timer overflow"],
+  ["dac", "DAC on or off"], ["busy", "YM2612 busy"], ["psg", "PSG write"], ["pad", "pad"],
 ];
 
 /** A 3-bit colour component as 0-255, shaded: 0, 36, ..., 252; shadow halves it, highlight adds
@@ -231,6 +236,86 @@ export function indexRgba(pixels, pal, bg, out) {
   }
 }
 
+/** What the Z80 is doing, from the state's `z80`: held in reset, stopped by the bus request,
+ *  waiting for the 68000's bus or holding it (through its bank window or at the VDP's ports),
+ *  halted, or running (perhaps asked for its bus, which it gives before its next bus cycle). */
+export function z80Bus(z) {
+  if (z.reset) return "held in reset";
+  if (z.wait === "busreq") return "stopped by the bus request: the 68000 has its bus";
+  if (z.wait === "wait") return "waiting: a wait state on its bus";
+  if (z.wait) {
+    const [via, what] = z.wait.split(": ");
+    return what === "wait states" ? `holding the 68000's bus (${via}): wait states`
+      : `waiting for the 68000's bus (${via}): the 68000 ends its bus cycle`;
+  }
+  if (z.halted) return "halted, waiting for an interrupt";
+  if (z.busreq && !z.granted) return "running, asked for its bus: stops before its next bus cycle";
+  return "running";
+}
+
+const flag = (v) => (v ? 1 : 0);
+const addrLink = (h) => `<a class="z80-addr" data-addr="${h}" title="Show $${h} in a memory window">${h}</a>`;
+const Z80_REGS = [["af", "af"], ["bc", "bc"], ["de", "de"], ["hl", "hl"], ["af'", "af2"], ["bc'", "bc2"], ["de'", "de2"],
+  ["hl'", "hl2"], ["ix", "ix"], ["iy", "iy"], ["sp", "sp"], ["pc", "pc"], ["i", "i"], ["r", "r"], ["memptr", "memptr"]];
+const Z80_ADDRS = new Set(["bc", "de", "hl", "ix", "iy", "sp", "pc", "memptr"]);
+
+/** The Z80 window's body: the instruction and the bus state, the registers (the alternate set,
+ *  I, R and MEMPTR; changed ones lit, those holding addresses link to the memory window), the
+ *  flags, IM, the enables and the INT line, and the disassembly `lines` ({ pc, bytes, text }, as
+ *  the WASM `z80_dasm` gives them) with the instruction running marked and the addresses in
+ *  `bps` (numbers) shown as breakpoints. `z` and `p` are the state's `z80` now and before. */
+export function z80Html(z, p, lines, bps) {
+  const row = (name, text) => `<tr><td class="stage">${name}</td><td>${esc(text)}</td></tr>`;
+  const bank = parseInt(z.bank, 16);
+  const head = [
+    row("instruction", z.instr?.text ?? "—"), row("next", z.next?.text ?? "—"), row("bus", z80Bus(z)),
+    row("bank", `$8000-$FFFF shows the 68000's ${hex(bank, 6)}-${hex(bank + 0x7FFF, 6)}`),
+  ];
+  const regs = Z80_REGS.map(([name, k]) => {
+    const v = z[k], lit = p && p[k] !== v ? "chg" : "";
+    return `<span class="${lit}">${name.padEnd(4)}${Z80_ADDRS.has(k) ? addrLink(v) : v}</span>`;
+  });
+  regs.push(`<span>flags ${esc(z.flags)}</span>`);
+  const ints = `IM ${z.im} · IFF1 ${flag(z.iff1)} · IFF2 ${flag(z.iff2)} · INT ${z.int ? "asserted" : "clear"}`;
+  const cur = parseInt(z.instr?.pc ?? z.pc, 16);
+  const dasm = lines.map((l) => {
+    const at = parseInt(l.pc, 16), cls = [at === cur ? "cur" : "", bps.has(at) ? "bp" : ""].filter(Boolean).join(" ");
+    return `<tr data-pc="${l.pc}"${cls ? ` class="${cls}"` : ""}><td>${at === cur ? "▶" : bps.has(at) ? "●" : ""}</td>`
+      + `<td>${addrLink(l.pc)}</td><td class="t-dim">${esc(l.bytes)}</td><td>${esc(l.text)}</td></tr>`;
+  });
+  return `<table class="dbg-table">${head.join("")}</table>`
+    + `<h3>Registers</h3><div class="dbg-regs">${regs.join("")}</div><div>${esc(ints)}</div>`
+    + `<h3>Disassembly</h3><table class="dbg-table z80-dasm" title="Click a line to set or clear a breakpoint there">${dasm.join("")}</table>`;
+}
+
+/** `count` Z80 instructions around `pc`, about `before` of them before it: `dasm(addr, n)` gives
+ *  n instructions from addr ({ pc, bytes, text }). The Z80's instructions are 1 to 4 bytes, so the
+ *  ones before the PC are found by decoding from up to 4 * `before` bytes back, the furthest start
+ *  that lands on the PC winning (code falls into step within a few instructions). */
+export function dasmAround(dasm, pc, before = 8, count = 24) {
+  let prefix = [];
+  for (let back = Math.min(4 * before, pc); back > 0; back--) {
+    const lines = dasm(pc - back, back + 1);
+    const at = lines.findIndex((l) => parseInt(l.pc, 16) === pc);
+    if (at >= 0) {
+      prefix = lines.slice(Math.max(0, at - before), at);
+      break;
+    }
+  }
+  return [...prefix, ...dasm(pc, count - prefix.length)];
+}
+
+/** What a bus owner from the state means, the Z80's two ways of taking the 68000's bus spelled out. */
+const OWNERS = { "Z80 bank window": "the Z80, through its bank window", "Z80 VDP port": "the Z80, at the VDP's ports ($7F00)" };
+
+/** The Z80's bus as the 68000 asked for it: taken, asked for and not yet given, or the Z80's. */
+function z80BusLine(z) {
+  if (z.granted) return "bus taken by the 68000";
+  if (!z.busreq) return "has its bus";
+  return z.reset ? "bus asked for: no grant while held in reset (the 68000 may use its space)"
+    : "bus asked for, granted when it stops before its next bus cycle";
+}
+
 const main = (x) => (x?.file === "main.s" ? x.line : undefined);
 const changedCell = (name, v, old) => `<span class="${old !== undefined && old !== v ? "chg" : ""}">${name.padEnd(4)}${v}</span>`;
 
@@ -240,11 +325,23 @@ export const MD = {
   target: "genesis",
   cpu: "68000",
   spaces: ["cpu", "vram", "cram", "vsram", "z80", "frame"],
-  labels: { cpu: "68000 (ROM, RAM)", vram: "VRAM", cram: "CRAM", vsram: "VSRAM", z80: "Z80 RAM", frame: "frame buffer" },
+  labels: { cpu: "68000 (ROM, RAM)", vram: "VRAM", cram: "CRAM", vsram: "VSRAM", z80: "Z80 (RAM, bank window)", frame: "frame buffer" },
   spaceAddress: (space) => (space === "cpu" ? "00FF0000" : "00000000"),
   kinds: KINDS,
   /** Always on. */
   alwaysBreak: ["unmapped", "tmss"],
+  /** The breakpoints the Z80 window's "break on" menu offers: `id` is the breakpoint, `args` (when
+   *  given) what may follow it after a colon, "" for none. The window's lines add `z80pc:XXXX`
+   *  and its Step Z80 a one-shot `z80step`. */
+  breakMenu: [
+    { id: "z80int", label: "Z80 interrupt", title: "The Z80 takes an interrupt" },
+    { id: "z80bank", label: "bank window", title: "The Z80 reads or writes the 68000's bus through its bank window" },
+    {
+      id: "ymkey", label: "key on", title: "The YM2612 keys an operator on",
+      args: [["", "any channel"], ...[1, 2, 3, 4, 5, 6].map((n) => [String(n), "ch" + n])],
+    },
+    { id: "ymtimer", label: "timer", title: "A YM2612 timer overflows", args: [["", "A or B"], ["A", "A"], ["B", "B"]] },
+  ],
   options: () => ({}),
   startMessage: () => "",
   /** The CPU window: the 68000's instruction, prefetch, bus and wait, its registers, the system. */
@@ -265,8 +362,8 @@ export const MD = {
     for (const k of ["usp", "ssp", "pc", "sr", "ird", "irc"]) regs.push(changedCell(k, c[k], q?.[k]));
     const z = s.z80;
     const system = [
-      `IPL ${s.irq.ipl} · VINT ${s.vdp.vint ? "pending" : "-"} · HINT ${s.vdp.hint ? "pending" : "-"} · bus owner ${s.busowner}`,
-      `Z80 ${z.granted ? "bus taken by the 68000" : z.busreq ? "bus asked for, not granted (held in reset)" : "has its bus"} · ${z.reset ? "held in reset" : "out of reset"} · bank ${z.bank}`,
+      `IPL ${s.irq.ipl} · VINT ${s.vdp.vint ? "pending" : "-"} · HINT ${s.vdp.hint ? "pending" : "-"} · bus owner ${OWNERS[s.busowner] ?? s.busowner}`,
+      `Z80 ${z80BusLine(z)} · ${z.reset ? "held in reset" : "out of reset"} · bank ${z.bank}`,
       `pad 1: ${heldNames(s.pad, "genesis")} · TMSS ${s.tmss ? "unlocked" : "locked"}`,
       `frame ${s.frame} · line ${s.scanline} · pixel ${s.pixel}`,
     ];
@@ -286,5 +383,6 @@ export const MD = {
   focusLine: (s) => main(s.cpu.instr) ?? main(s.cpu.next),
   position: (s) => `frame ${s.frame} · line ${s.scanline}`,
   hereSkip: ["68k", "bus"],
-  stopWindow: () => null,
+  /** The window a stop is about, brought to the front: the Z80's for its breakpoints. */
+  stopWindow: (stop) => (/^Z80 /.test(stop.text) ? "md-z80" : null),
 };

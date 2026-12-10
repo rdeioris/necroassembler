@@ -15,12 +15,14 @@
 //!
 //! const md = Debugger.load("genesis", rom.bytes, rom.listing, {}); // a Mega Drive cartridge
 //! md.memory(0, 128, "cram");      // spaces: Debugger.spaces("genesis")
+//! JSON.parse(md.z80_dasm(0x38, 4)); // [{ pc: "0038", bytes: "F3", text: "DI" }, ...]
 //! ```
 
 use js_sys::{Array, Reflect, Uint8Array};
 use necro_vm::session::{Line, Session};
 use necro_vm::Debuggable;
 use necro_vm::genesis::Genesis;
+use necro_vm::json::{arr, obj, str};
 use necro_vm::psx::symbols::Symbols;
 use necro_vm::psx::{Bios, Psx};
 use necro_vm::timeline::Found;
@@ -94,6 +96,8 @@ pub struct Debugger {
     s: Box<dyn DebugSession>,
     /// Where the last search stopped short, to go on from.
     resume: Option<u64>,
+    /// The machine has a Z80 (the Mega Drive): `z80_dasm` reads its space.
+    z80: bool,
 }
 
 #[wasm_bindgen]
@@ -123,7 +127,7 @@ impl Debugger {
         };
         if target == "genesis" {
             let md = Genesis::new(exe).map_err(|e| JsValue::from_str(&e))?;
-            return Ok(Debugger { s: Box::new(Session::new(md, &lines)), resume: None });
+            return Ok(Debugger { s: Box::new(Session::new(md, &lines)), resume: None, z80: true });
         }
         let b = if options.is_object() { get(&options, "bios") } else { JsValue::UNDEFINED };
         let bios = b.is_object().then(|| Bios {
@@ -131,7 +135,7 @@ impl Debugger {
             symbols: Symbols::parse(&get(&b, "symbols").as_string().unwrap_or_default()),
         });
         let psx = Psx::new(exe, bios).map_err(|e| JsValue::from_str(&e))?;
-        Ok(Debugger { s: Box::new(Session::new(psx, &lines)), resume: None })
+        Ok(Debugger { s: Box::new(Session::new(psx, &lines)), resume: None, z80: false })
     }
 
     /// The timeline's lane names for `target`, in display order (empty for an unknown target).
@@ -216,6 +220,27 @@ impl Debugger {
     /// cram, vsram, z80 and frame).
     pub fn memory(&self, addr: u32, len: u32, space: Option<String>) -> Vec<u8> {
         self.s.memory(addr, len, space.as_deref().unwrap_or("cpu"))
+    }
+
+    /// `n` (up to 256) Z80 instructions from `addr`, one after the other, read from the `z80` space
+    /// (the Z80's 64 KB as it sees them) and disassembled by the machine's own disassembler: JSON
+    /// `[{ pc, bytes, text }]`, `pc` 4 hex digits, `bytes` the instruction's in hex. Mega Drive
+    /// only.
+    pub fn z80_dasm(&self, addr: u32, n: u32) -> Result<String, JsValue> {
+        if !self.z80 {
+            return Err(JsValue::from_str("this machine has no Z80"));
+        }
+        let peek = |a: u16| self.s.memory(a as u32, 1, "z80").first().copied().unwrap_or(0xFF);
+        let mut pc = addr as u16;
+        let mut lines = Vec::new();
+        for _ in 0..n.min(256) {
+            let (text, len) = necro_vm::z80::dasm::dasm(peek, pc);
+            let bytes: Vec<String> = (0..len).map(|k| format!("{:02X}", peek(pc.wrapping_add(k)))).collect();
+            let at = format!("{pc:04X}");
+            lines.push(obj(&[("pc", str(&at)), ("bytes", str(&bytes.join(" "))), ("text", str(&text))]));
+            pc = pc.wrapping_add(len.max(1));
+        }
+        Ok(arr(lines))
     }
 
     /// The audio made in cycles `from..to`: 44.1 kHz stereo, interleaved (an Int16Array).

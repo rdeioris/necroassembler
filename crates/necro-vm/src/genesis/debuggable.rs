@@ -28,7 +28,11 @@ impl Debuggable for Genesis {
         addr & 0xFF_FFFF
     }
     /// "cpu" is the 68000's 24-bit space as `Genesis::peek` sees it (the VDP's ports and I/O read
-    /// 0); the others are offsets into VRAM, CRAM, VSRAM, the Z80's RAM and the frame buffer.
+    /// 0); "z80" is the Z80's 64 KB as it sees them, without side effects: its RAM at $0000-$1FFF
+    /// (mirrored at $2000), the 68000's space through the bank window at $8000-$FFFF, and $FF for
+    /// the YM2612, the bank register, the PSG and the VDP's ports at $4000-$7FFF, which can't be
+    /// read without touching them; the others are offsets into VRAM, CRAM, VSRAM and the frame
+    /// buffer.
     fn spaces() -> &'static [&'static str] {
         &["cpu", "vram", "cram", "vsram", "z80", "frame"]
     }
@@ -38,7 +42,7 @@ impl Debuggable for Genesis {
             "vram" => &v.vram,
             "cram" => &v.cram,
             "vsram" => &v.vsram,
-            "z80" => &self.sys.z80.ram,
+            "z80" => return if a < 0x1_0000 { self.sys.z80_peek(a as u16) } else { 0 },
             "frame" => &v.frame_buffer,
             _ => return Genesis::peek(self, a),
         };
@@ -82,6 +86,10 @@ mod tests {
         assert_eq!(<Genesis as Debuggable>::peek(&g, "cram", 3), 0xEE);
         assert_eq!(<Genesis as Debuggable>::peek(&g, "vsram", 1), 0x77);
         assert_eq!(<Genesis as Debuggable>::peek(&g, "z80", 3), 0x55);
+        assert_eq!(<Genesis as Debuggable>::peek(&g, "z80", 0x2003), 0x55, "the RAM's mirror");
+        assert_eq!(<Genesis as Debuggable>::peek(&g, "z80", 0x4000), 0xFF, "the YM2612 isn't read");
+        assert_eq!(<Genesis as Debuggable>::peek(&g, "z80", 0x8006), 0x02, "bank 0: the ROM's vectors");
+        assert_eq!(<Genesis as Debuggable>::peek(&g, "z80", 0x1_0000), 0, "past the Z80's 64 KB");
         assert_eq!(<Genesis as Debuggable>::peek(&g, "frame", 5), 0x66);
         assert_eq!(<Genesis as Debuggable>::peek(&g, "cram", 0x1000), 0, "past the end");
         assert_eq!(Genesis::MEMORY_MAX, 153_600);

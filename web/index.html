@@ -146,6 +146,10 @@
   #dbgmdsprites { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:8em; overflow:auto; }
   #dbgmdsprites[hidden], #dbgmdpal[hidden] { display:none; }
   #dbgmdvdplines { margin:4px 0 0; white-space:pre; font-size:11px; }
+  #dbgz80 { font-size:11px; } #dbgz80 select { font-size:11px; }
+  #dbgz80 .z80-addr { color:inherit; text-decoration:underline dotted; cursor:pointer; }
+  #dbgz80 .z80-dasm tr { cursor:pointer; } #dbgz80 .z80-dasm tr.bp { background:#ff6b5b30; }
+  #dbgz80 .z80-dasm tr.cur { background:#7dff4f20; color:var(--glow); }
   h3.tabs button { font:inherit; background:none; border:0; color:var(--dim); cursor:pointer; padding:0 8px 0 0; }
   h3.tabs button.on { color:var(--bone); text-decoration:underline; }
   /* the editor's tints: the machine's lines and the breakpoints */

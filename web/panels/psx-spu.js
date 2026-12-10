@@ -41,7 +41,7 @@ export default {
       playing = null;
     };
     const view = mountSpuView($, ctx.signal, {
-      onBreakpoints: () => S()?.setExtraBreakpoints(view.breakpoints()),
+      onBreakpoints: () => S()?.setExtraBreakpoints(view.breakpoints(), "psx-spu"),
       onPlay: (which) => {
         const sess = S();
         if (!sess?.audioRange(which)) return;
@@ -67,7 +67,7 @@ export default {
     return {
       unmount() {
         stop();
-        S()?.setExtraBreakpoints([]);
+        S()?.setExtraBreakpoints([], "psx-spu");
       },
       resized: () => draw(S()?.state),
       state: () => ({}),
