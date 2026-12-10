@@ -284,18 +284,6 @@ mod tests {
     }
 
     /// The register's reference sequence from $8000.
-    fn reference(white: bool, n: usize) -> Vec<u8> {
-        let mut r: u16 = 0x8000;
-        (0..n)
-            .map(|_| {
-                let bit = (r & 1) as u8;
-                let fb = if white { (r ^ r >> 3) & 1 } else { r & 1 };
-                r = r >> 1 | fb << 15;
-                bit
-            })
-            .collect()
-    }
-
     #[test]
     fn white_noise_starts_with_the_documented_sequence() {
         let mut p = Psg::default();
@@ -316,7 +304,10 @@ mod tests {
                 }
             }
         }
-        assert_eq!(got, reference(true, 32));
+        // $8000 shifted with bit 0 ^ bit 3 fed into bit 15: 15 zeros, a one, 12 zeros, 1001
+        let want = "00000000000000010000000000001001";
+        let got: String = got.iter().map(|b| char::from(b'0' + b)).collect();
+        assert_eq!(got, want);
         // the output follows bit 0 at the noise volume
         assert_eq!(p.output() > 0, p.lfsr & 1 != 0);
     }
@@ -341,7 +332,9 @@ mod tests {
             }
             shifts += 1;
         }
-        assert_eq!(seq, reference(false, 40));
+        // a single 1 walking round the 16 bits
+        let one_period = [0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        assert_eq!(&seq[..16], &one_period);
         assert_eq!(&seq[..16], &seq[16..32]);
         // the rates: counter reloads of $10, $20, $40, then tone 2's period
         for (v, want) in [(0xE0, 0x10), (0xE1, 0x20), (0xE2, 0x40)] {

@@ -344,6 +344,7 @@ mod tests {
         assert!(r.done());
         assert_eq!(a.synth, b.synth);
     }
+
     #[test]
     fn save_and_restore() {
         let mut a = Sound::default();

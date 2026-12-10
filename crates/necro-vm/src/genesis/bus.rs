@@ -830,6 +830,24 @@ mod tests {
     }
 
     #[test]
+    fn the_psg_is_stepped_by_z80_ticks_in_reset_and_out_of_it() {
+        let mut t = Trace::default();
+        let mut sys = System::new(&[0; 0x200]);
+        assert!(sys.z80.reset);
+        for _ in 0..15 * 16 * 10 {
+            sys.z80_tick(false, &mut t, 0);
+        }
+        let in_reset = sys.sound.synth.count;
+        // 7/15 of a Z80 clock per tick, 16 clocks per PSG step: 15*16*10 ticks are 70 steps
+        assert!((69..=71).contains(&in_reset), "{in_reset}");
+        sys.z80.reset = false;
+        for _ in 0..15 * 16 * 10 {
+            sys.z80_tick(false, &mut t, 0);
+        }
+        let both = sys.sound.synth.count;
+        assert!((139..=141).contains(&both), "{both}");
+    }
+    #[test]
     fn the_yms_ports_the_bank_and_the_psg_are_reached_and_traced() {
         let mut sys = System::new(&[0; 0x200]);
         let mut t = Trace::on();
