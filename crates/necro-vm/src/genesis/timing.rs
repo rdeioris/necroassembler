@@ -136,11 +136,19 @@ pub const VINT_LINE: [u16; 2] = [224, 240];
 /// without fixing where it starts; Task 14 checks it against MAME and BlastEm.
 pub const YM_BUSY_TICKS: u16 = 32 * 6;
 /// The YM2612 DAC's ladder offset, in 9-bit levels: added to a channel's output ≥ 0 and taken
-/// from one < 0 (`genesis::sound::ym::dac`). ESTIMATE: the die reading (SpritesMind p=19743) gives
-/// the cause, a sign bit that switches the resistor matrix's references, but no size; Aly James's
-/// recordings (p=19907) put the distorted step at about 1/50 of full scale, 255 / 50 ≈ 5 levels
-/// below zero for an output of −1, which an offset of 4 gives. Task 14 settles it from recordings.
-pub const YM_LADDER: i32 = 4;
+/// from one < 0 (`genesis::sound::ym::dac`). Silence is an output of 0, at +`YM_LADDER`, which the
+/// mix takes away, so an output of −1 lands `1 + 2·YM_LADDER` levels below silence: the gap across
+/// zero is `1 + 2·YM_LADDER` levels where every other step is 1. ESTIMATE: the die reading
+/// (SpritesMind p=19743) gives the cause, a sign bit that switches the resistor matrix's
+/// references, but no size; Aly James's recordings (p=19907) put a just-negative output at "a
+/// negative voltage almost 50 times lower" than the clean maximum, 256 / 50 ≈ 5 levels below
+/// silence: an offset of 2 puts −1 at −5 (3 would put it at −7). Task 14 settles it from recordings.
+pub const YM_LADDER: i32 = 2;
+/// The YM2612's $B4-$B6 (pan L+R, AMS and FMS 0) at power-on, on both ports. ESTIMATE: no Yamaha
+/// or Sega document gives a reset value, but the references agree on L+R (emulators that reset
+/// them to 0 left games that never write them, B.O.B.'s intro among them, silent); Task 14
+/// checks it against MAME and BlastEm.
+pub const YM_PAN_POWER_ON: u8 = 0xC0;
 /// The PSG's level in the mix, in sixteenths of its centred output (±4096 for one channel at
 /// volume 0) against the YM2612's sum of 9-bit levels × `sound::FM_GAIN` (±4080 for one
 /// channel at full scale): 8 puts a PSG tone at its loudest at half a full-scale FM channel.

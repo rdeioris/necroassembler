@@ -15,9 +15,13 @@
 //! apart by an offset ([`ladder`], [`YM_LADDER`] added to an output ≥ 0 and subtracted from one
 //! < 0). The offset is there for every channel's slot of the multiplex, a silent one's included:
 //! "when you mute a channel, you still ear the distorted part at lower volume" (Aly James, the same
-//! thread, p=19907, May 2013), and that post puts the distorted step at about 1/50 of a channel's
-//! full scale, which [`YM_LADDER`] approximates. ESTIMATE: its size (Task 14 settles it from
-//! recordings, `timing.rs`).
+//! thread, p=19907, May 2013), and that post puts a just-negative output about 1/50 of a channel's
+//! full scale below silence. Silence (an output of 0) sits at +[`YM_LADDER`] and the mix takes it
+//! away, so −1 lands `1 + 2·YM_LADDER` levels below silence, 5 with the offset of 2. ESTIMATE: its
+//! size (Task 14 settles it from recordings, `timing.rs`). Also for Task 14: in this model a silent
+//! channel adds only the constant offset, which the mix removes, so it is not heard distorted
+//! unless its output dithers between 0 and −1 (which the two's-complement negative half doesn't
+//! give), short of Aly's observation; and whether a panned-off side carries the offset.
 //!
 //! Each channel goes to the left and right outputs by $B4 bits 7 (L) and 6 (R); a side a channel
 //! is panned off gives the multiplex's silent value there (an output of 0, with its ladder offset)

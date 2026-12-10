@@ -44,11 +44,14 @@ fn a_replay_from_a_snapshot_mid_sample_makes_the_same_audio() {
     let snap = 600_000;
     assert_ne!(snap % Genesis::SAMPLE_CYCLES, 0);
     assert!(t.snapshot_cycles().contains(&snap), "{:?}", t.snapshot_cycles());
-    // back to just after the snapshot; the same input again drops the future, audio included
-    let at = snap + 50;
+    // back to just after the snapshot, before the end of the sample it falls in; the same input
+    // again drops the future, audio included, so that sample is made again from the restored
+    // mid-sample sums (the channels' accumulators, the PSG's sums)
+    let at = snap + 20;
+    assert_eq!(at / Genesis::SAMPLE_CYCLES, snap / Genesis::SAMPLE_CYCLES, "the same sample");
     t.seek(at);
     t.set_input(0, 0);
-    assert_eq!(t.audio.len(), 2 * (at / Genesis::SAMPLE_CYCLES) as usize);
+    assert_eq!(t.audio.len(), 2 * 4166);
     assert_eq!(t.frontier(), at);
     t.run(RUN - at);
     assert_eq!(t.cycle(), RUN);

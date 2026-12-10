@@ -77,7 +77,7 @@ pub mod lfo;
 pub mod slot;
 pub mod tables;
 
-use crate::genesis::timing::YM_BUSY_TICKS;
+use crate::genesis::timing::{YM_BUSY_TICKS, YM_PAN_POWER_ON};
 use crate::{Component, Reader, Writer};
 use lfo::Lfo;
 use slot::{Envelope, Slot, CARRIERS, MODULATORS};
@@ -160,10 +160,16 @@ pub struct Ym2612 {
 }
 
 impl Default for Ym2612 {
+    /// Power-on: every register 0 but the pans, $B4-$B6 of both ports at $C0 (L+R; ESTIMATE, see
+    /// `timing::YM_PAN_POWER_ON`).
     fn default() -> Ym2612 {
+        let mut regs = [[0; 256]; 2];
+        for port in regs.iter_mut() {
+            port[0xB4..=0xB6].fill(YM_PAN_POWER_ON);
+        }
         Ym2612 {
             addr: [0; 2],
-            regs: [[0; 256]; 2],
+            regs,
             prescale: 0,
             slot: 0,
             busy: 0,

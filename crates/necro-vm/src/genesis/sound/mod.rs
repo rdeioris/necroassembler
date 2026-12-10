@@ -496,6 +496,20 @@ mod tests {
     }
 
     #[test]
+    fn the_pans_power_on_at_left_and_right() {
+        let s = Sound::default();
+        for port in 0..2 {
+            assert_eq!(s.ym.regs[port][0xB4..=0xB6], [0xC0; 3], "port {port}");
+        }
+        assert_eq!(s.state_json().matches("\"pan\":\"L+R\"").count(), 6);
+        // a channel keyed on without a $B4 write is heard on both sides
+        let mut s = a4(0xC0);
+        s.ym.regs[0][0xB4] = Sound::default().ym.regs[0][0xB4];
+        let v = samples(&mut s, 500, &mut Trace::default());
+        assert!(v.iter().any(|x| x.0 != 0) && v.iter().all(|x| x.0 == x.1));
+    }
+
+    #[test]
     fn pan_masks_a_side() {
         for (pan, left, right) in [(0x80, true, false), (0x40, false, true), (0x00, false, false)] {
             let mut s = a4(pan);
