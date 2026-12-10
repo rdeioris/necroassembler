@@ -13,8 +13,8 @@ impl Debuggable for Genesis {
     const SNAPSHOT_EVERY: u64 = 100_000;
     const EVENTS_MAX: u64 = 500_000;
     const FIND_BUDGET: u64 = crate::timeline::FIND_BUDGET;
-    /// About 68000 clocks per 48 kHz sample; the Mega Drive makes no samples yet.
-    const SAMPLE_CYCLES: u64 = 160;
+    /// The YM2612's sample: 144 68000 clocks, about 53,267 Hz.
+    const SAMPLE_CYCLES: u64 = super::sound::ym::SAMPLE_TICKS as u64;
     /// The frame buffer's size, the largest space.
     const MEMORY_MAX: u32 = (FB_W * FB_H * 2) as u32;
     fn lanes() -> Vec<Lane> {

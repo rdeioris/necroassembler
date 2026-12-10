@@ -135,6 +135,19 @@ pub const VINT_LINE: [u16; 2] = [224, 240];
 /// ticks of its prescaler. ESTIMATE: Yamaha's manuals give the wait as a count of master cycles
 /// without fixing where it starts; Task 14 checks it against MAME and BlastEm.
 pub const YM_BUSY_TICKS: u16 = 32 * 6;
+/// The YM2612 DAC's ladder offset, in 9-bit levels: added to a channel's output ≥ 0 and taken
+/// from one < 0 (`genesis::sound::ym::dac`). ESTIMATE: the die reading (SpritesMind p=19743) gives
+/// the cause, a sign bit that switches the resistor matrix's references, but no size; Aly James's
+/// recordings (p=19907) put the distorted step at about 1/50 of full scale, 255 / 50 ≈ 5 levels
+/// below zero for an output of −1, which an offset of 4 gives. Task 14 settles it from recordings.
+pub const YM_LADDER: i32 = 4;
+/// The PSG's level in the mix, in sixteenths of its centred output (±4096 for one channel at
+/// volume 0) against the YM2612's sum of 9-bit levels × `sound::FM_GAIN` (±4080 for one
+/// channel at full scale): 8 puts a PSG tone at its loudest at half a full-scale FM channel.
+/// ESTIMATE: the spec asks for the relative level MAME and BlastEm agree on; until Task 14
+/// measures both (and recordings), this is a guess that keeps four loud PSG channels and six loud
+/// FM channels inside 16 bits.
+pub const PSG_LEVEL: i32 = 8;
 // Two more YM2612 behaviours stay ESTIMATE (they are not constants; `genesis::sound::ym` has them):
 // - Timer B's divider of 16 samples restarts when B is loaded, so its first count comes 16 samples
 //   after the load. Yamaha's manuals give only the period, not whether the divider runs freely
@@ -156,8 +169,9 @@ pub const YM_BUSY_TICKS: u16 = 32 * 6;
 // registers) and Sauraen's die reading (order 1-3-2-4 over channels 1-6, a 12-slot latency that
 // makes the modulators' delays). ESTIMATE, with the reasons in those module docs: the negative half
 // as a two's complement, the flooring shifts, which phase and attenuation an operator reads within
-// its slot, and a channel's sum taken from the carriers begun in the sample rather than those
-// leaving the pipeline in it (possibly a sample earlier than the chip).
+// its slot, a channel's sum taken from the carriers begun in the sample rather than those leaving
+// the pipeline in it (possibly a sample earlier than the chip, or mixing two samples' carriers),
+// and the channel's clamp to 14 bits (Eke's Sonic 3 fix, SpritesMind p=9005, not a hardware test).
 // The V counter steps at `HINT_PIXEL` (H counter A5h in H40, 85h in H32), ahead of `line`, which
 // steps at `LINE_START_PIXEL`: from there to the line's end the HV counter shows the next line.
 // ESTIMATE, measured against BlastEm 1.0 with tests/vm/genesis/refresh.s's HV sweeps: the last

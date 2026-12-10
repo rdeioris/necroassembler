@@ -49,6 +49,9 @@ pub struct Genesis {
     cycle: u64,
     stop: Option<Stop>,
     halted: Option<String>,
+    /// The audio sample the last tick made, if it ended one (taken right after the tick, so not
+    /// saved).
+    sample: Option<(i16, i16)>,
 }
 
 impl Genesis {
@@ -67,6 +70,7 @@ impl Genesis {
             cycle: 0,
             stop: None,
             halted: None,
+            sample: None,
         };
         g.reset();
         Ok(g)
@@ -107,8 +111,13 @@ impl Machine for Genesis {
         let m68k_free = granted && !self.sys.vdp.wants_bus();
         self.sys.z80_tick(m68k_free, trace, self.cycle);
         // the YM2612 after the Z80 and before the 68000 (the PSG steps inside `z80_tick`, on the
-        // Z80's clock)
-        self.sys.sound.ym_tick();
+        // Z80's clock); at a sample's end, the mixed sample and what the sample did
+        self.sample = self.sys.sound.ym_tick(trace, self.cycle);
+        if self.sample.is_some() {
+            let ym = &self.sys.sound.ym;
+            self.sys.happened.ym_key_on = ym.key_edges().0;
+            self.sys.happened.ym_overflow = ym.overflows();
+        }
         self.sys.io.trace_pad(trace, self.cycle);
         self.cpu.tick(&mut self.sys, trace, self.cycle);
         self.sys.z80.stall_tick();
@@ -135,6 +144,16 @@ impl Machine for Genesis {
         self.stop.take()
     }
 
+    fn take_sample(&mut self) -> Option<(i16, i16)> {
+        self.sample.take()
+    }
+
+    /// A sample ends every 144 ticks from power-on: the YM2612's prescaler and slot are never
+    /// reset.
+    fn samples_before(&self, cycle: u64) -> usize {
+        (cycle / sound::ym::SAMPLE_TICKS as u64) as usize
+    }
+
     fn halted(&self) -> Option<String> {
         self.halted.clone()
     }
@@ -155,6 +174,7 @@ impl Machine for Genesis {
         let why = String::from_utf8_lossy(r.bytes()).into_owned();
         self.halted = halted.then_some(why);
         self.stop = None;
+        self.sample = None;
     }
 
     /// Work RAM, the Z80's RAM, VRAM, CRAM, VSRAM and the frame buffer, in the order they were

@@ -84,6 +84,10 @@ pub struct Happened {
     /// The Z80 accessed the 68000's bus through its bank window: its address, the 68000 address
     /// and whether it wrote.
     pub z80_bank: Option<(u16, u32, bool)>,
+    /// A YM2612 sample ended: the operators keyed on in it (bit channel × 4 + operator) and the
+    /// timers that overflowed at its end (bit 0 A, bit 1 B).
+    pub ym_key_on: u32,
+    pub ym_overflow: u8,
 }
 
 pub struct System {
@@ -861,7 +865,7 @@ mod tests {
         assert_eq!(read(&mut sys, 0xA0_4000, true), 0x80, "status: busy after a data write");
         assert_eq!(read(&mut sys, 0xA0_4003, true), 0x80, "the same at port 1's addresses");
         for _ in 0..YM_BUSY_TICKS {
-            sys.sound.ym_tick();
+            sys.sound.ym_tick(&mut Trace::default(), 0);
         }
         assert_eq!(read(&mut sys, 0xA0_4002, false), 0x0000, "status: not busy, on both halves of a word");
         for b in [0u16, 0, 0, 1, 1, 1, 1, 1, 1] {

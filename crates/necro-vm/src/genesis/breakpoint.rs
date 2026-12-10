@@ -9,6 +9,10 @@
 //! (`z80bank:A00000-A0FFFF` when the 68000 address is in the range); `z80step` when the next Z80
 //! instruction retires, once: the machine removes it when it hits.
 //!
+//! The YM2612's: `ymkey` when a sample of the YM2612 keyed an operator of any channel on, `ymkey:N`
+//! of channel N (1-6); `ymtimer` when timer A or B overflows, `ymtimer:A` or `ymtimer:B` for one.
+//! Both are seen at the end of the sample (144 ticks) they happen in.
+//!
 //! The 68000's PC has 32 bits but only A23-A1 go out, and Mega Drive code often runs at $FFxxxx
 //! with a PC of $00FFxxxx or $FFFFxxxx: every address here is 24 bits.
 //!
@@ -35,6 +39,10 @@ pub enum Breakpoint {
     /// An inclusive range of 68000 addresses, or any.
     Z80Bank(Option<(u32, u32)>),
     Z80Step,
+    /// A channel, 0-5, or any.
+    YmKey(Option<u8>),
+    /// The timers: bit 0 A, bit 1 B.
+    YmTimer(u8),
 }
 
 const MASK: u32 = 0xFF_FFFF;
@@ -94,9 +102,20 @@ impl Breakpoint {
             "z80bank" if arg.is_empty() => Breakpoint::Z80Bank(None),
             "z80bank" => Breakpoint::Z80Bank(Some(range(arg)?)),
             "z80step" if arg.is_empty() => Breakpoint::Z80Step,
+            "ymkey" if arg.is_empty() => Breakpoint::YmKey(None),
+            "ymkey" => {
+                let ch = arg.parse::<u8>().ok().filter(|n| (1..=6).contains(n));
+                Breakpoint::YmKey(Some(ch.ok_or_else(|| format!("'{s}': expected a YM2612 channel, 1-6"))? - 1))
+            }
+            "ymtimer" => Breakpoint::YmTimer(match arg {
+                "" => 3,
+                "A" | "a" => 1,
+                "B" | "b" => 2,
+                _ => return Err(format!("'{s}': expected timer A or B")),
+            }),
             _ => {
                 return Err(format!(
-                    "unknown breakpoint '{s}': expected pc:ADDR, read:A-B, write:A-B, irq:N, vdpreg:NN, dma, unmapped, tmss, z80pc:ADDR, z80int, z80bank, z80bank:A-B or z80step"
+                    "unknown breakpoint '{s}': expected pc:ADDR, read:A-B, write:A-B, irq:N, vdpreg:NN, dma, unmapped, tmss, z80pc:ADDR, z80int, z80bank, z80bank:A-B, z80step, ymkey, ymkey:N, ymtimer, ymtimer:A or ymtimer:B"
                 ))
             }
         })
@@ -138,6 +157,17 @@ impl Breakpoint {
                 })
             }
             Breakpoint::Z80Step => h.z80_pc.map(|pc| format!("Z80 step: the instruction at ${pc:04X} retired")),
+            Breakpoint::YmKey(want) => (0..6u8).filter(|&ch| want.is_none_or(|w| w == ch)).find_map(|ch| {
+                let ops = h.ym_key_on >> (ch * 4) & 15;
+                (ops != 0).then(|| {
+                    let ops: Vec<String> = (0..4).filter(|k| ops >> k & 1 != 0).map(|k| (k + 1).to_string()).collect();
+                    format!("YM2612 ch{} key on {}", ch + 1, ops.join(" "))
+                })
+            }),
+            Breakpoint::YmTimer(timers) => [(1, "A"), (2, "B")]
+                .iter()
+                .find(|(bit, _)| timers & h.ym_overflow & bit != 0)
+                .map(|(_, name)| format!("YM2612 timer {name} overflowed")),
         }
     }
 }
@@ -202,6 +232,71 @@ mod tests {
         assert_eq!(Breakpoint::Z80Bank(None).hit(&g), want);
         assert_eq!(Breakpoint::parse("z80bank:FF1200-FF12FF").unwrap().hit(&g), want, "work RAM's mirrors");
         assert_eq!(Breakpoint::parse("z80bank:000000-3FFFFF").unwrap().hit(&g), None);
+    }
+
+    #[test]
+    fn parses_the_ym2612s_forms() {
+        assert_eq!(Breakpoint::parse("ymkey"), Ok(Breakpoint::YmKey(None)));
+        assert_eq!(Breakpoint::parse("ymkey:1"), Ok(Breakpoint::YmKey(Some(0))));
+        assert_eq!(Breakpoint::parse("ymkey:6"), Ok(Breakpoint::YmKey(Some(5))));
+        assert_eq!(Breakpoint::parse("ymtimer"), Ok(Breakpoint::YmTimer(3)));
+        assert_eq!(Breakpoint::parse("ymtimer:A"), Ok(Breakpoint::YmTimer(1)));
+        assert_eq!(Breakpoint::parse("ymtimer:B"), Ok(Breakpoint::YmTimer(2)));
+        for bad in ["ymkey:0", "ymkey:7", "ymkey:x"] {
+            let e = Breakpoint::parse(bad).unwrap_err();
+            assert!(e.contains(bad) && e.contains("1-6"), "{e}");
+        }
+        let e = Breakpoint::parse("ymtimer:C").unwrap_err();
+        assert!(e.contains("ymtimer:C") && e.contains("A or B"), "{e}");
+        let e = Breakpoint::parse("ym").unwrap_err();
+        assert!(e.contains("ymkey:N") && e.contains("ymtimer:A"), "{e}");
+    }
+
+    #[test]
+    fn the_ym2612s_breakpoints_look_at_the_sample_just_ended() {
+        let mut g = Genesis::new(&rom(&[0x60, 0xFE])).unwrap();
+        assert_eq!(Breakpoint::YmKey(None).hit(&g), None);
+        g.sys.happened.ym_key_on = 0xF << 4 | 0b0101 << 20; // ch2 all four, ch6 ops 1 and 3
+        assert_eq!(Breakpoint::YmKey(None).hit(&g), Some("YM2612 ch2 key on 1 2 3 4".into()));
+        assert_eq!(Breakpoint::YmKey(Some(5)).hit(&g), Some("YM2612 ch6 key on 1 3".into()));
+        assert_eq!(Breakpoint::YmKey(Some(0)).hit(&g), None);
+        assert_eq!(Breakpoint::YmTimer(3).hit(&g), None);
+        g.sys.happened.ym_overflow = 2;
+        assert_eq!(Breakpoint::YmTimer(3).hit(&g), Some("YM2612 timer B overflowed".into()));
+        assert_eq!(Breakpoint::YmTimer(1).hit(&g), None);
+        assert_eq!(Breakpoint::YmTimer(2).hit(&g), Some("YM2612 timer B overflowed".into()));
+    }
+
+    /// Run `t` to its next stop, the stop's text and cycle.
+    fn next_stop(t: &mut Timeline<Genesis>) -> (String, u64) {
+        let Some(Stop::Breakpoint(why)) = t.run(100_000) else { panic!("no stop") };
+        (why, t.cycle())
+    }
+
+    #[test]
+    fn ymkey_stops_at_a_channels_key_on_and_ymtimer_at_an_overflow() {
+        let mut g = Genesis::new(&rom(&[0x60, 0xFE])).unwrap();
+        let mut w = |port: u8, reg: u8, v: u8| {
+            g.sys.sound.ym.write(port * 2, reg);
+            g.sys.sound.ym.write(port * 2 + 1, v);
+        };
+        w(0, 0x28, 0xF0); // ch1 now
+        w(0, 0x26, 0xFE); // timer B: 2 counts, 32 samples
+        w(0, 0x24, 0xFC); // timer A: 1024 - 1010 = 14 samples
+        w(0, 0x25, 0x02);
+        w(0, 0x27, 0x03);
+        let mut t = Timeline::new(g);
+        t.m.breakpoints = vec![Breakpoint::parse("ymkey:2").unwrap(), Breakpoint::parse("ymtimer:A").unwrap()];
+        assert_eq!(next_stop(&mut t), ("YM2612 timer A overflowed".to_string(), 14 * 144));
+        // channel 2 keyed on 100 ticks into a sample: operator 4's slot (19) is still to come in
+        // it, the others' in the next one; each stop comes at its sample's end
+        assert_eq!(t.run(100), None);
+        t.m.sys.sound.ym.write(0, 0x28);
+        t.m.sys.sound.ym.write(1, 0xF1);
+        assert_eq!(next_stop(&mut t), ("YM2612 ch2 key on 4".to_string(), 15 * 144));
+        assert_eq!(next_stop(&mut t), ("YM2612 ch2 key on 1 2 3".to_string(), 16 * 144));
+        t.m.breakpoints = vec![Breakpoint::parse("ymtimer:B").unwrap()];
+        assert_eq!(next_stop(&mut t), ("YM2612 timer B overflowed".to_string(), 32 * 144));
     }
 
     /// Vectors: SSP FFFE00h, PC 200h; `code` at 200h.

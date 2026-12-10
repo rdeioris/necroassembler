@@ -5,7 +5,8 @@
 //! DMA in progress, the status, the HV counter, the beam, the pending interrupts), the bus owner
 //! (the 68000, a VDP DMA or the Z80's bank window), the interrupt level on IPL, the Z80 (its
 //! registers, the instruction running and the next, its INT line, what it waits for, BUSREQ,
-//! RESET and the bank), the pad and TMSS.
+//! RESET and the bank), the sound chips (`sound`: the YM2612's registers, timers, LFO, DAC and
+//! channels, the PSG's tones and noise), the pad and TMSS.
 //!
 //! Every address and PC is 24 bits, written as 6 hex digits: only A23-A1 go out.
 
@@ -209,6 +210,7 @@ impl Genesis {
             ("vdp", vdp_json),
             ("irq", obj(&[("ipl", vdp.ipl().to_string())])),
             ("z80", z80_json),
+            ("sound", sys.sound.state_json()),
             ("pad", sys.io.pad.to_string()),
             ("tmss", sys.io.tmss_unlocked.to_string()),
         ])
@@ -262,6 +264,12 @@ mod tests {
             "{s}"
         );
         assert!(s.contains("\"pad\":0,\"tmss\":false"), "{s}");
+        assert!(s.contains("\"reset\":true,\"bank\":\"000000\"},\"sound\":{\"ym\":{\"regs\":[[\"00\","), "{s}");
+        for key in ["addr", "busy", "timers", "lfo", "ch3mode", "dac", "channels", "operators", "psg", "tones", "noise"]
+        {
+            assert!(s.contains(&format!("\"{key}\":")), "{key} in {s}");
+        }
+        assert!(s.contains("\"latch\":\"00\"}},\"pad\":0"), "{s}");
         assert_eq!(s.matches('{').count(), s.matches('}').count());
         assert_eq!(s.matches('[').count(), s.matches(']').count());
     }

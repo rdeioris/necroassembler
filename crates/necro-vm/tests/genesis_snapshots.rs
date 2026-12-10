@@ -27,3 +27,30 @@ fn stepping_back_over_a_frame_matches_forwards() {
     let rom = rom();
     snapshots::stepping_back_matches_forwards(|| Genesis::new(&rom).unwrap(), 128_005, 2_000);
 }
+
+/// fm.s plays the YM2612. A replay from a snapshot taken in the middle of a YM2612 sample (every
+/// 100,000 cycles, which 144 doesn't divide) makes the same audio log as the run that made it.
+#[test]
+fn a_replay_from_a_snapshot_mid_sample_makes_the_same_audio() {
+    use necro_vm::Debuggable;
+    use necro_vm::Timeline;
+    let rom = assemble_for("genesis", "examples/genesis/fm.s");
+    const RUN: u64 = 700_000;
+    let mut t = Timeline::new(Genesis::new(&rom).unwrap());
+    t.run(RUN);
+    let first = t.audio.clone();
+    assert_eq!(first.len(), 2 * (RUN / Genesis::SAMPLE_CYCLES) as usize);
+    assert!(first.iter().filter(|&&v| v != 0).count() > 1000, "fm.s is playing");
+    let snap = 600_000;
+    assert_ne!(snap % Genesis::SAMPLE_CYCLES, 0);
+    assert!(t.snapshot_cycles().contains(&snap), "{:?}", t.snapshot_cycles());
+    // back to just after the snapshot; the same input again drops the future, audio included
+    let at = snap + 50;
+    t.seek(at);
+    t.set_input(0, 0);
+    assert_eq!(t.audio.len(), 2 * (at / Genesis::SAMPLE_CYCLES) as usize);
+    assert_eq!(t.frontier(), at);
+    t.run(RUN - at);
+    assert_eq!(t.cycle(), RUN);
+    assert!(t.audio == first, "the audio after the snapshot differs");
+}

@@ -17,7 +17,10 @@
 //! volume while high and 0 while low; [`Psg::output`] is the four channels' sum.
 //!
 //! Every internal step adds the output to a running sum and counts it, for the audio mixer to
-//! average over its sample ([`Psg::take_average`]).
+//! average over its sample ([`Psg::take_average`]). The mixer takes the centred average
+//! ([`Psg::take_centred`]): each channel counted as + its volume while high and − its volume while
+//! low, so a channel's output swings around 0 (the DC of the unipolar output taken away, as the
+//! console's output capacitor takes it), and a silent or constant one adds its level only.
 
 use crate::{Component, Reader, Writer};
 
@@ -52,6 +55,8 @@ pub struct Psg {
     /// The outputs added up and counted since the last [`Psg::take_average`].
     pub sum: i64,
     pub count: u32,
+    /// The centred outputs added up since the last take.
+    pub centred_sum: i64,
 }
 
 impl Default for Psg {
@@ -69,6 +74,7 @@ impl Default for Psg {
             divider: 0,
             sum: 0,
             count: 0,
+            centred_sum: 0,
         }
     }
 }
@@ -115,8 +121,35 @@ impl Psg {
                 self.lfsr = self.lfsr >> 1 | fb << 15;
             }
         }
-        self.sum += self.output() as i64;
+        let out = self.output();
+        self.sum += out as i64;
+        self.centred_sum += (2 * out - self.levels()) as i64;
         self.count += 1;
+    }
+
+    /// The four channels' volumes added up: the output with every channel high.
+    fn levels(&self) -> i32 {
+        self.volume.iter().map(|&v| VOLUME[v as usize]).sum()
+    }
+
+    /// Tone `ch`'s (0-2) period, 10 bits.
+    pub fn period(&self, ch: usize) -> u16 {
+        self.period[ch]
+    }
+
+    /// Channel `ch`'s volume (0 loudest, 15 off): tones 0-2, 3 the noise.
+    pub fn volume(&self, ch: usize) -> u8 {
+        self.volume[ch]
+    }
+
+    /// The noise control: bit 2 white, bits 1-0 the rate.
+    pub fn noise(&self) -> u8 {
+        self.noise
+    }
+
+    /// The last latch byte.
+    pub fn latch(&self) -> u8 {
+        self.latch
     }
 
     /// The noise counter's reload value.
@@ -152,6 +185,21 @@ impl Psg {
         let avg = if self.count == 0 { self.output() } else { (self.sum / self.count as i64) as i32 };
         self.sum = 0;
         self.count = 0;
+        self.centred_sum = 0;
+        avg
+    }
+
+    /// The centred average since the last take (the current centred output if no step has run
+    /// since), from −16384 to 16384, and the sums and count start again.
+    pub fn take_centred(&mut self) -> i32 {
+        let avg = if self.count == 0 {
+            2 * self.output() - self.levels()
+        } else {
+            (self.centred_sum / self.count as i64) as i32
+        };
+        self.sum = 0;
+        self.count = 0;
+        self.centred_sum = 0;
         avg
     }
 }
@@ -176,6 +224,7 @@ impl Component for Psg {
         w.u8(self.divider);
         w.u64(self.sum as u64);
         w.u32(self.count);
+        w.u64(self.centred_sum as u64);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -197,6 +246,7 @@ impl Component for Psg {
         self.divider = r.u8();
         self.sum = r.u64() as i64;
         self.count = r.u32();
+        self.centred_sum = r.u64() as i64;
     }
 }
 
@@ -380,6 +430,28 @@ mod tests {
         assert_eq!(p.take_average(), 4096);
         assert_eq!((p.sum, p.count), (0, 0));
         assert_eq!(p.take_average(), 4096); // no steps: the current output
+    }
+
+    #[test]
+    fn the_centred_average_swings_around_zero() {
+        let mut p = Psg::default();
+        assert_eq!(p.take_centred(), 0, "silent");
+        // a held tone (period 0) is its level; the noise is silent
+        tone_0(&mut p, 0, 0);
+        run(&mut p, 4);
+        assert_eq!(p.take_centred(), 4096);
+        assert_eq!((p.sum, p.count, p.centred_sum), (0, 0, 0));
+        // a square of period 8 at volume 2: +2584 for 8 steps, −2584 for 8
+        tone_0(&mut p, 8, 2);
+        let mut levels = vec![];
+        for _ in 0..32 {
+            run(&mut p, 1);
+            levels.push(p.take_centred());
+        }
+        assert!(levels.iter().all(|&v| v == 2584 || v == -2584), "{levels:?}");
+        assert_eq!(levels.iter().sum::<i32>(), 0, "no DC over whole periods");
+        run(&mut p, 16);
+        assert_eq!(p.take_centred(), 0, "the average over a whole period");
     }
 
     #[test]

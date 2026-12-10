@@ -1,7 +1,14 @@
-//! The sound chips' registers, decoded. The YM2612's writes go to the chip (`ym/`: its registers,
-//! busy flag, timers and status; no synthesis yet), clocked by `Sound::ym_tick` once per 68000
-//! tick, and are turned into text on the `YM` lane. The PSG's writes are decoded the same way onto
-//! the `PSG` lane and also synthesised by `psg.rs`, which `Sound::psg_step` clocks.
+//! The sound chips: the YM2612 (`ym/`), clocked by `Sound::ym_tick` once per 68000 tick, and the
+//! PSG (`psg.rs`), clocked by `Sound::psg_step` on the Z80's clock; their writes decoded into text
+//! on the `YM` and `PSG` lanes; and the mix into the audio sample.
+//!
+//! At the end of each YM2612 sample (144 ticks, about 53,267 Hz) `ym_tick` returns the stereo
+//! sample: the YM2612's left and right (`ym::dac`: the six channels' 9-bit outputs with the ladder
+//! offset, the DAC in place of channel 6 if $2B bit 7 is set, panned by $B4 bits 7-6, summed, in
+//! 9-bit levels) times [`FM_GAIN`], plus the PSG's centred average over the sample times
+//! [`PSG_LEVEL`]/16 on both sides, clamped to 16 bits. The `YM` lane gets the sample's key on and
+//! off points ("ch2 key on 1 2 3 4"), its timer overflows, the DAC switching on and off (at the
+//! $2B write), and a run while the busy flag is set.
 //!
 //! The YM2612 has two ports of 256 registers each: a write to the address port ($A04000 for port
 //! 0, $A04002 for port 1) selects a register, a write to the data port ($A04001, $A04003) sets it.
@@ -17,9 +24,36 @@
 pub mod psg;
 pub mod ym;
 
+use super::timing::PSG_LEVEL;
+use crate::json::{arr, obj, str};
 use crate::{Component, Lane, Reader, Trace, Writer};
 use psg::Psg;
-use ym::Ym2612;
+use ym::slot::EgPhase;
+use ym::{dac, Ch3Mode, Ym2612, OP_OFFSET, SAMPLE_TICKS};
+
+/// The YM2612's sum of 9-bit levels to the 16-bit sample: 16 puts six channels at full scale
+/// (±259 levels each with the ladder) just inside 16 bits.
+pub const FM_GAIN: i32 = 16;
+
+/// The YM2612's sample rate: the master clock / 7 / 144.
+pub const SAMPLE_HZ: f64 = super::timing::MASTER_HZ as f64 / super::timing::MCLK_PER_CPU as f64 / SAMPLE_TICKS as f64;
+/// The PSG's clock, the Z80's: the master clock / 15.
+pub const PSG_HZ: f64 = super::timing::MASTER_HZ as f64 / super::timing::MCLK_PER_Z80 as f64;
+
+const NOTES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+/// The nearest equal-tempered note to `hz` (A4 = 440 Hz), "" for none.
+fn note_name(hz: f64) -> String {
+    if hz < 8.0 {
+        return String::new();
+    }
+    let n = (12.0 * (hz / 440.0).log2()).round() as i32 + 69;
+    format!("{}{}", NOTES[n.rem_euclid(12) as usize], n.div_euclid(12) - 1)
+}
+
+fn num(v: f64) -> String {
+    format!("{v:.2}")
+}
 
 pub struct Sound {
     /// The YM2612: its registers (and the register each port selected last), timers and status.
@@ -55,9 +89,62 @@ impl Sound {
         self.ym.status()
     }
 
-    /// One 68000 tick for the YM2612.
-    pub fn ym_tick(&mut self) {
-        self.ym.tick();
+    /// One 68000 tick for the YM2612, at `cycle`: a run on the `YM` lane while it is busy; at the
+    /// end of a sample, its key edges and timer overflows on the lane, and the mixed stereo sample.
+    pub fn ym_tick(&mut self, trace: &mut Trace, cycle: u64) -> Option<(i16, i16)> {
+        if self.ym.busy() {
+            trace.span(Lane::Ym, cycle, "busy", 0, || "busy".to_string());
+        }
+        if !self.ym.tick() {
+            return None;
+        }
+        if trace.enabled {
+            let (on, off) = self.ym.key_edges();
+            for ch in 0..6 {
+                for (edges, what) in [(on, "on"), (off, "off")] {
+                    let ops = edges >> (ch * 4) & 15;
+                    if ops != 0 {
+                        trace.point(Lane::Ym, cycle, "key", || {
+                            let ops: Vec<String> =
+                                (0..4).filter(|k| ops >> k & 1 != 0).map(|k| (k + 1).to_string()).collect();
+                            format!("ch{} key {what} {}", ch + 1, ops.join(" "))
+                        });
+                    }
+                }
+            }
+            for (bit, name) in [(1, "A"), (2, "B")] {
+                if self.ym.overflows() & bit != 0 {
+                    trace.point(Lane::Ym, cycle, "timer", || format!("timer {name} overflow"));
+                }
+            }
+        }
+        Some(self.mix())
+    }
+
+    /// Channel `ch`'s (0-5) output into the DAC for the sample just finished: the DAC's value for
+    /// channel 6 while $2B bit 7 is set.
+    pub fn ym_channel_output(&self, ch: usize) -> i16 {
+        if ch == 5 && self.dac_on() {
+            dac::dac_sample(self.ym.regs[0][0x2A])
+        } else {
+            self.ym.channel_output(ch)
+        }
+    }
+
+    /// Whether the DAC replaces channel 6 ($2B bit 7).
+    pub fn dac_on(&self) -> bool {
+        self.ym.regs[0][0x2B] & 0x80 != 0
+    }
+
+    /// The stereo sample of the YM2612 sample just finished, with the PSG's average over it (which
+    /// starts again).
+    fn mix(&mut self) -> (i16, i16) {
+        let out: [i16; 6] = std::array::from_fn(|ch| self.ym_channel_output(ch));
+        let pan: [u8; 6] = std::array::from_fn(|ch| self.ym.regs[ch / 3][0xB4 + ch % 3] >> 6);
+        let (l, r) = dac::mix(out, pan);
+        let psg = self.synth.take_centred() * PSG_LEVEL / 16;
+        let side = |fm: i32| (fm * FM_GAIN + psg).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        (side(l), side(r))
     }
 
     /// A byte written at `$A04000 + port`: 0 selects a register on port 0, 1 sets it, 2 and 3 are
@@ -65,11 +152,15 @@ impl Sound {
     pub fn ym_write(&mut self, port: u8, v: u8, trace: &mut Trace, cycle: u64) {
         let p = (port >> 1 & 1) as usize;
         let reg = self.ym.addr[p];
+        let dac = self.dac_on();
         self.ym.write(port, v);
         if port & 1 == 0 {
             return;
         }
         trace.point(Lane::Ym, cycle, "ym", || self.ym_text(p, reg, v));
+        if self.dac_on() != dac {
+            trace.point(Lane::Ym, cycle, "dac", || format!("DAC {}", if dac { "off" } else { "on" }));
+        }
     }
 
     /// The register `reg` of port `p` just set to `v`, in words.
@@ -213,6 +304,112 @@ impl Sound {
     }
 }
 
+impl Sound {
+    /// The sound chips' state as JSON: `ym` (registers, timers, LFO, channel 3's mode, the DAC and
+    /// the six channels with their operators) and `psg` (the tones, the noise and the latch).
+    pub fn state_json(&self) -> String {
+        let y = &self.ym;
+        let h2 = |v: u8| format!("\"{v:02X}\"");
+        let control = y.regs[0][0x27];
+        let (counter_a, counter_b) = y.timer_counters();
+        let timer = |period: u16, counter: u16, bit: u8| {
+            obj(&[
+                ("period", period.to_string()),
+                ("load", (control & bit != 0).to_string()),
+                ("counter", counter.to_string()),
+                ("enabled", (control & bit << 2 != 0).to_string()),
+                ("overflowed", (y.status() & bit != 0).to_string()),
+            ])
+        };
+        let ch3mode = match y.ch3_mode() {
+            Ch3Mode::Normal => "normal",
+            Ch3Mode::Special => "special",
+            Ch3Mode::Csm => "CSM",
+        };
+        let channels = arr((0..6).map(|ch| {
+            let (p, c) = (ch / 3, ch % 3);
+            let r = &y.regs[p];
+            let (b0, b4) = (r[0xB0 + c], r[0xB4 + c]);
+            // operator 4 always plays the channel's frequency
+            let f = y.op_freq(ch, 3);
+            let (fnum, block) = (f & 0x7FF, f >> 11);
+            let hz = (fnum as f64) * (1u32 << block) as f64 / 2.0 * SAMPLE_HZ / (1u32 << 20) as f64;
+            let operators = arr((0..4).map(|op| {
+                let reg = |base: usize| r[base + OP_OFFSET[op] as usize + c];
+                let slot = &y.slots[ch * 4 + op];
+                let phase = match slot.eg {
+                    EgPhase::Attack => "attack",
+                    EgPhase::Decay => "decay",
+                    EgPhase::Sustain => "sustain",
+                    EgPhase::Release if slot.att >= ym::slot::MAX_ATT => "off",
+                    EgPhase::Release => "release",
+                };
+                obj(&[
+                    ("key", slot.key.to_string()),
+                    ("phase", str(phase)),
+                    ("level", y.attenuation(ch, op).to_string()),
+                    ("tl", (reg(0x40) & 0x7F).to_string()),
+                    ("mul", (reg(0x30) & 15).to_string()),
+                    ("dt", (reg(0x30) >> 4 & 7).to_string()),
+                    ("ssg", (reg(0x90) & 15).to_string()),
+                ])
+            }));
+            obj(&[
+                ("algorithm", (b0 & 7).to_string()),
+                ("feedback", (b0 >> 3 & 7).to_string()),
+                ("pan", str(["off", "R", "L", "L+R"][(b4 >> 6) as usize])),
+                ("ams", (b4 >> 4 & 3).to_string()),
+                ("fms", (b4 & 7).to_string()),
+                ("fnum", fnum.to_string()),
+                ("block", block.to_string()),
+                ("note", obj(&[("name", str(&note_name(hz))), ("hz", num(hz))])),
+                ("output", self.ym_channel_output(ch).to_string()),
+                ("operators", operators),
+            ])
+        }));
+        let ym = obj(&[
+            ("regs", arr(y.regs.iter().map(|port| arr(port.iter().map(|&v| h2(v)))))),
+            ("addr", arr(y.addr.iter().map(|&v| h2(v)))),
+            ("busy", y.busy().to_string()),
+            ("timers", obj(&[("a", timer(y.period_a(), counter_a, 1)), ("b", timer(y.period_b(), counter_b, 2))])),
+            (
+                "lfo",
+                obj(&[("on", (y.regs[0][0x22] & 8 != 0).to_string()), ("rate", (y.regs[0][0x22] & 7).to_string())]),
+            ),
+            ("ch3mode", str(ch3mode)),
+            ("dac", obj(&[("on", self.dac_on().to_string()), ("value", y.regs[0][0x2A].to_string())])),
+            ("channels", channels),
+        ]);
+        let p = &self.synth;
+        let tone_hz = |period: u16| PSG_HZ / 32.0 / period.max(1) as f64;
+        let tones = arr((0..3).map(|ch| {
+            obj(&[
+                ("period", p.period(ch).to_string()),
+                ("hz", num(tone_hz(p.period(ch)))),
+                ("volume", p.volume(ch).to_string()),
+            ])
+        }));
+        let noise = p.noise();
+        let rate = match noise & 3 {
+            3 => "tone 2".to_string(),
+            r => (0x10u16 << r).to_string(),
+        };
+        let psg = obj(&[
+            ("tones", tones),
+            (
+                "noise",
+                obj(&[
+                    ("mode", str(if noise & 4 != 0 { "white" } else { "periodic" })),
+                    ("rate", str(&rate)),
+                    ("volume", p.volume(3).to_string()),
+                ]),
+            ),
+            ("latch", h2(p.latch())),
+        ]);
+        obj(&[("ym", ym), ("psg", psg)])
+    }
+}
+
 impl Component for Sound {
     fn save(&self, w: &mut Writer) {
         self.ym.save(w);
@@ -239,6 +436,182 @@ mod tests {
 
     fn texts(t: &Trace) -> Vec<&str> {
         t.points.iter().map(|p| p.text.as_str()).collect()
+    }
+
+    fn set(s: &mut Sound, port: u8, reg: u8, v: u8) {
+        s.ym.write(port * 2, reg);
+        s.ym.write(port * 2 + 1, v);
+    }
+
+    /// The next `n` samples, ticking the YM2612 (and the PSG, 15/7 Z80 clocks a tick on average).
+    fn samples(s: &mut Sound, n: usize, t: &mut Trace) -> Vec<(i16, i16)> {
+        let mut out = vec![];
+        let mut cycle = 0;
+        let mut z80 = 0;
+        while out.len() < n {
+            z80 += 7;
+            while z80 >= 15 {
+                z80 -= 15;
+                s.psg_step();
+            }
+            if let Some(v) = s.ym_tick(t, cycle) {
+                out.push(v);
+            }
+            cycle += 1;
+        }
+        out
+    }
+
+    /// Channel 1, algorithm 7, operator 4 alone keyed on at TL 0 with an instant attack, panned
+    /// `pan`, block 4 F-number 1083: 440.1 Hz at 53,267 Hz.
+    fn a4(pan: u8) -> Sound {
+        let mut s = Sound::default();
+        set(&mut s, 0, 0xB0, 7);
+        set(&mut s, 0, 0xB4, pan);
+        set(&mut s, 0, 0x3C, 0x01); // op4 DT 0 MUL 1
+        set(&mut s, 0, 0x4C, 0x00); // TL 0
+        set(&mut s, 0, 0x5C, 0x1F); // AR 31
+        set(&mut s, 0, 0xA4, 4 << 3 | (1083 >> 8) as u8);
+        set(&mut s, 0, 0xA0, (1083 & 0xFF) as u8);
+        set(&mut s, 0, 0x28, 0x80); // key on ch1 op4
+        s
+    }
+
+    #[test]
+    fn a_sine_at_a4_crosses_zero_880_times_a_second() {
+        let mut s = a4(0xC0);
+        let rate = SAMPLE_HZ.round() as usize;
+        assert_eq!(rate, 53_267);
+        let v = samples(&mut s, rate, &mut Trace::default());
+        let crossings = v.windows(2).filter(|w| (w[0].0 < 0) != (w[1].0 < 0)).count();
+        let hz = crossings as f64 / 2.0;
+        assert!((hz - 440.0).abs() <= 1.0, "{hz} Hz");
+        let peak = v.iter().map(|x| x.0).max().unwrap();
+        assert_eq!(peak as i32, 255 * FM_GAIN, "a full-scale sine: 9-bit 255");
+        assert_eq!(
+            v.iter().map(|x| x.0).min().unwrap() as i32,
+            (-256 - 2 * crate::genesis::timing::YM_LADDER) * FM_GAIN
+        );
+        assert!(v.iter().all(|x| x.0 == x.1), "L+R");
+    }
+
+    #[test]
+    fn pan_masks_a_side() {
+        for (pan, left, right) in [(0x80, true, false), (0x40, false, true), (0x00, false, false)] {
+            let mut s = a4(pan);
+            let v = samples(&mut s, 500, &mut Trace::default());
+            assert_eq!(v.iter().any(|x| x.0 != 0), left, "pan {pan:02X}h left");
+            assert_eq!(v.iter().any(|x| x.1 != 0), right, "pan {pan:02X}h right");
+        }
+    }
+
+    #[test]
+    fn the_dac_reproduces_a_ramp() {
+        let mut s = Sound::default();
+        set(&mut s, 1, 0xB6, 0xC0); // channel 6 L+R
+        set(&mut s, 0, 0x2B, 0x80);
+        let mut t = Trace::default();
+        let mut got = vec![];
+        for v in 0..=255u8 {
+            set(&mut s, 0, 0x2A, v);
+            got.push(samples(&mut s, 1, &mut t)[0]);
+        }
+        let ladder = crate::genesis::timing::YM_LADDER;
+        for (v, &(l, r)) in got.iter().enumerate() {
+            let level = (v as i32 - 128) * 2;
+            let want = (if level >= 0 { level } else { level - 2 * ladder }) * FM_GAIN;
+            assert_eq!((l as i32, r as i32), (want, want), "value {v:02X}h");
+        }
+        assert!(got.windows(2).all(|w| w[1].0 > w[0].0), "rising");
+        assert_eq!(got[128].0 - got[127].0, (2 + 2 * ladder as i16) * FM_GAIN as i16, "the ladder's step at zero");
+        // off again: channel 6 is the FM channel, silent
+        set(&mut s, 0, 0x2B, 0x00);
+        assert_eq!(samples(&mut s, 1, &mut t)[0], (0, 0));
+    }
+
+    #[test]
+    fn the_psg_is_mixed_on_both_sides() {
+        let mut s = Sound::default();
+        let mut t = Trace::default();
+        for b in [0x80, 0x00, 0x90] {
+            s.psg_write(b, &mut t, 0); // tone 0 period 0 (held high), volume 0
+        }
+        samples(&mut s, 1, &mut t);
+        let v = samples(&mut s, 3, &mut t);
+        let want = (4096 * PSG_LEVEL / 16) as i16;
+        assert_eq!(v, [(want, want); 3]);
+    }
+
+    #[test]
+    fn the_ym_lane_shows_keys_timers_the_dac_and_busy() {
+        let mut s = Sound::default();
+        let mut t = Trace::on();
+        s.ym_write(0, 0x28, &mut t, 0);
+        s.ym_write(1, 0xF1, &mut t, 0); // key on ch2, all four
+        s.ym_write(0, 0x24, &mut t, 0);
+        s.ym_write(1, 0xFF, &mut t, 0);
+        s.ym_write(0, 0x25, &mut t, 0);
+        s.ym_write(1, 0x03, &mut t, 0);
+        s.ym_write(0, 0x27, &mut t, 0);
+        s.ym_write(1, 0x01, &mut t, 0); // timer A: 1023, loaded
+        s.ym_write(0, 0x2B, &mut t, 0);
+        s.ym_write(1, 0x80, &mut t, 0);
+        s.ym_write(1, 0x80, &mut t, 0); // again: no change
+        let tick = |s: &mut Sound, t: &mut Trace, from: u64, to: u64| {
+            for c in from..to {
+                s.ym_tick(t, c);
+            }
+        };
+        tick(&mut s, &mut t, 0, 288);
+        s.ym_write(0, 0x28, &mut t, 288);
+        s.ym_write(1, 0x51, &mut t, 288); // ch2: ops 1 and 3 stay, 2 and 4 off
+        tick(&mut s, &mut t, 288, 432);
+        let texts: Vec<(u64, &str)> =
+            t.points.iter().filter(|p| p.kind != "ym").map(|p| (p.cycle, p.text.as_str())).collect();
+        assert_eq!(
+            texts,
+            [
+                (0, "DAC on"),
+                (143, "ch2 key on 1 2 3 4"),
+                (143, "timer A overflow"),
+                (287, "timer A overflow"),
+                (431, "ch2 key off 2 4"),
+                (431, "timer A overflow"),
+            ]
+        );
+        let busy: Vec<(u64, u64)> = t.runs.iter().filter(|r| r.lane == Lane::Ym).map(|r| (r.from, r.to)).collect();
+        assert_eq!(busy, [(0, 191), (288, 431)], "a busy run after each data write");
+    }
+
+    #[test]
+    fn the_state_has_the_ym2612s_and_the_psgs_fields() {
+        let mut s = a4(0xC0);
+        let mut t = Trace::default();
+        set(&mut s, 0, 0x2A, 0x9C);
+        samples(&mut s, 10, &mut t);
+        for b in [0x8E, 0x0F, 0x93, 0xE6, 0xF4] {
+            s.psg_write(b, &mut t, 0);
+        }
+        let j = s.state_json();
+        for key in [
+            "\"ym\":{\"regs\":[[\"00\",",
+            "\"addr\":[\"2A\",\"00\"]",
+            "\"busy\":false",
+            "\"timers\":{\"a\":{\"period\":0,\"load\":false,\"counter\":0,\"enabled\":false,\"overflowed\":false},\"b\":{",
+            "\"lfo\":{\"on\":false,\"rate\":0}",
+            "\"ch3mode\":\"normal\"",
+            "\"dac\":{\"on\":false,\"value\":156}",
+            "\"channels\":[{\"algorithm\":7,\"feedback\":0,\"pan\":\"L+R\",\"ams\":0,\"fms\":0,\"fnum\":1083,\"block\":4,\"note\":{\"name\":\"A4\",\"hz\":440.13}",
+            "\"operators\":[{\"key\":false,\"phase\":\"off\",\"level\":1023,",
+            "{\"key\":true,\"phase\":\"sustain\",\"level\":0,\"tl\":0,\"mul\":1,\"dt\":0,\"ssg\":0}]",
+            "\"psg\":{\"tones\":[{\"period\":254,\"hz\":440.40,\"volume\":3}",
+            "\"noise\":{\"mode\":\"white\",\"rate\":\"64\",\"volume\":4},\"latch\":\"F4\"}",
+        ] {
+            assert!(j.contains(key), "{key} in {j}");
+        }
+        assert_eq!(j.matches("\"operators\"").count(), 6);
+        assert_eq!(j.matches("\"phase\"").count(), 24);
+        assert_eq!(j.matches('{').count(), j.matches('}').count());
     }
 
     #[test]
@@ -281,6 +654,7 @@ mod tests {
                 "key on ch4 ops 1",
                 "key 23h: not a channel",
                 "DAC on (ch6 is the DAC)",
+                "DAC on",
                 "ch1 block 5, F-number high bits 2",
                 "ch1 F-number 255h, block 5",
                 "ch5 pan L+R, AMS 1 FMS 3",

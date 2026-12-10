@@ -30,9 +30,14 @@
 //! the mixing.
 //! ESTIMATE (Task 14): the sum is of the carriers begun in the sample, where the chip's
 //! accumulator takes each result as it leaves the pipeline 12 slots later (operator 4's in the
-//! next sample), which may put the chip's channel output a sample later than this one; an
-//! operator's phase is read before its step in the slot (so a key on's first output is at phase
-//! 0) and its attenuation after the slot's envelope update.
+//! next sample). Two cases for Task 14 to test against recordings, both with a key on or TL change
+//! written between slots, compared sample by sample: the chip groups the carriers by the sample
+//! they began in, and its output is this one a sample later (a uniform delay); or it groups them
+//! by the sample they finish in, clearing its accumulator at a fixed slot, so one sample's output
+//! mixes operators 1 and 3 of sample N with operators 2 and 4 of sample N − 1, and a mid-sample
+//! write shows differently from here. Also ESTIMATE: an operator's phase is read before its step
+//! in the slot (so a key on's first output is at phase 0) and its attenuation after the slot's
+//! envelope update.
 //!
 //! The F-numbers: a write to $A4-$A6 (block and F-number bits 10-8) only latches the high byte;
 //! the following write to $A0-$A2 (bits 7-0) sets the channel's frequency from both. Channel 3's
@@ -67,6 +72,7 @@
 //! read through port 1's addresses are not settled by the documentation (reasons in `timing.rs`);
 //! Task 14 checks them against MAME and BlastEm.
 
+pub mod dac;
 pub mod lfo;
 pub mod slot;
 pub mod tables;
@@ -145,6 +151,8 @@ pub struct Ym2612 {
     /// The key edges of the sample in progress, bit channel × 4 + operator: keyed on, keyed off.
     key_on_edges: u32,
     key_off_edges: u32,
+    /// The timers that overflowed at the last sample's end: bit 0 A, bit 1 B.
+    overflows: u8,
     /// Each channel's carriers summed so far in the sample in progress.
     ch_acc: [i32; 6],
     /// Each channel's output for the last sample finished.
@@ -173,6 +181,7 @@ impl Default for Ym2612 {
             eg_div: 0,
             key_on_edges: 0,
             key_off_edges: 0,
+            overflows: 0,
             ch_acc: [0; 6],
             ch_out: [0; 6],
         }
@@ -396,12 +405,13 @@ impl Ym2612 {
         self.key[ch] | if ch == 2 && self.csm_key { 0xF } else { 0 }
     }
 
-    /// One 68000 tick.
-    pub fn tick(&mut self) {
+    /// One 68000 tick; true if it ended a sample (the channel outputs, key edges and overflows
+    /// are then that sample's).
+    pub fn tick(&mut self) -> bool {
         self.busy = self.busy.saturating_sub(1);
         self.prescale += 1;
         if self.prescale < PRESCALER {
-            return;
+            return false;
         }
         self.prescale = 0;
         self.step_slot(self.slot);
@@ -409,13 +419,26 @@ impl Ym2612 {
         if self.slot == SLOTS {
             self.slot = 0;
             self.end_sample();
+            return true;
         }
+        false
+    }
+
+    /// The timers that overflowed at the last sample's end: bit 0 timer A, bit 1 timer B.
+    pub fn overflows(&self) -> u8 {
+        self.overflows
+    }
+
+    /// Timer A's counter (counting up to 1024) and timer B's (up to 256).
+    pub fn timer_counters(&self) -> (u16, u16) {
+        (self.timer_a, self.timer_b)
     }
 
     /// A sample's end: CSM's key-on ends, the LFO, the envelope generator's counter and the timers
     /// count.
     fn end_sample(&mut self) {
         self.csm_key = false;
+        self.overflows = 0;
         for ch in 0..6 {
             self.ch_out[ch] = slot::clamp_channel(self.ch_acc[ch]);
         }
@@ -429,6 +452,7 @@ impl Ym2612 {
             self.timer_a += 1;
             if self.timer_a >= 1024 {
                 self.timer_a = self.period_a();
+                self.overflows |= 1;
                 if control & 4 != 0 {
                     self.flags |= STATUS_TIMER_A;
                 }
@@ -444,6 +468,7 @@ impl Ym2612 {
                 self.timer_b += 1;
                 if self.timer_b >= 256 {
                     self.timer_b = self.period_b();
+                    self.overflows |= 2;
                     if control & 8 != 0 {
                         self.flags |= STATUS_TIMER_B;
                     }
@@ -479,6 +504,7 @@ impl Component for Ym2612 {
         w.u8(self.eg_div);
         w.u32(self.key_on_edges);
         w.u32(self.key_off_edges);
+        w.u8(self.overflows);
         for ch in 0..6 {
             w.u32(self.ch_acc[ch] as u32);
             w.u16(self.ch_out[ch] as u16);
@@ -510,6 +536,7 @@ impl Component for Ym2612 {
         self.eg_div = r.u8();
         self.key_on_edges = r.u32();
         self.key_off_edges = r.u32();
+        self.overflows = r.u8();
         for ch in 0..6 {
             self.ch_acc[ch] = r.u32() as i32;
             self.ch_out[ch] = r.u16() as i16;
@@ -558,6 +585,29 @@ mod tests {
         assert_eq!((y.slot, y.prescale), (5, 2));
         samples(&mut y, 1);
         assert_eq!((y.slot, y.prescale), (5, 2), "a sample later, the same place");
+        let ends: Vec<u32> = (1..=3 * SAMPLE_TICKS).filter(|_| y.tick()).collect();
+        assert_eq!(ends, [SAMPLE_TICKS - 6 * 5 - 2, 2 * SAMPLE_TICKS - 32, 3 * SAMPLE_TICKS - 32]);
+    }
+
+    #[test]
+    fn the_overflows_of_the_sample_just_ended_are_reported() {
+        // A every sample (1023), B never in 3 samples
+        let mut y = timer_a(1023, 0);
+        set(&mut y, 0, 0x26, 0xFF);
+        set(&mut y, 0, 0x27, 0x03);
+        let mut seen = vec![];
+        for _ in 0..3 * SAMPLE_TICKS {
+            if y.tick() {
+                seen.push(y.overflows());
+            }
+        }
+        assert_eq!(seen, [1, 1, 1], "without the enable bits too");
+        samples(&mut y, 13);
+        assert_eq!(y.overflows(), 3, "B after 16 samples, with A");
+        set(&mut y, 0, 0x27, 0x02);
+        samples(&mut y, 1);
+        assert_eq!(y.overflows(), 0);
+        assert_eq!(y.timer_counters(), (1023, 0xFF));
     }
 
     #[test]

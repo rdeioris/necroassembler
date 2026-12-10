@@ -98,10 +98,15 @@
 //! Which operator modulates which is the algorithm's ([`MODULATORS`], [`CARRIERS`], the OPN
 //! manual's eight diagrams); the delays are the pipeline's (`Ym2612::slot_order`).
 //!
+//! A channel's output is the sum of its carriers clamped to 14 bits signed ([`clamp_channel`]),
+//! after Eke's report that clipping "each channel output to 14-bits fixes a bug in Sonic 3"
+//! (SpritesMind, "New Documentation: An authoritative reference on the YM2612", p=9005, 2009), an
+//! emulator's observation rather than a hardware test.
+//!
 //! ESTIMATE (Task 14 records them): the negative half as the two's complement of the magnitude
 //! (rather than its one's complement, which would make a silent negative half −1); the arithmetic
-//! (flooring) shifts of a negative modulation and feedback; the sum of two modulators taken before
-//! the shift.
+//! (flooring) shifts of a negative modulation and feedback; the channel's 14-bit clamp (saturating;
+//! a four-carrier full-scale chord settles it).
 
 use crate::{Reader, Writer};
 
@@ -407,7 +412,8 @@ pub const MODULATORS: [[u8; 4]; 8] = [
 /// By algorithm, the operators heard (the carriers), bit n operator n + 1.
 pub const CARRIERS: [u8; 8] = [0b1000, 0b1000, 0b1000, 0b1000, 0b1010, 0b1110, 0b1110, 0b1111];
 
-/// A channel's output: the sum of its carriers clamped to 14 bits signed.
+/// A channel's output: the sum of its carriers clamped to 14 bits signed (Eke, SpritesMind p=9005).
+/// ESTIMATE: see the module doc.
 pub fn clamp_channel(sum: i32) -> i16 {
     sum.clamp(-0x2000, 0x1FFF) as i16
 }
