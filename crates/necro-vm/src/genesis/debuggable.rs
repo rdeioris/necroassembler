@@ -15,6 +15,9 @@ impl Debuggable for Genesis {
     const FIND_BUDGET: u64 = crate::timeline::FIND_BUDGET;
     /// The YM2612's sample: 144 68000 clocks, about 53,267 Hz.
     const SAMPLE_CYCLES: u64 = super::sound::ym::SAMPLE_TICKS as u64;
+    /// For now only the audio log's cycles per sample and rate (53,693,175 / 7 / 144, rounded);
+    /// the rest of the VS Code description comes later.
+    const DESCRIPTION: Option<&'static str> = Some(r#"{"audio":{"cycles":144,"rate":53267}}"#);
     /// The frame buffer's size, the largest space.
     const MEMORY_MAX: u32 = (FB_W * FB_H * 2) as u32;
     fn lanes() -> Vec<Lane> {
@@ -83,6 +86,14 @@ mod tests {
         assert_eq!(<Genesis as Debuggable>::peek(&g, "cram", 0x1000), 0, "past the end");
         assert_eq!(Genesis::MEMORY_MAX, 153_600);
         assert_eq!(Genesis::line_key(0xFFFF_0100), 0xFF_0100);
+    }
+
+    #[test]
+    fn the_description_gives_the_audio_logs_rate() {
+        let d = Genesis::DESCRIPTION.unwrap();
+        let hz = (crate::genesis::timing::MASTER_HZ as f64 / 7.0 / Genesis::SAMPLE_CYCLES as f64).round();
+        assert_eq!(hz, 53_267.0);
+        assert!(d.contains(&format!(r#""audio":{{"cycles":{},"rate":{hz}}}"#, Genesis::SAMPLE_CYCLES)), "{d}");
     }
 
     #[test]

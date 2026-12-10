@@ -10,6 +10,7 @@
 // replays it.
 
 import { padInput, heldNames, bit } from "./pad.js";
+import { rangeOf, playRange } from "./audio.js";
 
 export { EVENTS_MAX, colourOf } from "./timeline-view.js";
 
@@ -62,6 +63,15 @@ export function stoppedText(forward, resume) {
     : `not found back to cycle ${resume - 1} — search again to continue`;
 }
 
+/** The `audio` entry of the VM's description of `target` (`{ cycles, rate }`), or null. */
+export function describedAudio(Debugger, target) {
+  try {
+    return JSON.parse(Debugger.describe(target)).audio ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * A debugging session of one program: the WASM Debugger, the user's breakpoints, running in
  * chunks of RUN_CHUNK cycles a frame, stepping (the steps asked for before a frame are applied
@@ -75,6 +85,8 @@ export function stoppedText(forward, resume) {
  *   "breakpoints" [[line, address]]
  *   "selection"   [from, to] or null  the timeline's selection, what ▶ plays
  *   "playback"    { from, to, cycle() } or null  the sound playing, cycle() its playhead
+ * The audio is played as the VM's description of the machine says (`Debugger.describe`'s
+ * `audio`: cycles per sample and rate), through web/audio.js.
  * `desc` is the machine's description (PSX in psx-view.js, MD in md-view.js); `frame(fn)` calls fn
  * on the next animation frame; `gamepads()` lists the connected gamepads.
  */
@@ -82,12 +94,14 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   const lineAddr = lineAddresses(listing);
   const breakpoints = new Map(); // line -> address
   const lanes = Debugger.lanes(target);
+  /** `{ cycles, rate }`: the audio log's cycles per stereo sample and its rate; null without one. */
+  const sampling = describedAudio(Debugger, target);
   const pad = padInput(target);
   const queued = [];
   let dbg = null, running = false, prev = null, tempLine = null, lastSearch = null, padAt = null;
   let extra = [], view = [0, 20_000], opts = options, lastHeld = 0, framePending = false;
   // the timeline's selection [from, to] (cycles) or null, and the sound playing ({ from, to,
-  // cycle() } from the SPU window, cycle() the playhead or null once it ended) or null
+  // cycle() } from play(), cycle() the playhead or null once it ended) or null
   let selection = null, playback = null;
   // which run a frame's tick belongs to: run, stop, a restart and close each start a new one, so
   // a tick of a run that ended (run, stop and run again before a frame) does nothing
@@ -289,9 +303,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
    * from the cursor to the furthest cycle reached. Null with nothing recorded there. */
   function audioRange(which) {
     if (!dbg || !prev) return null;
-    const [a, b] = which === "view" ? selection ?? view : [prev.cycle, prev.frontier];
-    const to = Math.min(b, prev.frontier);
-    return to > a ? [a, to] : null;
+    return rangeOf(which, { selection, view, cycle: prev.cycle, frontier: prev.frontier });
   }
 
   function audio(which) {
@@ -306,9 +318,23 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
 
   function setPlayback(v) {
     if (v === playback) return;
-    playback?.p?.stop();
+    const was = playback;
     playback = v;
+    was?.p?.stop();
     emit("playback", playback);
+  }
+
+  /** Plays `which` (as audioRange) on `out` (the window whose button was clicked, or an audio
+   * context opened during that click), looping if asked; the playback, or null with no sound
+   * there. It is the session's `playback` until it ends or another starts; ■ sets that to null. */
+  function play(which, out, { loop = false } = {}) {
+    const r = audioRange(which);
+    if (!r || !sampling) return null;
+    const samples = dbg.audio(r[0], r[1]);
+    if (!samples.length) return null;
+    const pb = playRange(samples, r, sampling, out, { loop, onended: () => { if (playback === pb) setPlayback(null); } });
+    setPlayback(pb);
+    return pb;
   }
 
   function close() {
@@ -324,7 +350,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   }
 
   return {
-    target, desc, lanes, pad,
+    target, desc, lanes, pad, sampling,
     get dbg() { return dbg; },
     get state() { return prev; },
     get running() { return running; },
@@ -338,7 +364,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     get breakpoints() { return sorted(); },
     get options() { return opts; },
     restart, run, stop, toggleRun, runToLine, toggleBreakpoint, setExtraBreakpoints,
-    find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), audio, audioRange, refresh, close,
+    find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), audio, audioRange, play, refresh, close,
     padShown: (s) => (padAt?.cycle === s.cycle ? padAt.held : s.pad),
     stepInstr: (n) => step((d) => d.step_instr(n)),
     stepCycle: (n) => step((d) => d.step_cycle(n)),

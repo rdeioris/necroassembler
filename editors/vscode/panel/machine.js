@@ -3,12 +3,15 @@
 // own: it says what it wants on every refresh ("want"), and asks the extension to seek, press the
 // pad's buttons and play the audio. See protocol.mjs for the messages.
 //
+// The sound plays at the rate of the description's `audio` entry, through web/audio.js.
+//
 // The build copies this file, protocol.mjs (as protocol.js), the views from web/ and the panels'
 // web/panels/psx-gpu.js and psx-spu.js (into lib/views/panels/) into the extension's lib/views/,
 // the page's <base href>.
 
 import { mountGpuView } from "./gpu-view.js";
-import { mountSpuView, playSamples, RATE, SAMPLE_CYCLES } from "./spu-view.js";
+import { mountSpuView } from "./spu-view.js";
+import { playSamples, playheadAt } from "./audio.js";
 import { html as gpuHtml } from "./panels/psx-gpu.js";
 import { html as spuHtml } from "./panels/psx-spu.js";
 import { padHtml, drawPad, padInput, heldNames, bit } from "./pad.js";
@@ -164,8 +167,7 @@ function drawTl() {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   const tl = snap.timeline;
   const peaks = tl.from === view[0] && tl.to === view[1] ? tl.peaks : null;
-  const t = playing?.position() ?? null;
-  const playhead = t === null || !asked ? null : Math.min(asked[1], asked[0] + Math.round(t * RATE * SAMPLE_CYCLES));
+  const playhead = playing && description?.audio ? playheadAt(asked, playing.position(), description.audio) : null;
   hits = drawTimeline(g, W, H, { view, lanes, state: snap.state, events: tl.events, peaks, selection, playhead });
 }
 
@@ -189,14 +191,14 @@ function followPlayhead() {
 
 function play(which) {
   stopPlaying();
-  if (!snap) return;
+  if (!snap || !description?.audio) return;
   const s = snap.state;
   const [a, b] = which === "view" ? selection ?? view : [s.cycle, s.frontier];
   if (Math.min(b, s.frontier) <= a) return;
   asked = [a, Math.min(b, s.frontier)];
   // the samples come back later, outside this click: open the output now, while it is a user
   // gesture, or the webview's autoplay policy keeps it silent
-  audioCtx = new AudioContext({ sampleRate: RATE });
+  audioCtx = new AudioContext({ sampleRate: description.audio.rate });
   post({ type: "play", from: a, to: Math.min(b, s.frontier) });
 }
 
@@ -220,7 +222,7 @@ window.addEventListener("message", (e) => {
     const ctx = audioCtx;
     audioCtx = null;
     if (ctx && msg.samples.length) {
-      playing = playSamples(msg.samples, ctx, { loop: spuView?.loop() ?? false, onended: () => drawTl() });
+      playing = playSamples(msg.samples, description.audio.rate, ctx, { loop: spuView?.loop() ?? false, onended: () => drawTl() });
       followPlayhead();
     }
   } else if (msg.type === "ended") end();

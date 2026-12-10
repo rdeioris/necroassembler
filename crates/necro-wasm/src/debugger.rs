@@ -158,7 +158,8 @@ impl Debugger {
     }
 
     /// The machine description for `target`, as JSON (see `Debuggable::DESCRIPTION`): what the
-    /// VS Code debugger shows and how it steps. The Mega Drive has none yet.
+    /// VS Code debugger shows and how it steps, and the audio log's rate. The Mega Drive's gives only
+    /// its audio so far.
     pub fn describe(target: &str) -> Result<String, JsValue> {
         let d = match target {
             "psx" => <Psx as Debuggable>::DESCRIPTION,
