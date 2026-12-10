@@ -151,6 +151,13 @@ pub const YM_BUSY_TICKS: u16 = 32 * 6;
 // details are documented by his hardware tests on SpritesMind rather than estimated: the detune
 // wrap at 17 bits, and a separate latch for each high F-number register ("[YM2612] Double-checking latching FNUM MSB", 2014), where MAME and
 // Genesis Plus GX share one latch; Task 14 keeps the hardware's behaviour where they differ.
+// The operators' output path (`genesis::sound::ym::slot`) and the pipeline (`genesis::sound::ym`)
+// follow GManiac's tests (modulation: the outputs summed and shifted right by one; two feedback
+// registers) and Sauraen's die reading (order 1-3-2-4 over channels 1-6, a 12-slot latency that
+// makes the modulators' delays). ESTIMATE, with the reasons in those module docs: the negative half
+// as a two's complement, the flooring shifts, which phase and attenuation an operator reads within
+// its slot, and a channel's sum taken from the carriers begun in the sample rather than those
+// leaving the pipeline in it (possibly a sample earlier than the chip).
 // The V counter steps at `HINT_PIXEL` (H counter A5h in H40, 85h in H32), ahead of `line`, which
 // steps at `LINE_START_PIXEL`: from there to the line's end the HV counter shows the next line.
 // ESTIMATE, measured against BlastEm 1.0 with tests/vm/genesis/refresh.s's HV sweeps: the last

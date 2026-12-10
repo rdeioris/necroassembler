@@ -4,14 +4,35 @@
 //!
 //! The chip takes the 68000's clock and [`Ym2612::tick`] is called once per 68000 tick. Its
 //! prescaler divides that by [`PRESCALER`]; each prescaled cycle runs one of the [`SLOTS`]
-//! operator slots (6 channels × 4 operators), so a sample takes [`SAMPLE_TICKS`] ticks. The slot
-//! pipeline's operators come with a later task; here the pipeline keeps its position, which the
-//! timers count from, and as it passes each slot it latches the slot's key (a key on or off is an
-//! edge of [`Ym2612::key`] seen there, so a $28 write mid-sample affects only the slots after it,
-//! and CSM's one-sample key on is an edge each way), clocks its envelope and steps its phase
-//! ([`slot`]). The LFO ([`lfo`]) steps at the end of each sample, and the envelope generator's
-//! global counter once every third sample. The key edges of the sample in progress are kept
-//! ([`Ym2612::key_edges`]) for the lanes.
+//! operator slots (6 channels × 4 operators), so a sample takes [`SAMPLE_TICKS`] ticks. As the
+//! pipeline passes each slot ([`Ym2612::slot_order`]) its operator latches its key (a key on or
+//! off is an edge of [`Ym2612::key`] seen there, so a $28 write mid-sample affects only the slots
+//! after it, and CSM's one-sample key on is an edge each way), clocks its envelope, computes its
+//! output and steps its phase ([`slot`]). Every register is read as the slot runs, so any write
+//! mid-sample changes only the slots after it. The LFO ([`lfo`]) steps at the end of each sample,
+//! and the envelope generator's global counter once every third sample. The key edges of the
+//! sample in progress are kept ([`Ym2612::key_edges`]) for the lanes.
+//!
+//! The pipeline, from Sauraen's reading of the OPN die (SpritesMind, "New Documentation: An
+//! authoritative reference on the YM2612", p=29471, p=29477 and p=29480, April 2016): the slots
+//! run operator 1 of channels 1 to 6, then operator 3, operator 2 and operator 4 of each ("later
+//! confirmed to be 1324", "later confirmed to be 123456"), and an operator's result takes two
+//! phases (12 slots) to leave the pipeline; an operator always reads "the most recent result of
+//! the required operator", the last one out. So no algorithm has special cases: the delays fall out
+//! of the order and the 12-slot latency ([`OUTPUT_LATENCY`]). Operator 2 reads operator 1 of the
+//! same sample (begun 12 slots before it, "the just-finished value of operator 1"), operator 4
+//! reads operators 1 and 3 of the same sample but operator 2 of the previous one (begun 6 slots
+//! before it, not yet out: "the result of operator 2 which was calculated 5 phases ago"), operator
+//! 3 reads operators 1 and 2 of the previous sample, and operator 1's feedback its own last two.
+//!
+//! A channel's output ([`Ym2612::channel_output`]) is the sum of the carriers its operators
+//! computed in a sample, clamped to 14 bits, made available at the sample's end for the DAC and
+//! the mixing.
+//! ESTIMATE (Task 14): the sum is of the carriers begun in the sample, where the chip's
+//! accumulator takes each result as it leaves the pipeline 12 slots later (operator 4's in the
+//! next sample), which may put the chip's channel output a sample later than this one; an
+//! operator's phase is read before its step in the slot (so a key on's first output is at phase
+//! 0) and its attenuation after the slot's envelope update.
 //!
 //! The F-numbers: a write to $A4-$A6 (block and F-number bits 10-8) only latches the high byte;
 //! the following write to $A0-$A2 (bits 7-0) sets the channel's frequency from both. Channel 3's
@@ -53,7 +74,7 @@ pub mod tables;
 use crate::genesis::timing::YM_BUSY_TICKS;
 use crate::{Component, Reader, Writer};
 use lfo::Lfo;
-use slot::{Envelope, Slot};
+use slot::{Envelope, Slot, CARRIERS, MODULATORS};
 
 /// 68000 ticks per prescaled cycle: one operator slot.
 pub const PRESCALER: u8 = 6;
@@ -61,6 +82,8 @@ pub const PRESCALER: u8 = 6;
 pub const SLOTS: u8 = 24;
 /// 68000 ticks per sample.
 pub const SAMPLE_TICKS: u32 = PRESCALER as u32 * SLOTS as u32;
+/// Slots between an operator's computing its output and its result being readable by the others.
+pub const OUTPUT_LATENCY: u8 = 12;
 /// Ticks a data write keeps the chip busy: 32 internal cycles.
 pub const BUSY_TICKS: u16 = YM_BUSY_TICKS;
 /// Samples per count of timer B.
@@ -122,6 +145,10 @@ pub struct Ym2612 {
     /// The key edges of the sample in progress, bit channel × 4 + operator: keyed on, keyed off.
     key_on_edges: u32,
     key_off_edges: u32,
+    /// Each channel's carriers summed so far in the sample in progress.
+    ch_acc: [i32; 6],
+    /// Each channel's output for the last sample finished.
+    ch_out: [i16; 6],
 }
 
 impl Default for Ym2612 {
@@ -146,6 +173,8 @@ impl Default for Ym2612 {
             eg_div: 0,
             key_on_edges: 0,
             key_off_edges: 0,
+            ch_acc: [0; 6],
+            ch_out: [0; 6],
         }
     }
 }
@@ -211,8 +240,8 @@ impl Ym2612 {
         slot::phase_increment(fnum, block, dt_mul >> 4, dt_mul & 15, pm)
     }
 
-    /// The channel (0-5) and operator (0-3) pipeline slot `slot` runs: operator 1 of each channel,
-    /// then operator 3, 2 and 4. The pipeline's exact order and its delays are Task 12's.
+    /// The channel (0-5) and operator (0-3) pipeline slot `slot` runs: operator 1 of channels 1 to
+    /// 6, then operator 3 of each, operator 2 and operator 4 (Sauraen's die reading).
     pub fn slot_order(slot: u8) -> (usize, usize) {
         (slot as usize % 6, [0, 2, 1, 3][slot as usize / 6])
     }
@@ -238,6 +267,18 @@ impl Ym2612 {
         slot::total_attenuation(eg, r(0x40), am)
     }
 
+    /// Operator `op`'s (0-3) output in channel `ch` (0-5), 14 bits signed: the one it computed
+    /// last.
+    pub fn operator_output(&self, ch: usize, op: usize) -> i16 {
+        self.slots[ch * 4 + op].out
+    }
+
+    /// Channel `ch`'s (0-5) output for the last sample finished: its carriers' sum, 14 bits
+    /// signed. It changes only at a sample's end.
+    pub fn channel_output(&self, ch: usize) -> i16 {
+        self.ch_out[ch]
+    }
+
     /// The key edges of the sample in progress (from its first slot; after the sample's last slot,
     /// the whole sample's until the next sample's first slot runs): the operators keyed on and
     /// those keyed off, each bit channel × 4 + operator (0-3 for operators 1-4).
@@ -245,15 +286,19 @@ impl Ym2612 {
         (self.key_on_edges, self.key_off_edges)
     }
 
-    /// Run pipeline slot `slot`: its operator latches its key (a key on or off at an edge), SSG-EG
-    /// ends a cycle if it is at its end, the envelope steps if this sample is an EG clock, and the
-    /// phase advances by a sample's increment, unless SSG-EG holds it at 0 this sample (so a held
-    /// phase reads 0 after the slot; Task 12's operator reads the phase it uses here too).
+    /// Run pipeline slot `slot`: the result begun [`OUTPUT_LATENCY`] slots before leaves the
+    /// pipeline; the slot's operator latches its key (a key on or off at an edge), SSG-EG ends a
+    /// cycle if it is at its end, the envelope steps if this sample is an EG clock, the operator
+    /// computes its output (from the phase as it stands, with its modulators' last results out, or
+    /// its feedback, and the attenuation now) and adds it to its channel if it is a carrier, and the
+    /// phase advances by a sample's increment, unless SSG-EG holds it at 0 this sample.
     fn step_slot(&mut self, slot: u8) {
         if slot == 0 {
             self.key_on_edges = 0;
             self.key_off_edges = 0;
         }
+        let (fch, fop) = Self::slot_order((slot + SLOTS - OUTPUT_LATENCY) % SLOTS);
+        self.slots[fch * 4 + fop].finish();
         let (ch, op) = Self::slot_order(slot);
         let env = self.envelope(ch, op);
         let key = self.key(ch) >> op & 1 != 0;
@@ -267,9 +312,34 @@ impl Ym2612 {
         if self.eg_div == 0 {
             self.slots[i].clock_envelope(&env, self.eg_counter);
         }
+        self.run_operator(ch, op);
         if !held {
             let inc = self.phase_increment(ch, op);
             self.slots[i].step_phase(inc);
+        }
+    }
+
+    /// Operator `op` (0-3) of channel `ch` (0-5) computes its output, by the channel's algorithm and
+    /// feedback ($B0) as they are now.
+    fn run_operator(&mut self, ch: usize, op: usize) {
+        let (p, c) = (ch / 3, ch % 3);
+        let b0 = self.regs[p][0xB0 + c];
+        let (alg, fb) = ((b0 & 7) as usize, b0 >> 3 & 7);
+        let ops = &self.slots[ch * 4..ch * 4 + 4];
+        let m = if op == 0 {
+            slot::feedback(ops[0].done, ops[0].done_prev, fb)
+        } else {
+            let sum = (0..4).filter(|&k| MODULATORS[alg][op] >> k & 1 != 0).map(|k| ops[k].done as i32).sum();
+            slot::modulation(sum)
+        };
+        let out = slot::output(ops[op].phase, m, self.attenuation(ch, op));
+        self.slots[ch * 4 + op].out = out;
+        if op == 0 {
+            // operator 1 runs first in a sample: the channel's sum starts again
+            self.ch_acc[ch] = 0;
+        }
+        if CARRIERS[alg] >> op & 1 != 0 {
+            self.ch_acc[ch] += out as i32;
         }
     }
 
@@ -346,6 +416,9 @@ impl Ym2612 {
     /// count.
     fn end_sample(&mut self) {
         self.csm_key = false;
+        for ch in 0..6 {
+            self.ch_out[ch] = slot::clamp_channel(self.ch_acc[ch]);
+        }
         self.lfo.sample(self.regs[0][0x22]);
         if self.eg_div == 0 {
             self.eg_counter = self.eg_counter % 4095 + 1;
@@ -406,6 +479,10 @@ impl Component for Ym2612 {
         w.u8(self.eg_div);
         w.u32(self.key_on_edges);
         w.u32(self.key_off_edges);
+        for ch in 0..6 {
+            w.u32(self.ch_acc[ch] as u32);
+            w.u16(self.ch_out[ch] as u16);
+        }
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -433,6 +510,10 @@ impl Component for Ym2612 {
         self.eg_div = r.u8();
         self.key_on_edges = r.u32();
         self.key_off_edges = r.u32();
+        for ch in 0..6 {
+            self.ch_acc[ch] = r.u32() as i32;
+            self.ch_out[ch] = r.u16() as i16;
+        }
     }
 }
 
@@ -805,8 +886,14 @@ mod tests {
             a.tick();
             b.tick();
             assert_eq!(a.key_edges(), b.key_edges());
+            assert_eq!(
+                [0, 1, 2, 3, 4, 5].map(|ch| a.channel_output(ch)),
+                [0, 1, 2, 3, 4, 5].map(|ch| b.channel_output(ch))
+            );
         }
         assert_eq!(a, b);
+        assert!(a.slots.iter().filter(|s| s.out != 0).count() >= 12, "operators sounding");
+        assert!((0..6).filter(|&ch| a.channel_output(ch) != 0).count() >= 3, "channels sounding");
         assert!(a.slots.iter().any(|s| s.att != 0 && s.att != slot::MAX_ATT), "envelopes mid-way");
         assert_eq!(a.slots[4].eg, slot::EgPhase::Release);
         assert_ne!(a.lfo.counter, 0);
@@ -926,5 +1013,164 @@ mod tests {
         set(&mut y, 0, 0x27, 0x40);
         assert_eq!(y.envelope(2, 0).rate(1), 2 + 31);
         assert_eq!(y.envelope(2, 3).kc, 0, "operator 4 keeps $A2");
+    }
+
+    /// Channel 1 with algorithm and feedback `b0`, its operators keyed on at once (AR 31, no decay)
+    /// at TLs `tl`, no frequency, and then held at phases `phase` (top 10 bits): a sample after the
+    /// key on, at a sample's start.
+    fn held(b0: u8, tl: [u8; 4], phase: [u32; 4]) -> Ym2612 {
+        let mut y = Ym2612::default();
+        set(&mut y, 0, 0xB0, b0);
+        for op in 0..4 {
+            set(&mut y, 0, 0x50 + OP_OFFSET[op], 0x1F);
+            set(&mut y, 0, 0x40 + OP_OFFSET[op], tl[op]);
+        }
+        set(&mut y, 0, 0x28, 0xF0);
+        samples(&mut y, 1);
+        for op in 0..4 {
+            y.slots[op].phase = phase[op] << 10;
+        }
+        assert_eq!((y.slot, y.prescale), (0, 0));
+        y
+    }
+
+    fn outputs(y: &Ym2612) -> [i16; 4] {
+        [0, 1, 2, 3].map(|op| y.operator_output(0, op))
+    }
+
+    #[test]
+    fn algorithm_7_sums_four_carriers_at_the_samples_end() {
+        // peaks and troughs at 6 dB steps: 4084, 4084, -2042 and -1021
+        let mut y = held(7, [8, 8, 16, 24], [256, 256, 768, 768]);
+        let before = y.channel_output(0);
+        for _ in 0..SAMPLE_TICKS - 1 {
+            y.tick();
+            assert_eq!(y.channel_output(0), before, "a sample's output, not a tick's");
+        }
+        y.tick();
+        assert_eq!(outputs(&y), [4084, 4084, -2042, -1021]);
+        assert_eq!(y.channel_output(0), 4084 + 4084 - 2042 - 1021);
+        assert_eq!(y.channel_output(1), 0, "channel 2 silent");
+        // four peaks clamp to 14 bits
+        let mut y = held(7, [0; 4], [256; 4]);
+        samples(&mut y, 1);
+        assert_eq!(outputs(&y), [8168; 4]);
+        assert_eq!(y.channel_output(0), 0x1FFF);
+        let mut y = held(7, [0; 4], [768; 4]);
+        samples(&mut y, 1);
+        assert_eq!(y.channel_output(0), -0x2000);
+    }
+
+    #[test]
+    fn algorithm_0s_chain_takes_operator_2_a_sample_late() {
+        // 1 → 2 → 3 → 4, operators 1 and 2 silent to start with
+        let mut y = held(0, [127, 127, 0, 0], [256, 0, 0, 0]);
+        samples(&mut y, 2);
+        let o3 = slot::output(0, 0, 0);
+        let o4 = slot::output(0, slot::modulation(o3 as i32), 0);
+        assert_eq!(outputs(&y), [0, 0, o3, o4]);
+        assert_eq!(y.channel_output(0), o4, "operator 4 alone is heard");
+        // operators 1 and 2 sound from this sample
+        set(&mut y, 0, 0x40, 0);
+        set(&mut y, 0, 0x48, 0);
+        samples(&mut y, 1);
+        // operator 2 reads operator 1 of this sample (12 slots before it)
+        let o2 = slot::output(0, slot::modulation(8168), 0);
+        // operator 3 (slot 6) reads operator 2 of the previous sample: still silent
+        assert_eq!(outputs(&y), [8168, o2, o3, o4], "operator 3 not modulated yet");
+        samples(&mut y, 1);
+        // now it is, and operator 4 reads operator 3 of the same sample
+        let o3 = slot::output(0, slot::modulation(o2 as i32), 0);
+        let o4 = slot::output(0, slot::modulation(o3 as i32), 0);
+        assert_ne!(o3, slot::output(0, 0, 0));
+        assert_eq!(outputs(&y), [8168, o2, o3, o4]);
+        assert_eq!(y.channel_output(0), o4);
+    }
+
+    #[test]
+    fn algorithm_3s_operator_4_reads_operator_2_a_sample_late_and_operator_3_at_once() {
+        // (1 → 2) + 3 → 4: all silent but operator 4, then 2 and 3 sound in the same sample
+        let mut y = held(3, [127, 127, 127, 0], [0, 256, 256, 0]);
+        samples(&mut y, 1);
+        set(&mut y, 0, 0x48, 0);
+        set(&mut y, 0, 0x44, 0);
+        samples(&mut y, 1);
+        let o2 = slot::output(256 << 10, 0, 0);
+        assert_eq!(o2, 8168);
+        // operator 3 (slot 6) is out at slot 18, operator 2 (slot 12) only at the next sample's 0
+        assert_eq!(y.operator_output(0, 3), slot::output(0, slot::modulation(8168), 0));
+        samples(&mut y, 1);
+        assert_eq!(y.operator_output(0, 3), slot::output(0, slot::modulation(8168 + 8168), 0));
+    }
+
+    #[test]
+    fn feedback_7_bends_operator_1s_sine_and_0_leaves_it() {
+        for fb in [0, 7] {
+            let mut y = Ym2612::default();
+            freq(&mut y, 0, 4, 1081);
+            set(&mut y, 0, 0x30, 0x01);
+            set(&mut y, 0, 0xB0, fb << 3 | 7);
+            set(&mut y, 0, 0x50, 0x1F);
+            for op in 1..4 {
+                set(&mut y, 0, 0x40 + OP_OFFSET[op], 127);
+            }
+            set(&mut y, 0, 0x28, 0x10);
+            let mut outs: Vec<i16> = vec![];
+            let mut bent = 0;
+            for _ in 0..200 {
+                samples(&mut y, 1);
+                // the phase the output used: before this sample's step
+                let phase = y.slots[0].phase.wrapping_sub(8648) & 0xFFFFF;
+                let n = outs.len();
+                let last = |k: usize| if n >= k { outs[n - k] } else { 0 };
+                let fbm = slot::feedback(last(1), last(2), fb);
+                assert_eq!(y.operator_output(0, 0), slot::output(phase, fbm, 0), "fb {fb}, sample {n}");
+                assert_eq!(y.channel_output(0), y.operator_output(0, 0));
+                if y.operator_output(0, 0) != slot::output(phase, 0, 0) {
+                    bent += 1;
+                }
+                outs.push(y.operator_output(0, 0));
+            }
+            if fb == 0 {
+                assert_eq!(bent, 0, "a sine");
+            } else {
+                assert!(bent > 150, "bent in {bent} of 200 samples");
+            }
+            assert!(outs.iter().any(|&o| o > 8000) && outs.iter().any(|&o| o < -8000));
+        }
+    }
+
+    #[test]
+    fn a_write_between_two_slots_of_a_channel_changes_only_the_later_one() {
+        // algorithm 7, operators 1 and 4 at their peaks, TL 8: 4084 each
+        let mut y = held(7, [8, 127, 127, 8], [256, 0, 0, 256]);
+        samples(&mut y, 1);
+        assert_eq!(y.channel_output(0), 4084 * 2);
+        // between slot 0 (operator 1) and slot 18 (operator 4): TL 16 for both
+        for _ in 0..10 * PRESCALER as u32 {
+            y.tick();
+        }
+        set(&mut y, 0, 0x40, 16);
+        set(&mut y, 0, 0x4C, 16);
+        for _ in 10 * PRESCALER as u32..SAMPLE_TICKS {
+            y.tick();
+        }
+        assert_eq!((y.operator_output(0, 0), y.operator_output(0, 3)), (4084, 2042));
+        assert_eq!(y.channel_output(0), 4084 + 2042);
+        samples(&mut y, 1);
+        assert_eq!(y.channel_output(0), 2042 * 2);
+        // the algorithm too: a change to 4 (carriers 2 and 4) after operator 1 ran this sample
+        let mut y = held(7, [8, 127, 127, 8], [256, 0, 0, 256]);
+        for _ in 0..PRESCALER {
+            y.tick();
+        }
+        set(&mut y, 0, 0xB0, 4);
+        for _ in PRESCALER as u32..SAMPLE_TICKS {
+            y.tick();
+        }
+        // operator 1 was still heard in this sample; operator 4 now reads operator 3 (silent)
+        assert_eq!(y.channel_output(0), 4084 + 4084);
+        samples(&mut y, 1);
+        assert_eq!(y.channel_output(0), 4084, "operator 4 alone");
     }
 }

@@ -1,5 +1,5 @@
 //! One operator slot of the YM2612's pipeline: its state, which the pipeline steps one slot at a
-//! time, its phase generator and its envelope generator.
+//! time, its phase generator, its envelope generator and its output.
 //!
 //! # Phase
 //!
@@ -69,9 +69,43 @@
 //! an EG clock before its update; and the sustain level of SL 15, $3E0 (31 × 32, the OPN manual's
 //! 93 dB, as the brief has it), where Nemesis gives $3FF.
 
+//!
+//! # Output
+//!
+//! An operator's output ([`output`]) is a 14-bit signed value from its phase, the modulation into
+//! it and its total attenuation, with no multiplier: the sine is stored as a logarithm so the
+//! attenuation is an addition (the OPN manuals; on SpritesMind, Mamizou's and TmEE's die readings,
+//! "New Documentation: An authoritative reference on the YM2612", p=18725, Feb 2013: "14 bits
+//! coming out of the Sine+EG adder"):
+//!
+//! 1. The phase's top 10 bits plus the modulation (in the same units), wrapping at 10 bits.
+//! 2. The quarter-wave symmetry: bits 7-0 index [`log_sin`](super::tables::Tables::log_sin),
+//!    mirrored (inverted) when bit 8 is set; bit 9 is the sign.
+//! 3. The log-sine value plus the attenuation << 2 (10 bits of 0.09375 dB to 12 bits of 1/256 of
+//!    a halving): a 13-bit level.
+//! 4. The level's low 8 bits, inverted, index [`exp`](super::tables::Tables::exp) (the table holds
+//!    `2^(i/256)`, so `2^(−f/256)` is its entry `255 − f`, halved); `exp << 2` is shifted right by
+//!    the level's top bits: a 13-bit magnitude, at most `$7FA << 2` = 8168.
+//! 5. Negated when the sign is set.
+//!
+//! The modulation into an operator is the sum of its modulators' outputs shifted right by one
+//! (GManiac's tests, p=18814, Feb 2013: the 14-bit outputs are summed and "their sum shifts RIGHT
+//! for ONE bit", "No exceptions"), so a full-scale modulator moves the phase by 4 turns. Operator
+//! 1's feedback is the sum of its last two outputs ("there are really two feedback registers", the
+//! same post) shifted right by `10 − FB`, none at FB 0 ([`feedback`]): FB 7 moves the phase by up
+//! to 2 turns, 4π, and each step down halves it, to FB 1's π/16, the depths of the OPN manual's
+//! feedback table. (Summing the two and shifting by `10 − FB` is the average shifted by `9 − FB`.)
+//! Which operator modulates which is the algorithm's ([`MODULATORS`], [`CARRIERS`], the OPN
+//! manual's eight diagrams); the delays are the pipeline's (`Ym2612::slot_order`).
+//!
+//! ESTIMATE (Task 14 records them): the negative half as the two's complement of the magnitude
+//! (rather than its one's complement, which would make a silent negative half −1); the arithmetic
+//! (flooring) shifts of a negative modulation and feedback; the sum of two modulators taken before
+//! the shift.
+
 use crate::{Reader, Writer};
 
-use super::tables::{eg_increment, eg_shift, key_code, DETUNE};
+use super::tables::{eg_increment, eg_shift, key_code, tables, DETUNE};
 
 /// Bits of the phase accumulator.
 pub const PHASE_BITS: u32 = 20;
@@ -180,11 +214,17 @@ pub struct Slot {
     pub key: bool,
     /// SSG-EG's inversion flag.
     pub ssg_inv: bool,
+    /// The output the operator computed last, 14 bits signed.
+    pub out: i16,
+    /// The outputs the other operators read: the last two results that have left the pipeline
+    /// (the latest, and the one before it, which only operator 1's feedback uses).
+    pub done: i16,
+    pub done_prev: i16,
 }
 
 impl Default for Slot {
     fn default() -> Slot {
-        Slot { phase: 0, att: MAX_ATT, eg: EgPhase::Release, key: false, ssg_inv: false }
+        Slot { phase: 0, att: MAX_ATT, eg: EgPhase::Release, key: false, ssg_inv: false, out: 0, done: 0, done_prev: 0 }
     }
 }
 
@@ -288,12 +328,22 @@ impl Slot {
         }
     }
 
+    /// The operator's result leaves the pipeline: the other operators (and its own feedback) read
+    /// it from now on.
+    pub fn finish(&mut self) {
+        self.done_prev = self.done;
+        self.done = self.out;
+    }
+
     pub fn save(&self, w: &mut Writer) {
         w.u32(self.phase);
         w.u16(self.att);
         w.u8(self.eg.to_u8());
         w.bool(self.key);
         w.bool(self.ssg_inv);
+        for v in [self.out, self.done, self.done_prev] {
+            w.u16(v as u16);
+        }
     }
 
     pub fn restore(&mut self, r: &mut Reader) {
@@ -302,7 +352,64 @@ impl Slot {
         self.eg = EgPhase::from_u8(r.u8());
         self.key = r.bool();
         self.ssg_inv = r.bool();
+        self.out = r.u16() as i16;
+        self.done = r.u16() as i16;
+        self.done_prev = r.u16() as i16;
     }
+}
+
+/// An operator's output, 14 bits signed: the 20-bit `phase`'s top 10 bits plus `modulation` (in
+/// those 10 bits' units) through the log-sine table, with the total attenuation `att` (10 bits)
+/// added, through the exponent table.
+pub fn output(phase: u32, modulation: i32, att: u16) -> i16 {
+    let p = ((phase >> 10) as i32 + modulation) as u32 & 0x3FF;
+    let t = tables();
+    let quarter = (p & 0xFF) as usize;
+    let log_sin = t.log_sin[if p & 0x100 != 0 { quarter ^ 0xFF } else { quarter }] as u32;
+    let level = log_sin + ((att as u32 & MAX_ATT as u32) << 2);
+    let mag = ((t.exp[(level & 0xFF) as usize ^ 0xFF] as u32) << 2) >> (level >> 8);
+    if p & 0x200 != 0 {
+        -(mag as i16)
+    } else {
+        mag as i16
+    }
+}
+
+/// Operator 1's feedback, in the phase's 10-bit units: its last two outputs summed and shifted
+/// right by `10 − fb`; none at `fb` 0.
+pub fn feedback(last: i16, before: i16, fb: u8) -> i32 {
+    if fb & 7 == 0 {
+        0
+    } else {
+        (last as i32 + before as i32) >> (10 - (fb & 7))
+    }
+}
+
+/// The modulation into an operator from its modulators' outputs (already summed), in the phase's
+/// 10-bit units.
+pub fn modulation(sum: i32) -> i32 {
+    sum >> 1
+}
+
+/// By algorithm ($B0 bits 2-0), the operators whose outputs modulate each operator: bit n is
+/// operator n + 1 (operator 1's own input is its feedback). The OPN manual's diagrams.
+pub const MODULATORS: [[u8; 4]; 8] = [
+    [0, 0b0001, 0b0010, 0b0100], // 1 → 2 → 3 → 4
+    [0, 0, 0b0011, 0b0100],      // (1 + 2) → 3 → 4
+    [0, 0, 0b0010, 0b0101],      // (1 + (2 → 3)) → 4
+    [0, 0b0001, 0, 0b0110],      // ((1 → 2) + 3) → 4
+    [0, 0b0001, 0, 0b0100],      // 1 → 2, 3 → 4
+    [0, 0b0001, 0b0001, 0b0001], // 1 → 2, 3, 4
+    [0, 0b0001, 0, 0],           // 1 → 2, 3, 4
+    [0; 4],                      // 1, 2, 3, 4
+];
+
+/// By algorithm, the operators heard (the carriers), bit n operator n + 1.
+pub const CARRIERS: [u8; 8] = [0b1000, 0b1000, 0b1000, 0b1000, 0b1010, 0b1110, 0b1110, 0b1111];
+
+/// A channel's output: the sum of its carriers clamped to 14 bits signed.
+pub fn clamp_channel(sum: i32) -> i16 {
+    sum.clamp(-0x2000, 0x1FFF) as i16
 }
 
 /// An operator's total attenuation (10 bits, saturating at $3FF): its envelope output, its TL
@@ -630,7 +737,7 @@ mod tests {
     #[test]
     fn a_held_ssg_eg_phase_reports_it() {
         let e = Envelope { ssg: 8, ..env(31, 31, 31, 0, 15) };
-        let mut s = Slot { phase: 0x1234, att: SSG_END, eg: EgPhase::Decay, key: true, ssg_inv: false };
+        let mut s = Slot { phase: 0x1234, att: SSG_END, eg: EgPhase::Decay, key: true, ..Slot::default() };
         assert!(s.ssg_cycle(&e));
         assert_eq!((s.phase, s.att, s.eg), (0, 0, EgPhase::Decay), "held, and the attack restarted at once");
         assert!(!s.ssg_cycle(&e), "below $200: not held");
@@ -649,7 +756,16 @@ mod tests {
 
     #[test]
     fn a_slot_saves_and_restores() {
-        let s = Slot { phase: 0xABCDE, att: 0x1F3, eg: EgPhase::Sustain, key: true, ssg_inv: true };
+        let s = Slot {
+            phase: 0xABCDE,
+            att: 0x1F3,
+            eg: EgPhase::Sustain,
+            key: true,
+            ssg_inv: true,
+            out: -8168,
+            done: 1234,
+            done_prev: -1,
+        };
         let mut w = Writer::new();
         s.save(&mut w);
         let mut t = Slot::default();
@@ -657,5 +773,93 @@ mod tests {
         t.restore(&mut r);
         assert!(r.done());
         assert_eq!(s, t);
+    }
+
+    /// The phase accumulator whose top 10 bits are `p`.
+    fn ph(p: u32) -> u32 {
+        p << 10
+    }
+
+    #[test]
+    fn the_output_follows_the_quarter_wave_sine() {
+        // the peak, at a quarter turn: log-sine 0, exponent $7FA << 2
+        assert_eq!(output(ph(256), 0, 0), 8168);
+        assert_eq!(output(ph(255), 0, 0), 8168, "mirrored around the peak");
+        // the quarter is mirrored by bit 8 and negated by bit 9
+        for p in [0, 1, 37, 100, 200, 254] {
+            let o = output(ph(p), 0, 0);
+            assert_eq!(output(ph(511 - p), 0, 0), o, "{p}");
+            assert_eq!(output(ph(512 + p), 0, 0), -o, "{p}");
+            assert_eq!(output(ph(1023 - p), 0, 0), -o, "{p}");
+        }
+        // rising through the first quarter, and close to 8168 · sin
+        for p in 0..256 {
+            let o = output(ph(p), 0, 0) as f64;
+            let sine = 8168.0 * ((p as f64 + 0.5) * std::f64::consts::PI / 512.0).sin();
+            assert!((o - sine).abs() <= sine * 0.004 + 1.0, "{p}: {o} vs {sine}");
+        }
+        assert_eq!(output(ph(0), 0, 0), 25, "the smallest step: level $859 is 2^-8.35");
+        // the low 10 bits of the phase don't count
+        assert_eq!(output(ph(256) | 0x3FF, 0, 0), 8168);
+    }
+
+    #[test]
+    fn the_attenuation_halves_the_output_every_256_units_of_level() {
+        // 64 attenuation units (6 dB, TL 8) are 256 of level: a halving
+        assert_eq!(output(ph(256), 0, 64), 4084);
+        assert_eq!(output(ph(256), 0, 128), 2042);
+        assert_eq!(output(ph(768), 0, 192), -1021);
+        assert_eq!(output(ph(256), 0, MAX_ATT), 0, "silent");
+        assert_eq!(output(ph(768), 0, MAX_ATT), 0);
+        // between: one unit is 4 of level, 2^(-4/256): the exponent's entry 251, 2020
+        assert_eq!(output(ph(256), 0, 1), 2020 << 2);
+    }
+
+    #[test]
+    fn modulation_moves_the_phase_in_its_top_10_bits() {
+        assert_eq!(output(ph(0), 256, 0), 8168);
+        assert_eq!(output(ph(512), -256, 0), 8168);
+        assert_eq!(output(ph(0), -256, 0), -8168, "wrapping below 0");
+        assert_eq!(output(ph(1000), 1024 * 3 + 280, 0), output(ph(256), 0, 0), "and at 10 bits");
+        // a full-scale modulator: 8168 >> 1 is 4084 units, almost 4 turns
+        assert_eq!(modulation(8168), 4084);
+        assert_eq!(modulation(8168 + 4084), 6126, "summed before the shift");
+        assert_eq!(modulation(-3), -2, "an arithmetic shift");
+    }
+
+    #[test]
+    fn feedback_sums_the_last_two_outputs_by_the_manuals_depths() {
+        assert_eq!(feedback(8168, 8168, 0), 0);
+        // FB 7 is 4π: two full-scale outputs move the phase by 2042, almost 2 turns of 1024
+        assert_eq!(feedback(8168, 8168, 7), 2042);
+        // each step down halves it: FB 1 is π/16, 32 units
+        assert_eq!([6, 5, 4, 3, 2, 1].map(|fb| feedback(8168, 8168, fb)), [1021, 510, 255, 127, 63, 31]);
+        // the two are summed: one alone is half
+        assert_eq!(feedback(8168, 0, 7), 1021);
+        assert_eq!(feedback(-8168, -8168, 7), -2042);
+        assert_eq!(feedback(100, -100, 7), 0);
+    }
+
+    #[test]
+    fn the_algorithms_follow_the_manuals_diagrams() {
+        // every algorithm hears operator 4, and operator 4 modulates nothing
+        for alg in 0..8 {
+            assert_ne!(CARRIERS[alg] & 0b1000, 0);
+            assert!(MODULATORS[alg].iter().all(|m| m & 0b1000 == 0));
+            assert_eq!(MODULATORS[alg][0], 0, "operator 1 takes only its feedback");
+            // a carrier modulates nothing; a modulator is not heard
+            let modulating = MODULATORS[alg].iter().fold(0, |a, m| a | m);
+            assert_eq!(modulating & CARRIERS[alg], 0, "algorithm {alg}");
+            // every operator either modulates or is heard
+            assert_eq!(modulating | CARRIERS[alg], 0b1111, "algorithm {alg}");
+        }
+        assert_eq!(CARRIERS.map(|c| c.count_ones()), [1, 1, 1, 1, 2, 3, 3, 4]);
+    }
+
+    #[test]
+    fn a_channel_clamps_to_14_bits() {
+        assert_eq!(clamp_channel(8168 * 4), 0x1FFF);
+        assert_eq!(clamp_channel(-8168 * 4), -0x2000);
+        assert_eq!(clamp_channel(-1234), -1234);
     }
 }
