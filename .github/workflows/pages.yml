@@ -43,12 +43,16 @@ jobs:
             build/bios/openbios.sym
             build/bios/LICENSE
           key: openbios-${{ hashFiles('tools/bios/build-openbios.sh') }}
+      # in Ubuntu 24.04: later releases no longer ship the mipsel cross compiler
       - name: Build OpenBIOS
         if: steps.openbios.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends g++-mipsel-linux-gnu
-          sh tools/bios/build-openbios.sh
+          docker run --rm -v "$PWD:/work" -w /work ubuntu:24.04 sh -c '
+            apt-get update -qq &&
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+              g++-mipsel-linux-gnu make git ca-certificates >/dev/null &&
+            sh tools/bios/build-openbios.sh &&
+            chown -R '"$(id -u):$(id -g)"' build'
       - name: Build the WebAssembly module, the reference and the BIOS folder
         run: sh tools/build-web.sh
       - name: Test the playground tools and the reference
