@@ -162,7 +162,10 @@ stopped and the breakpoints, and the Timeline window is a timeline of the pipeli
 interrupts, timers, the GPU, SPU, an Audio lane with the SPU's output (the SPU window plays it),
 MDEC, CD-ROM and controller ports. ←/→ step by instruction and Shift+←/→ by cycle, both ways (the
 machine keeps snapshots and replays from them); clicking the timeline jumps to a cycle and dragging
-its ruler scrubs through time; F5 runs to a breakpoint, set with F9 on a line. The debugger's
+its ruler scrubs through time; F5 runs to a breakpoint, set with F9 on a line. The SPU's output is
+recorded as the program runs (up to 10 minutes): paused, Shift+drag on the timeline selects a stretch
+of it (Shift+click drops it), and the SPU window's ▶ plays the selection, or the visible range
+without one, once or in a loop, with a playhead on the timeline; WAV saves it. The debugger's
 buttons are in the menu bar while it runs. The GTE is emulated bit for bit, checked against
 ps1-tests' 1,150 hardware cases and MAME: a GTE lane shows each command for as long as it keeps the
 GTE busy, and the GTE window shows its registers. The SPU is emulated sample by sample (24 ADPCM

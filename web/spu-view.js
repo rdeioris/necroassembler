@@ -1,12 +1,15 @@
 // The debugger's SPU tab: SPUCNT/SPUSTAT and the volumes, play buttons, a strip of all 512 KiB
 // of sound RAM with outlines for the capture buffers, the reverb area, each playing voice's
-// addresses, the transfer and IRQ addresses, and a row per voice. Also the Audio lane's waveform
-// and playback through Web Audio. It asks the Debugger for what it shows and keeps nothing.
+// addresses, the transfer and IRQ addresses, and a row per voice. Also the Audio lane's waveform,
+// playback through Web Audio (looping if asked, with the position played for the timeline's
+// playhead) and the sound as a WAV file. It asks the Debugger for what it shows and keeps nothing.
 
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
 const h = (s) => parseInt(s, 16);
 export const RAM = 512 * 1024;
 export const RATE = 44100;
+/** CPU cycles per sample: the SPU makes one stereo sample every 768 cycles. */
+export const SAMPLE_CYCLES = 768;
 
 /** The strip's outlines: colour and legend name. */
 export const MARKS = {
@@ -74,12 +77,13 @@ export function drawPeaks(g, peaks, x0, y, w, hgt) {
   }
 }
 
-/** Plays interleaved 16-bit stereo; returns something to stop it with. `out` is where to play:
+/** Plays interleaved 16-bit stereo; returns `{ stop(), position() }`, position() being the seconds
+ *  played into the samples (wrapping when looping), null once it has ended. `out` is where to play:
  *  the window whose button was clicked (a browser lets a window play sound once it was clicked),
  *  or an audio context opened earlier, during the click that asked for the sound, for samples that
  *  arrive later (the autoplay policy keeps a context opened outside a user gesture silent). The
  *  context is closed at the end either way. */
-export function playSamples(samples, out = globalThis) {
+export function playSamples(samples, out = globalThis, { loop = false, onended = () => {} } = {}) {
   const ctx = out.createBuffer ? out : new out.AudioContext({ sampleRate: RATE });
   ctx.resume?.().catch(() => {});
   const n = samples.length / 2;
@@ -91,21 +95,53 @@ export function playSamples(samples, out = globalThis) {
   }
   const src = ctx.createBufferSource();
   src.buffer = buf;
+  src.loop = loop;
   src.connect(ctx.destination);
+  const t0 = ctx.currentTime;
   src.start();
+  const duration = n / RATE;
   // stopping fires onended too: close the context once, whichever comes first
-  const close = () => { if (ctx.state !== "closed") ctx.close().catch(() => {}); };
+  let done = false;
+  const close = () => {
+    if (done) return;
+    done = true;
+    if (ctx.state !== "closed") ctx.close().catch(() => {});
+    onended();
+  };
   src.onended = close;
-  return { stop: () => { try { src.stop(); } catch {} close(); } };
+  return {
+    stop: () => { try { src.stop(); } catch {} close(); },
+    position: () => {
+      if (done) return null;
+      const t = Math.max(0, ctx.currentTime - t0);
+      return loop ? t % duration : Math.min(t, duration);
+    },
+  };
 }
 
-export function mountSpuView($, signal, { onBreakpoints, onPlay, onMemory }) {
+/** Interleaved 16-bit stereo at RATE as a WAV file's bytes. */
+export function wavOf(samples) {
+  const n = samples.length, out = new Uint8Array(44 + n * 2), dv = new DataView(out.buffer);
+  const w = (o, s) => { for (let i = 0; i < 4; i++) out[o + i] = s.charCodeAt(i); };
+  w(0, "RIFF"); dv.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt ");
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 2, true);
+  dv.setUint32(24, RATE, true); dv.setUint32(28, RATE * 4, true); dv.setUint16(32, 4, true); dv.setUint16(34, 16, true);
+  w(36, "data"); dv.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) dv.setInt16(44 + i * 2, samples[i], true);
+  return out;
+}
+
+/** `onPlay(which)`: "view" (the selection, or the visible range) or "cursor"; `onStop()`; `onSave()`
+ *  saves what ▶ would play as a WAV file (the VS Code panel has none: its button is hidden). */
+export function mountSpuView($, signal, { onBreakpoints, onPlay, onStop = () => {}, onSave = () => {}, onMemory }) {
   const on = (el, ev, fn) => el.addEventListener(ev, fn, { signal });
   $("dbgspulegend").innerHTML = Object.values(MARKS)
     .map(([c, n]) => `<span><i style="border-color:${c}"></i>${esc(n)}</span>`).join("");
   for (const id of ["dbgbpspuirq", "dbgbpkeyon", "dbgbpvoiceend"]) on($(id), "change", onBreakpoints);
   on($("dbgspuplay"), "click", () => onPlay("view"));
   on($("dbgspuplaycur"), "click", () => onPlay("cursor"));
+  on($("dbgspustop"), "click", () => onStop());
+  on($("dbgspuwav"), "click", () => onSave());
   const canvas = $("dbgspustrip");
   on(canvas, "click", (e) => {
     const rect = canvas.getBoundingClientRect();
@@ -114,6 +150,8 @@ export function mountSpuView($, signal, { onBreakpoints, onPlay, onMemory }) {
     onMemory(Math.floor(((row * canvas.width + col) * RAM) / (canvas.width * canvas.height)) & ~15);
   });
   return {
+    /** Whether ▶ loops what it plays. */
+    loop: () => $("dbgspuloop").checked,
     breakpoints() {
       return [["dbgbpspuirq", "spuirq"], ["dbgbpkeyon", "keyon"], ["dbgbpvoiceend", "voiceend"]]
         .filter(([id]) => $(id).checked).map(([, b]) => b);

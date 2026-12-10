@@ -66,12 +66,15 @@ export function stoppedText(forward, resume) {
  * A debugging session of one program: the WASM Debugger, the user's breakpoints, running in
  * chunks of RUN_CHUNK cycles a frame, stepping (the steps asked for before a frame are applied
  * together, with one refresh, so a held key can't pile redraws up), search, the timeline's view,
- * port 1's pad and the audio. No DOM: what changes is announced with emit(event, value):
+ * port 1's pad, the audio, the timeline's selection and the sound playing. No DOM: what changes is
+ * announced with emit(event, value):
  *   "refresh"     { s, prev, light }  the machine's state after anything moved it (light while running)
  *   "message"     { text, cls }       the status line; "" clears it
  *   "stop"        stop                a run stopped on a breakpoint or an error
  *   "running"     boolean
  *   "breakpoints" [[line, address]]
+ *   "selection"   [from, to] or null  the timeline's selection, what ▶ plays
+ *   "playback"    { from, to, cycle() } or null  the sound playing, cycle() its playhead
  * `desc` is the machine's description (PSX in psx-view.js, MD in md-view.js); `frame(fn)` calls fn
  * on the next animation frame; `gamepads()` lists the connected gamepads.
  */
@@ -83,6 +86,9 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   const queued = [];
   let dbg = null, running = false, prev = null, tempLine = null, lastSearch = null, padAt = null;
   let extra = [], view = [0, 20_000], opts = options, lastHeld = 0, framePending = false;
+  // the timeline's selection [from, to] (cycles) or null, and the sound playing ({ from, to,
+  // cycle() } from the SPU window, cycle() the playhead or null once it ended) or null
+  let selection = null, playback = null;
   // which run a frame's tick belongs to: run, stop, a restart and close each start a new one, so
   // a tick of a run that ended (run, stop and run again before a frame) does nothing
   let generation = 0;
@@ -128,6 +134,8 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     dbg = null;
     prev = null; // a load that fails leaves nothing of the program before
     view = [0, 20_000];
+    setSelection(null);
+    setPlayback(null);
     emit("running", false);
     dbg = Debugger.load(target, exe, listing, desc.options(opts));
     applyBreakpoints();
@@ -277,10 +285,30 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     refresh();
   }
 
-  function audio(which) {
+  /** The cycles to play: "view" is the selection, or the visible range without one; "cursor"
+   * from the cursor to the furthest cycle reached. Null with nothing recorded there. */
+  function audioRange(which) {
     if (!dbg || !prev) return null;
-    const [a, b] = which === "view" ? view : [prev.cycle, prev.frontier];
-    return dbg.audio(a, Math.min(b, prev.frontier));
+    const [a, b] = which === "view" ? selection ?? view : [prev.cycle, prev.frontier];
+    const to = Math.min(b, prev.frontier);
+    return to > a ? [a, to] : null;
+  }
+
+  function audio(which) {
+    const r = audioRange(which);
+    return r ? dbg.audio(r[0], r[1]) : null;
+  }
+
+  function setSelection(v) {
+    selection = v && v[1] > v[0] ? v : null;
+    emit("selection", selection);
+  }
+
+  function setPlayback(v) {
+    if (v === playback) return;
+    playback?.p?.stop();
+    playback = v;
+    emit("playback", playback);
   }
 
   function close() {
@@ -291,6 +319,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     pad.release();
     dbg?.free();
     dbg = null;
+    setPlayback(null);
     emit("running", false);
   }
 
@@ -302,10 +331,14 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     get note() { return note; },
     get view() { return view; },
     set view(v) { view = v; },
+    get selection() { return selection; },
+    set selection(v) { setSelection(v); },
+    get playback() { return playback; },
+    set playback(v) { setPlayback(v); },
     get breakpoints() { return sorted(); },
     get options() { return opts; },
     restart, run, stop, toggleRun, runToLine, toggleBreakpoint, setExtraBreakpoints,
-    find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), audio, refresh, close,
+    find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), audio, audioRange, refresh, close,
     padShown: (s) => (padAt?.cycle === s.cycle ? padAt.held : s.pad),
     stepInstr: (n) => step((d) => d.step_instr(n)),
     stepCycle: (n) => step((d) => d.step_cycle(n)),

@@ -1,4 +1,5 @@
-// The debugger's timeline: lanes of events, the audio's peaks, the cursor and the frontier,
+// The debugger's timeline: lanes of events, the audio's peaks, the selection, the playhead of the
+// sound playing, the cursor and the frontier,
 // drawn on a 2D context; shared by the playground and the VS Code extension's Machine panel.
 
 import { drawPeaks } from "./spu-view.js";
@@ -24,10 +25,11 @@ export const cycleAt = (px, view, width) => view[0] + ((px - LABEL_W) / (width -
 
 /**
  * Draws the timeline on `g` (already scaled for the device pixel ratio), `W`x`H` CSS pixels.
- * `events` is the parsed Debugger.events result, `peaks` the audio_peaks array or null.
+ * `events` is the parsed Debugger.events result, `peaks` the audio_peaks array or null,
+ * `selection` [from, to] or null, `playhead` the cycle of the sound being heard or null.
  * Returns the hover targets: `{ x0, x1, y, text }` for each run and point drawn.
  */
-export function drawTimeline(g, W, H, { view, lanes, state, events: ev, peaks }) {
+export function drawTimeline(g, W, H, { view, lanes, state, events: ev, peaks, selection = null, playhead = null }) {
   g.fillStyle = "#10140f";
   g.fillRect(0, 0, W, H);
   g.font = "11px ui-monospace, Consolas, monospace";
@@ -89,7 +91,21 @@ export function drawTimeline(g, W, H, { view, lanes, state, events: ev, peaks })
     g.fillStyle = "#00000099";
     g.fillRect(x(state.frontier), RULER_H, W - x(state.frontier), H);
   }
+  if (selection) {
+    const x0 = Math.max(LABEL_W, x(selection[0])), x1 = Math.min(W, x(selection[1]));
+    if (x1 > x0) {
+      g.fillStyle = "#6fc3ff26";
+      g.fillRect(x0, 0, x1 - x0, H);
+      g.fillStyle = "#6fc3ff";
+      g.fillRect(x0, 0, 1, H);
+      g.fillRect(x1 - 1, 0, 1, H);
+    }
+  }
   g.fillStyle = "#7dff4f";
   g.fillRect(x(state.cycle) - 1, RULER_H, 2, H);
+  if (playhead !== null && playhead >= a && playhead <= b) {
+    g.fillStyle = "#ffffff";
+    g.fillRect(x(playhead), 0, 1, H);
+  }
   return hits;
 }

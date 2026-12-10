@@ -78,3 +78,23 @@ test("timeline: cycleAt maps pixels to cycles", () => {
   assertEqual(cycleAt(LABEL_W, [100, 200], 600), 100);
   assertEqual(cycleAt(600, [100, 200], 600), 200);
 });
+
+test("timeline: the selection is shaded between its edges and the playhead is a line at its cycle", () => {
+  const x = (c) => LABEL_W + ((c - 100) / 100) * (600 - LABEL_W);
+  const g = fakeContext();
+  drawTimeline(g, 600, 100, { view: [100, 200], lanes: ["IF"], state: { cycle: 140, frontier: 1000 },
+    events: events({ runs: [], points: [] }), peaks: null, selection: [120, 160], playhead: 130 });
+  const shade = g.calls.find((c) => c.m === "fillRect" && c.fillStyle === "#6fc3ff26");
+  assertEqual(shade.args, [x(120), 0, x(160) - x(120), 100], "selection");
+  const head = g.calls.find((c) => c.m === "fillRect" && c.fillStyle === "#ffffff");
+  assertEqual(head.args, [x(130), 0, 1, 100], "playhead");
+});
+
+test("timeline: no selection or playhead unless given, and none outside the view", () => {
+  const plain = draw(events({ runs: [], points: [] })).g;
+  assert(!plain.calls.some((c) => c.fillStyle === "#6fc3ff26" || c.fillStyle === "#ffffff"), "nothing extra");
+  const g = fakeContext();
+  drawTimeline(g, 600, 100, { view: [100, 200], lanes: ["IF"], state: { cycle: 140, frontier: 1000 },
+    events: events({ runs: [], points: [] }), peaks: null, selection: [300, 400], playhead: 500 });
+  assert(!g.calls.some((c) => c.fillStyle === "#6fc3ff26" || c.fillStyle === "#ffffff"), "off screen");
+});

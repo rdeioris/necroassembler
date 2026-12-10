@@ -144,6 +144,33 @@ test("session: audio from the cursor to the furthest cycle reached", () => {
   h.s.close();
 });
 
+test("session: the selection is what plays, a restart drops it, and a new playback stops the last", () => {
+  const h = psx();
+  h.s.restart();
+  h.s.run();
+  h.flush(2);
+  h.s.stop();
+  const front = h.s.state.frontier;
+  h.s.selection = [768 * 10, 768 * 110];
+  assertEqual(h.last("selection"), [7680, 84480], "announced");
+  assertEqual(h.s.audioRange("view"), [7680, 84480], "the selection, not the view");
+  assertEqual(h.s.audio("view").length, 200, "100 stereo samples");
+  h.s.selection = [front - 768, front + 1_000_000];
+  assertEqual(h.s.audioRange("view"), [front - 768, front], "cut at the furthest cycle reached");
+  h.s.selection = [500, 500];
+  assertEqual([h.s.selection, h.last("selection")], [null, null], "an empty selection is none");
+  assertEqual(h.s.audioRange("view")[0], h.s.view[0], "the view without one");
+  h.s.selection = [0, 768];
+  let stopped = 0;
+  h.s.playback = { p: { stop: () => stopped++ }, from: 0, to: 768, cycle: () => 0 };
+  assertEqual(h.last("playback").from, 0, "playback announced");
+  h.s.playback = { p: { stop() {} }, from: 0, to: 768, cycle: () => 0 };
+  assertEqual(stopped, 1, "the earlier sound stopped");
+  h.s.restart();
+  assertEqual([h.s.selection, h.s.playback], [null, null], "a restart drops both");
+  h.s.close();
+});
+
 test("session: once closed it does nothing", () => {
   const h = psx();
   h.s.restart();

@@ -8,7 +8,7 @@
 // the page's <base href>.
 
 import { mountGpuView } from "./gpu-view.js";
-import { mountSpuView, playSamples, RATE } from "./spu-view.js";
+import { mountSpuView, playSamples, RATE, SAMPLE_CYCLES } from "./spu-view.js";
 import { html as gpuHtml } from "./panels/psx-gpu.js";
 import { html as spuHtml } from "./panels/psx-spu.js";
 import { padHtml, drawPad, padInput, heldNames, bit } from "./pad.js";
@@ -25,6 +25,8 @@ const canvas = $("timeline"), tip = $("tip");
 let description = null, lanes = [], tab = null;
 let snap = null, running = false, ended = false;
 let view = [0, 20_000], hits = [], drag = null, playing = null, audioCtx = null, note = "";
+// the timeline's selection [from, to] (what ▶ plays), and the range asked to play (its playhead)
+let selection = null, asked = null, headFrame = 0;
 let gpuView = null, spuView = null, mounted = null;
 
 const post = (m) => { if (!ended) vscode.postMessage(m); };
@@ -53,6 +55,8 @@ function init(msg) {
   ended = false;
   note = "";
   padAt = null;
+  selection = null;
+  stopPlaying();
   scrubTo = scrubSent = null;
   clearTimeout(scrubTimer);
   document.body.classList.remove("ended");
@@ -67,7 +71,7 @@ function init(msg) {
   }));
   if (!tabs.includes(tab)) tab = tabs[0] ?? null;
   gpuView = has("gpu") ? mountGpuView($, signal) : null;
-  spuView = has("spu") ? mountSpuView($, signal, { onBreakpoints() {}, onPlay: (which) => play(which), onMemory() {} }) : null;
+  spuView = has("spu") ? mountSpuView($, signal, { onBreakpoints() {}, onPlay: (which) => play(which), onStop: stopPlaying, onMemory() {} }) : null;
   $("dbggpumode").addEventListener("change", draw, { signal });
   $("dbgpad").innerHTML = has("pad") ? padHtml() : "";
   $("dbgpad").previousElementSibling.hidden = !has("pad");
@@ -160,17 +164,36 @@ function drawTl() {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   const tl = snap.timeline;
   const peaks = tl.from === view[0] && tl.to === view[1] ? tl.peaks : null;
-  hits = drawTimeline(g, W, H, { view, lanes, state: snap.state, events: tl.events, peaks });
+  const t = playing?.position() ?? null;
+  const playhead = t === null || !asked ? null : Math.min(asked[1], asked[0] + Math.round(t * RATE * SAMPLE_CYCLES));
+  hits = drawTimeline(g, W, H, { view, lanes, state: snap.state, events: tl.events, peaks, selection, playhead });
 }
 
-function play(which) {
+function stopPlaying() {
   playing?.stop();
   playing = null;
   audioCtx?.close().catch(() => {});
   audioCtx = null;
+  cancelAnimationFrame(headFrame);
+}
+
+// the playhead moves on every frame while the sound plays
+function followPlayhead() {
+  cancelAnimationFrame(headFrame);
+  const tick = () => {
+    drawTl();
+    if (playing?.position() != null) headFrame = requestAnimationFrame(tick);
+  };
+  headFrame = requestAnimationFrame(tick);
+}
+
+function play(which) {
+  stopPlaying();
   if (!snap) return;
   const s = snap.state;
-  const [a, b] = which === "view" ? view : [s.cycle, s.frontier];
+  const [a, b] = which === "view" ? selection ?? view : [s.cycle, s.frontier];
+  if (Math.min(b, s.frontier) <= a) return;
+  asked = [a, Math.min(b, s.frontier)];
   // the samples come back later, outside this click: open the output now, while it is a user
   // gesture, or the webview's autoplay policy keeps it silent
   audioCtx = new AudioContext({ sampleRate: RATE });
@@ -196,7 +219,10 @@ window.addEventListener("message", (e) => {
     playing?.stop();
     const ctx = audioCtx;
     audioCtx = null;
-    if (ctx) playing = playSamples(msg.samples, ctx);
+    if (ctx && msg.samples.length) {
+      playing = playSamples(msg.samples, ctx, { loop: spuView?.loop() ?? false, onended: () => drawTl() });
+      followPlayhead();
+    }
   } else if (msg.type === "ended") end();
 });
 // the listener is in place: the extension can send "init"
@@ -269,10 +295,12 @@ document.addEventListener("keyup", (e) => {
 window.addEventListener("blur", () => pad.release());
 
 // The timeline: the wheel zooms around the pointer, dragging the lanes scrolls the view, dragging
-// the ruler scrubs (paused: one seek a frame at most), a click seeks; hovering a run or a point
-// tells what it is.
+// the ruler scrubs (paused: one seek a frame at most), a click seeks; Shift+drag on the lanes selects
+// the sound ▶ plays and Shift+click drops it; hovering a run or a point tells what it is.
 const at = (clientX) => cycleAt(clientX - canvas.getBoundingClientRect().left, view, canvas.clientWidth);
 const onRuler = (e) => e.clientY - canvas.getBoundingClientRect().top < RULER_H;
+/** The cycle under clientX, within what was recorded. */
+const recorded = (clientX) => Math.max(0, Math.min(Math.round(at(clientX)), snap.state.frontier));
 const viewMoved = () => {
   drawTl();
   want();
@@ -316,7 +344,8 @@ function scrub(clientX) {
 canvas.addEventListener("mousedown", (e) => {
   if (!snap || ended) return;
   const ruler = onRuler(e) && !running;
-  drag = { x: e.clientX, view: [...view], moved: false, ruler };
+  const select = e.shiftKey && !ruler ? recorded(e.clientX) : null;
+  drag = { x: e.clientX, view: [...view], moved: false, ruler, select };
   tip.hidden = true;
   if (ruler) {
     e.preventDefault();
@@ -327,6 +356,12 @@ window.addEventListener("mousemove", (e) => {
   if (drag?.ruler) {
     drag.moved = true;
     scrub(e.clientX);
+  } else if (drag && drag.select !== null) {
+    if (Math.abs(e.clientX - drag.x) > 3) drag.moved = true;
+    if (!drag.moved) return;
+    const c = recorded(e.clientX);
+    selection = [Math.min(drag.select, c), Math.max(drag.select, c)];
+    drawTl();
   } else if (drag) {
     const dx = e.clientX - drag.x;
     if (Math.abs(dx) > 3) drag.moved = true;
@@ -340,6 +375,7 @@ window.addEventListener("mousemove", (e) => {
     const px = e.clientX - r.left, py = e.clientY - r.top;
     const h = hits.find((t) => px >= t.x0 && px <= t.x1 && py >= t.y && py < t.y + LANE_H);
     const text = h ? h.text : onRuler(e) && !running ? "Drag to scrub through time" : "";
+    canvas.title = text ? "" : "Shift+drag to select the sound to play";
     canvas.style.cursor = onRuler(e) && !running ? "ew-resize" : "";
     tip.hidden = !text;
     if (text) {
@@ -351,7 +387,12 @@ window.addEventListener("mousemove", (e) => {
 });
 canvas.addEventListener("mouseleave", () => { tip.hidden = true; });
 window.addEventListener("mouseup", (e) => {
-  if (snap && !ended && drag && !drag.ruler && !drag.moved && e.target === canvas) {
+  if (snap && !ended && drag && drag.select !== null) {
+    if (!drag.moved) {
+      selection = null;
+      drawTl();
+    } else if (selection && selection[1] <= selection[0]) selection = null;
+  } else if (snap && !ended && drag && !drag.ruler && !drag.moved && e.target === canvas) {
     const c = Math.round(at(e.clientX));
     if (c >= 0 && c <= snap.state.frontier) post({ type: "seek", cycle: c });
   }

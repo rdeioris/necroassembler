@@ -72,7 +72,9 @@ button (**necroassembler: Show the Machine**). It follows every stop, and refres
 second while the program runs:
 
 * **GPU**: VRAM, or only the display area, with the GPU's FIFO.
-* **SPU**: the voices, sound RAM and a playback of the timeline's visible range or from the cursor on.
+* **SPU**: the voices, sound RAM and a playback, once or in a loop, of the timeline's selection
+  (Shift+drag on it; Shift+click drops it), its visible range or from the cursor on, with a playhead
+  on the timeline.
 * **The timeline**: the mouse wheel zooms (so the lanes scroll with the scrollbar), dragging pans,
   and a click goes to that cycle, which the Call Stack, Variables and the highlighted line follow.
   While paused, dragging the ruler scrubs through time; the view follows the cursor while running.

@@ -55,6 +55,7 @@ let refIndex = null;
 const app = {
   toolContext: () => toolContext(),
   target: () => $("target").value,
+  toast: (msg) => toast(msg),
   referenceIndex: () => (refIndex ??= fetch("reference/index.json").then((r) => (r.ok ? r.json() : null)).catch(() => null)),
 };
 // the cycle-level debugger (web/debugger.js): one session at a time, its windows in web/panels/
