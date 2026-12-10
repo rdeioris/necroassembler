@@ -222,6 +222,129 @@ A cartridge program first writes 'SEGA' to TMSS when IO_VERSION bits 3-0 are non
 
 The 68000 times apply without changes to ROM and work RAM. While the Z80 reads 68000 memory through its bank window, the 68000 is held off the bus. TAS on memory does not work: the console does not support the 68000's read-modify-write cycle, so the write is lost (it works on registers). Byte writes to Z80 RAM and I/O are fine, but VDP ports want words or longs.
 
+### YM2612 registers
+
+Write a register by writing its number to a port's address register and then its value to the port's data register: $A04000 and $A04001 (from the Z80, $4000 and $4001) for the global registers and channels 1-3, $A04002 and $A04003 ($4002, $4003) for channels 4-6. Wait while the status's bit 7 (busy) is set before each write.
+
+| Register | Bits | Function |
+|---|---|---|
+| $22 LFO | 3 on, 2-0 rate | The LFO for AM and PM: rates 0-7 are 3.98, 5.56, 6.02, 6.37, 6.88, 9.63, 48.1 and 72.2 Hz |
+| $24, $25 timer A | $24 7-0, $25 1-0 | 10 bits ($24 the high 8): overflows every 1024 - A samples |
+| $26 timer B | 7-0 | Overflows every (256 - B) x 16 samples |
+| $27 timers | 7-6 mode, 5 reset B, 4 reset A, 3 enable B, 2 enable A, 1 load B, 0 load A | Channel 3's mode: 00 normal, 01 special (each operator its own frequency), 10 CSM (special, and each timer A overflow keys channel 3 on). Load runs a timer, enable lets its overflow set its status flag, a 1 in a reset bit clears the flag |
+| $28 key | 7-4 operators 4-1, 2-0 channel | Keys the operators on (1) or off (0); channel 0-2 is channels 1-3, 4-6 channels 4-6 |
+| $2A DAC | 7-0 | The DAC's value, unsigned ($80 is the middle) |
+| $2B DAC on | 7 | Channel 6 plays the DAC's value instead of FM |
+| $30-$3F | 6-4 DT, 3-0 MUL | Detune, and the frequency multiple (0 is x1/2) |
+| $40-$4F | 6-0 TL | Total level: attenuation in 0.75 dB steps |
+| $50-$5F | 7-6 RS, 4-0 AR | Key scaling, attack rate |
+| $60-$6F | 7 AM, 4-0 D1R | The LFO's AM on for this operator; first decay rate |
+| $70-$7F | 4-0 D2R | Second decay (sustain) rate |
+| $80-$8F | 7-4 D1L, 3-0 RR | Sustain level (where the first decay ends, 3 dB steps, 15 is 93 dB) and release rate |
+| $90-$9F | 3 on, 2 attack, 1 alternate, 0 hold | SSG-EG: the envelope repeats, inverted (attack), alternating or held |
+| $A0-$A2 | 7-0 | F-number bits 7-0: this write sets the channel's frequency, with the high byte latched before |
+| $A4-$A6 | 5-3 block, 2-0 | Block (octave) and F-number bits 10-8, latched until the $A0-$A2 write; write it first |
+| $A8-$AA, $AC-$AE | as $A0-$A2, $A4-$A6 | Channel 3's operators in special and CSM mode: $A9 and $AD operator 1, $AA and $AE operator 2, $A8 and $AC operator 3; operator 4 takes $A2 and $A6 |
+| $B0-$B2 | 5-3 FB, 2-0 ALG | Operator 1's feedback, the algorithm |
+| $B4-$B6 | 7 L, 6 R, 5-4 AMS, 2-0 FMS | Output to the left and the right, the LFO's AM and PM depth |
+
+The operator registers ($30-$9F) add the channel (0-2) and the operator: +0 operator 1, +4 operator 3, +8 operator 2, +$C operator 4 (the chip's order). The channel registers ($A0-$B6) add the channel; an address ending in 3 is no channel. A note's frequency is F-number x 2^block x 53,267 / 2^21 Hz on NTSC (times the operator's multiple): 440 Hz is block 4, F-number 1082.
+
+| Algorithm | Operators | Heard (carriers) |
+|---|---|---|
+| 0 | 1 → 2 → 3 → 4 | 4 |
+| 1 | (1 + 2) → 3 → 4 | 4 |
+| 2 | (1 + (2 → 3)) → 4 | 4 |
+| 3 | ((1 → 2) + 3) → 4 | 4 |
+| 4 | 1 → 2, 3 → 4 | 2, 4 |
+| 5 | 1 → 2, 1 → 3, 1 → 4 | 2, 3, 4 |
+| 6 | (1 → 2), 3, 4 | 2, 3, 4 |
+| 7 | 1, 2, 3, 4 | all |
+
+From the 68000, with the Z80's bus held (Z80_BUSREQ), keying channel 1's four operators on:
+
+```
+.busy1:         btst    #7,YM2612               ; wait while the YM2612 is busy
+                bne.s   .busy1
+                move.b  #$28,YM2612             ; register $28: key on/off
+.busy2:         btst    #7,YM2612
+                bne.s   .busy2
+                move.b  #$F0,YM2612+1           ; operators 4-1 on, channel 1
+```
+
+### The Z80
+
+necro-vm runs the Z80 T-state by T-state at the master clock / 15 (7 T-states every 15 68000 clocks): every documented and undocumented instruction, the flags' undocumented bits 3 and 5, MEMPTR, Q (which SCF and CCF read), R, interrupt modes 0-2 and HALT. Each instruction is a program of machine cycles as in Zilog's timing tables (an M1 fetch of 4 T-states, memory cycles of 3, I/O cycles of 4), so the debugger can stop and snapshot between any two T-states. On the Mega Drive no NMI comes, the data bus reads $FF at an interrupt acknowledge (mode 0 takes it as `rst $38`, mode 2 reads the handler's address at I x $100 + $FF), and nothing answers the I/O ports (an `unmapped` stop).
+
+- **Reset and the bus request.** Z80_RESET at 0 resets the Z80 and holds it; released, it starts at $0000. The bus request is granted when the Z80, asked, stops before its next memory or I/O cycle (it samples BUSREQ at that cycle's T1, a simplification: the chip samples it at the end of each machine cycle, so the grant can come a few T-states later here). The grant then stays until the 68000 gives the bus back, even if reset is asserted meanwhile; a Z80 held in reset grants nothing until it is released, as in MAME 0.276 and BlastEm 1.0.
+- **Its bus.** As in the Z80 address space above: RAM, mirrored at $2000; the YM2612 at $4000-$5FFF, its four registers repeating, any of them reading the status; the bank register at $6000-$60FF; the VDP's ports at $7F00-$7F1F, the PSG at $7F11; the bank window at $8000-$FFFF. Anything else reads $FF and is an `unmapped` stop, as is the window over the Z80's own area ($A00000-$A0FFFF), which locks up a console. The VDP's data port holds the Z80 as it holds the 68000 (a write while the FIFO is full, a read until its word is there).
+- **The bank window.** Nine writes to $6000 load the 9-bit bank register (68000 address bits 23-15) one bit 0 at a time, the lowest first. An access through the window, or to the VDP's ports, waits for the 68000 to end the bus cycle it is in and for a DMA to let go, then holds the 68000's bus for 2 more T-states and makes a byte access there, answered as the 68000's own decoding answers it. The 68000 is kept off its bus for 7 of its clocks from the take, and at least until the access ends: a bus cycle it starts meanwhile waits. A PSG write at $7F11 lands at once, with no wait on either side. The window's access is not a 68000 bus cycle: it changes neither the 68000's open bus nor its `read:` and `write:` breakpoints; `z80bank` sees it.
+- **The interrupt.** The VDP asserts the Z80's INT with the 68000's vertical interrupt and holds it 2610 master clocks (174 T-states, about three quarters of a line): a mode 1 handler that enables interrupts again before then is entered again, as in BlastEm 1.0.
+
+The Z80 is checked by its own tests, by SingleStepTests' 1,604,000 vectors and zexdoc and zexall (see Testing the Z80), and against MAME 0.276 and BlastEm 1.0 by tests/vm/genesis/z80_cpu.s, z80_bus.s, z80_bank.s and z80_int.s with `tools/vm/compare.py --target genesis`.
+
+### The YM2612 and the PSG
+
+The YM2612 takes the 68000's clock and divides it by 6; each of those cycles runs one of its 24 operator slots (6 channels x 4 operators), so a sample takes 144 68000 clocks: 53,267 Hz on NTSC. The slots run in the chip's order (operator 1 of channels 1-6, then operators 3, 2 and 4), and an operator's result leaves the pipeline 12 slots later, which gives each algorithm the delays its modulators have on the chip (Sauraen's reading of the die). Every register is read as its slot runs, so a write in the middle of a sample changes only the slots after it.
+
+- **Operators.** The phase generator (F-number, block, detune, multiple, the LFO's PM), the envelope generator (attack, the two decays, release, key scaling, the global counter stepping every third sample, SSG-EG's repeat, alternate, hold and invert, after Nemesis's description), the log-sine and exponent tables generated from their documented formulas, operator 1's feedback from its last two outputs, and the channel's sum of its carriers clamped to 14 bits.
+- **Registers and timers.** Each F-number high register ($A4-$A6, $AC-$AE) is its own latch until its low register is written, as Nemesis's hardware tests found. A data write keeps the chip busy for 32 of its cycles (192 68000 clocks); writes are not refused while busy. Timer A counts every sample and timer B every 16, its divider running freely (a load doesn't restart it). In CSM mode each timer A overflow keys channel 3's operators on for one sample. The status reads the same at all four addresses.
+- **LFO.** It steps at the end of each sample. AM's triangle starts at its peak attenuation, so an operator with AM on is attenuated with the LFO off too; switching the LFO off returns its counter to 0.
+- **DAC and output.** The six channels' 9-bit outputs, the DAC's value (centred) in channel 6's place while $2B bit 7 is set, panned by $B4-$B6 (L and R at power-on) and summed, with the ladder's offsets: a channel at 0 or above gains 4 levels and one below 0 loses 3, so the step across zero is 8 levels.
+- **PSG.** Sega's SN76489, clocked by the Z80's clock divided by 16: three tones of 10-bit periods (periods 0 and 1 hold the output high) and the noise, a 16-bit shift register starting at $8000 (white noise feeds back bits 0 and 3, periodic bit 0; rates $10, $20 and $40 or tone 2's period; writing the noise control resets it). Volumes are 2 dB steps, 15 is off.
+- **The mix.** Each YM2612 sample is the YM2612's sum x 16 plus the PSG's average over the sample, centred, x 5/16, on both sides, clamped to 16 bits. This is what the debugger records and plays, and what `necro-vm --target genesis ROM.BIN --wav FILE` writes.
+
+`tools/vm/compare.py --target genesis --wav` records MAME 0.276's and BlastEm 1.0's sound too and reports how it correlates with necro-vm's; tests/vm/genesis/ym_timers.s times the busy flag and the timers, and sound_levels.s plays the DAC, the PSG, the LFO and the pan so that their levels can be measured in the recordings.
+
+### Estimates
+
+The timings and levels no public document gives are marked ESTIMATE in crates/necro-vm/src/genesis/timing.rs, each with what was measured against MAME 0.276 and BlastEm 1.0 (with which program and on which date) and why the value was chosen; the sound's finer ones are in the module documentation of crates/necro-vm/src/genesis/sound/ym. Where MAME doesn't model a timing, BlastEm is followed. For the Z80 and the sound chips:
+
+- **Z80 and the 68000's bus:** the bank window's 2 T-state wait and the 68000's 7-clock stall (`Z80_BANK_WAIT`, `M68K_BANK_STALL`), fitted to BlastEm (MAME charges nothing); the same costs at the VDP's ports, and none for a PSG write; the INT's length (`Z80_INT_MCLK`, BlastEm's; MAME takes one interrupt per INT).
+- **YM2612:** the busy flag's length (between MAME's and BlastEm's, 4 clocks either side); the status at port 1's addresses (as BlastEm; MAME reads 0); the phase of timer A's first count after a load (as MAME); the ladder's split into +4 and -3 (the references agree on the sum, 7) and whether a side a channel is panned off carries it (as MAME: no); what switching the LFO off does to its counter (both references reset it, Nemesis's hardware tests hold it); PM between the F-numbers recorded (1024 and 2047) and at FMS 1-6 (scaled in proportion); and what moves a sound by one sample or by less than one DAC level, which the recordings can't resolve (which sample a carrier's output is summed in, a write between two slots, the negative half's rounding, the 14-bit channel clamp, SL 15's level).
+- **PSG:** its level in the mix (5/16; MAME's would be about 6, BlastEm's about 3.5).
+
+Settled against both references and no longer estimates: the PSG's periods 0 and 1, timer B's free-running divider, timer A's period, CSM without the enable bit, the LFO's AM starting at its peak, PM's steps at F-numbers 1024 and 2047, and the pan at power-on. The VDP's and the 68000's estimates are in the same file.
+
+### Testing the Z80
+
+SingleStepTests' Z80 vectors and the zexdoc and zexall exercisers are third-party data: they are downloaded into target/ and never committed.
+
+```
+python3 tools/vm/fetch-z80-tests.py
+cargo test -p necro-vm --release --test z80_vectors --test z80_zex -- --nocapture
+```
+
+The script downloads the vectors (https://github.com/SingleStepTests/z80, 1,604 files, at a pinned commit) into target/z80-tests, converting each file's JSON into a plain-text form, and zexdoc and zexall (Frank Cringle's, from a pinned commit of anotherlin/z80emu, their SHA-256 checked) into target/zex; `--only 00,ed_b0` fetches only those files. z80_vectors compares every register the vectors give (Q and MEMPTR included), RAM, the I/O, the T-state count and the T-state each memory and I/O access is answered on; z80_zex runs both exercisers on a CP/M stub, in release builds only (they take billions of T-states). Both skip when the files are missing; `Z80_ONLY=00,ed_b0` runs only those files and `Z80_SHOW=5` prints five failures per file. The 68000 is checked the same way with tools/vm/fetch-68000-tests.py and the m68k_vectors test.
+
+### The Z80 and the sound in the debugger
+
+For the Mega Drive, the playground's Debug button (and the VS Code extension's Machine panel) has a Z80 window and a Sound window beside the CPU and VDP windows. The sound follows the PlayStation SPU's: an audio log, an Audio lane, playback of a selection and a WAV file.
+
+- **Z80 window.** The Z80's state (running, halted, waiting for the 68000's bus, stopped by the bus request or held in reset), its registers with the alternate set, I, R, IM, the interrupt enables, MEMPTR and the INT line, and 24 lines of disassembly around the PC with the current one marked. A click on a line sets or clears a `z80pc` breakpoint there; **Step Z80** runs until the next Z80 instruction retires (while the Z80 is held in reset or the 68000 holds its bus, until it runs again, as its tooltip says); an address opens a Memory window in the Z80's space; its "break on" menu adds `z80int` and `z80bank`.
+- **Sound window.** The YM2612's LFO, timers with their counters, channel 3's mode, the DAC and the busy flag; a row per channel with its algorithm drawn as a small diagram (the carriers filled), feedback, pan, note and Hz, AMS and FMS, and each operator's key, envelope phase and level as a bar; the PSG's three tones (period, Hz, volume) and its noise (white or periodic, rate, volume). Silent channels and operators are dimmed. Its "break on" menu adds `ymkey` (any channel or one) and `ymtimer` (A, B or both).
+- **Audio lane and playback.** The mix is recorded as the program runs, a stereo sample every 144 68000 clocks, up to about 8 minutes. The timeline's Audio lane draws its waveform (minimum and maximum per pixel, left and right overlaid). Paused, Shift+drag on the timeline selects a stretch (Shift+click drops it); the Sound window's ▶ plays the selection, or the visible range without one, once or in a loop, with a playhead on the timeline; ▶| plays from the cursor to the frontier; ■ stops; WAV saves the range as a 16-bit stereo file at 53,267 Hz (in the playground: the VS Code panel can't save files). Stepping makes no sound.
+- **Lanes and search.** The timeline's Z80 lane shows its instructions, waits at the bank window and the VDP's ports, the bus request and reset; the YM lane its register writes, key on and off, timer overflows, the DAC switching and the busy flag; the PSG lane its writes. The search's kinds include the Z80's bus, reset and bank, a Z80 stopped by the bus request, a Z80 interrupt, YM2612 writes, key on or off, timer overflows, the DAC, YM2612 busy and PSG writes.
+
+The Mega Drive's breakpoints, in the debugger's list and in VS Code (an address or a range is hexadecimal, 24 bits for the 68000):
+
+| Breakpoint | Stops when |
+|---|---|
+| `pc:000200` | The 68000 instruction there retires |
+| `read:FF0000-FF0003`, `write:FF0010` | A 68000 bus cycle reads or writes a byte in the range (work RAM's mirrors at $E00000-$FEFFFF count as $FFxxxx) |
+| `irq:6` | The 68000 takes a level 1-7 interrupt |
+| `vdpreg:01` | VDP register $00-$17 is written |
+| `dma` | A VDP DMA starts |
+| `unmapped` | An access nothing answers (always on) |
+| `tmss` | The VDP is used while TMSS is locked (always on) |
+| `z80pc:0038` | The Z80 instruction there retires |
+| `z80int` | The Z80 takes an interrupt |
+| `z80bank`, `z80bank:FF0000-FFFFFF` | The Z80 reads or writes the 68000's bus through its bank window (at a 68000 address in the range) |
+| `z80step` | The next Z80 instruction retires, once (Step Z80) |
+| `ymkey`, `ymkey:1` | A YM2612 sample keys an operator on, of any channel or of channel 1-6 |
+| `ymtimer`, `ymtimer:A`, `ymtimer:B` | Timer A or B overflows (at the end of the sample it happens in) |
+| `return:FFFDFC` | An `rts`, `rtr` or `rte` retires and leaves A7 above $FFFDFC: the debugger's Step Out sets it from A7, so a deeper call's return doesn't stop it |
+
 ## Motorola 68000 — main CPU
 
 16/32-bit CPU with eight 32-bit data registers, eight 32-bit address registers (A7 is the stack pointer), a 24-bit address bus (16 MiB) and a 16-bit data bus; big-endian. Instructions are one to five 16-bit words and must be at even addresses, as must word and long data. A bus access takes 4 clocks, and most of an instruction's time is bus accesses, so the time depends on the addressing modes.
@@ -904,6 +1027,10 @@ The Z80 puts a 16-bit address on the bus for I/O: `IN A,(n)` and `OUT (n),A` sen
 - Plutiedev, *Memory map*, *VDP registers*, *VDP commands*, *DMA transfer*, *I/O ports* and *Using the Z80*: https://plutiedev.com/
 - Sega Retro, *Sega Mega Drive/DMA* (DMA bandwidth table): https://segaretro.org/Sega_Mega_Drive/DMA
 - SMS Power!, *SN76489* documentation: https://www.smspower.org/Development/SN76489
+- Yamaha, *YM2612 (OPN2)* and *YM2608 (OPNA) Application Manual*, and the sound chapter of Sega's *Genesis Software Manual* (the YM2612's registers, rates and tables)
+- Nemesis, Eke, GManiac and Sauraen, *New Documentation: An authoritative reference on the YM2612* and *Double-checking latching FNUM MSB*, SpritesMind forum (2008-2016): https://gendev.spritesmind.net/forum/
+- *memptr_eng.txt* (the Z80's MEMPTR register)
+- SingleStepTests, *z80* (per-instruction test vectors, MIT licence): https://github.com/SingleStepTests/z80
 - Motorola, *M68000 8-/16-/32-Bit Microprocessors User's Manual* (M68000UM/AD), section 8, *Instruction Execution Times*: https://www.nxp.com/docs/en/reference-manual/MC68000UM.pdf
 - Motorola, *M68000 Family Programmer's Reference Manual* (M68000PM/AD), for each instruction's operation and condition codes
 - The section 8 tables in text form: http://oldwww.nvg.ntnu.no/amiga/MC680x0_Sections/mc68000timing.HTML
