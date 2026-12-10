@@ -75,7 +75,8 @@ takes 144 ticks. The order within a tick: the VDP, the Z80, the YM2612 and PSG, 
 The Z80 core is standalone and machine-agnostic, in `crates/necro-vm/src/z80/`, so a later Master
 System or Game Gear machine reuses it unchanged. It reaches the outside only through a small bus
 trait: memory `read` and `write` and I/O `io_read` and `io_write`, each answering `Ready` (with the
-value) or `Wait` (the cycle is repeated next T-state); the `int`, `nmi` and `busreq` lines; and a
+value) or `Wait` (the cycle is repeated next T-state); the `int`, `nmi` and `busreq` lines; `int_ack`, the byte the data bus gives an interrupt
+acknowledge (by default $FF, as on the Mega Drive); and a
 side-effect-free `peek` for the disassembler and the debugger. The core is split as `m68k/` is:
 
 - **`mod.rs`** — `Z80`: the registers (AF, BC, DE, HL, the alternate set, IX, IY, SP, PC, I, R,
