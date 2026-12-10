@@ -23,6 +23,13 @@ pub trait Z80Bus {
     fn io_write(&mut self, port: u16, v: u8) -> Access;
     /// The INT line is asserted.
     fn int(&self) -> bool;
+    /// The byte a device puts on the data bus in an interrupt acknowledge cycle (an M1 with IORQ,
+    /// which reads no memory): mode 0 runs it as an instruction (a restart), mode 2 takes it as
+    /// the low byte of the vector's address. The default is $FF, what a bus nobody drives reads
+    /// (the Mega Drive's): `RST 38h` in mode 0, the vector at I << 8 | $FF in mode 2.
+    fn int_ack(&mut self) -> u8 {
+        0xFF
+    }
     /// The NMI line is asserted; the core takes an NMI on its rising edge.
     fn nmi(&self) -> bool;
     /// BUSREQ is asserted: the Z80 stops before its next memory or I/O machine cycle, and stays

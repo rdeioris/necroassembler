@@ -1,12 +1,20 @@
-//! What the unprefixed instructions compute: the 8-bit and 16-bit ALU as pure functions from
-//! operands and flags to a result and flags (so the CB, ED, DD and FD forms use them as they are),
-//! and the register and condition helpers the opcode programs in `decode.rs` share. The `Do` steps
-//! find their registers from `t.opcode`, the opcode the last M1 fetched.
+//! What the instructions compute: the 8-bit and 16-bit ALU, the shifts, BIT and the block
+//! instructions' flags as pure functions from operands and flags to a result and flags, and the
+//! register and condition helpers the opcode programs in `decode.rs` share. The `Do` steps find
+//! their registers from `t.opcode`, the opcode the last M1 fetched (for DDCB and FDCB, the opcode
+//! byte after the displacement).
+//!
+//! In the DD and FD tables IX or IY takes HL's place: `hl_reg` picks the one the running table
+//! names, and `reg8`/`reg16` go through it (H and L become IXH and IXL), so the unprefixed steps
+//! serve the DD and FD forms unchanged. The forms with (IX+d) keep the real H and L as their
+//! register operand (`reg8_real`); EX DE,HL and EXX are not affected by a prefix.
 //!
 //! Flags follow *The Undocumented Z80 Documented*: S Z Y H X P/V N C, with Y (bit 5) and X (bit 3)
-//! copied from the result (from the operand for CP; from A for SCF and CCF).
+//! copied from the result (from the operand for CP; from A for SCF and CCF; from the tested value
+//! for BIT r, from MEMPTR's high byte for BIT n,(HL) and (IX+d); as that document gives them for
+//! the block instructions).
 
-use super::Z80;
+use super::{Program, Table, Z80};
 
 pub const S: u8 = 0x80;
 pub const Z: u8 = 0x40;
@@ -141,6 +149,110 @@ pub fn daa(a: u8, f: u8) -> (u8, u8) {
     (r, szyx(r) | parity(r) | (f & N) | if half { H } else { 0 } | if carry { C } else { 0 })
 }
 
+/// ADC HL,rr: a + b + carry over 16 bits. S and Z from the result, H the carry out of bit 11, P/V
+/// the overflow, N clear, C out of bit 15, Y and X from the result's high byte.
+pub fn adc16(a: u16, b: u16, carry: u8) -> (u16, u8) {
+    let r = a as u32 + b as u32 + carry as u32;
+    let res = r as u16;
+    let mut f = flags16(res) | (((a ^ b ^ res) >> 8) as u8 & H);
+    if (a ^ res) & (b ^ res) & 0x8000 != 0 {
+        f |= P;
+    }
+    if r > 0xFFFF {
+        f |= C;
+    }
+    (res, f)
+}
+
+/// SBC HL,rr: a - b - carry over 16 bits, flags as ADC's with N set and the borrows.
+pub fn sbc16(a: u16, b: u16, carry: u8) -> (u16, u8) {
+    let r = a as i32 - b as i32 - carry as i32;
+    let res = r as u16;
+    let mut f = flags16(res) | (((a ^ b ^ res) >> 8) as u8 & H) | N;
+    if (a ^ b) & (a ^ res) & 0x8000 != 0 {
+        f |= P;
+    }
+    if r < 0 {
+        f |= C;
+    }
+    (res, f)
+}
+
+/// S, Z and Y X of a 16-bit result (S Y X from its high byte).
+fn flags16(v: u16) -> u8 {
+    ((v >> 8) as u8 & (S | Y | X)) | if v == 0 { Z } else { 0 }
+}
+
+/// The CB rotates and shifts (`kind` 0-7, the opcode's bits 5-3): RLC RRC RL RR SLA SRA SLL SRL.
+/// SLL (undocumented) shifts a 1 in. S Z Y X P from the result, H and N clear, C the bit out.
+pub fn shift(kind: u8, v: u8, f: u8) -> (u8, u8) {
+    let cin = f & C;
+    let (r, carry) = match kind & 7 {
+        0 => (v.rotate_left(1), v >> 7),
+        1 => (v.rotate_right(1), v & 1),
+        2 => (v << 1 | cin, v >> 7),
+        3 => (v >> 1 | cin << 7, v & 1),
+        4 => (v << 1, v >> 7),
+        5 => (v >> 1 | (v & 0x80), v & 1),
+        6 => (v << 1 | 1, v >> 7),
+        _ => (v >> 1, v & 1),
+    };
+    (r, szyx(r) | parity(r) | carry)
+}
+
+/// BIT n of `v`: Z and P/V set when the bit is clear, S when it is bit 7 and set, H set, N clear,
+/// C kept; Y and X from `yx` (the value for BIT n,r; MEMPTR's high byte for the memory forms).
+pub fn bit(n: u8, v: u8, yx: u8, f: u8) -> u8 {
+    let b = v & (1 << (n & 7));
+    let mut fl = (f & C) | H | (yx & (Y | X));
+    if b == 0 {
+        fl |= Z | P;
+    }
+    if b & 0x80 != 0 {
+        fl |= S;
+    }
+    fl
+}
+
+/// A CB operation other than BIT on `v` (`op` the CB opcode): the new value and the new F.
+pub fn cb_op(op: u8, v: u8, f: u8) -> (u8, u8) {
+    let mask = 1 << (op >> 3 & 7);
+    match op >> 6 {
+        0 => shift(op >> 3, v, f),
+        2 => (v & !mask, f),
+        _ => (v | mask, f),
+    }
+}
+
+/// LDI and LDD: S Z C stay, H and N clear, P/V set while BC is not 0; with n = the byte moved + A,
+/// Y is n's bit 1 and X its bit 3.
+pub fn block_ld_flags(f: u8, a: u8, v: u8, bc: u16) -> u8 {
+    let n = a.wrapping_add(v);
+    (f & (S | Z | C)) | (n & X) | (n << 4 & Y) | if bc != 0 { P } else { 0 }
+}
+
+/// CPI and CPD: S Z H from A - (HL), N set, C stays, P/V set while BC is not 0; with
+/// n = A - (HL) - H, Y is n's bit 1 and X its bit 3.
+pub fn block_cp_flags(f: u8, a: u8, v: u8, bc: u16) -> u8 {
+    let (r, fl) = sub8(a, v, 0);
+    let n = r.wrapping_sub(if fl & H != 0 { 1 } else { 0 });
+    (fl & (S | Z | H)) | N | (f & C) | (n & X) | (n << 4 & Y) | if bc != 0 { P } else { 0 }
+}
+
+/// INI IND OUTI OUTD: S Z Y X from B (after its decrement), N the byte's bit 7, H and C set when
+/// k (the byte plus C + 1 or C - 1 for the inputs, plus L after its step for the outputs) passes
+/// 255, P/V the parity of (k & 7) ^ B.
+pub fn block_io_flags(b: u8, v: u8, k: u16) -> u8 {
+    let mut f = szyx(b) | parity((k as u8 & 7) ^ b);
+    if v & 0x80 != 0 {
+        f |= N;
+    }
+    if k > 0xFF {
+        f |= H | C;
+    }
+    f
+}
+
 /// RLCA, RRCA, RLA, RRA (`kind` 0-3, the opcode's bits 5-3): S Z P/V stay, H and N clear.
 pub fn rot_acc(kind: u8, a: u8, f: u8) -> (u8, u8) {
     let (r, carry) = match kind & 3 {
@@ -153,8 +265,43 @@ pub fn rot_acc(kind: u8, a: u8, f: u8) -> (u8, u8) {
 }
 
 impl Z80 {
-    /// B C D E H L (index 6 is (HL), which is a memory cycle, not a register) A.
+    /// HL, or IX in the DD table and IY in the FD table.
+    pub fn hl_reg(&self) -> u16 {
+        match self.prog {
+            Program::Instr(Table::Dd, _) => self.ix,
+            Program::Instr(Table::Fd, _) => self.iy,
+            _ => self.hl,
+        }
+    }
+
+    pub fn set_hl_reg(&mut self, v: u16) {
+        match self.prog {
+            Program::Instr(Table::Dd, _) => self.ix = v,
+            Program::Instr(Table::Fd, _) => self.iy = v,
+            _ => self.hl = v,
+        }
+    }
+
+    /// B C D E H L (index 6 is (HL), which is a memory cycle, not a register) A; in the DD and FD
+    /// tables IXH IXL or IYH IYL in place of H L.
     pub fn reg8(&self, i: u8) -> u8 {
+        match i & 7 {
+            4 => (self.hl_reg() >> 8) as u8,
+            5 => self.hl_reg() as u8,
+            _ => self.reg8_real(i),
+        }
+    }
+
+    pub fn set_reg8(&mut self, i: u8, v: u8) {
+        match i & 7 {
+            4 => self.set_hl_reg((self.hl_reg() & 0x00FF) | (v as u16) << 8),
+            5 => self.set_hl_reg((self.hl_reg() & 0xFF00) | v as u16),
+            _ => self.set_reg8_real(i, v),
+        }
+    }
+
+    /// B C D E H L A whatever the table (the register beside an (IX+d) operand).
+    pub fn reg8_real(&self, i: u8) -> u8 {
         match i & 7 {
             0 => (self.bc >> 8) as u8,
             1 => self.bc as u8,
@@ -167,7 +314,7 @@ impl Z80 {
         }
     }
 
-    pub fn set_reg8(&mut self, i: u8, v: u8) {
+    pub fn set_reg8_real(&mut self, i: u8, v: u8) {
         let hi = |r: u16| (r & 0x00FF) | (v as u16) << 8;
         let lo = |r: u16| (r & 0xFF00) | v as u16;
         match i & 7 {
@@ -182,12 +329,12 @@ impl Z80 {
         }
     }
 
-    /// BC DE HL SP (`i` 0-3), or with `af` AF in place of SP.
+    /// BC DE HL SP (`i` 0-3), or with `af` AF in place of SP; IX or IY for HL in DD and FD.
     pub fn reg16(&self, i: u8, af: bool) -> u16 {
         match i & 3 {
             0 => self.bc,
             1 => self.de,
-            2 => self.hl,
+            2 => self.hl_reg(),
             _ if af => self.af,
             _ => self.sp,
         }
@@ -197,7 +344,7 @@ impl Z80 {
         match i & 3 {
             0 => self.bc = v,
             1 => self.de = v,
-            2 => self.hl = v,
+            2 => self.set_hl_reg(v),
             _ if af => self.af = v,
             _ => self.sp = v,
         }
@@ -286,10 +433,12 @@ pub fn dec_rr(c: &mut Z80) {
     let i = c.t.opcode >> 4;
     c.set_reg16(i, c.reg16(i, false).wrapping_sub(1), false);
 }
+/// ADD HL,rr (ADD IX,rr, ADD IY,rr): MEMPTR = the old HL + 1.
 pub fn add_hl_rr(c: &mut Z80) {
-    let (hl, f) = add16(c.hl, c.reg16(c.t.opcode >> 4, false), c.f());
-    c.memptr = c.hl.wrapping_add(1);
-    c.hl = hl;
+    let hl = c.hl_reg();
+    let (r, f) = add16(hl, c.reg16(c.t.opcode >> 4, false), c.f());
+    c.memptr = hl.wrapping_add(1);
+    c.set_hl_reg(r);
     c.set_f(f);
 }
 pub fn rot_a(c: &mut Z80) {
@@ -325,17 +474,19 @@ pub fn ex_de_hl(c: &mut Z80) {
 }
 /// EX (SP),HL: HL gets the word read into `t.data`, which becomes the old HL to write back.
 pub fn ex_sp_hl(c: &mut Z80) {
-    std::mem::swap(&mut c.t.data, &mut c.hl);
-    c.memptr = c.hl;
+    let old = c.hl_reg();
+    c.set_hl_reg(c.t.data);
+    c.t.data = old;
+    c.memptr = c.hl_reg();
 }
 pub fn sp_addr(c: &mut Z80) {
     c.t.addr = c.sp;
 }
 pub fn load_sp_hl(c: &mut Z80) {
-    c.sp = c.hl;
+    c.sp = c.hl_reg();
 }
 pub fn jp_hl(c: &mut Z80) {
-    c.pc = c.hl;
+    c.pc = c.hl_reg();
 }
 pub fn di(c: &mut Z80) {
     c.iff1 = false;
@@ -426,10 +577,235 @@ pub fn abs_addr(c: &mut Z80) {
     c.t.addr = c.t.data;
     c.memptr = c.t.addr.wrapping_add(1);
 }
-pub fn st_hl_abs(c: &mut Z80) {
+/// LD (nn),HL and ED's LD (nn),rr (the register pair in the opcode's bits 5-4).
+pub fn st_rr_abs(c: &mut Z80) {
     abs_addr(c);
-    c.t.data = c.hl;
+    c.t.data = c.reg16(c.t.opcode >> 4, false);
 }
-pub fn ld_hl_abs(c: &mut Z80) {
-    c.hl = c.t.data;
+/// LD HL,(nn) and ED's LD rr,(nn).
+pub fn ld_rr_abs(c: &mut Z80) {
+    c.set_reg16(c.t.opcode >> 4, c.t.data, false);
+}
+
+// CB: the register forms, the memory forms on `t.data`, and DDCB/FDCB's copy to a register.
+
+pub fn cb_reg(c: &mut Z80) {
+    let op = c.t.opcode;
+    let v = c.reg8(op);
+    if op >> 6 == 1 {
+        c.set_f(bit(op >> 3, v, v, c.f()));
+    } else {
+        let (r, f) = cb_op(op, v, c.f());
+        c.set_reg8(op, r);
+        c.set_f(f);
+    }
+}
+/// BIT n,(HL) and BIT n,(IX+d): Y and X from MEMPTR's high byte.
+pub fn cb_bit_data(c: &mut Z80) {
+    c.set_f(bit(c.t.opcode >> 3, c.t.data as u8, (c.memptr >> 8) as u8, c.f()));
+}
+pub fn cb_data(c: &mut Z80) {
+    let (r, f) = cb_op(c.t.opcode, c.t.data as u8, c.f());
+    c.t.data = r as u16;
+    c.set_f(f);
+}
+/// DDCB/FDCB other than BIT: the result also goes to the register the opcode's bits 2-0 name
+/// (undocumented), unless they name (HL).
+pub fn index_cb_data(c: &mut Z80) {
+    cb_data(c);
+    if c.t.opcode & 7 != 6 {
+        c.set_reg8_real(c.t.opcode, c.t.data as u8);
+    }
+}
+
+// DD and FD: the (IX+d) operand.
+
+/// The displacement read into `t.data` gives the address IX+d (IY+d), which MEMPTR takes.
+pub fn index_disp(c: &mut Z80) {
+    c.t.addr = c.hl_reg().wrapping_add(c.t.data as u8 as i8 as u16);
+    c.memptr = c.t.addr;
+}
+/// DDCB/FDCB: the opcode byte, read after the displacement, becomes `t.opcode`.
+pub fn opcode_from_data(c: &mut Z80) {
+    c.t.opcode = c.t.data as u8;
+}
+pub fn load_real_from_data(c: &mut Z80) {
+    c.set_reg8_real(c.t.opcode >> 3, c.t.data as u8);
+}
+pub fn data_from_real(c: &mut Z80) {
+    c.t.data = c.reg8_real(c.t.opcode) as u16;
+}
+
+// ED.
+
+/// IN r,(C) and OUT (C),r: the port is BC, MEMPTR = BC + 1.
+pub fn bc_port(c: &mut Z80) {
+    c.t.addr = c.bc;
+    c.memptr = c.bc.wrapping_add(1);
+}
+/// IN r,(C): S Z Y X P from the byte, H N clear, C stays; IN (C) (r = 6) sets only the flags.
+pub fn in_r_c(c: &mut Z80) {
+    let v = c.t.data as u8;
+    let y = c.t.opcode >> 3 & 7;
+    if y != 6 {
+        c.set_reg8(y, v);
+    }
+    c.set_f(szyx(v) | parity(v) | (c.f() & C));
+}
+/// OUT (C),r; OUT (C),0 (r = 6) puts 0 out on the NMOS Z80.
+pub fn out_r_c(c: &mut Z80) {
+    bc_port(c);
+    let y = c.t.opcode >> 3 & 7;
+    c.t.data = if y == 6 { 0 } else { c.reg8(y) as u16 };
+}
+/// SBC HL,rr and ADC HL,rr (bit 3): MEMPTR = the old HL + 1.
+pub fn adc_sbc_hl(c: &mut Z80) {
+    let rr = c.reg16(c.t.opcode >> 4, false);
+    let (r, f) = if c.t.opcode & 0x08 != 0 { adc16(c.hl, rr, c.f() & C) } else { sbc16(c.hl, rr, c.f() & C) };
+    c.memptr = c.hl.wrapping_add(1);
+    c.hl = r;
+    c.set_f(f);
+}
+pub fn neg(c: &mut Z80) {
+    let (a, f) = sub8(0, c.a(), 0);
+    c.af = (a as u16) << 8 | f as u16;
+}
+/// RETN and RETI (and their mirrors): IFF1 gets IFF2 back.
+pub fn retn(c: &mut Z80) {
+    ret_go(c);
+    c.iff1 = c.iff2;
+}
+/// IM 0, IM 0/1 (which acts as 0), IM 1, IM 2 from the opcode's bits 4-3, mirrors included.
+pub fn im(c: &mut Z80) {
+    c.im = [0, 0, 1, 2][(c.t.opcode >> 3 & 3) as usize];
+}
+pub fn ld_i_a(c: &mut Z80) {
+    c.i = c.a();
+}
+pub fn ld_r_a(c: &mut Z80) {
+    c.r = c.a();
+}
+/// LD A,I and LD A,R: S Z Y X from the value, H N clear, P/V = IFF2, C stays.
+pub fn ld_a_ir(c: &mut Z80) {
+    let v = if c.t.opcode == 0x57 { c.i } else { c.r };
+    c.set_a(v);
+    c.set_f(szyx(v) | (c.f() & C) | if c.iff2 { P } else { 0 });
+}
+/// RRD and RLD read (HL); MEMPTR = HL + 1.
+pub fn rxd_addr(c: &mut Z80) {
+    c.t.addr = c.hl;
+    c.memptr = c.hl.wrapping_add(1);
+}
+/// RRD (opcode $67) and RLD ($6F): the digits turn through A's low nibble and (HL)'s two; S Z Y X
+/// P from A, H N clear, C stays.
+pub fn rxd(c: &mut Z80) {
+    let (a, m) = (c.a(), c.t.data as u8);
+    let (na, nm) = if c.t.opcode == 0x67 {
+        (a & 0xF0 | m & 0x0F, a << 4 | m >> 4)
+    } else {
+        (a & 0xF0 | m >> 4, m << 4 | a & 0x0F)
+    };
+    c.t.data = nm as u16;
+    c.set_a(na);
+    c.set_f(szyx(na) | parity(na) | (c.f() & C));
+}
+
+// The block instructions. The opcode's bit 3 is the direction (set: decrement), bit 4 the repeat.
+
+fn step_dir(c: &Z80, v: u16) -> u16 {
+    if c.t.opcode & 0x08 != 0 {
+        v.wrapping_sub(1)
+    } else {
+        v.wrapping_add(1)
+    }
+}
+/// LDI: after the read from (HL), the write goes to (DE).
+pub fn ld_block_dest(c: &mut Z80) {
+    c.t.addr = c.de;
+}
+pub fn ld_block(c: &mut Z80) {
+    c.hl = step_dir(c, c.hl);
+    c.de = step_dir(c, c.de);
+    c.bc = c.bc.wrapping_sub(1);
+    c.set_f(block_ld_flags(c.f(), c.a(), c.t.data as u8, c.bc));
+}
+/// CPI: MEMPTR + 1, CPD: MEMPTR - 1.
+pub fn cp_block(c: &mut Z80) {
+    c.hl = step_dir(c, c.hl);
+    c.bc = c.bc.wrapping_sub(1);
+    c.memptr = step_dir(c, c.memptr);
+    c.set_f(block_cp_flags(c.f(), c.a(), c.t.data as u8, c.bc));
+}
+/// INI: the port is BC, MEMPTR = BC + 1 (IND: BC - 1) with B before its decrement.
+pub fn in_block_port(c: &mut Z80) {
+    c.t.addr = c.bc;
+    c.memptr = step_dir(c, c.bc);
+}
+/// INI: the byte read goes to (HL).
+pub fn in_block_dest(c: &mut Z80) {
+    c.t.addr = c.hl;
+}
+pub fn in_block(c: &mut Z80) {
+    let v = c.t.data as u8;
+    let k = v as u16 + (step_dir(c, c.bc) & 0xFF);
+    c.bc = c.bc.wrapping_sub(0x0100);
+    c.hl = step_dir(c, c.hl);
+    c.set_f(block_io_flags((c.bc >> 8) as u8, v, k));
+}
+/// OUTI: B counts down first, then (HL) is read.
+pub fn out_block_src(c: &mut Z80) {
+    c.bc = c.bc.wrapping_sub(0x0100);
+    c.t.addr = c.hl;
+}
+/// OUTI: the port is BC with B decremented, MEMPTR = BC + 1 (OUTD: BC - 1).
+pub fn out_block_port(c: &mut Z80) {
+    c.hl = step_dir(c, c.hl);
+    c.t.addr = c.bc;
+    c.memptr = step_dir(c, c.bc);
+}
+pub fn out_block(c: &mut Z80) {
+    let v = c.t.data as u8;
+    c.set_f(block_io_flags((c.bc >> 8) as u8, v, v as u16 + (c.hl & 0xFF)));
+}
+pub fn ld_block_done(c: &Z80) -> bool {
+    c.bc == 0
+}
+pub fn cp_block_done(c: &Z80) -> bool {
+    c.bc == 0 || c.f() & Z != 0
+}
+pub fn io_block_done(c: &Z80) -> bool {
+    c.bc >> 8 == 0
+}
+/// A repeat of LDIR, LDDR, CPIR, CPDR: PC goes back to the instruction, MEMPTR = its address + 1.
+pub fn block_repeat_memptr(c: &mut Z80) {
+    c.pc = c.pc.wrapping_sub(2);
+    c.memptr = c.pc.wrapping_add(1);
+}
+/// A repeat of INIR, INDR, OTIR, OTDR: PC goes back to the instruction.
+pub fn block_repeat(c: &mut Z80) {
+    c.pc = c.pc.wrapping_sub(2);
+}
+
+// Interrupts.
+
+/// The interrupt's push: the address the interrupted program goes on at.
+pub fn int_push(c: &mut Z80) {
+    c.t.data = c.pc;
+}
+/// Mode 1, and the NMI's call: PC and MEMPTR = the handler.
+pub fn im1_go(c: &mut Z80) {
+    c.pc = 0x38;
+    c.memptr = 0x38;
+}
+pub fn nmi_go(c: &mut Z80) {
+    c.pc = 0x66;
+    c.memptr = 0x66;
+}
+/// Mode 2: the vector is at I << 8 | the byte the acknowledge read.
+pub fn im2_addr(c: &mut Z80) {
+    c.t.addr = (c.i as u16) << 8 | c.t.opcode as u16;
+}
+pub fn im2_go(c: &mut Z80) {
+    c.pc = c.t.data;
+    c.memptr = c.t.data;
 }

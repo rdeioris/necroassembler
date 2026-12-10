@@ -10,7 +10,11 @@
 //! The bus is asked on the T-state where the Z80 samples WAIT (T2, or for I/O the automatic wait
 //! state after it); a `Wait` answer repeats that T-state, so each adds one. While BUSREQ is
 //! asserted the Z80 stops at the start of its next memory or I/O cycle (internal cycles go on)
-//! and `tick` answers `BusStopped` until it is released.
+//! and `tick` answers `BusStopped` until it is released. BUSREQ is sampled on T1 of the next
+//! memory or I/O machine cycle and never during internal cycles: a deliberate simplification. The
+//! Zilog manual samples it on the last T-state of each machine cycle, one T-state earlier, and the
+//! chip also grants the bus between an internal cycle and the next (before JR's 5 T-states, or
+//! (IX+d)'s); the grant here can come up to a few T-states later than on the chip.
 //!
 //! An instruction starts with the `Next` program: an M1 fetch, then `Decode` jumps to the
 //! fetched opcode's program in the unprefixed table. A prefix's program is another M1 and a
@@ -19,6 +23,19 @@
 //! and no interrupt comes between a prefix and its opcode. When an instruction's program ends the
 //! Z80 retires it and takes, in this order: an NMI (its rising edge seen since), an INT (INT
 //! asserted with IFF1 set, not right after EI), HALT's next idle M1, or the next instruction.
+//!
+//! Accepting an INT clears IFF1 and IFF2 and runs the mode's program, which starts with the
+//! acknowledge cycle: an M1 with IORQ instead of MREQ, 4 T-states and the 2 wait states the Z80
+//! adds itself, its refresh counting R. It reads no memory; the byte the device puts on the data
+//! bus comes from `Z80Bus::int_ack` (by default $FF, which is what the Mega Drive leaves there).
+//! Mode 0 runs that byte as an instruction, and only a restart (`RST p`) is supported: the core
+//! jumps to the byte's bits 5-3 as RST does ($FF: `RST 38h`), 13 T-states in all. Mode 1 is
+//! `RST 38h` whatever the byte, 13 T-states. Mode 2 reads the handler's address at
+//! I << 8 | the byte, 19 T-states. An NMI clears IFF1 (IFF2 keeps the state to restore), reads the
+//! byte at PC in an M1 of 5 T-states and ignores it, and calls $0066: 11 T-states. Both push the
+//! address of the instruction they interrupted (after a HALT, the one after it) and leave HALT.
+//! An INT accepted right after `LD A,I` or `LD A,R` clears that instruction's P/V (the NMOS chip
+//! latches IFF2 into it after the acknowledge has cleared IFF2); an NMI does not, as IFF2 stays.
 
 pub mod bus;
 mod decode;
@@ -41,6 +58,10 @@ const MEM_BUS_T: u8 = 1;
 /// inserts after T2 on every I/O cycle.
 const IO_T: u8 = 4;
 const IO_BUS_T: u8 = 2;
+/// T-states of an interrupt acknowledge (an M1 with its 2 automatic wait states), and the one the
+/// data bus byte is taken on (the second wait state, where WAIT would be sampled).
+const INTA_T: u8 = 6;
+const INTA_BUS_T: u8 = 3;
 
 /// What the last T-state did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +95,7 @@ impl Table {
     const ALL: [Table; 7] = [Table::Main, Table::Cb, Table::Ed, Table::Dd, Table::Fd, Table::DdCb, Table::FdCb];
 
     fn index(self) -> usize {
-        Table::ALL.iter().position(|&t| t == self).unwrap()
+        self as usize
     }
 
     /// The bytes before the opcode, as the panels and messages show them.
@@ -111,8 +132,11 @@ pub enum At {
 pub enum Op {
     /// M1: `t.opcode` <- (PC), PC + 1, R + 1.
     Fetch,
-    /// HALT's M1: reads at PC and ignores the byte; PC stays, R + 1.
+    /// An M1 whose byte is ignored (HALT's, an NMI's): reads at PC; PC stays, R + 1.
     HaltFetch,
+    /// An interrupt acknowledge: an M1 of 6 T-states (2 of them the automatic wait states) that
+    /// takes the data bus byte from `Z80Bus::int_ack` into `t.opcode`; R + 1.
+    IntAck,
     /// Goes on with `t.opcode`'s program in a table (the instruction goes on: nothing retires).
     Decode(Table),
     /// A memory read into `t.data`'s low byte, or with `hi` its high byte.
@@ -129,8 +153,6 @@ pub enum Op {
     Do(fn(&mut Z80)),
     /// Goes to op `to` when the condition holds.
     Jump(fn(&Z80) -> bool, u8),
-    /// Not emulated yet: panics, naming the opcode.
-    Unimplemented,
 }
 
 /// What a program is, so its ops can be found again after a restore.
@@ -172,8 +194,8 @@ fn build(p: Program) -> Vec<Op> {
         Program::Next => vec![Op::Fetch, Op::Decode(Table::Main)],
         Program::Halted => vec![Op::HaltFetch],
         Program::Instr(table, op) => decode::decode(table, op),
-        // Task 3: the interrupt responses
-        Program::Int(_) | Program::Nmi => vec![Op::Unimplemented],
+        Program::Int(mode) => decode::interrupt(mode),
+        Program::Nmi => decode::nmi(),
     }
 }
 
@@ -382,14 +404,13 @@ impl Z80 {
                 Op::Jump(cond, to) => self.op = if cond(self) { to } else { self.op + 1 },
                 Op::Decode(table) => self.enter(Program::Instr(table, self.t.opcode)),
                 Op::Internal(0) => self.op += 1,
-                Op::Unimplemented => panic!("Z80: {} at {:04X} is not emulated yet", self.name(), self.instr_pc),
                 _ => return,
             }
         }
     }
 
-    /// The program's name for messages: `opcode CB 00`, `NMI`.
-    fn name(&self) -> String {
+    /// The program's name for the panels: `opcode CB 00`, `NMI`.
+    pub fn program_name(&self) -> String {
         match self.prog {
             Program::Instr(t, op) => format!("opcode {}{op:02X}", t.prefix()),
             Program::Next => "opcode fetch".to_string(),
@@ -403,6 +424,7 @@ impl Z80 {
     fn bus_clock(&mut self, op: Op, bus: &mut impl Z80Bus) -> Option<bool> {
         let (len, bus_t) = match op {
             Op::Fetch | Op::HaltFetch => (M1_T, MEM_BUS_T),
+            Op::IntAck => (INTA_T, INTA_BUS_T),
             Op::Read { .. } | Op::Write { .. } => (MEM_T, MEM_BUS_T),
             Op::In | Op::Out => (IO_T, IO_BUS_T),
             _ => unreachable!("not a bus op"),
@@ -449,6 +471,7 @@ impl Z80 {
             Op::Write { at, hi } => bus.write(self.address(at), self.byte(hi)),
             Op::In => bus.io_read(self.t.addr),
             Op::Out => bus.io_write(self.t.addr, self.t.data as u8),
+            Op::IntAck => Access::Ready(bus.int_ack()),
             _ => unreachable!("not a bus op"),
         }
     }
@@ -468,6 +491,10 @@ impl Z80 {
                 self.refresh();
             }
             Op::HaltFetch => self.refresh(),
+            Op::IntAck => {
+                self.t.opcode = v;
+                self.refresh();
+            }
             Op::Read { at, hi } => {
                 self.t.data =
                     if hi { (self.t.data & 0xFF) | (v as u16) << 8 } else { (self.t.data & 0xFF00) | v as u16 };
@@ -496,9 +523,16 @@ impl Z80 {
         let next = if self.nmi_pending {
             self.nmi_pending = false;
             self.halted = false;
+            self.iff1 = false;
             Program::Nmi
         } else if self.iff1 && !after_ei && bus.int() {
+            // LD A,I and LD A,R: the NMOS chip's P/V reads the IFF2 the acknowledge clears
+            if matches!(self.prog, Program::Instr(Table::Ed, 0x57 | 0x5F)) {
+                self.set_f(self.f() & !exec::P);
+            }
             self.halted = false;
+            self.iff1 = false;
+            self.iff2 = false;
             Program::Int(self.im)
         } else if self.halted {
             Program::Halted
