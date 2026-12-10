@@ -20,6 +20,10 @@
 //! `unmapped` stop: a console locks up there. The window access is not a 68000 bus cycle: it
 //! doesn't touch the 68000's open bus or its read and write watchpoints; the `z80bank` breakpoint
 //! sees it (`happened.z80_bank`).
+//!
+//! The VDP's ports at $7F00-$7F1F (the PSG's included) are on the 68000's bus too: an access there
+//! takes the bus the same way, with the same wait and the same 68000 stall (`Z80::vdp_port` tells
+//! the two apart for the lanes and the state), but the `z80bank` breakpoint doesn't see it.
 
 use super::bus::System;
 use super::m68k::bus::Kind;
@@ -204,7 +208,7 @@ impl Z80Bus for Z80Side<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::genesis::m68k::Z80_BANK;
+    use crate::genesis::m68k::{Z80_BANK, Z80_VDP_PORT};
     use crate::genesis::timing::{CPU_PER_FRAME, M68K_BANK_STALL, VINT_LINE, Z80_BANK_WAIT};
     use crate::genesis::z80::BankAccess;
     use crate::genesis::{Breakpoint, Genesis};
@@ -345,7 +349,9 @@ mod tests {
         let z80: Vec<&str> = t.runs.iter().filter(|r| r.lane == Lane::Z80).map(|r| r.text.as_str()).collect();
         assert!(z80.contains(&"VDP port: holding the 68000's bus"), "{z80:?}");
         assert!(!z80.iter().any(|r| r.starts_with("bank window")), "{z80:?}");
-        assert!(t.runs.iter().any(|r| r.lane == Lane::Wait && r.text == Z80_BANK), "the 68000 lost clocks to the Z80");
+        let wait: Vec<&str> = t.runs.iter().filter(|r| r.lane == Lane::Wait).map(|r| r.text.as_str()).collect();
+        assert!(wait.contains(&Z80_VDP_PORT), "the 68000 lost clocks to the Z80: {wait:?}");
+        assert!(!wait.contains(&Z80_BANK), "{wait:?}");
         assert!(g.sys.happened.z80_bank.is_none(), "not a bank window access");
         let mut alone = machine(&COUNTING, &vdp_read);
         alone.sys.z80.write_reset(0);
@@ -562,6 +568,54 @@ mod tests {
         assert_eq!(points(&ta).len(), 2, "two interrupts: {:?}", points(&ta));
         assert_eq!(log(&ta), log(&tb));
         assert_eq!(points(&ta), points(&tb));
+    }
+
+    #[test]
+    fn a_snapshot_in_the_middle_of_a_vdp_port_access_replays_the_same_lanes() {
+        // LD A,($7F08) ; LD ($1000),A ; JR 0: the V counter, forever
+        let vdp_read = [0x3A, 0x08, 0x7F, 0x32, 0x00, 0x10, 0x18, 0xF8];
+        let mut a = machine(&COUNTING, &vdp_read);
+        let mut t = Trace::default();
+        // in a VDP port access, its wait states running, a few accesses in
+        while !(a.sys.z80.vdp_port && matches!(a.sys.z80.bank_access, BankAccess::Holding(1..)) && a.cycle() > 500) {
+            a.tick(&mut t);
+            assert!(a.cycle() < CPU_PER_FRAME);
+        }
+        let busowner = |g: &Genesis| {
+            let s = g.state_json(&|_| None);
+            let at = s.find("\"busowner\":").unwrap();
+            s[at..at + 30].to_string()
+        };
+        assert!(busowner(&a).starts_with("\"busowner\":\"Z80 VDP port\""), "{}", busowner(&a));
+        let mut w = Writer::new();
+        a.save(&mut w);
+        let mut b = machine(&COUNTING, &[]);
+        let mut r = Reader::new(&w.buf);
+        b.restore(&mut r);
+        assert!(r.done());
+        for (mb, ma) in b.memories_mut().into_iter().zip(a.memories()) {
+            mb.write_slice(0, ma.bytes());
+        }
+        assert!(b.sys.z80.vdp_port, "restored as a VDP port access");
+        assert_eq!(busowner(&a), busowner(&b));
+        assert_eq!(a.state_hash(), b.state_hash());
+        let (mut ta, mut tb) = (Trace::on(), Trace::on());
+        for _ in 0..20_000 {
+            a.tick(&mut ta);
+            b.tick(&mut tb);
+        }
+        assert_eq!(a.state_hash(), b.state_hash());
+        let log = |t: &Trace| -> Vec<(u64, u64, String)> {
+            t.runs
+                .iter()
+                .filter(|r| matches!(r.lane, Lane::Z80 | Lane::Wait))
+                .map(|r| (r.from, r.to, r.text.clone()))
+                .collect()
+        };
+        let first = |t: &Trace| t.runs.iter().find(|r| r.lane == Lane::Z80).map(|r| r.text.clone());
+        assert_eq!(first(&tb).as_deref(), Some("VDP port: holding the 68000's bus"), "the run it was in");
+        assert!(log(&ta).iter().any(|(_, _, s)| s == Z80_VDP_PORT), "{:?}", log(&ta));
+        assert_eq!(log(&ta), log(&tb));
     }
 
     #[test]

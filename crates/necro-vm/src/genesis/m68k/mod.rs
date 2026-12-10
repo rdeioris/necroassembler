@@ -110,7 +110,7 @@ pub struct Temps {
 
 /// The wait causes the 68000 and the buses give, so `waiting` can be saved as an index. A cause
 /// missing here can't be saved: add it.
-const CAUSES: &[&str] = &[BUS_GRANTED, "test", STOPPED, VPA, VDP_FIFO_FULL, VDP_READ, REFRESH, Z80_BANK];
+const CAUSES: &[&str] = &[BUS_GRANTED, "test", STOPPED, VPA, VDP_FIFO_FULL, VDP_READ, REFRESH, Z80_BANK, Z80_VDP_PORT];
 
 /// The cause shown while STOP waits for an interrupt or a trace.
 pub const STOPPED: &str = "stopped";
@@ -136,6 +136,10 @@ pub const BUS_GRANTED: &str = "bus granted to DMA";
 
 /// The cause the Mega Drive's bus gives while the Z80's bank window holds the 68000's bus.
 pub const Z80_BANK: &str = "Z80 bank access";
+
+/// The cause the Mega Drive's bus gives while a Z80 access to the VDP's ports ($7F00-$7F1F)
+/// holds the 68000's bus.
+pub const Z80_VDP_PORT: &str = "Z80 VDP port access";
 
 /// SR's bits the 68000 has: T, S, I2-I0, X, N, Z, V, C.
 const SR_MASK: u16 = 0xA71F;

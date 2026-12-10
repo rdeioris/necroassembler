@@ -193,7 +193,7 @@ z80_code:
                 dc.b    $ED,$A0                 ; $010F LDI                         A+(HL) = 08h: X from bit 3, Y from bit 1
                 dc.b    $CD,$91,$01             ; $0111 CALL save
                 dc.b    $3E,$1B                 ; $0114 LD A,$1B
-                dc.b    $ED,$A8                 ; $0116 LDD                         A+(HL) = 1B+(zero+1)
+                dc.b    $ED,$A8                 ; $0116 LDD                         A+(HL) = 1Bh + 00h, the byte after seven
                 dc.b    $CD,$91,$01             ; $0118 CALL save
                 dc.b    $01,$28,$00             ; $011B LD BC,$0028
                 dc.b    $C5                     ; $011E PUSH BC

@@ -17,10 +17,11 @@
 //!
 //! The Z80 sees the cartridge through a 32 KB window at $8000-$FFFF (`z80bus.rs`). Which 32 KB is
 //! chosen by the 9-bit bank register at $6000: each write shifts its bit 0 in from the top, so nine
-//! writes load it, lowest address bit first. An access through the window takes the 68000's bus:
-//! it waits for the 68000 to end the bus cycle it is in (`BankAccess::Waiting`), then holds the bus
-//! for `timing::Z80_BANK_WAIT` wait states (`Holding`), and keeps the 68000 off it for
-//! `timing::M68K_BANK_STALL` clocks from the take and at least until the access ends (`stall`).
+//! writes load it, lowest address bit first. An access through the window, or to the VDP's ports
+//! at $7F00-$7F1F (`vdp_port`), takes the 68000's bus: it waits for the 68000 to end the bus cycle
+//! it is in (`BankAccess::Waiting`), then holds the bus for `timing::Z80_BANK_WAIT` wait states
+//! (`Holding`), and keeps the 68000 off it for `timing::M68K_BANK_STALL` clocks from the take and
+//! at least until the access ends (`stall`).
 
 use super::timing::{M68K_BANK_STALL, MCLK_PER_Z80, Z80_BANK_WAIT};
 use crate::z80::Z80 as Core;
@@ -29,7 +30,7 @@ use crate::{Component, PagedMem, Reader, Writer};
 /// Size of the Z80's RAM.
 pub const RAM_SIZE: usize = 8 * 1024;
 
-/// Where an access through the bank window is.
+/// Where an access to the 68000's bus (through the bank window or to the VDP's ports) is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BankAccess {
     /// None in progress.
@@ -61,7 +62,7 @@ pub struct Z80 {
     /// The access in `bank_access` is to the VDP's ports at $7F00-$7F1F, not through the bank
     /// window.
     pub vdp_port: bool,
-    /// 68000 clocks the 68000 is still kept off its bus by the last bank window access.
+    /// 68000 clocks the 68000 is still kept off its bus by the last bank window or VDP port access.
     pub stall: u8,
     /// The cycle the instruction on the `Z80` lane began on: the key of its run.
     pub run_start: u64,
@@ -313,6 +314,7 @@ mod tests {
             granted: true,
             mclk: 9,
             bank_access: BankAccess::Holding(2),
+            vdp_port: true,
             stall: 5,
             run_start: 777,
             ..Z80::default()
@@ -326,6 +328,7 @@ mod tests {
         assert!(r.done());
         assert_eq!((b.busreq, b.reset, b.bank, b.granted), (true, false, 0x123, true));
         assert_eq!((b.mclk, b.bank_access, b.stall, b.run_start), (9, BankAccess::Holding(2), 5, 777));
+        assert!(b.vdp_port, "a VDP port access, not the bank window");
         assert_eq!(b.core, a.core);
     }
 }

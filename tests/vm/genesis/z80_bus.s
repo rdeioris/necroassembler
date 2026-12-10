@@ -6,7 +6,9 @@
 ;  1  BUSREQ reads 1 in bit 8 before anything asked for the bus
 ;  2  asking for the bus: bit 8 still reads 1 while the Z80 is held in reset, and 0 (granted)
 ;     once the reset is released
-;  3  the Z80's RAM: 32 bytes written and read back, and the mirror at $A02000
+;  3  the Z80's RAM: 32 bytes written and read back, and the mirror at $A02000; then JR $ at
+;     $0000 parks the Z80 once it runs (the pattern run as code would depend on the reset
+;     registers, which MAME, BlastEm and necro-vm leave differently)
 ;  4  the YM2612: registers written through both ports, then the status's busy bit clears (it
 ;     reads 0 at once here; BlastEm 1.0 sets it for a while after a write)
 ;  5  the bank register: nine writes

@@ -73,10 +73,14 @@ pub const MCLK_PER_Z80: u32 = 15;
 /// 68000's bus cycle to end, the 68000 waits only if it wants its bus meanwhile) are the pair, of
 /// 0-3 and 6-12 tried, closest to BlastEm's busy counts; the quiet 68000 can't lose what BlastEm's
 /// does without stopping it off the bus, which the MC68000's BR/BG arbitration doesn't do.
+///
+/// The Z80's VDP port accesses take the same costs: only a read of the HV counter at $7F08 was
+/// measured (BlastEm 1.0 times it as its window accesses); writes there, the PSG's at $7F11
+/// included, are assumed to cost the same.
 pub const Z80_BANK_WAIT: u8 = 2;
 /// 68000 clocks the 68000 is kept off its bus from the clock a Z80 access takes it (and at least
-/// until the access ends): a bus cycle it starts meanwhile waits ("Z80 bank access" on the Wait
-/// lane). ESTIMATE, fitted to BlastEm 1.0 with `Z80_BANK_WAIT` (see there); MAME 0.276 has none.
+/// until the access ends): a bus cycle it starts meanwhile waits ("Z80 bank access" or "Z80 VDP
+/// port access" on the Wait lane). ESTIMATE, fitted to BlastEm 1.0 with `Z80_BANK_WAIT` (see there); MAME 0.276 has none.
 pub const M68K_BANK_STALL: u8 = 7;
 /// Master clocks the VDP holds the Z80's INT asserted from the pixel where the 68000's VINT is
 /// raised (sampled at the end of each 68000 clock). ESTIMATE: the references disagree.

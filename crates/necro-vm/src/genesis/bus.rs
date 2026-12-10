@@ -53,7 +53,7 @@
 
 use super::io::Io;
 use super::m68k::bus::{Access, CpuBus, Kind, Reply};
-use super::m68k::{kind_name, BUS_GRANTED, REFRESH, VDP_FIFO_FULL, VDP_READ, VPA, Z80_BANK};
+use super::m68k::{kind_name, BUS_GRANTED, REFRESH, VDP_FIFO_FULL, VDP_READ, VPA, Z80_BANK, Z80_VDP_PORT};
 use super::sound::Sound;
 use super::timing::{DTACK_CLOCK, IACK_VPA_WAIT, MCLK_PER_CPU, REFRESH_CLOCKS, REFRESH_EVERY, REFRESH_FIRST};
 use super::vdp::Vdp;
@@ -562,14 +562,18 @@ impl CpuBus for System {
         self.vdp.ipl()
     }
 
-    /// The VDP's DMA from the 68000's bus, or the Z80's bank window.
+    /// The VDP's DMA from the 68000's bus, or the Z80's bank window or VDP port access.
     fn bus_requested(&self) -> bool {
         self.vdp.wants_bus() || self.z80.holds_68k_bus()
     }
 
     fn bus_request_cause(&self) -> &'static str {
         if self.z80.holds_68k_bus() {
-            Z80_BANK
+            if self.z80.vdp_port {
+                Z80_VDP_PORT
+            } else {
+                Z80_BANK
+            }
         } else {
             BUS_GRANTED
         }
