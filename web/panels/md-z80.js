@@ -3,17 +3,24 @@
 // read from the Z80's space (the WASM `z80_dasm`, the machine's own disassembler) with the line
 // running marked. A click on a line sets or clears a `z80pc` breakpoint there, Step Z80 runs until
 // the next Z80 instruction retires (a one-shot `z80step`), and an address opens the memory
-// window's `z80` space. "break on" offers the Mega Drive's menu of breakpoints (MD.breakMenu).
-// The breakpoints are this window's: kept in its layout, gone when it closes. The decoding is
+// window's `z80` space. "break on" offers the Z80's breakpoints (MD.breakMenu; the YM2612's are
+// the Sound window's). The breakpoints are this window's: kept in its layout, gone when it closes.
+// While the Z80 is held in reset or the 68000 holds its bus, Step Z80 says that the run goes on
+// until the Z80 runs again. It is drawn only while it can be seen. The decoding is
 // web/md-view.js's; nothing here is the playground's own, so the VS Code panel can mount it.
 
-import { MD, z80Html, dasmAround, hex } from "../md-view.js";
+import { MD, z80Html, dasmAround, hex, breakMenuHtml, bindBreakMenu } from "../md-view.js";
 
 const OWNER = "md-z80";
 const BEFORE = 8, LINES = 24;
+const STEP = "Run until the Z80's next instruction retires";
 
-const menuHtml = () => MD.breakMenu.map((m) => `<label class="t-check" title="${m.title}"><input type="checkbox" data-break="${m.id}"> ${m.label}</label>`
-  + (m.args ? `<select data-arg="${m.id}" aria-label="${m.label}: which">${m.args.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select>` : "")).join(" ");
+/** Step Z80's tooltip: while the Z80 can't run, the run goes on until the 68000 lets it. */
+export function stepTitle(z) {
+  if (z?.reset) return "The Z80 is held in reset: Step Z80 runs until the 68000 releases it and its next instruction retires";
+  if (z?.granted) return "The 68000 holds the Z80's bus: Step Z80 runs until the 68000 gives it back and the Z80's next instruction retires";
+  return STEP;
+}
 
 export default {
   kind: "md-z80",
@@ -22,24 +29,18 @@ export default {
   modes: ["md"],
   mount(root, ctx) {
     root.classList.add("dbg-panel");
-    root.innerHTML = `<div id="dbgz80"><div class="dbg-row"><button id="dbgz80step" title="Run until the Z80's next instruction retires">Step Z80</button>`
-      + ` <span id="dbgz80break"><span class="t-dim">break on</span> ${menuHtml()}</span></div><div id="dbgz80body"></div></div>`;
+    root.innerHTML = `<div id="dbgz80"><div class="dbg-row"><button id="dbgz80step" title="${STEP}">Step Z80</button>`
+      + ` <span id="dbgz80break"><span class="t-dim">break on</span> ${breakMenuHtml(MD.breakMenu)}</span></div><div id="dbgz80body"></div></div>`;
     const $ = (id) => root.querySelector("#" + id);
-    const body = $("dbgz80body"), menu = $("dbgz80break");
+    const body = $("dbgz80body");
     const S = () => ctx.session();
-    // z80pc breakpoints (4 hex digits), the menu's ({ id: argument }, "" for none), Step Z80's one-shot
+    // z80pc breakpoints (4 hex digits), the menu's, Step Z80's one-shot
     const bps = new Set(Array.isArray(ctx.state.bps) ? ctx.state.bps : []);
-    const breaks = { ...(ctx.state.breaks ?? {}) };
-    const args = Object.fromEntries(MD.breakMenu.map((m) => [m.id, breaks[m.id] ?? ""]));
     let stepping = false, last = null;
-
-    for (const m of MD.breakMenu) {
-      root.querySelector(`[data-break="${m.id}"]`).checked = m.id in breaks;
-      if (m.args) root.querySelector(`[data-arg="${m.id}"]`).value = args[m.id];
-    }
+    const menu = bindBreakMenu($("dbgz80break"), MD.breakMenu, ctx.state.breaks, () => apply(), ctx.signal);
 
     const list = () => [
-      ...MD.breakMenu.filter((m) => m.id in breaks).map((m) => (breaks[m.id] ? `${m.id}:${breaks[m.id]}` : m.id)),
+      ...menu.list(),
       ...[...bps].map((a) => "z80pc:" + a),
       ...(stepping ? ["z80step"] : []),
     ];
@@ -48,9 +49,11 @@ export default {
     function draw(s, prev) {
       const dbg = S()?.dbg;
       if (!s?.z80 || !dbg) return;
-      const z = s.z80, pc = parseInt(z.instr?.pc ?? z.pc, 16);
-      const lines = dasmAround((a, n) => (n > 0 ? JSON.parse(dbg.z80_dasm(a, n)) : []), pc, BEFORE, LINES);
       last = { s, prev };
+      if (root.offsetParent === null) return;
+      const z = s.z80, pc = parseInt(z.instr?.pc ?? z.pc, 16);
+      $("dbgz80step").title = stepTitle(z);
+      const lines = dasmAround((a, n) => (n > 0 ? JSON.parse(dbg.z80_dasm(a, n)) : []), pc, BEFORE, LINES);
       body.innerHTML = z80Html(z, prev?.z80, lines, new Set([...bps].map((a) => parseInt(a, 16))));
     }
     const redraw = () => { if (last) draw(last.s, last.prev); };
@@ -65,19 +68,6 @@ export default {
       else bps.add(at);
       apply();
       redraw();
-    }, { signal: ctx.signal });
-
-    menu.addEventListener("change", (e) => {
-      const { break: id, arg } = e.target.dataset;
-      if (arg) {
-        args[arg] = e.target.value;
-        if (!(arg in breaks)) return;
-        breaks[arg] = args[arg];
-      } else if (id) {
-        if (e.target.checked) breaks[id] = args[id] ?? "";
-        else delete breaks[id];
-      } else return;
-      apply();
     }, { signal: ctx.signal });
 
     $("dbgz80step").addEventListener("click", () => {
@@ -102,7 +92,8 @@ export default {
         stepping = false;
         S()?.setExtraBreakpoints([], OWNER);
       },
-      state: () => ({ bps: [...bps], breaks: { ...breaks } }),
+      resized: redraw,
+      state: () => ({ bps: [...bps], breaks: menu.breaks() }),
     };
   },
 };

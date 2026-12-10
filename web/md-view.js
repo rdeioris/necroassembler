@@ -2,9 +2,9 @@
 // machine shares): the 68000's instruction, prefetch, bus cycle and wait with their lines tinted
 // in the editor, its registers and SR, the system's lines (IPL, the bus owner, the Z80's bus,
 // reset and bank, the pad, TMSS), the decoding of the VDP's memories: CRAM colours, the frame
-// buffer, tiles, planes, sprites, and the pixel's source, and the Z80's registers, bus state and
-// disassembly. The VDP's window, which draws them, is web/panels/md-vdp.js; the Z80's is
-// web/panels/md-z80.js.
+// buffer, tiles, planes, sprites, and the pixel's source, the Z80's registers, bus state and
+// disassembly, and the YM2612's and the PSG's state. The VDP's window, which draws them, is
+// web/panels/md-vdp.js; the Z80's is web/panels/md-z80.js; the Sound window is web/panels/md-sound.js.
 
 import { heldNames } from "./pad.js";
 
@@ -305,6 +305,156 @@ export function dasmAround(dasm, pc, before = 8, count = 24) {
   return [...prefix, ...dasm(pc, count - prefix.length)];
 }
 
+// ---- the Sound window (web/panels/md-sound.js): the YM2612 and the PSG ----
+
+/** The YM2612's sample rate, as the machine's description gives it (`audio.rate`). */
+const YM_HZ = 53267;
+/** Samples per step of the LFO's 7-bit counter, by rate ($22 bits 2-0), as genesis/sound/ym/lfo.rs. */
+const LFO_PERIODS = [108, 77, 71, 67, 62, 44, 8, 5];
+/** An operator's attenuation at its quietest (10 bits), and the PSG's volume that is off. */
+const MAX_ATT = 1023, PSG_OFF = 15;
+
+/** Each algorithm's four operators (1-4) placed on a grid ([column, row]), the modulations
+ *  between them ([from, to]) and its carriers, the operators heard: from the YM2612's manual. */
+export const ALGORITHMS = [
+  { at: [[0, 0], [1, 0], [2, 0], [3, 0]], links: [[1, 2], [2, 3], [3, 4]], carriers: [4] },
+  { at: [[0, 0], [0, 1], [1, 0], [2, 0]], links: [[1, 3], [2, 3], [3, 4]], carriers: [4] },
+  { at: [[1, 0], [0, 1], [1, 1], [2, 0]], links: [[2, 3], [3, 4], [1, 4]], carriers: [4] },
+  { at: [[0, 0], [1, 0], [1, 1], [2, 0]], links: [[1, 2], [2, 4], [3, 4]], carriers: [4] },
+  { at: [[0, 0], [1, 0], [0, 1], [1, 1]], links: [[1, 2], [3, 4]], carriers: [2, 4] },
+  { at: [[0, 1], [1, 0], [1, 1], [1, 2]], links: [[1, 2], [1, 3], [1, 4]], carriers: [2, 3, 4] },
+  { at: [[0, 0], [1, 0], [1, 1], [1, 2]], links: [[1, 2]], carriers: [2, 3, 4] },
+  { at: [[0, 0], [1, 0], [2, 0], [3, 0]], links: [], carriers: [1, 2, 3, 4] },
+];
+
+/** Algorithm `n` (0-7) as a small SVG: the operators as numbered boxes, carriers filled, a line
+ *  for each modulation. */
+export function algorithmSvg(n) {
+  const a = ALGORITHMS[n & 7], CW = 13, RH = 9, BW = 9, BH = 7;
+  const box = (op) => { const [c, r] = a.at[op - 1]; return { x: c * CW + 1, y: r * RH + 1 }; };
+  const lines = a.links.map(([f, t]) => {
+    const p = box(f), q = box(t);
+    return `<line x1="${p.x + BW}" y1="${p.y + BH / 2}" x2="${q.x}" y2="${q.y + BH / 2}"/>`;
+  });
+  const boxes = [1, 2, 3, 4].map((op) => {
+    const { x, y } = box(op), carrier = a.carriers.includes(op);
+    return `<rect x="${x}" y="${y}" width="${BW}" height="${BH}" class="${carrier ? "car" : "mod"}"/>`
+      + `<text x="${x + BW / 2}" y="${y + BH - 1}">${op}</text>`;
+  });
+  const w = Math.max(...a.at.map(([c]) => c)) * CW + BW + 2, h = Math.max(...a.at.map(([, r]) => r)) * RH + BH + 2;
+  return `<svg class="ym-alg" data-alg="${n & 7}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`
+    + `<title>algorithm ${n & 7}: carriers ${a.carriers.join(", ")}</title>${lines.join("")}${boxes.join("")}</svg>`;
+}
+
+const bar = (frac, max = 40) => `<span class="lvl" style="width:${Math.round(Math.max(0, Math.min(1, frac)) * max)}px"></span>`;
+const yes = (v) => (v ? "on" : "off");
+
+/** Whether an operator makes no sound: its envelope is off, or it is attenuated all the way. */
+export const opSilent = (o) => o.phase === "off" || o.level >= MAX_ATT;
+
+/** Whether a channel makes no sound: panned off, or all its carriers silent. Channel 6 (n 5)
+ *  with the DAC on is the DAC's. */
+export function channelSilent(ch, n, dacOn) {
+  if (ch.pan === "off") return true;
+  if (n === 5 && dacOn) return false;
+  return ALGORITHMS[ch.algorithm & 7].carriers.every((op) => opSilent(ch.operators[op - 1]));
+}
+
+/** The YM2612's global state as lines: the LFO, the timers with their counters, channel 3's
+ *  mode, the DAC and busy. `ym` is the state's `sound.ym`. */
+export function ymHeader(ym) {
+  const lfoHz = YM_HZ / (128 * LFO_PERIODS[ym.lfo.rate & 7]);
+  const timer = (name, t, top) => `timer ${name} period ${t.period} · count ${t.counter}/${top} · `
+    + `${t.load ? "counting" : "stopped"} · flag ${t.enabled ? "enabled" : "disabled"}${t.overflowed ? " · overflowed" : ""}`;
+  return [
+    `LFO ${yes(ym.lfo.on)} · rate ${ym.lfo.rate} (${lfoHz.toFixed(2)} Hz) · channel 3 ${ym.ch3mode} · `
+      + `DAC ${yes(ym.dac.on)} · ${ym.busy ? "busy" : "ready"}`,
+    timer("A", ym.timers.a, 1024),
+    timer("B", ym.timers.b, 256),
+  ];
+}
+
+/** The six channels as table rows: the algorithm's diagram, feedback, pan, note and Hz, AMS and
+ *  FMS, and each operator's key, envelope phase and a level bar. Silent channels and operators
+ *  are dimmed (class `off`). */
+export function ymChannelRows(ym) {
+  return ym.channels.map((ch, n) => {
+    const ops = ch.operators.map((o, k) => {
+      const title = `operator ${k + 1}: ${o.key ? "key on" : "key off"}, ${o.phase}, attenuation ${o.level}`
+        + `, TL ${o.tl}, MUL ${o.mul}, DT ${o.dt}${o.ssg & 8 ? `, SSG-EG ${o.ssg & 7}` : ""}`;
+      return `<td class="ym-op${opSilent(o) ? " off" : ""}" title="${esc(title)}">${o.key ? "●" : "○"} ${esc(o.phase.padEnd(7))}`
+        + `${bar((MAX_ATT - o.level) / MAX_ATT, 32)}</td>`;
+    });
+    const hz = ch.note.hz;
+    return `<tr class="ym-ch${channelSilent(ch, n, ym.dac.on) ? " off" : ""}" data-ch="${n + 1}"><td>ch${n + 1}</td>`
+      + `<td>${algorithmSvg(ch.algorithm)}</td><td title="feedback">FB ${ch.feedback}</td><td title="pan">${esc(ch.pan)}</td>`
+      + `<td title="block ${ch.block}, F-number ${ch.fnum}">${esc(ch.note.name || "—")} ${Number(hz).toFixed(2)} Hz</td>`
+      + `<td title="AM sensitivity, FM sensitivity">AMS ${ch.ams} FMS ${ch.fms}</td>${ops.join("")}</tr>`;
+  }).join("");
+}
+
+/** The DAC's row: on (in channel 6's place) or off, and its value. */
+export function dacRow(ym) {
+  const v = ym.dac.value;
+  return `<tr class="ym-dac${ym.dac.on ? "" : " off"}"><td>DAC</td><td colspan="5">${ym.dac.on ? "on, in channel 6's place" : "off"}`
+    + ` · value ${hex(v, 2)} (${v - 128})</td><td colspan="4">${bar(Math.abs(v - 128) / 128, 32)}</td></tr>`;
+}
+
+/** The PSG's rows: three tones (period, Hz, volume bar) and the noise (white or periodic, rate,
+ *  volume bar). A volume of 15 is off: dimmed. `psg` is the state's `sound.psg`. */
+export function psgRows(psg) {
+  const vol = (v) => `${bar((PSG_OFF - v) / PSG_OFF)} ${v === PSG_OFF ? "off" : v ? `-${v * 2} dB` : "0 dB"}`;
+  const tones = psg.tones.map((t, n) => `<tr class="psg-tone${t.volume >= PSG_OFF ? " off" : ""}"><td>tone ${n + 1}</td>`
+    + `<td>period ${t.period}</td><td>${Number(t.hz).toFixed(2)} Hz</td><td>${vol(t.volume)}</td></tr>`);
+  const z = psg.noise;
+  const rate = /^\d+$/.test(z.rate) ? `period ${z.rate}` : `rate of ${z.rate}`;
+  return tones.join("") + `<tr class="psg-noise${z.volume >= PSG_OFF ? " off" : ""}"><td>noise</td><td>${esc(z.mode)}</td>`
+    + `<td>${esc(rate)}</td><td>${vol(z.volume)}</td></tr>`;
+}
+
+/** The Sound window's body from the state's `sound`: the YM2612's header, its six channels and
+ *  the DAC, then the PSG. */
+export function soundHtml(sound) {
+  const ym = sound.ym;
+  return `<pre class="ym-head">${esc(ymHeader(ym).join("\n"))}</pre>`
+    + `<h3>YM2612</h3><table class="ym-chs">${ymChannelRows(ym)}${dacRow(ym)}</table>`
+    + `<h3>PSG</h3><table class="psg">${psgRows(sound.psg)}</table>`;
+}
+
+/** A window's "break on" menu (MD.breakMenu or MD.soundBreakMenu) as checkboxes, and a select of
+ *  what may follow for those that take one. */
+export const breakMenuHtml = (menu) => menu.map((m) => `<label class="t-check" title="${m.title}"><input type="checkbox" data-break="${m.id}"> ${m.label}</label>`
+  + (m.args ? `<select data-arg="${m.id}" aria-label="${m.label}: which">${m.args.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select>` : "")).join(" ");
+
+/** The breakpoints a menu's choices make ({ id: argument }, "" for none), in the menu's order. */
+export const breakList = (menu, breaks) => menu.filter((m) => m.id in breaks).map((m) => (breaks[m.id] ? `${m.id}:${breaks[m.id]}` : m.id));
+
+/** Wires a "break on" menu drawn by breakMenuHtml inside `el`: sets it from `saved` ({ id:
+ *  argument }, as breakList takes it) and calls `onChange()` when a choice changes. Returns
+ *  `{ list(), breaks() }`: the breakpoints, and the choices to keep in a layout. */
+export function bindBreakMenu(el, menu, saved, onChange, signal) {
+  const breaks = Object.fromEntries(Object.entries(saved ?? {}).filter(([id]) => menu.some((m) => m.id === id)));
+  const args = Object.fromEntries(menu.map((m) => [m.id, breaks[m.id] ?? ""]));
+  for (const m of menu) {
+    el.querySelector(`[data-break="${m.id}"]`).checked = m.id in breaks;
+    if (m.args) el.querySelector(`[data-arg="${m.id}"]`).value = args[m.id];
+  }
+  el.addEventListener("change", (e) => {
+    const { break: id, arg } = e.target.dataset;
+    if (arg) {
+      if (!(arg in args)) return;
+      args[arg] = e.target.value;
+      if (!(arg in breaks)) return;
+      breaks[arg] = args[arg];
+    } else if (id && id in args) {
+      if (e.target.checked) breaks[id] = args[id] ?? "";
+      else delete breaks[id];
+    } else return;
+    onChange();
+  }, { signal });
+  return { list: () => breakList(menu, breaks), breaks: () => ({ ...breaks }) };
+}
+
 /** What a bus owner from the state means, the Z80's two ways of taking the 68000's bus spelled out. */
 const OWNERS = { "Z80 bank window": "the Z80, through its bank window", "Z80 VDP port": "the Z80, at the VDP's ports ($7F00)" };
 
@@ -336,6 +486,9 @@ export const MD = {
   breakMenu: [
     { id: "z80int", label: "Z80 interrupt", title: "The Z80 takes an interrupt" },
     { id: "z80bank", label: "bank window", title: "The Z80 reads or writes the 68000's bus through its bank window" },
+  ],
+  /** The Sound window's "break on" menu, as breakMenu. */
+  soundBreakMenu: [
     {
       id: "ymkey", label: "key on", title: "The YM2612 keys an operator on",
       args: [["", "any channel"], ...[1, 2, 3, 4, 5, 6].map((n) => [String(n), "ch" + n])],
@@ -383,6 +536,7 @@ export const MD = {
   focusLine: (s) => main(s.cpu.instr) ?? main(s.cpu.next),
   position: (s) => `frame ${s.frame} · line ${s.scanline}`,
   hereSkip: ["68k", "bus"],
-  /** The window a stop is about, brought to the front: the Z80's for its breakpoints. */
-  stopWindow: (stop) => (/^Z80 /.test(stop.text) ? "md-z80" : null),
+  /** The window a stop is about, brought to the front: the Z80's for its breakpoints, the Sound
+   *  window for the YM2612's. */
+  stopWindow: (stop) => (/^Z80 /.test(stop.text) ? "md-z80" : /^YM2612 /.test(stop.text) ? "md-sound" : null),
 };

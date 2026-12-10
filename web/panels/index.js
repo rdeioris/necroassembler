@@ -14,9 +14,10 @@ import psxGte from "./psx-gte.js";
 import psxSpu from "./psx-spu.js";
 import mdVdp from "./md-vdp.js";
 import mdZ80 from "./md-z80.js";
+import mdSound from "./md-sound.js";
 import tool from "./tool.js";
 import reference from "./reference.js";
 
 export const PANELS = Object.fromEntries(
-  [editor, output, registers, memory, stop, find, timeline, pad, psxGpu, psxGte, psxSpu, mdVdp, mdZ80, tool, reference].map((p) => [p.kind, p]),
+  [editor, output, registers, memory, stop, find, timeline, pad, psxGpu, psxGte, psxSpu, mdVdp, mdZ80, mdSound, tool, reference].map((p) => [p.kind, p]),
 );

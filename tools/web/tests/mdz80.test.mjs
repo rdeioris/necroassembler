@@ -76,9 +76,7 @@ test("md z80: the disassembly starts before the PC on an instruction boundary", 
 });
 
 test("md z80: the menu's breakpoints, the stops it brings forward, the search's kinds", () => {
-  assertEqual(MD.breakMenu.map((m) => m.id), ["z80int", "z80bank", "ymkey", "ymtimer"], "the menu");
-  assertEqual(MD.breakMenu.find((m) => m.id === "ymkey").args.map(([v]) => v), ["", "1", "2", "3", "4", "5", "6"], "ymkey:N");
-  assertEqual(MD.breakMenu.find((m) => m.id === "ymtimer").args.map(([v]) => v), ["", "A", "B"], "ymtimer:A/B");
+  assertEqual(MD.breakMenu.map((m) => m.id), ["z80int", "z80bank"], "the menu (the YM2612's are the Sound window's)");
   assertEqual(MD.stopWindow({ kind: "breakpoint", text: "Z80 breakpoint at $0038" }), "md-z80", "z80pc");
   assertEqual(MD.stopWindow({ kind: "breakpoint", text: "Z80 step: the instruction at $0038 retired" }), "md-z80", "z80step");
   assertEqual(MD.stopWindow({ kind: "breakpoint", text: "VDP DMA started" }), null, "not the Z80's");
@@ -115,7 +113,9 @@ function fakeRoot() {
   });
   const r = el();
   r.ownerDocument = { defaultView: {} };
-  r.querySelector = (sel) => { if (!els.has(sel)) els.set(sel, el()); return els.get(sel); };
+  // every element finds the same stubs: enough for a window whose ids and data attributes are unique
+  const find = (sel) => { if (!els.has(sel)) { const e = el(); e.querySelector = find; els.set(sel, e); } return els.get(sel); };
+  r.querySelector = find;
   r.els = els;
   return r;
 }
@@ -184,20 +184,16 @@ test("md z80 window: Step Z80 adds z80step and runs; the stop takes it away", ()
   assertEqual(last(), ["md-z80", ["z80pc:0100"]], "one-shot");
 });
 
-test("md z80 window: the menu's checkboxes and their channel or timer", () => {
+test("md z80 window: the menu's checkboxes", () => {
   const { s, last } = fakeSession();
   const { root, m } = mountFake(s);
   const menu = root.querySelector("#dbgz80break");
-  menu.fire("change", { target: { dataset: { arg: "ymkey" }, value: "3" } });
-  menu.fire("change", { target: { dataset: { break: "ymkey" }, checked: true } });
-  assertEqual(last(), ["md-z80", ["ymkey:3"]], "ymkey:3");
+  menu.fire("change", { target: { dataset: { break: "z80bank" }, checked: true } });
+  assertEqual(last(), ["md-z80", ["z80bank"]], "z80bank");
   menu.fire("change", { target: { dataset: { break: "z80int" }, checked: true } });
-  menu.fire("change", { target: { dataset: { break: "ymtimer" }, checked: true } });
-  assertEqual(last(), ["md-z80", ["z80int", "ymkey:3", "ymtimer"]], "in the menu's order");
-  menu.fire("change", { target: { dataset: { arg: "ymkey" }, value: "" } });
-  assertEqual(last(), ["md-z80", ["z80int", "ymkey", "ymtimer"]], "any channel");
+  assertEqual(last(), ["md-z80", ["z80int", "z80bank"]], "in the menu's order");
   menu.fire("change", { target: { dataset: { break: "z80int" }, checked: false } });
-  assertEqual(m.state().breaks, { ymkey: "", ymtimer: "" }, "kept in the layout");
+  assertEqual(m.state().breaks, { z80bank: "" }, "kept in the layout");
   m.unmount();
   assertEqual(last(), ["md-z80", []], "closing the window takes them away");
 });

@@ -217,11 +217,19 @@ the DMA in progress. The Z80 window shows the Z80's instruction, whether it runs
 for the 68000's bus or is stopped by the bus request or held in reset, its registers with the
 alternate set, I, R, IM, the interrupt enables, MEMPTR and the INT line, and 24 lines of disassembly
 around the PC with the current one marked: a click on a line sets or clears a `z80pc` breakpoint,
-**Step Z80** runs until the next Z80 instruction retires, an address opens a memory window there,
-and "break on" adds `z80int`, `z80bank`, `ymkey` (any channel or one) and `ymtimer` (A, B or both).
-The timeline's lanes are the 68000, the bus (with its owner: the 68000 or a VDP DMA), its waits and
-exceptions, interrupts, VDP commands and register writes, the access slots, the FIFO, DMA, the line
-(active, hblank, vblank), the Z80, the YM2612, the PSG and the pad. Its 3-button pad answers to the
+**Step Z80** runs until the next Z80 instruction retires (while the Z80 is held in reset or the
+68000 holds its bus, until it runs again: the button's tooltip says so), an address opens a memory
+window there, and "break on" adds `z80int` and `z80bank`. The Sound window shows the YM2612's LFO,
+its timers with their counters, channel 3's mode, the DAC and the busy flag; a row per channel with
+its algorithm drawn as a small diagram (the carriers filled), feedback, pan, note and Hz, AMS and
+FMS, and each operator's key, envelope phase and level as a bar; the DAC; and the PSG's three tones
+(period, Hz, volume) and its noise (white or periodic, rate, volume). Silent channels and operators
+are dimmed. Its ▶, ▶|, ■, loop and WAV play and save the sound as the PlayStation's SPU window does
+(Shift+drag on the timeline selects it), at the YM2612's 53,267 Hz, and its "break on" adds `ymkey`
+(any channel or one) and `ymtimer` (A, B or both). The timeline's lanes are the 68000, the bus
+(with its owner: the 68000 or a VDP DMA), its waits and exceptions, interrupts, VDP commands and
+register writes, the access slots, the FIFO, DMA, the line (active, hblank, vblank), the Z80, the
+YM2612, the PSG, an Audio lane with the YM2612's and the PSG's output, and the pad. Its 3-button pad answers to the
 arrow keys, Z X C (A, B, C) and Enter (Start), a gamepad and the Pad 1 window's buttons, recorded
 and replayed as on the PlayStation; `examples/genesis/input.s` lights a label per button. The Z80
 and the sound chips record what the 68000 gives them (bus requests, resets, banks, register writes)

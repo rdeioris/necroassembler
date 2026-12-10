@@ -150,6 +150,19 @@
   #dbgz80 .z80-addr { color:inherit; text-decoration:underline dotted; cursor:pointer; }
   #dbgz80 .z80-dasm tr { cursor:pointer; } #dbgz80 .z80-dasm tr.bp { background:#ff6b5b30; }
   #dbgz80 .z80-dasm tr.cur { background:#7dff4f20; color:var(--glow); }
+  /* the Mega Drive's sound chips (web/panels/md-sound.js) */
+  #dbgsound { font-size:11px; } #dbgsound select { font-size:11px; }
+  #dbgsound .ym-head { margin:0; white-space:pre; }
+  #dbgsound h3 { margin:4px 0 2px; }
+  #dbgsound table { border-collapse:collapse; } #dbgsound td { padding:0 8px 0 0; white-space:pre; vertical-align:middle; }
+  #dbgsound tr.off, #dbgsound td.off { color:var(--dim); }
+  #dbgsound tr.off .lvl, #dbgsound td.off .lvl { opacity:.35; }
+  #dbgsound .lvl { display:inline-block; height:6px; background:var(--glow); margin-left:4px; vertical-align:middle; }
+  #dbgsound .ym-alg { display:block; }
+  #dbgsound .ym-alg line { stroke:var(--dim); stroke-width:1; }
+  #dbgsound .ym-alg rect { stroke:var(--glow); stroke-width:1; fill:none; }
+  #dbgsound .ym-alg rect.car { fill:#7dff4f40; }
+  #dbgsound .ym-alg text { font-size:6px; fill:currentColor; text-anchor:middle; }
   h3.tabs button { font:inherit; background:none; border:0; color:var(--dim); cursor:pointer; padding:0 8px 0 0; }
   h3.tabs button.on { color:var(--bone); text-decoration:underline; }
   /* the editor's tints: the machine's lines and the breakpoints */
