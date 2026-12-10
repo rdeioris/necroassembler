@@ -5,16 +5,22 @@
 //! The chip takes the 68000's clock and [`Ym2612::tick`] is called once per 68000 tick. Its
 //! prescaler divides that by [`PRESCALER`]; each prescaled cycle runs one of the [`SLOTS`]
 //! operator slots (6 channels × 4 operators), so a sample takes [`SAMPLE_TICKS`] ticks. The slot
-//! pipeline itself (phase, envelope, operators) comes with later tasks; here the pipeline only
-//! keeps its position, which the timers count from, and steps each slot's phase ([`slot`]) as it
-//! passes; the LFO ([`lfo`]) steps at the end of each sample.
+//! pipeline's operators come with a later task; here the pipeline keeps its position, which the
+//! timers count from, and as it passes each slot it latches the slot's key (a key on or off is an
+//! edge of [`Ym2612::key`] seen there, so a $28 write mid-sample affects only the slots after it,
+//! and CSM's one-sample key on is an edge each way), clocks its envelope and steps its phase
+//! ([`slot`]). The LFO ([`lfo`]) steps at the end of each sample, and the envelope generator's
+//! global counter once every third sample. The key edges of the sample in progress are kept
+//! ([`Ym2612::key_edges`]) for the lanes.
 //!
 //! The F-numbers: a write to $A4-$A6 (block and F-number bits 10-8) only latches the high byte;
 //! the following write to $A0-$A2 (bits 7-0) sets the channel's frequency from both. Channel 3's
 //! per-operator frequencies latch the same way, $AC-$AE then $A8-$AA, and in special and CSM mode
-//! its operators 1, 2 and 3 take $A9, $AA and $A8 (operator 4 keeps $A2). ESTIMATE: whether the
-//! chip has one latch for the three high registers or one each is not documented; here each
-//! register is its own latch.
+//! its operators 1, 2 and 3 take $A9, $AA and $A8 (operator 4 keeps $A2). Each high register is
+//! its own latch, as Nemesis's hardware tests found ("[YM2612] Double-checking latching FNUM MSB",
+//! SpritesMind, 2014: a separate latch for each FNUM register, channel 3's included). MAME and
+//! Genesis Plus GX share one latch, so Task 14 should expect them to differ when a program writes
+//! two high registers before their low ones, and keep this behaviour.
 //!
 //! The chip has two ports, each an address register and a data register: an address write
 //! selects one of the port's 256 registers, a data write sets it. Port 0 holds the global
@@ -47,7 +53,7 @@ pub mod tables;
 use crate::genesis::timing::YM_BUSY_TICKS;
 use crate::{Component, Reader, Writer};
 use lfo::Lfo;
-use slot::Slot;
+use slot::{Envelope, Slot};
 
 /// 68000 ticks per prescaled cycle: one operator slot.
 pub const PRESCALER: u8 = 6;
@@ -108,6 +114,13 @@ pub struct Ym2612 {
     /// The operator slots, by channel × 4 + operator (0-3 for operators 1-4).
     pub slots: [Slot; 24],
     pub lfo: Lfo,
+    /// The envelope generator's global counter, counted once every third sample, and the samples
+    /// towards its next count (0-2; the EG clocks in the samples where it is 0).
+    pub eg_counter: u16,
+    eg_div: u8,
+    /// The key edges of the sample in progress, bit channel × 4 + operator: keyed on, keyed off.
+    key_on_edges: u32,
+    key_off_edges: u32,
 }
 
 impl Default for Ym2612 {
@@ -128,6 +141,10 @@ impl Default for Ym2612 {
             freq3: [0; 3],
             slots: [Slot::default(); 24],
             lfo: Lfo::default(),
+            eg_counter: 0,
+            eg_div: 0,
+            key_on_edges: 0,
+            key_off_edges: 0,
         }
     }
 }
@@ -199,11 +216,57 @@ impl Ym2612 {
         (slot as usize % 6, [0, 2, 1, 3][slot as usize / 6])
     }
 
-    /// Run pipeline slot `slot`: its operator's phase advances by a sample's increment.
+    /// Operator `op`'s (0-3) envelope registers in channel `ch` (0-5), with the key code of its
+    /// frequency for the key scaling.
+    pub fn envelope(&self, ch: usize, op: usize) -> Envelope {
+        let (p, c) = (ch / 3, ch % 3);
+        let r = |base: usize| self.regs[p][base + OP_OFFSET[op] as usize + c];
+        let f = self.op_freq(ch, op);
+        let kc = tables::key_code((f >> 11) as u8, f & 0x7FF);
+        Envelope::from_regs(r(0x50), r(0x60), r(0x70), r(0x80), r(0x90), kc)
+    }
+
+    /// Operator `op`'s (0-3) total attenuation in channel `ch` (0-5) now, 10 bits: its envelope's
+    /// output (with SSG-EG's inversion), its TL × 8 and, if its AM bit ($60 bit 7) is set, the
+    /// LFO's AM by the channel's AMS ($B4 bits 5-4); saturating at $3FF.
+    pub fn attenuation(&self, ch: usize, op: usize) -> u16 {
+        let (p, c) = (ch / 3, ch % 3);
+        let r = |base: usize| self.regs[p][base + OP_OFFSET[op] as usize + c];
+        let am = if r(0x60) & 0x80 != 0 { self.lfo.am(self.regs[p][0xB4 + c] >> 4 & 3) } else { 0 };
+        let eg = self.slots[ch * 4 + op].eg_output(&self.envelope(ch, op));
+        slot::total_attenuation(eg, r(0x40), am)
+    }
+
+    /// The key edges of the sample in progress (from its first slot; after the sample's last slot,
+    /// the whole sample's until the next sample's first slot runs): the operators keyed on and
+    /// those keyed off, each bit channel × 4 + operator (0-3 for operators 1-4).
+    pub fn key_edges(&self) -> (u32, u32) {
+        (self.key_on_edges, self.key_off_edges)
+    }
+
+    /// Run pipeline slot `slot`: its operator latches its key (a key on or off at an edge), SSG-EG
+    /// ends a cycle if it is at its end, the envelope steps if this sample is an EG clock, and the
+    /// phase advances by a sample's increment.
     fn step_slot(&mut self, slot: u8) {
+        if slot == 0 {
+            self.key_on_edges = 0;
+            self.key_off_edges = 0;
+        }
         let (ch, op) = Self::slot_order(slot);
+        let env = self.envelope(ch, op);
+        let key = self.key(ch) >> op & 1 != 0;
+        let i = ch * 4 + op;
+        match self.slots[i].clock_key(key, &env) {
+            Some(true) => self.key_on_edges |= 1 << i,
+            Some(false) => self.key_off_edges |= 1 << i,
+            None => {}
+        }
+        self.slots[i].ssg_cycle(&env);
+        if self.eg_div == 0 {
+            self.slots[i].clock_envelope(&env, self.eg_counter);
+        }
         let inc = self.phase_increment(ch, op);
-        self.slots[ch * 4 + op].step_phase(inc);
+        self.slots[i].step_phase(inc);
     }
 
     /// $27: a load bit going 0 → 1 loads its timer, a reset bit clears its flag.
@@ -275,10 +338,15 @@ impl Ym2612 {
         }
     }
 
-    /// A sample's end: CSM's key-on ends, the LFO and the timers count.
+    /// A sample's end: CSM's key-on ends, the LFO, the envelope generator's counter and the timers
+    /// count.
     fn end_sample(&mut self) {
         self.csm_key = false;
         self.lfo.sample(self.regs[0][0x22]);
+        if self.eg_div == 0 {
+            self.eg_counter = self.eg_counter.wrapping_add(1);
+        }
+        self.eg_div = (self.eg_div + 1) % 3;
         let control = self.regs[0][0x27];
         if control & 1 != 0 {
             self.timer_a += 1;
@@ -327,9 +395,13 @@ impl Component for Ym2612 {
             w.u16(*f);
         }
         for s in &self.slots {
-            w.u32(s.phase);
+            s.save(w);
         }
         self.lfo.save(w);
+        w.u16(self.eg_counter);
+        w.u8(self.eg_div);
+        w.u32(self.key_on_edges);
+        w.u32(self.key_off_edges);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -350,9 +422,13 @@ impl Component for Ym2612 {
             *f = r.u16();
         }
         for s in self.slots.iter_mut() {
-            s.phase = r.u32();
+            s.restore(r);
         }
         self.lfo.restore(r);
+        self.eg_counter = r.u16();
+        self.eg_div = r.u8();
+        self.key_on_edges = r.u32();
+        self.key_off_edges = r.u32();
     }
 }
 
@@ -689,7 +765,16 @@ mod tests {
             for op in 0..4 {
                 set(&mut a, p, 0x30 + OP_OFFSET[op] + c, (op as u8 * 3 + ch) << 4 & 0x70 | (op as u8 + ch) & 15);
             }
-            set(&mut a, p, 0xB4 + c, ch + 1);
+            set(&mut a, p, 0xB4 + c, ch + 1 | 0x30);
+            for op in 0..4 {
+                let r = OP_OFFSET[op] + c;
+                set(&mut a, p, 0x50 + r, (ch % 4) << 6 | (10 + ch * 3 + op as u8));
+                set(&mut a, p, 0x60 + r, 0x80 | (8 + op as u8 * 2));
+                set(&mut a, p, 0x70 + r, 4 + ch);
+                set(&mut a, p, 0x80 + r, (op as u8 * 4) << 4 | (3 + ch));
+                set(&mut a, p, 0x90 + r, if op == 1 { 8 + ch } else { 0 });
+            }
+            set(&mut a, 0, 0x28, [0, 1, 2, 4, 5, 6][ch as usize] | 0xF0);
         }
         set(&mut a, 0, 0xAD, 0x22);
         set(&mut a, 0, 0xA9, 0x45);
@@ -708,12 +793,127 @@ mod tests {
         assert_eq!(a, b);
         set(&mut a, 0, 0xA8, 0x77);
         set(&mut b, 0, 0xA8, 0x77);
-        for _ in 0..40 * SAMPLE_TICKS + 3 {
+        for n in 0..400 * SAMPLE_TICKS + 3 {
+            if n == 200 * SAMPLE_TICKS + 50 {
+                set(&mut a, 0, 0x28, 0x01); // channel 2 keyed off mid-sample
+                set(&mut b, 0, 0x28, 0x01);
+            }
             a.tick();
             b.tick();
+            assert_eq!(a.key_edges(), b.key_edges());
         }
         assert_eq!(a, b);
+        assert!(a.slots.iter().any(|s| s.att != 0 && s.att != slot::MAX_ATT), "envelopes mid-way");
+        assert_eq!(a.slots[4].eg, slot::EgPhase::Release);
         assert_ne!(a.lfo.counter, 0);
         assert!(a.slots.iter().all(|s| s.phase != 0));
+    }
+
+    #[test]
+    fn the_eg_counter_counts_once_every_third_sample() {
+        let mut y = Ym2612::default();
+        samples(&mut y, 1);
+        assert_eq!(y.eg_counter, 1, "the first sample is an EG clock");
+        samples(&mut y, 2);
+        assert_eq!(y.eg_counter, 1);
+        samples(&mut y, 1);
+        assert_eq!(y.eg_counter, 2);
+        samples(&mut y, 300);
+        assert_eq!(y.eg_counter, 102);
+    }
+
+    #[test]
+    fn a_key_write_mid_sample_keys_on_only_the_later_slots() {
+        let mut y = Ym2612::default();
+        for op in 0..4 {
+            set(&mut y, 0, 0x50 + OP_OFFSET[op], 0x1F); // AR 31: at 0 on key on
+        }
+        // channel 1's operators run at slots 0 (op 1), 6 (op 3), 12 (op 2) and 18 (op 4)
+        for _ in 0..7 * PRESCALER as u32 {
+            y.tick();
+        }
+        set(&mut y, 0, 0x28, 0xF0);
+        for _ in 7 * PRESCALER as u32..SAMPLE_TICKS {
+            y.tick();
+        }
+        assert_eq!(y.key_edges(), (0b1010, 0), "operators 2 and 4 this sample");
+        assert_eq!([0, 1, 2, 3].map(|op| y.slots[op].att), [MAX, 0, MAX, 0]);
+        samples(&mut y, 1);
+        assert_eq!(y.key_edges(), (0b0101, 0), "operators 1 and 3 the next");
+        assert!(y.slots[..4].iter().all(|s| s.att == 0 && s.key));
+        samples(&mut y, 1);
+        assert_eq!(y.key_edges(), (0, 0));
+        // key off operator 3 alone: an off edge, and the release
+        set(&mut y, 0, 0x28, 0xB0);
+        samples(&mut y, 1);
+        assert_eq!(y.key_edges(), (0, 0b0100));
+        assert_eq!(y.slots[2].eg, slot::EgPhase::Release);
+        // the edges of a channel on port 1: channel 5 is bits 16-19
+        set(&mut y, 0, 0x28, 0x15);
+        samples(&mut y, 1);
+        assert_eq!(y.key_edges(), (1 << 16, 0));
+    }
+
+    const MAX: u16 = slot::MAX_ATT;
+
+    #[test]
+    fn csms_one_sample_key_on_is_an_edge_each_way() {
+        // timer A at 1022 overflows at the end of every second sample
+        let mut y = timer_a(1022, 0x80 | 0x01);
+        for op in 0..4 {
+            set(&mut y, 0, 0x52 + OP_OFFSET[op], 0x1F);
+            set(&mut y, 0, 0x82 + OP_OFFSET[op], 0x0F); // RR 15
+        }
+        samples(&mut y, 2);
+        assert_eq!(y.key(2), 0xF);
+        assert_eq!(y.key_edges(), (0, 0), "the overflow is at the sample's end");
+        for _ in 0..2 {
+            samples(&mut y, 1);
+            assert_eq!(y.key_edges(), (0xF << 8, 0), "keyed on for the sample after it");
+            assert!(y.slots[8..12].iter().all(|s| s.att == 0));
+            samples(&mut y, 1);
+            assert_eq!(y.key_edges(), (0, 0xF << 8), "then off");
+            assert!(y.slots[8..12].iter().all(|s| s.eg == slot::EgPhase::Release));
+        }
+        // with the program's key on as well, the overflows make no edges
+        set(&mut y, 0, 0x28, 0xF2);
+        samples(&mut y, 1);
+        assert_eq!(y.key_edges(), (0xF << 8, 0));
+        for _ in 0..4 {
+            samples(&mut y, 1);
+            assert_eq!(y.key_edges(), (0, 0));
+        }
+    }
+
+    #[test]
+    fn the_attenuation_combines_the_envelope_tl_and_am() {
+        let mut y = Ym2612::default();
+        set(&mut y, 0, 0x22, 0x08);
+        set(&mut y, 1, 0xB5, 0x30); // channel 5: AMS 3
+        set(&mut y, 1, 0x51, 0x1F); // op 1: AR 31
+        set(&mut y, 1, 0x41, 0x10); // TL 16
+        set(&mut y, 0, 0x28, 0x15);
+        assert_eq!(y.attenuation(4, 0), MAX, "not keyed on yet");
+        samples(&mut y, 1);
+        assert_eq!(y.attenuation(4, 0), 16 << 3);
+        y.lfo.counter = 0x3F;
+        assert_eq!(y.attenuation(4, 0), 16 << 3, "AM off");
+        set(&mut y, 1, 0x61, 0x80);
+        assert_eq!(y.attenuation(4, 0), (16 << 3) + 126, "AM on, at AMS 3's peak");
+        set(&mut y, 1, 0x41, 0x7F);
+        assert_eq!(y.attenuation(4, 0), MAX, "saturated");
+    }
+
+    #[test]
+    fn key_scaling_takes_channel_3s_operator_frequencies() {
+        let mut y = Ym2612::default();
+        freq(&mut y, 2, 0, 0);
+        set(&mut y, 0, 0xAD, 7 << 3 | 7); // operator 1's frequency in special mode: key code 31
+        set(&mut y, 0, 0xA9, 0xFF);
+        set(&mut y, 0, 0x52, 0xC1); // KS 3, AR 1
+        assert_eq!(y.envelope(2, 0).rate(1), 2);
+        set(&mut y, 0, 0x27, 0x40);
+        assert_eq!(y.envelope(2, 0).rate(1), 2 + 31);
+        assert_eq!(y.envelope(2, 3).kc, 0, "operator 4 keeps $A2");
     }
 }

@@ -15,6 +15,13 @@
 //! The detune table is the OPN manual's 32 × 4 table of detune by key code, in units of the
 //! phase increment; the key code is the block and the note the manual derives from F-number bits
 //! 11-8 (bits 10-7 here, counting from 0): [`key_code`].
+//!
+//! The envelope generator's increments ([`eg_increment`]) are the table the public hardware
+//! findings (Nemesis's YM2612 tests on SpritesMind) give for the 64 rates: each rate below 48
+//! updates every `2^(11 − rate/4)` EG clocks by one of four 8-step patterns of 0s and 1s chosen by
+//! the rate's low two bits (rates 0 and 1 never update; 2 and 3 take rate 0's pattern); from 48
+//! every EG clock updates, by the same kind of patterns of 1s and 2s, doubling every four rates,
+//! up to 8 every step from rate 60.
 
 use std::sync::OnceLock;
 
@@ -57,6 +64,36 @@ pub fn key_code(block: u8, fnum: u16) -> u8 {
     (block & 7) << 2 | (n4 as u8) << 1 | n3 as u8
 }
 
+/// The 8-step increment patterns of rates 4n to 4n + 3 below 48.
+const EG_LOW: [[u8; 8]; 4] =
+    [[0, 1, 0, 1, 0, 1, 0, 1], [0, 1, 0, 1, 1, 1, 0, 1], [0, 1, 1, 1, 0, 1, 1, 1], [0, 1, 1, 1, 1, 1, 1, 1]];
+/// The 8-step increment patterns of rates 48-51, doubled every four rates up to 59.
+const EG_HIGH: [[u8; 8]; 4] =
+    [[1, 1, 1, 1, 1, 1, 1, 1], [1, 1, 1, 2, 1, 1, 1, 2], [1, 2, 1, 2, 1, 2, 1, 2], [1, 2, 2, 2, 1, 2, 2, 2]];
+
+/// The EG clocks between a rate's (0-63) updates, as a shift: it updates when the global counter's
+/// low `eg_shift` bits are 0.
+pub fn eg_shift(rate: u8) -> u32 {
+    if rate < 48 {
+        11 - (rate / 4) as u32
+    } else {
+        0
+    }
+}
+
+/// The attenuation increment of a rate (0-63) at an update, by the global counter (the 8-step
+/// pattern's index is the counter's 3 bits above [`eg_shift`]).
+pub fn eg_increment(rate: u8, counter: u16) -> u8 {
+    let step = (counter >> eg_shift(rate) & 7) as usize;
+    match rate {
+        0 | 1 => 0,
+        2 | 3 => EG_LOW[0][step],
+        4..=47 => EG_LOW[(rate & 3) as usize][step],
+        48..=59 => EG_HIGH[(rate & 3) as usize][step] << ((rate - 48) / 4),
+        _ => 8,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,6 +122,10 @@ mod tests {
         assert_eq!((DETUNE[1][0], DETUNE[1][31]), (0, 8));
         assert_eq!((DETUNE[2][0], DETUNE[2][31]), (1, 16));
         assert_eq!((DETUNE[3][0], DETUNE[3][31]), (2, 22));
+        // mid-table values, read off the manual's table: key codes 8, 16 and 24
+        assert_eq!([1, 2, 3].map(|dt| DETUNE[dt][8]), [1, 2, 4]);
+        assert_eq!([1, 2, 3].map(|dt| DETUNE[dt][16]), [2, 5, 8]);
+        assert_eq!([1, 2, 3].map(|dt| DETUNE[dt][24]), [5, 11, 16]);
         for row in &DETUNE {
             assert!(row.windows(2).all(|w| w[0] <= w[1]));
         }
@@ -96,7 +137,8 @@ mod tests {
         assert_eq!(key_code(0, 0x000), 0);
         assert_eq!(key_code(0, 0x380), 1); // F10 F9 F8
         assert_eq!(key_code(0, 0x300), 0); // F10 F9
-                                           // F11 set: N3 when any of F10, F9, F8 is set
+
+        // F11 set: N3 when any of F10, F9, F8 is set
         assert_eq!(key_code(0, 0x400), 2);
         assert_eq!(key_code(0, 0x480), 3);
         assert_eq!(key_code(0, 0x500), 3);
@@ -104,5 +146,23 @@ mod tests {
         // A4 at block 4: F-number 1081 is F11 alone of the top four
         assert_eq!(key_code(4, 1081), 18);
         assert_eq!(key_code(7, 0x7FF), 31);
+    }
+
+    #[test]
+    fn the_eg_increments_follow_the_rate_table() {
+        let row = |rate| (0..8u16).map(|i| eg_increment(rate, i << eg_shift(rate))).collect::<Vec<_>>();
+        assert_eq!(row(0), [0; 8]);
+        assert_eq!(row(1), [0; 8]);
+        assert_eq!(row(2), [0, 1, 0, 1, 0, 1, 0, 1]);
+        assert_eq!(row(3), [0, 1, 0, 1, 0, 1, 0, 1]);
+        assert_eq!(row(5), [0, 1, 0, 1, 1, 1, 0, 1]);
+        assert_eq!(row(46), [0, 1, 1, 1, 0, 1, 1, 1]);
+        assert_eq!(row(48), [1; 8]);
+        assert_eq!(row(53), [2, 2, 2, 4, 2, 2, 2, 4]);
+        assert_eq!(row(59), [4, 8, 8, 8, 4, 8, 8, 8]);
+        assert_eq!(row(60), [8; 8]);
+        assert_eq!(row(63), [8; 8]);
+        // the shifts: 11 at rates 0-3 down to 0 at 44 and above
+        assert_eq!([0, 3, 4, 43, 44, 47, 48, 63].map(eg_shift), [11, 11, 10, 1, 0, 0, 0, 0]);
     }
 }
