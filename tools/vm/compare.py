@@ -598,6 +598,8 @@ KNOWN_GENESIS_BLASTEM_DIFFERENCES = [
 KNOWN_GENESIS_TRACE_DIFFERENCES = {
     ("MAME", "refresh.s"): (353, 0x2F2, "the sync loops run other counts: MAME 0.276 has no refresh and its beam "
                                         "starts elsewhere"),
+    ("MAME", "sound_levels.s"): (23, 0x554, "the wait loop at $50E-$514 runs another count: MAME 0.276 has no "
+                                            "refresh, so the VINT lands elsewhere in it (memories match both)"),
     ("MAME", "vdp_dma.s"): (83, 0x2FE, "MAME 0.276 fails check 4 (the VRAM fill)"),
     ("MAME", "vdp_fifo.s"): (94, 0x29A, "MAME 0.276 fails check 3 (no FIFO timing)"),
     ("MAME", "vdp_ports.s"): (96, 0x458, "MAME 0.276 fails check 6 (a status read doesn't clear a pending first "
