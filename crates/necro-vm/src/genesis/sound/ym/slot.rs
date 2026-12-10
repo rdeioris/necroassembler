@@ -18,10 +18,10 @@
 //! PM moves the F-number (by [`Lfo::pm`](super::lfo::Lfo::pm)) before step 1; the key code comes
 //! from the F-number as written.
 //!
-//! ESTIMATE (the documentation is silent on how PM meets the wrap; Task 14 settles it by
-//! recording): that a PM'd F-number keeps a 12th bit into step 1 rather than wrapping at 11 (so at
-//! block 7 near the top a positive PM can reach the 17-bit wrap), and that the detune's key code
-//! ignores PM.
+//! A PM'd F-number wraps at 11 bits before step 1 (2047 moved up by 95 plays as 94): MAME 0.276
+//! and BlastEm 1.0 both do (tests/vm/genesis/sound_levels.s, `timing.rs`), so PM never reaches the
+//! 17-bit wrap. ESTIMATE: that the detune's key code ignores PM (the recordings at FMS 7 played
+//! with DT 0).
 //!
 //! # Envelope
 //!
@@ -63,11 +63,12 @@
 //! heard. The resulting shapes, modes 8-15: `\\\\`, `\___`, `\/\/`, `\‾‾‾`, `////`, `/‾‾‾`,
 //! `/\/\`, `/___`.
 //!
-//! ESTIMATE (not settled by the documentation; Task 14 records them): which of the counter's 4096
-//! values it skips (0 here: it runs 1 to 4095 and back to 1) and its value at power-on (1, the
-//! first sample an EG clock); the phase changes (attack to decay, decay to sustain) being checked at
-//! an EG clock before its update; and the sustain level of SL 15, $3E0 (31 × 32, the OPN manual's
-//! 93 dB, as the brief has it), where Nemesis gives $3FF.
+//! ESTIMATE (not settled by the documentation, nor by the references' recordings, which can't place
+//! an event to a sample: `timing.rs`): which of the counter's 4096 values it skips (0 here: it runs
+//! 1 to 4095 and back to 1) and its value at power-on (1, the first sample an EG clock); the phase
+//! changes (attack to decay, decay to sustain) being checked at an EG clock before its update; and
+//! the sustain level of SL 15, $3E0 (31 × 32, the OPN manual's 93 dB, as the brief has it), where
+//! Nemesis gives $3FF (93 or 96 dB down: below what the references' 16-bit recordings resolve).
 
 //!
 //! # Output
@@ -103,10 +104,11 @@
 //! (SpritesMind, "New Documentation: An authoritative reference on the YM2612", p=9005, 2009), an
 //! emulator's observation rather than a hardware test.
 //!
-//! ESTIMATE (Task 14 records them): the negative half as the two's complement of the magnitude
-//! (rather than its one's complement, which would make a silent negative half −1); the arithmetic
-//! (flooring) shifts of a negative modulation and feedback; the channel's 14-bit clamp (saturating;
-//! a four-carrier full-scale chord settles it).
+//! ESTIMATE (under one 9-bit DAC level, which the references' recordings don't resolve:
+//! `timing.rs`): the negative half as the two's complement of the magnitude (rather than its one's
+//! complement, which would make a silent negative half −1); the arithmetic (flooring) shifts of a
+//! negative modulation and feedback; the channel's 14-bit clamp (saturating; a four-carrier
+//! full-scale chord would show it, not recorded).
 
 use crate::{Reader, Writer};
 
@@ -427,7 +429,7 @@ pub fn total_attenuation(eg_out: u16, tl: u8, am: u16) -> u16 {
 /// The phase increment per sample of an 11-bit F-number at a block, with detune `dt` ($30 bits
 /// 6-4), multiple `mul` ($30 bits 3-0) and the LFO's PM offset `pm` to the F-number.
 pub fn phase_increment(fnum: u16, block: u8, dt: u8, mul: u8, pm: i16) -> u32 {
-    let f = (fnum as i32 + pm as i32) as u32 & 0xFFF;
+    let f = (fnum as i32 + pm as i32) as u32 & 0x7FF;
     let base = (f << (block & 7)) >> 1;
     let d = DETUNE[(dt & 3) as usize][key_code(block, fnum) as usize] as u32;
     let detuned = if dt & 4 != 0 { base.wrapping_sub(d) } else { base + d } & 0x1FFFF;
@@ -486,6 +488,10 @@ mod tests {
         assert_eq!(phase_increment(A4.0, A4.1, 0, 1, -10), (1071 << 4) >> 1);
         // key code 18 still: detune 9
         assert_eq!(phase_increment(A4.0, A4.1, 3, 1, -10), ((1071 << 4) >> 1) + 9);
+        // the moved F-number wraps at 11 bits: 2047 + 95 plays as 94 (MAME 0.276 and BlastEm 1.0
+        // both fall to about 150 Hz there from 3328 Hz, timing.rs)
+        assert_eq!(phase_increment(0x7FF, 6, 0, 1, 95), (94 << 6) >> 1);
+        assert_eq!(phase_increment(0, 6, 0, 1, -1), (0x7FF << 6) >> 1);
     }
 
     #[test]

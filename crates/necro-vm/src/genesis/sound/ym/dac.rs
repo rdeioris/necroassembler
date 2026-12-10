@@ -8,27 +8,28 @@
 //! `($2A − 128) << 6` ([`dac_sample`]).
 //!
 //! The ladder distortion: the DAC's 8 magnitude bits drive a resistor matrix of 256 levels and the
-//! 9th, the sign, switches the matrix's references between the supply and ground (HardWareMan's
-//! die reading, quoted by Eke, SpritesMind, "New Documentation: An authoritative reference on the
+//! 9th, the sign, switches the matrix's references between the supply and ground (HardWareMan's die
+//! reading, quoted by Eke, SpritesMind, "New Documentation: An authoritative reference on the
 //! YM2612", p=19743, May 2013: "Analog value matrix is 8x32 (256 levels). 9th bit is a sign"), so
 //! the step between −1 and 0 is not one level like the others: positive and negative outputs sit
-//! apart by an offset ([`ladder`], [`YM_LADDER`] added to an output ≥ 0 and subtracted from one
-//! < 0). The offset is there for every channel's slot of the multiplex, a silent one's included:
-//! "when you mute a channel, you still ear the distorted part at lower volume" (Aly James, the same
-//! thread, p=19907, May 2013), and that post puts a just-negative output about 1/50 of a channel's
-//! full scale below silence. Silence (an output of 0) sits at +[`YM_LADDER`] and the mix takes it
-//! away, so −1 lands `1 + 2·YM_LADDER` levels below silence, 5 with the offset of 2. ESTIMATE: its
-//! size (Task 14 settles it from recordings, `timing.rs`). Also for Task 14: in this model a silent
-//! channel adds only the constant offset, which the mix removes, so it is not heard distorted
-//! unless its output dithers between 0 and −1 (which the two's-complement negative half doesn't
-//! give), short of Aly's observation; and whether a panned-off side carries the offset.
+//! apart by an offset ([`ladder`], [`YM_LADDER`] added to an output ≥ 0 and [`YM_LADDER_NEGATIVE`]
+//! subtracted from one < 0). The offset is there for every channel's slot of the multiplex, a
+//! silent one's included: "when you mute a channel, you still ear the distorted part at lower
+//! volume" (Aly James, the same thread, p=19907, May 2013), and that post puts a just-negative
+//! output about 1/50 of a channel's full scale below silence. Silence (an output of 0) sits at
+//! +[`YM_LADDER`] and the mix takes it away, so −1 lands `1 + YM_LADDER + YM_LADDER_NEGATIVE`
+//! levels below silence: 8, the size MAME 0.276 and BlastEm 1.0 agree on (recorded, `timing.rs`).
+//! In this model a silent channel adds only the constant offset, which the mix removes, so it is
+//! not heard distorted unless its output dithers between 0 and −1 (which the two's-complement
+//! negative half doesn't give), short of Aly's observation. ESTIMATE: whether a panned-off side
+//! carries the offset of the channel's sign (MAME's doesn't, as here; BlastEm's does).
 //!
 //! Each channel goes to the left and right outputs by $B4 bits 7 (L) and 6 (R); a side a channel
 //! is panned off gives the multiplex's silent value there (an output of 0, with its ladder offset)
 //! ([`mix`]). The six are summed per side, and the silence of six channels (six offsets) is taken
 //! away, as the output's coupling capacitor takes the constant away: silence is 0.
 
-use crate::genesis::timing::YM_LADDER;
+use crate::genesis::timing::{YM_LADDER, YM_LADDER_NEGATIVE};
 
 /// Channel 6's output while the DAC is on: register $2A as a signed 8-bit value in the top 8 of
 /// the 14 bits.
@@ -41,12 +42,13 @@ pub fn to_9bit(out: i16) -> i16 {
     out >> 5
 }
 
-/// A 9-bit output as the DAC produces it: [`YM_LADDER`] added if it is ≥ 0, taken away if not.
+/// A 9-bit output as the DAC produces it: [`YM_LADDER`] added if it is ≥ 0,
+/// [`YM_LADDER_NEGATIVE`] taken away if not.
 pub fn ladder(v: i16) -> i32 {
     if v >= 0 {
         v as i32 + YM_LADDER
     } else {
-        v as i32 - YM_LADDER
+        v as i32 - YM_LADDER_NEGATIVE
     }
 }
 
@@ -85,9 +87,15 @@ mod tests {
         assert_eq!(to_9bit(31), 0);
         assert_eq!(to_9bit(-1), -1, "a flooring truncation");
         assert_eq!(ladder(0), YM_LADDER);
-        assert_eq!(ladder(-1), -1 - YM_LADDER);
-        assert_eq!(ladder(0) - ladder(-1), 1 + 2 * YM_LADDER, "the step across zero");
+        assert_eq!(ladder(-1), -1 - YM_LADDER_NEGATIVE);
+        assert_eq!(ladder(0) - ladder(-1), 8, "the step across zero: 8 levels, MAME's and BlastEm's");
         assert_eq!(ladder(5) - ladder(4), 1);
+        assert_eq!(ladder(-4) - ladder(-5), 1);
+        // the recordings' DAC squares (tools/vm/compare.py --wav, sound_levels.s): $7F-$80 is 4.5
+        // times $80-$81, and $00-$FF is (510 + 7) / 2 times it
+        let step = |a: u8, b: u8| ladder(to_9bit(dac_sample(b))) - ladder(to_9bit(dac_sample(a)));
+        assert_eq!((step(0x7F, 0x80), step(0x80, 0x81), step(0x7E, 0x7F)), (9, 2, 2));
+        assert_eq!(step(0x00, 0xFF), 517);
     }
 
     #[test]
@@ -95,7 +103,7 @@ mod tests {
         assert_eq!(mix([0; 6], [3; 6]), (0, 0));
         assert_eq!(mix([0; 6], [0; 6]), (0, 0));
         let out = [8191, 0, 0, 0, 0, -8192];
-        assert_eq!(mix(out, [2, 3, 3, 3, 3, 1]), (255, -256 - 2 * YM_LADDER));
+        assert_eq!(mix(out, [2, 3, 3, 3, 3, 1]), (255, -256 - YM_LADDER - YM_LADDER_NEGATIVE));
         assert_eq!(mix(out, [0; 6]), (0, 0), "panned off: nothing but the silence");
     }
 }

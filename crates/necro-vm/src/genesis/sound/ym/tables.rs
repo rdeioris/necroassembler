@@ -16,13 +16,13 @@
 //! phase increment; the key code is the block and the note the manual derives from F-number bits
 //! 11-8 (bits 10-7 here, counting from 0): [`key_code`].
 //!
-//! The envelope generator's increments ([`eg_increment`]) are the table of the OPN-family
-//! envelope as the YM2612 hardware tests on SpritesMind use it (Nemesis's "authoritative
-//! reference" thread) for the 64 rates; no manual prints the patterns, so Task 14 confirms them: each rate below 48
-//! updates every `2^(11 − rate/4)` EG clocks by one of four 8-step patterns of 0s and 1s chosen by
-//! the rate's low two bits (rates 0 and 1 never update; 2 and 3 take rate 0's pattern); from 48
-//! every EG clock updates, by the same kind of patterns of 1s and 2s, doubling every four rates,
-//! up to 8 every step from rate 60.
+//! The envelope generator's increments ([`eg_increment`]) are the table of the OPN-family envelope
+//! as the YM2612 hardware tests on SpritesMind use it (Nemesis's "authoritative reference" thread)
+//! for the 64 rates; no manual prints the patterns (and the references' recordings don't time an
+//! envelope to the EG clock: `timing.rs`): each rate below 48 updates every `2^(11 − rate/4)` EG
+//! clocks by one of four 8-step patterns of 0s and 1s chosen by the rate's low two bits (rates 0
+//! and 1 never update; 2 and 3 take rate 0's pattern); from 48 every EG clock updates, by the same
+//! kind of patterns of 1s and 2s, doubling every four rates, up to 8 every step from rate 60.
 
 use std::sync::OnceLock;
 

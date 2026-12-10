@@ -4,8 +4,8 @@
 //! internal step comes every 16 calls of [`Psg::step`]. Each tone counter reloads from its 10-bit
 //! period and counts one down per internal step; when it runs out it reloads and the channel's
 //! output flips. A period of 0 counts as 1, and Sega's chip holds a tone high for periods 0 and 1
-//! (a constant +1, the way sampled-volume tricks are played).
-//! ESTIMATE: Task 14 checks the period 0 and 1 behaviour against MAME and BlastEm.
+//! (a constant +1, the way sampled-volume tricks are played). MAME 0.276 and BlastEm 1.0 play
+//! periods 0 and 1 the same way (tests/vm/genesis/sound_levels.s, `timing.rs`).
 //!
 //! The noise channel has a 16-bit shift register, starting at $8000. Its counter reloads from
 //! $10, $20 or $40 (rates 0-2) or from tone 2's period (rate 3) and flips a flip-flop each time; the

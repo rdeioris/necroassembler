@@ -129,6 +129,46 @@ class Correlation(unittest.TestCase):
         self.assertEqual(compare.correlation([0] * 100, self.SINE[:100]), (0.0, 0))
 
 
+class GenesisAudio(unittest.TestCase):
+    def test_a_recording_from_its_first_sound_with_its_constant_taken_away(self):
+        # a constant 250 (MAME's silence), then a square about it
+        x = [250] * 50 + [250 + 1000, 250 - 1000] * 20
+        y = compare.from_first_sound(x)
+        self.assertEqual(len(y), 40)
+        self.assertEqual(y[:2], [1000, -1000])
+        self.assertEqual(compare.from_first_sound([7] * 30), [])
+        # a step to another constant first (BlastEm's), small beside the sound: not the sound
+        x = [0] * 10 + [437] * 10 + [437 + 3000, 437 - 3000] * 20
+        self.assertEqual(compare.from_first_sound(x)[:2], [3000, -3000])
+
+    def test_blastems_raw_recording_at_48_khz_to_44_1(self):
+        import array
+        import tempfile
+        frames = [(k, -k) for k in range(480)]   # 10 ms at 48 kHz, left k, right -k
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "a.raw")
+            with open(p, "wb") as f:
+                f.write(array.array("h", [v for fr in frames for v in fr]).tobytes())
+            left = compare.raw_left(p)
+            self.assertEqual(len(left), 441)
+            self.assertEqual(left[:3], [0, 1, 2])
+            self.assertEqual(left[-1], 440 * 48000 // 44100)
+            self.assertEqual(len(compare.raw_left(p, seconds=0.005)), 220, "only as much as asked for")
+
+    def test_the_two_references_audio_is_reported_and_never_fails(self):
+        import random
+        rng = random.Random(1)
+        noise = [0] + [rng.choice([-8000, 8000]) for _ in range(4000)]     # one lag only
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            compare.report_genesis_audio([0] * 100 + noise, {"MAME": [251] * 30 + [251 + v // 2 for v in noise],
+                                                             "BlastEm": []})
+        text = out.getvalue()
+        self.assertIn("MAME: 1.00 at lag 0", text)
+        self.assertIn("level 0.50 of necro-vm's", text)
+        self.assertIn("BlastEm: no audio", text)
+
+
 class Genesis(unittest.TestCase):
     def test_mame_trace_with_six_digit_pcs(self):
         lines = ["1234", "000200: move.w  #$2700, sr", "1250 000204: nop", "junk"]

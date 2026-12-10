@@ -36,8 +36,10 @@ const EXPECTED: &[(&str, u64)] = &[
     // animation runs a frame behind MAME's. The rest of the start-up takes the same time in
     // both to within a few clocks (timed with MAME read taps at eight points)
     ("dma.s", 17009939551804458271),
-    // checked against MAME's snapshot, 2026-12-08: every pixel agrees
-    ("fm.s", 11888925954906789631),
+    // with the DAC drum and the step display, 2026-12-10: every pixel agrees with MAME's snapshot;
+    // work RAM, VRAM, CRAM and VSRAM agree with BlastEm 1.0's after 31 frames but for a stack word
+    // (the step an interrupt lands on: the DAC loop's timing)
+    ("fm.s", 8989762340156588203),
     // checked against MAME's snapshot, 2026-12-08: every pixel agrees
     ("hscroll.s", 8961777158100775791),
     // checked against MAME's snapshot, 2026-12-08: every pixel agrees

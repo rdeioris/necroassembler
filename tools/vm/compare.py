@@ -22,6 +22,15 @@ With --wav both sides record their audio: necro-vm's SPU samples (`necro-vm trac
 MAME's mixer (`-wavwrite`, with `-samplerate 44100`; it writes the WAV with `-sound none` too, no
 output device needed). The normalised cross-correlation of the two left channels at the best lag
 within +-4096 samples (at most half the recording) is printed, for information only.
+
+On the Mega Drive (--target genesis), --wav records three: necro-vm's mix (`necro-vm --target
+genesis --wav`, 53 267 Hz), MAME's (`-wavwrite` at `-samplerate 53267`, the YM2612's rate) and
+BlastEm's, from a third BlastEm run without the debugger, whose output SDL's disk audio driver
+writes to a file (16-bit stereo, 48 kHz; BlastEm has no WAV output of its own for the mix, only
+`-y`'s per-channel YM2612 logs). Each is taken from its first sound (they start at different
+times: BlastEm's after its boot) with its constant removed, and correlated with necro-vm's within
++-1024 samples at 44 100 Hz; each reference's level (RMS) against necro-vm's is printed too, for
+information only.
 """
 
 import argparse
@@ -295,6 +304,51 @@ def wav_left(path):
     return left
 
 
+def raw_left(path, seconds=None, rate=48000):
+    """The left channel of a headerless 16-bit stereo recording at `rate` (BlastEm's through SDL's
+    disk audio driver), only its first `seconds` if given, resampled to 44 100 Hz by nearest
+    sample as wav_left does."""
+    import array
+    with open(path, "rb") as f:
+        data = f.read(-1 if seconds is None else int(seconds * rate) * 4)
+    pcm = array.array("h", data[:len(data) // 4 * 4])
+    left = list(pcm[::2])
+    return [left[k * rate // 44100] for k in range(len(left) * 44100 // rate)]
+
+
+def from_first_sound(x, threshold=100):
+    """`x` from its first sample that moves more than `threshold`, or a quarter of the most it
+    moves, from the recording's first, with the mean taken away: the recordings start at different
+    times and sit on different constants (BlastEm's steps to its own when the YM2612 starts)."""
+    if not x:
+        return []
+    threshold = max(threshold, max(abs(v - x[0]) for v in x) // 4)
+    start = next((k for k, v in enumerate(x) if abs(v - x[0]) > threshold), None)
+    if start is None:
+        return []
+    x = x[start:]
+    mean = sum(x) // len(x)
+    return [v - mean for v in x]
+
+
+def report_genesis_audio(vm, refs, max_lag=1024, window=1 << 16):
+    """Prints how each reference's left channel (`refs`, name: samples at 44 100 Hz) correlates
+    with necro-vm's, each taken from its first sound with its constant away, and its level (RMS)
+    against necro-vm's; never a failure."""
+    a = from_first_sound(vm)
+    rms = lambda x: (sum(v * v for v in x[:window]) / max(1, len(x[:window]))) ** 0.5
+    print("audio (report only; each recording from its first sound, its constant taken away):")
+    for name, b in refs.items():
+        b = from_first_sound(b)
+        if not a or not b:
+            print(f"  {name}: no audio" if not b else f"  {name}: necro-vm made no sound")
+            continue
+        c, lag = correlation(a, b, max_lag, window)
+        level = rms(b) / rms(a) if rms(a) else 0.0
+        print(f"  {name}: {c:.2f} at lag {lag}, level {level:.2f} of necro-vm's "
+              f"(necro-vm {len(a)} samples, {name} {len(b)})")
+
+
 def run(cmd, **kw):
     r = subprocess.run(cmd, capture_output=True, text=True, **kw)
     if r.returncode != 0:
@@ -487,6 +541,16 @@ KNOWN_GENESIS_MAME_DIFFERENCES = [
     ("z80_int.s", "ram", [(0xFF0000, 0xFF0002), (0xFF0010, 0xFF0018), (0xFF0020, 0xFF0022)], 6,
      "MAME 0.276 takes one interrupt an INT whatever the handler (1 in every check), and its Z80 has not "
      "recorded check 7 when the 68000 looks, so check 1 fails; BlastEm 1.0's INT length is followed (timing.rs)"),
+    ("ym_timers.s", "ram", [(0xFF0070, 0xFF0078), (0xFF00D0, 0xFF00DA)], 9,
+     "MAME 0.276 reads the YM2612's status only at $A04000 and $4000 (0 at the other three addresses: "
+     "BlastEm 1.0 is followed), and its Z80 counts timer A's 24 samples as 54 loops to 52 here"),
+    ("ym_timers.s", "ram", [(0xFF0080, 0xFF00AA), (0xFF00DA, 0xFF00DC)], 12,
+     "timer A's and B's counts in polling loops: MAME 0.276 has no DRAM refresh, so its loops are shorter "
+     "and its counts a little larger (2 to 4%), and its Z80's PSG writes cost what RAM writes do (44 and 44 "
+     "to 43 and 42); the timers' periods and B's free-running divider agree (timing.rs)"),
+    ("ym_timers.s", "ram", [(0xFF012C, 0xFF012E)], 1,
+     "the busy flag with two NOPs: MAME 0.276 ends it up to 4 clocks later, so one more read sees it busy "
+     "(timing::YM_BUSY_TICKS)"),
 ]
 KNOWN_GENESIS_BLASTEM_DIFFERENCES = [
     ("exceptions.s", "ram", [(0xFF002C, 0xFF002E), (0xFF004C, 0xFF004E)], 2, STACKED_PC.format("BlastEm 1.0")),
@@ -512,6 +576,13 @@ KNOWN_GENESIS_BLASTEM_DIFFERENCES = [
      "fixed time, necro-vm arbitrates (the Z80 waits for the 68000's bus cycle, the 68000 only when it wants "
      "its bus, so the quiet 68000 loses less), and a VDP read through the window costs more there (205/900); "
      "timing.rs has the table"),
+    ("ym_timers.s", "ram", [(0xFF0080, 0xFF00AA), (0xFF00D4, 0xFF00D6), (0xFF00DA, 0xFF00DC)], 13,
+     "timer A's and B's counts in polling loops: BlastEm 1.0 charges each $A04000 access about 1.5 clocks "
+     "(27.5-clock loops to 26 here) and its timer A first overflows a sample later; its Z80 loops count 54 "
+     "and 45/44 to 52 and 43/42; the periods and B's free-running divider agree (timing.rs)"),
+    ("ym_timers.s", "ram", [(0xFF010C, 0xFF010E)], 1,
+     "the busy flag with one NOP: BlastEm 1.0 ends it up to 4 clocks sooner, so one read fewer sees it busy "
+     "(timing::YM_BUSY_TICKS)"),
 ]
 
 # Traces known to part, by (reference, source file name): (where, necro-vm's PC there, why), where
@@ -530,8 +601,6 @@ KNOWN_GENESIS_TRACE_DIFFERENCES = {
     ("MAME", "z80_bank.s"): (134, 0x38C, "the first sync loop runs another count: MAME 0.276's beam starts "
                                          "elsewhere"),
     ("MAME", "z80_int.s"): (44, 0x2D4, "MAME 0.276 fails check 1 (its Z80 is an interrupt behind)"),
-    ("BlastEm", "z80_bus.s"): (42, 0x2D4, "BlastEm 1.0's YM2612 reads busy for a while after a write, so its trace "
-                                          "goes round check 4's wait; here the YM2612 is a stub and never busy"),
     ("BlastEm", "vdp_ports.s"): (138, 0x460, "BlastEm 1.0 takes no interrupt while its debugger has a breakpoint on "
                                              "every instruction, so its traced run never enters the VINT handler"),
 }
@@ -889,8 +958,9 @@ def genesis_main(args):
         entry = int.from_bytes(data[4:8], "big")
 
         vm_dir, vm_trace = os.path.join(tmp, "vm"), os.path.join(tmp, "vm.txt")
+        vm_wav, mame_wav, bl_wav = (os.path.join(tmp, n) for n in ("vm.wav", "mame.wav", "blastem.raw"))
         r = run([os.path.abspath(args.vm), "--target", "genesis", rom, "--frames", str(args.frames),
-                 "--trace", vm_trace, "--dump", vm_dir])
+                 "--trace", vm_trace, "--dump", vm_dir] + (["--wav", vm_wav] if args.wav else []))
         if r.stderr:
             print(r.stderr.strip())
         vm_lines = open(vm_trace).read().splitlines()
@@ -907,8 +977,9 @@ def genesis_main(args):
                   .replace("{CYCLES}", str(args.frames * GENESIS_FRAME_MCLK / 7))
                   .replace("{SNAPSHOT}", "true" if args.picture else "false"))
         open(lua, "w").write(script)
+        sound = ["-wavwrite", mame_wav, "-samplerate", "53267"] if args.wav else []
         subprocess.run(["mame", "genesis", "-cart", rom, "-debug", "-debugger", "none", "-video", "none",
-                        "-sound", "none", "-nothrottle", "-skip_gameinfo", "-seconds_to_run",
+                        "-sound", "none", *sound, "-nothrottle", "-skip_gameinfo", "-seconds_to_run",
                         str(args.frames // 60 + 30), "-snapshot_directory", snap, "-autoboot_script", lua],
                        capture_output=True, text=True, timeout=1800)
         mame = parse_genesis_mame_trace(open(mame_trace).read().splitlines()) if os.path.exists(mame_trace) else []
@@ -926,6 +997,10 @@ def genesis_main(args):
         # a 3-button pad in port 1 and nothing in port 2, as necro-vm's machine has
         cfg = replace_once(cfg, "\tdevices {\n\t\t1 gamepad6.1\n\t\t2 gamepad6.2\n",
                            "\tdevices {\n\t\t1 gamepad3.1\n\t\t2 none\n")
+        # for --wav's recording: 16-bit samples, and BlastEm's low-pass filter (its model of the
+        # console's output stage) out of the way, as necro-vm and MAME have none
+        cfg = replace_once(cfg, "\tformat f32\n", "\tformat s16\n")
+        cfg = replace_once(cfg, "\tlowpass_cutoff 3390\n", "\tlowpass_cutoff 24000\n")
         open(os.path.join(home, ".config", "blastem", "blastem.cfg"), "w").write(cfg)
         # BlastEm's script counts from the start of the cartridge's first instruction: less the
         # clocks necro-vm ran before its own first instruction started, it stops when necro-vm does
@@ -947,6 +1022,15 @@ def genesis_main(args):
                                    env=dict(os.environ, HOME=home, SDL_AUDIODRIVER="dummy"))
                 except subprocess.TimeoutExpired:
                     print(f"BlastEm: timed out ({os.path.basename(script_path)})")
+        if args.wav:
+            # a third run, without the debugger, its sound to a file through SDL's disk driver; it
+            # runs faster than real time (no delay), and is stopped after enough of it
+            seconds = args.frames / 60
+            with open(os.path.join(tmp, "blastem-audio.log"), "w") as log:
+                subprocess.run(["timeout", str(int(20 + seconds)), "xvfb-run", "-a", "blastem", rom], stdout=log,
+                               stderr=subprocess.STDOUT,
+                               env=dict(os.environ, HOME=home, SDL_AUDIODRIVER="disk", SDL_DISKAUDIOFILE=bl_wav,
+                                        SDL_DISKAUDIODELAY="0"))
         for mem in ("cram", "vsram"):    # BlastEm's save/w writes the host's little-endian words
             p = os.path.join(bl_dir, mem + ".bin")
             if os.path.exists(p):
@@ -967,6 +1051,12 @@ def genesis_main(args):
         ok &= trace_ok("BlastEm", program, compare_traces("BlastEm", vm, blastem), strict)
         ok &= compare_memories("MAME", program, vm_dir, mame_dir, KNOWN_GENESIS_MAME_DIFFERENCES, strict)
         ok &= compare_memories("BlastEm", program, vm_dir, bl_dir, KNOWN_GENESIS_BLASTEM_DIFFERENCES, strict)
+
+        if args.wav:
+            # BlastEm's recording starts with its boot (the TMSS stand-in's) in silence: up to 8 s
+            refs = {"MAME": wav_left(mame_wav) if os.path.exists(mame_wav) and os.path.getsize(mame_wav) > 44 else [],
+                    "BlastEm": raw_left(bl_wav, 8 + args.frames / 60) if os.path.exists(bl_wav) else []}
+            report_genesis_audio(wav_left(vm_wav), refs)
 
         if args.picture:
             out = args.out or tmp

@@ -28,25 +28,26 @@
 //! A channel's output ([`Ym2612::channel_output`]) is the sum of the carriers its operators
 //! computed in a sample, clamped to 14 bits, made available at the sample's end for the DAC and
 //! the mixing.
-//! ESTIMATE (Task 14): the sum is of the carriers begun in the sample, where the chip's
-//! accumulator takes each result as it leaves the pipeline 12 slots later (operator 4's in the
-//! next sample). Two cases for Task 14 to test against recordings, both with a key on or TL change
-//! written between slots, compared sample by sample: the chip groups the carriers by the sample
-//! they began in, and its output is this one a sample later (a uniform delay); or it groups them
-//! by the sample they finish in, clearing its accumulator at a fixed slot, so one sample's output
-//! mixes operators 1 and 3 of sample N with operators 2 and 4 of sample N − 1, and a mid-sample
-//! write shows differently from here. Also ESTIMATE: an operator's phase is read before its step
-//! in the slot (so a key on's first output is at phase 0) and its attenuation after the slot's
-//! envelope update.
+//! ESTIMATE: the sum is of the carriers begun in the sample, where the chip's accumulator takes
+//! each result as it leaves the pipeline 12 slots later (operator 4's in the next sample). Two
+//! cases, both with a key on or TL change written between slots, compared sample by sample: the
+//! chip groups the carriers by the sample they began in, and its output is this one a sample later
+//! (a uniform delay); or it groups them by the sample they finish in, clearing its accumulator at
+//! a fixed slot, so one sample's output mixes operators 1 and 3 of sample N with operators 2 and 4
+//! of sample N − 1, and a mid-sample write shows differently from here. Also ESTIMATE: an
+//! operator's phase is read before its step in the slot (so a key on's first output is at phase
+//! 0) and its attenuation after the slot's envelope update. The references' recordings can't
+//! settle these: they differ by a sample, and MAME's and BlastEm's recordings start at different
+//! times and BlastEm's is resampled, so none places an event to a sample (`timing.rs`).
 //!
 //! The F-numbers: a write to $A4-$A6 (block and F-number bits 10-8) only latches the high byte;
 //! the following write to $A0-$A2 (bits 7-0) sets the channel's frequency from both. Channel 3's
 //! per-operator frequencies latch the same way, $AC-$AE then $A8-$AA, and in special and CSM mode
 //! its operators 1, 2 and 3 take $A9, $AA and $A8 (operator 4 keeps $A2). Each high register is
 //! its own latch, as Nemesis's hardware tests found ("[YM2612] Double-checking latching FNUM MSB",
-//! SpritesMind, 2014: a separate latch for each FNUM register, channel 3's included). MAME and
-//! Genesis Plus GX share one latch, so Task 14 should expect them to differ when a program writes
-//! two high registers before their low ones, and keep this behaviour.
+//! SpritesMind, 2014: a separate latch for each FNUM register, channel 3's included). BlastEm 1.0
+//! plays it so; MAME 0.276 shares one latch between the channels (tests/vm/genesis/sound_levels.s,
+//! `timing.rs`), and differs when a program writes two high registers before their low ones.
 //!
 //! The chip has two ports, each an address register and a data register: an address write
 //! selects one of the port's 256 registers, a data write sets it. Port 0 holds the global
@@ -58,19 +59,22 @@
 //!
 //! - Timer A, 10 bits ($24 bits 7-0 are its high 8 bits, $25 bits 1-0 its low 2), counts once a
 //!   sample from the value loaded up to 1024, so it overflows after `1024 − A` samples.
-//! - Timer B, 8 bits ($26), counts once every 16 samples up to 256: `(256 − B) × 16` samples.
+//! - Timer B, 8 bits ($26), counts once every 16 samples up to 256: `(256 − B) × 16` samples. Its
+//!   divider of 16 runs whether B does or not, and a load doesn't restart it, so B's first count
+//!   comes when the divider next turns (MAME 0.276 and BlastEm 1.0, `timing.rs`).
 //!
 //! Setting a load bit (0 → 1) loads the timer with its period and starts it; clearing it stops
 //! it. At an overflow a timer reloads and, if its enable bit is set, raises its flag in the
 //! status; a 1 in a reset bit of $27 clears that flag. $27's bits 7-6 are channel 3's mode:
 //! normal (0), special (1 and 3, its operators take their own frequencies) or CSM (2 only): in CSM
-//! mode each timer A overflow keys channel 3's four operators on for one sample and off again.
+//! mode each timer A overflow keys channel 3's four operators on for one sample and off again,
+//! with only its load bit set (the enable bit only raises the flag; both references agree).
 //!
 //! The status, read from any of the four addresses (port 1's read the same as port 0's): bit 7
 //! busy, bit 1 timer B's flag, bit 0 timer A's.
-//! ESTIMATE: the busy length, timer B's divider phase (restarted by a load here) and the status
-//! read through port 1's addresses are not settled by the documentation (reasons in `timing.rs`);
-//! Task 14 checks them against MAME and BlastEm.
+//! ESTIMATE: the busy length (MAME 0.276 and BlastEm 1.0 end it within 4 clocks either side of
+//! this one) and the status read through port 1's addresses (BlastEm 1.0 as here, MAME 0.276
+//! reads 0 there); `timing.rs` has the measurements.
 
 pub mod dac;
 pub mod lfo;
@@ -160,8 +164,8 @@ pub struct Ym2612 {
 }
 
 impl Default for Ym2612 {
-    /// Power-on: every register 0 but the pans, $B4-$B6 of both ports at $C0 (L+R; ESTIMATE, see
-    /// `timing::YM_PAN_POWER_ON`).
+    /// Power-on: every register 0 but the pans, $B4-$B6 of both ports at $C0 (L+R, as MAME 0.276
+    /// and BlastEm 1.0 play it: `timing::YM_PAN_POWER_ON`).
     fn default() -> Ym2612 {
         let mut regs = [[0; 256]; 2];
         for port in regs.iter_mut() {
@@ -366,7 +370,6 @@ impl Ym2612 {
         }
         if v & 2 != 0 && old & 2 == 0 {
             self.timer_b = self.period_b();
-            self.timer_b_div = 0;
         }
         if v & 0x10 != 0 {
             self.flags &= !STATUS_TIMER_A;
@@ -467,10 +470,11 @@ impl Ym2612 {
                 }
             }
         }
-        if control & 2 != 0 {
-            self.timer_b_div += 1;
-            if self.timer_b_div == TIMER_B_DIVIDER {
-                self.timer_b_div = 0;
+        // the divider runs whether timer B does or not, and a load doesn't restart it
+        self.timer_b_div += 1;
+        if self.timer_b_div == TIMER_B_DIVIDER {
+            self.timer_b_div = 0;
+            if control & 2 != 0 {
                 self.timer_b += 1;
                 if self.timer_b >= 256 {
                     self.timer_b = self.period_b();
@@ -659,6 +663,24 @@ mod tests {
         let mut y = Ym2612::default();
         set(&mut y, 0, 0x27, 0x0A); // 0: 256 counts
         assert_eq!(ticks_until(&mut y, STATUS_TIMER_B, 5000 * SAMPLE_TICKS), Some(256 * 16 * SAMPLE_TICKS));
+    }
+
+    #[test]
+    fn timer_bs_divider_runs_freely_and_a_load_does_not_restart_it() {
+        // MAME 0.276 and BlastEm 1.0 (tests/vm/genesis/ym_timers.s): loaded 5 samples into the
+        // divider's 16, timer B's first count comes 11 samples later, not 16
+        let mut y = Ym2612::default();
+        set(&mut y, 0, 0x26, 0xFF);
+        samples(&mut y, 5);
+        set(&mut y, 0, 0x27, 0x0A);
+        assert_eq!(ticks_until(&mut y, STATUS_TIMER_B, 100 * SAMPLE_TICKS), Some(11 * SAMPLE_TICKS));
+        // stopped and loaded again 3 samples after that overflow: 13 more, then 16 a count
+        samples(&mut y, 3);
+        set(&mut y, 0, 0x27, 0x28);
+        set(&mut y, 0, 0x27, 0x2A);
+        assert_eq!(ticks_until(&mut y, STATUS_TIMER_B, 100 * SAMPLE_TICKS), Some(13 * SAMPLE_TICKS));
+        set(&mut y, 0, 0x27, 0x2A);
+        assert_eq!(ticks_until(&mut y, STATUS_TIMER_B, 100 * SAMPLE_TICKS), Some(16 * SAMPLE_TICKS));
     }
 
     #[test]
@@ -875,7 +897,9 @@ mod tests {
         set(&mut y, 0, 0x30, 0x01);
         set(&mut y, 0, 0xB4, 0x07);
         y.lfo.counter = 7 << 2;
-        assert_eq!(y.phase_increment(0, 0), (0x7FF + 96) >> 1);
+        assert_eq!(y.phase_increment(0, 0), 94 >> 1, "2047 + 95, wrapped at 11 bits");
+        y.lfo.counter = 23 << 2;
+        assert_eq!(y.phase_increment(0, 0), (0x7FF - 95) >> 1);
         set(&mut y, 0, 0xB4, 0x00);
         assert_eq!(y.phase_increment(0, 0), 0x7FF >> 1);
     }
@@ -1050,8 +1074,12 @@ mod tests {
         assert_eq!(y.attenuation(4, 0), MAX, "not keyed on yet");
         samples(&mut y, 1);
         assert_eq!(y.attenuation(4, 0), 16 << 3);
-        y.lfo.counter = 0x3F;
+        y.lfo.counter = 0x40;
         assert_eq!(y.attenuation(4, 0), 16 << 3, "AM off");
+        set(&mut y, 1, 0x61, 0x80);
+        assert_eq!(y.attenuation(4, 0), 16 << 3, "AM on, at the triangle's trough");
+        set(&mut y, 1, 0x61, 0x00);
+        y.lfo.counter = 0;
         set(&mut y, 1, 0x61, 0x80);
         assert_eq!(y.attenuation(4, 0), (16 << 3) + 126, "AM on, at AMS 3's peak");
         set(&mut y, 1, 0x41, 0x7F);

@@ -321,3 +321,36 @@ fn z80_int() {
     // MAME 0.276 takes one each time (a KNOWN difference)
     assert_eq!(r.bytes()[0x10..0x17], [5, 3, 3, 1, 4, 1, 2]);
 }
+
+#[test]
+fn ym_timers() {
+    let g = run("tests/vm/genesis/ym_timers.s", 8, |_| {});
+    let r = g.sys.ram.bytes();
+    assert_eq!(be16(&g.sys.ram, 0) as u32, PASS);
+    let words = |at: usize, n: usize| (0..n).map(|k| be16(&g.sys.ram, at + 2 * k)).collect::<Vec<_>>();
+    let busy = |at: usize| r[at..at + 32].iter().take_while(|&&b| b == 0x80).count();
+    // the busy flag read every 12 clocks after a data write, with 0-3 NOPs first: 14 reads, 13
+    // from the second NOP. MAME 0.276 has the same counts but 14 with two NOPs (it ends up to 4
+    // clocks later), BlastEm 1.0 13 from one NOP (up to 4 clocks sooner): timing::YM_BUSY_TICKS
+    assert_eq!([0x10, 0x30, 0x100, 0x120, 0x140].map(busy), [14, 14, 14, 13, 13]);
+    assert!(r[0x10..0x50].iter().all(|&b| b & 0x7F == 0) && r[0x50..0x70].iter().all(|&b| b == 0), "address writes");
+    // the status at $A04000-$A04003: busy, then both flags. BlastEm 1.0 agrees; MAME 0.276 reads 0
+    // at the last three (a KNOWN difference in tools/vm/compare.py)
+    assert_eq!(r[0x70..0x78], [0x80, 0x80, 0x80, 0x80, 3, 3, 3, 3]);
+    // timer A from its load to its first overflow in loops of 26 clocks (a sample is 5.5), for
+    // loads 1023, 1022, 1020, 1000 and 924, and from one overflow to the next at 1000
+    assert_eq!(words(0x80, 5), [5, 10, 22, 130, 544]);
+    assert_eq!(be16(&g.sys.ram, 0x90), 128);
+    // timer B loaded 0, 4, 8 and 12 samples after an overflow, then at $FE: its divider runs on
+    // (22 loops, 4 samples, less each time), as in both references
+    assert_eq!(words(0xA0, 5), [76, 54, 32, 10, 163]);
+    // the Z80: 5 busy reads 18 T-states apart, the status at $4000-$4003 busy and flagged, timer
+    // A at 1000 in loops of 30 T-states (52.5 to its 24 samples), and its 37 T-state loop 43 times
+    // writing RAM in those 24 samples, 42 writing the PSG (MAME 44 and 44, BlastEm 45 and 44)
+    assert_eq!(busy(0xC0), 5);
+    assert_eq!(r[0xD0..0xD4], [0x80; 4]);
+    assert_eq!(u16::from_le_bytes([r[0xD4], r[0xD5]]), 52);
+    assert_eq!(r[0xD6..0xDA], [1; 4]);
+    assert_eq!(r[0xDA..0xDC], [43, 42]);
+    assert_eq!(r[0xDF], 0xA5);
+}

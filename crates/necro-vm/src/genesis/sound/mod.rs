@@ -490,7 +490,7 @@ mod tests {
         assert_eq!(peak as i32, 255 * FM_GAIN, "a full-scale sine: 9-bit 255");
         assert_eq!(
             v.iter().map(|x| x.0).min().unwrap() as i32,
-            (-256 - 2 * crate::genesis::timing::YM_LADDER) * FM_GAIN
+            (-256 - crate::genesis::timing::YM_LADDER - crate::genesis::timing::YM_LADDER_NEGATIVE) * FM_GAIN
         );
         assert!(v.iter().all(|x| x.0 == x.1), "L+R");
     }
@@ -530,14 +530,14 @@ mod tests {
             set(&mut s, 0, 0x2A, v);
             got.push(samples(&mut s, 1, &mut t)[0]);
         }
-        let ladder = crate::genesis::timing::YM_LADDER;
+        let gap = crate::genesis::timing::YM_LADDER + crate::genesis::timing::YM_LADDER_NEGATIVE;
         for (v, &(l, r)) in got.iter().enumerate() {
             let level = (v as i32 - 128) * 2;
-            let want = (if level >= 0 { level } else { level - 2 * ladder }) * FM_GAIN;
+            let want = (if level >= 0 { level } else { level - gap }) * FM_GAIN;
             assert_eq!((l as i32, r as i32), (want, want), "value {v:02X}h");
         }
         assert!(got.windows(2).all(|w| w[1].0 > w[0].0), "rising");
-        assert_eq!(got[128].0 - got[127].0, (2 + 2 * ladder as i16) * FM_GAIN as i16, "the ladder's step at zero");
+        assert_eq!(got[128].0 - got[127].0, (2 + gap as i16) * FM_GAIN as i16, "the ladder's step at zero");
         // off again: channel 6 is the FM channel, silent
         set(&mut s, 0, 0x2B, 0x00);
         assert_eq!(samples(&mut s, 1, &mut t)[0], (0, 0));
@@ -554,6 +554,10 @@ mod tests {
         let v = samples(&mut s, 3, &mut t);
         let want = (4096 * PSG_LEVEL / 16) as i16;
         assert_eq!(v, [(want, want); 3]);
+        // a tone's swing against the DAC's $00-$FF square's (517 levels): between the references'
+        // 0.215 (BlastEm 1.0) and 0.376 (MAME 0.276), timing::PSG_LEVEL
+        let ratio = (2 * 4096 * PSG_LEVEL / 16) as f64 / (517 * FM_GAIN) as f64;
+        assert!((0.215..0.376).contains(&ratio), "{ratio}");
     }
 
     #[test]

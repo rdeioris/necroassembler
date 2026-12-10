@@ -21,9 +21,11 @@
 //! doesn't touch the 68000's open bus or its read and write watchpoints; the `z80bank` breakpoint
 //! sees it (`happened.z80_bank`).
 //!
-//! The VDP's ports at $7F00-$7F1F (the PSG's included) are on the 68000's bus too: an access there
-//! takes the bus the same way, with the same wait and the same 68000 stall (`Z80::vdp_port` tells
-//! the two apart for the lanes and the state), but the `z80bank` breakpoint doesn't see it.
+//! The VDP's ports at $7F00-$7F1F are on the 68000's bus too: an access there takes the bus the
+//! same way, with the same wait and the same 68000 stall (`Z80::vdp_port` tells the two apart for
+//! the lanes and the state), but the `z80bank` breakpoint doesn't see it. A write to the PSG
+//! ($7F10-$7F17) is the exception: it lands at once, with no wait on either side, as MAME 0.276
+//! and BlastEm 1.0 both time it (tests/vm/genesis/ym_timers.s; `timing::Z80_BANK_WAIT`).
 
 use super::bus::System;
 use super::m68k::bus::Kind;
@@ -169,6 +171,8 @@ impl Z80Bus for Z80Side<'_> {
                 self.trace.point(Lane::Z80, self.cycle, "z80", || format!("bank {bank:X}h"));
                 Access::Ready(0)
             }
+            // the PSG: written at once, without the 68000's bus (see the module doc)
+            0x7F10..=0x7F17 => self.m68k_byte(0xC0_0000 | (addr as u32 & 0x1F), Some(v)),
             0x7F00..=0x7F1F => self.vdp(addr, Some(v)),
             0x8000..=0xFFFF => self.window(addr, Some(v)),
             _ => {
@@ -504,6 +508,24 @@ mod tests {
         // the flag came within a sample of the load: the machine ticks the YM2612
         let took = flagged.unwrap() - loaded.unwrap();
         assert!((1..=144).contains(&took), "{took}");
+    }
+
+    #[test]
+    fn a_psg_write_doesnt_take_the_68000s_bus() {
+        // LD A,$9F ; LD ($7F11),A ; JR 0: the PSG written forever, the 68000 busy on its bus
+        // (MAME 0.276 and BlastEm 1.0 charge it nothing: tests/vm/genesis/ym_timers.s, timing.rs)
+        let psg_write = [0x3E, 0x9F, 0x32, 0x11, 0x7F, 0x18, 0xF9];
+        let mut g = machine(&COUNTING, &psg_write);
+        let mut t = Trace::on();
+        for _ in 0..20_000 {
+            g.tick(&mut t);
+            assert!(g.take_stop().is_none());
+            assert_ne!(g.sys.z80.core.wait, Some(Wait::Bus), "the Z80 never waits for the bus");
+            assert_eq!(g.sys.z80.bank_access, BankAccess::Idle);
+        }
+        let wait: Vec<&str> = t.runs.iter().filter(|r| r.lane == Lane::Wait).map(|r| r.text.as_str()).collect();
+        assert!(!wait.contains(&Z80_VDP_PORT), "the 68000 lost nothing: {wait:?}");
+        assert!(t.points.iter().any(|p| p.lane == Lane::Psg), "the writes still land");
     }
 
     #[test]
