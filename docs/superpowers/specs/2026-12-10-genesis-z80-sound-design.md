@@ -80,7 +80,8 @@ acknowledge (by default $FF, as on the Mega Drive); and a
 side-effect-free `peek` for the disassembler and the debugger. The core is split as `m68k/` is:
 
 - **`mod.rs`** — `Z80`: the registers (AF, BC, DE, HL, the alternate set, IX, IY, SP, PC, I, R,
-  IFF1, IFF2, IM, MEMPTR, the halted and "EI just executed" states), the T-state machine, the
+  IFF1, IFF2, IM, MEMPTR, Q (the flags the last instruction set, which SCF and CCF read), the halted
+  state and whether the last instruction was EI), `set_pc` for callers that move the PC, the T-state machine, the
   interrupt check at the end of each instruction, `Component` save and restore mid-instruction,
   `state_json()`.
 - **`decode.rs`** — the opcode tables: unprefixed, CB, ED, DD, FD, DDCB and FDCB, as programs
