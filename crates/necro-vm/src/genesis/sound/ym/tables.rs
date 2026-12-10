@@ -16,8 +16,9 @@
 //! phase increment; the key code is the block and the note the manual derives from F-number bits
 //! 11-8 (bits 10-7 here, counting from 0): [`key_code`].
 //!
-//! The envelope generator's increments ([`eg_increment`]) are the table the public hardware
-//! findings (Nemesis's YM2612 tests on SpritesMind) give for the 64 rates: each rate below 48
+//! The envelope generator's increments ([`eg_increment`]) are the table of the OPN-family
+//! envelope as the YM2612 hardware tests on SpritesMind use it (Nemesis's "authoritative
+//! reference" thread) for the 64 rates; no manual prints the patterns, so Task 14 confirms them: each rate below 48
 //! updates every `2^(11 − rate/4)` EG clocks by one of four 8-step patterns of 0s and 1s chosen by
 //! the rate's low two bits (rates 0 and 1 never update; 2 and 3 take rate 0's pattern); from 48
 //! every EG clock updates, by the same kind of patterns of 1s and 2s, doubling every four rates,
@@ -149,20 +150,30 @@ mod tests {
     }
 
     #[test]
-    fn the_eg_increments_follow_the_rate_table() {
-        let row = |rate| (0..8u16).map(|i| eg_increment(rate, i << eg_shift(rate))).collect::<Vec<_>>();
-        assert_eq!(row(0), [0; 8]);
-        assert_eq!(row(1), [0; 8]);
-        assert_eq!(row(2), [0, 1, 0, 1, 0, 1, 0, 1]);
-        assert_eq!(row(3), [0, 1, 0, 1, 0, 1, 0, 1]);
-        assert_eq!(row(5), [0, 1, 0, 1, 1, 1, 0, 1]);
-        assert_eq!(row(46), [0, 1, 1, 1, 0, 1, 1, 1]);
-        assert_eq!(row(48), [1; 8]);
-        assert_eq!(row(53), [2, 2, 2, 4, 2, 2, 2, 4]);
-        assert_eq!(row(59), [4, 8, 8, 8, 4, 8, 8, 8]);
-        assert_eq!(row(60), [8; 8]);
-        assert_eq!(row(63), [8; 8]);
+    fn the_eg_rates_double_every_four_rates_in_quarter_steps() {
+        // the OPN manual's rates: each 4 rates doubles the speed, and the 4 between step by a
+        // quarter of it. The mean increment per EG clock over all 8 steps of a rate's pattern, in
+        // 1/2^14ths: (sum of the 8 steps) × 2^(11 − shift)
+        let mean = |rate: u8| -> u32 {
+            let period = 1u32 << eg_shift(rate);
+            (0..8u32).map(|i| eg_increment(rate, (i * period) as u16) as u32).sum::<u32>() << (11 - eg_shift(rate))
+        };
+        for rate in (4..=56).step_by(4) {
+            assert_eq!(mean(rate + 4), 2 * mean(rate), "rate {rate}");
+            for k in 1..4 {
+                assert_eq!(mean(rate + k) * 4, mean(rate) * (4 + k as u32), "rate {}", rate + k);
+            }
+        }
+        assert_eq!(mean(48), 8 << 11, "1 at every EG clock");
+        assert_eq!([60, 61, 62, 63].map(mean), [64 << 11; 4], "8 at every EG clock from 60");
+        assert_eq!([0, 1].map(mean), [0, 0], "rates 0 and 1 never update");
+        assert_eq!(mean(2), mean(4) / 2, "2 and 3 at half rate 4's");
+        assert_eq!(mean(3), mean(2));
         // the shifts: 11 at rates 0-3 down to 0 at 44 and above
         assert_eq!([0, 3, 4, 43, 44, 47, 48, 63].map(eg_shift), [11, 11, 10, 1, 0, 0, 0, 0]);
+        // a few published rows (Nemesis's thread), step by step
+        let row = |rate| (0..8u16).map(|i| eg_increment(rate, i << eg_shift(rate))).collect::<Vec<_>>();
+        assert_eq!(row(5), [0, 1, 0, 1, 1, 1, 0, 1]);
+        assert_eq!(row(53), [2, 2, 2, 4, 2, 2, 2, 4]);
     }
 }

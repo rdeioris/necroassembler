@@ -26,40 +26,48 @@
 //! # Envelope
 //!
 //! The envelope is a 10-bit attenuation (0 loudest, $3FF silent, 0.09375 dB a unit), written from
-//! the OPN/OPN2 manuals and the public hardware findings (Nemesis's envelope and SSG-EG tests on
-//! SpritesMind):
+//! the OPN/OPN2 manuals and Nemesis's hardware tests on SpritesMind ("New Documentation: An
+//! authoritative reference on the YM2612": his corrected envelope and SSG-EG description and
+//! pseudo-code of 22 Feb 2009, which replaced his earlier findings), with GManiac's measurement of
+//! the EG timer there (29 May 2011):
 //!
 //! - The phases: attack, decay, sustain and release. Each has a 5-bit rate register: AR ($50 bits
 //!   4-0), D1R ($60 bits 4-0), D2R ($70 bits 4-0) and RR ($80 bits 3-0, as `2·RR + 1`). The
 //!   effective rate is 0 for a register of 0, else `2·R + rks` clamped to 63, where the key scale
-//!   `rks = key code >> (3 − KS)` (KS is $50 bits 7-6): [`Envelope::rate`].
-//! - A global counter counts once every third sample (the EG clock); at each EG clock a slot's
-//!   rate updates it when the counter's low [`eg_shift`] bits are 0, by [`eg_increment`].
+//!   `rks = key code >> (3 − KS)` (KS is $50 bits 7-6, the OPN manual's table): [`Envelope::rate`].
+//! - A global counter counts once every third sample (Nemesis: "once every 3 fm update cycles"),
+//!   the EG clock. It is 12 bits and has 4095 values, not 4096 (GManiac's measurement), so it
+//!   skips one value; at each EG clock a slot's rate updates it when the counter's low
+//!   [`eg_shift`] bits are 0, by [`eg_increment`]. With 12 bits the slowest rates (shifts 11 and
+//!   10) reach only the first 2 or 4 steps of their patterns.
 //! - Attack: `att += (~att × inc) >> 4`, an exponential approach to 0; at 0 the decay starts. Decay
 //!   adds the increment until the attenuation reaches the sustain level (SL, $80 bits 7-4, × 32;
 //!   SL 15 is 31 × 32), then sustain adds D2R's increment; both stop at $3FF. Release adds RR's.
-//! - Key on (an edge of the slot's key, [`Slot::clock_key`]) resets the phase to 0 and starts the
-//!   attack from the attenuation as it is (so a key on during release attacks from there); at an
-//!   attack rate of 62 or more the attenuation jumps to 0 at once. Key off starts the release.
+//! - Key on (an edge of the slot's key, [`Slot::clock_key`]; key changes are processed every
+//!   cycle, per Nemesis) resets the phase to 0, clears SSG-EG's inversion and starts the attack
+//!   from the attenuation as it is (so a key on during release attacks from there). Entering the
+//!   attack at a rate of 62 or more puts the attenuation at 0 at once; an attack whose rate becomes
+//!   62 or more during it stalls, the attenuation frozen, until the rate drops below 62 or the key
+//!   goes off (Nemesis). Key off starts the release.
 //!
-//! SSG-EG ($90: bit 3 enables it; bit 2 attack, bit 1 alternate, bit 0 hold) changes the decay,
-//! sustain and release: the increment is × 4, and only while the attenuation is below $200, so
-//! each cycle runs from 0 to $200 (48 dB). At the end of a cycle (the attenuation at $200 or more,
-//! keyed on: [`Slot::ssg_cycle`]), without hold it repeats: the attack restarts (to 0 at once at a
-//! rate of 62 or more), and alternate toggles the inversion while without it the phase resets to
-//! 0; with hold, alternate sets the inversion once, and unless the held output is inverted the
-//! attenuation goes to $3FF. The output ([`Slot::eg_output`]) is inverted, `($200 − att) & $3FF`,
-//! while keyed on and the inversion flag differs from the attack bit. Key off turns an inverted
-//! output into the attenuation itself, so the release starts from the level heard, and a release
-//! that reaches $200 goes to $3FF. The resulting shapes, modes 8-15: `\\\\`,`\___`, `\/\/`,
-//! `\‾‾‾`, `////`, `/‾‾‾`, `/\/\`, `/___`.
+//! SSG-EG ($90: bit 3 enables it; bit 2 attack, bit 1 alternate, bit 0 hold), per Nemesis's
+//! corrected description: the decay, sustain and release add 4 × the increment, and only while the
+//! attenuation is below $200, so each cycle runs from 0 to $200 (48 dB). Each sample, before the
+//! EG update, the attenuation at $200 or more ends a cycle ([`Slot::ssg_cycle`]): alternate
+//! toggles the inversion (with hold, only while it still has its key-on value); without alternate
+//! or hold the phase is held at 0; outside the attack, without hold and keyed on the attack
+//! restarts (to 0 at once at a rate of 62 or more), otherwise in release, or when the output is
+//! not inverted, the attenuation goes to $3FF. The output ([`Slot::eg_output`]) is inverted,
+//! `($200 − att) & $3FF`, while keyed on and the inversion flag differs from the attack bit. Key
+//! off turns an inverted output into the attenuation itself, so the release starts from the level
+//! heard. The resulting shapes, modes 8-15: `\\\\`, `\___`, `\/\/`, `\‾‾‾`, `////`, `/‾‾‾`,
+//! `/\/\`, `/___`.
 //!
-//! ESTIMATE (not settled by the documentation; Task 14 records them): the counter's width (16 bits
-//! here, wide enough that every pattern step is reached; a 12-bit hardware counter would merge the
-//! lowest rates' patterns), the counter's phase at power-on (0, the first sample an EG clock), the
-//! phase changes (attack to decay, decay to sustain) being checked at an EG clock before its
-//! update, the order within a slot (key edge, SSG-EG cycle, EG update), the SSG-EG cycle checked
-//! every sample, and an SSG-EG release jumping from $200 to $3FF.
+//! ESTIMATE (not settled by the documentation; Task 14 records them): which of the counter's 4096
+//! values it skips (0 here: it runs 1 to 4095 and back to 1) and its value at power-on (1, the
+//! first sample an EG clock); the phase changes (attack to decay, decay to sustain) being checked at
+//! an EG clock before its update; and the sustain level of SL 15, $3E0 (31 × 32, the OPN manual's
+//! 93 dB, as the brief has it), where Nemesis gives $3FF.
 
 use crate::{Reader, Writer};
 
@@ -216,30 +224,29 @@ impl Slot {
         }
     }
 
-    /// SSG-EG's end of a cycle, checked each sample: the attenuation at $200 or more while keyed
-    /// on.
-    pub fn ssg_cycle(&mut self, env: &Envelope) {
-        if !env.ssg_on() || self.eg == EgPhase::Release || self.att < SSG_END {
-            return;
+    /// SSG-EG's end of a cycle, checked each sample before the EG update: the attenuation at $200
+    /// or more.
+    /// Returns whether the phase is held at 0 this sample (it then doesn't advance).
+    pub fn ssg_cycle(&mut self, env: &Envelope) -> bool {
+        if !env.ssg_on() || self.att < SSG_END {
+            return false;
         }
         let (attack, alternate, hold) = (env.ssg & 4 != 0, env.ssg & 2 != 0, env.ssg & 1 != 0);
-        if hold {
-            if alternate {
-                self.ssg_inv = true;
-            }
-            if self.eg != EgPhase::Attack && self.ssg_inv == attack {
+        if alternate && (!hold || !self.ssg_inv) {
+            self.ssg_inv = !self.ssg_inv;
+        }
+        let held = !alternate && !hold;
+        if held {
+            self.phase = 0;
+        }
+        if self.eg != EgPhase::Attack {
+            if self.eg != EgPhase::Release && !hold {
+                self.start_attack(env);
+            } else if self.eg == EgPhase::Release || self.ssg_inv == attack {
                 self.att = MAX_ATT;
             }
-        } else {
-            if alternate {
-                self.ssg_inv = !self.ssg_inv;
-            } else {
-                self.phase = 0;
-            }
-            if self.eg != EgPhase::Attack {
-                self.start_attack(env);
-            }
         }
+        held
     }
 
     /// One EG clock, with the global counter's value.
@@ -257,13 +264,14 @@ impl Slot {
         }
         let inc = eg_increment(rate, counter) as i32;
         if self.eg == EgPhase::Attack {
-            let att = self.att as i32;
-            self.att = (att + ((!att * inc) >> 4)).max(0) as u16;
+            // at 62 or more the attack stalls (entering it at such a rate is instant instead)
+            if rate < 62 {
+                let att = self.att as i32;
+                self.att = (att + ((!att * inc) >> 4)).max(0) as u16;
+            }
         } else if env.ssg_on() {
             if self.att < SSG_END {
                 self.att += 4 * inc as u16;
-            } else if self.eg == EgPhase::Release {
-                self.att = MAX_ATT;
             }
         } else {
             self.att = (self.att + inc as u16).min(MAX_ATT);
@@ -375,7 +383,7 @@ mod tests {
     }
 
     /// A slot run sample by sample as the pipeline runs it: the key, SSG-EG's cycle, and an EG
-    /// clock every third sample from the first, with the counter counting at each.
+    /// clock every third sample from the first, with the counter counting 1 to 4095 at each.
     struct Run {
         slot: Slot,
         env: Envelope,
@@ -385,7 +393,7 @@ mod tests {
 
     impl Run {
         fn new(env: Envelope) -> Run {
-            Run { slot: Slot::default(), env, samples: 0, counter: 0 }
+            Run { slot: Slot::default(), env, samples: 0, counter: 1 }
         }
 
         fn sample(&mut self, key: bool) {
@@ -393,7 +401,7 @@ mod tests {
             self.slot.ssg_cycle(&self.env);
             if self.samples % 3 == 0 {
                 self.slot.clock_envelope(&self.env, self.counter);
-                self.counter = self.counter.wrapping_add(1);
+                self.counter = self.counter % 4095 + 1;
             }
             self.samples += 1;
         }
@@ -432,9 +440,24 @@ mod tests {
         assert_eq!((r.slot.att, r.slot.eg), (1023 - 64, EgPhase::Attack), "(~1023 × 1) >> 4 = -64");
         assert_eq!(r.until(true, 1000, |s| s.att == 0), Some(72 * 3));
         // a slower rate: 32 updates at every 8th EG clock, by 1 at every other one of those (its
-        // pattern 0, 1, 0, 1, ...), so the first comes at counter 8 and the 73rd 72 × 16 later
+        // pattern 0, 1, 0, 1, ...), so the first comes at counter 8 (the 8th EG clock, the counter
+        // starting at 1) and the 73rd 72 × 16 later
         let mut r = Run::new(env(16, 0, 0, 0, 0));
-        assert_eq!(r.until(true, 100_000, |s| s.att == 0), Some(1 + (8 + 72 * 16) * 3));
+        assert_eq!(r.until(true, 100_000, |s| s.att == 0), Some(1 + (7 + 72 * 16) * 3));
+    }
+
+    #[test]
+    fn an_attack_raised_to_rate_62_stalls() {
+        let mut r = Run::new(env(20, 0, 0, 0, 0));
+        r.until(true, 10_000, |s| s.att < 900).unwrap();
+        r.env.ar = 31;
+        let att = r.slot.att;
+        for _ in 0..300 {
+            r.sample(true);
+        }
+        assert_eq!((r.slot.att, r.slot.eg), (att, EgPhase::Attack), "frozen");
+        r.env.ar = 20;
+        r.until(true, 10_000, |s| s.att < att).expect("it goes on below 62");
     }
 
     #[test]
@@ -466,13 +489,12 @@ mod tests {
         assert_eq!(e.phase_rate(EgPhase::Release), 62, "2 × (2·15 + 1)");
         let mut r = Run::new(e);
         r.sample(true);
-        r.sample(true);
-        r.sample(true);
         assert_eq!(r.slot.att, 0);
-        assert_eq!(r.slot.clock_key(false, &r.env), Some(false));
-        r.slot.key = true; // let the run's own key off do it
+        // the key off's sample is the next EG clock's: 128 updates of 8, one every 3 samples
+        r.sample(false);
+        r.sample(false);
+        assert_eq!((r.slot.att, r.slot.eg), (0, EgPhase::Release));
         assert_eq!(r.until(false, 2000, |s| s.att == MAX_ATT), Some(127 * 3 + 1));
-        assert_eq!(r.slot.eg, EgPhase::Release);
         // RR 0 is rate 2 at the slowest, not 0: it still releases
         assert_eq!(env(0, 0, 0, 0, 0).phase_rate(EgPhase::Release), 2);
     }
@@ -589,6 +611,31 @@ mod tests {
         assert_eq!(r.slot.att, heard);
         // the release runs at 4× to $200, then to silence
         assert!(r.until(false, 200, |s| s.att == MAX_ATT).is_some());
+    }
+
+    #[test]
+    fn an_ssg_eg_release_reaching_200h_is_silenced_that_sample() {
+        // RR 0: rate 2, an update at most every 2048 EG clocks; the threshold doesn't wait for it
+        let mut r = Run::new(Envelope { ssg: 8, ..env(31, 0, 0, 0, 15) });
+        r.sample(true);
+        r.sample(false);
+        r.slot.att = SSG_END - 1;
+        r.sample(false);
+        assert_eq!(r.slot.att, SSG_END - 1, "no update yet");
+        r.slot.att = SSG_END;
+        r.sample(false);
+        assert_eq!((r.slot.att, r.slot.eg), (MAX_ATT, EgPhase::Release));
+    }
+
+    #[test]
+    fn a_held_ssg_eg_phase_reports_it() {
+        let e = Envelope { ssg: 8, ..env(31, 31, 31, 0, 15) };
+        let mut s = Slot { phase: 0x1234, att: SSG_END, eg: EgPhase::Decay, key: true, ssg_inv: false };
+        assert!(s.ssg_cycle(&e));
+        assert_eq!((s.phase, s.att, s.eg), (0, 0, EgPhase::Decay), "held, and the attack restarted at once");
+        assert!(!s.ssg_cycle(&e), "below $200: not held");
+        let mut s = Slot { att: SSG_END, eg: EgPhase::Decay, ..s };
+        assert!(!s.ssg_cycle(&Envelope { ssg: 10, ..e }), "alternate doesn't hold the phase");
     }
 
     #[test]

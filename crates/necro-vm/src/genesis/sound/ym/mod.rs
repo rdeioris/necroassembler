@@ -114,8 +114,9 @@ pub struct Ym2612 {
     /// The operator slots, by channel × 4 + operator (0-3 for operators 1-4).
     pub slots: [Slot; 24],
     pub lfo: Lfo,
-    /// The envelope generator's global counter, counted once every third sample, and the samples
-    /// towards its next count (0-2; the EG clocks in the samples where it is 0).
+    /// The envelope generator's global counter, 12 bits with 4095 values (1-4095), counted once
+    /// every third sample, and the samples towards its next count (0-2; the EG clocks in the
+    /// samples where it is 0).
     pub eg_counter: u16,
     eg_div: u8,
     /// The key edges of the sample in progress, bit channel × 4 + operator: keyed on, keyed off.
@@ -141,7 +142,7 @@ impl Default for Ym2612 {
             freq3: [0; 3],
             slots: [Slot::default(); 24],
             lfo: Lfo::default(),
-            eg_counter: 0,
+            eg_counter: 1,
             eg_div: 0,
             key_on_edges: 0,
             key_off_edges: 0,
@@ -246,7 +247,8 @@ impl Ym2612 {
 
     /// Run pipeline slot `slot`: its operator latches its key (a key on or off at an edge), SSG-EG
     /// ends a cycle if it is at its end, the envelope steps if this sample is an EG clock, and the
-    /// phase advances by a sample's increment.
+    /// phase advances by a sample's increment, unless SSG-EG holds it at 0 this sample (so a held
+    /// phase reads 0 after the slot; Task 12's operator reads the phase it uses here too).
     fn step_slot(&mut self, slot: u8) {
         if slot == 0 {
             self.key_on_edges = 0;
@@ -261,12 +263,14 @@ impl Ym2612 {
             Some(false) => self.key_off_edges |= 1 << i,
             None => {}
         }
-        self.slots[i].ssg_cycle(&env);
+        let held = self.slots[i].ssg_cycle(&env);
         if self.eg_div == 0 {
             self.slots[i].clock_envelope(&env, self.eg_counter);
         }
-        let inc = self.phase_increment(ch, op);
-        self.slots[i].step_phase(inc);
+        if !held {
+            let inc = self.phase_increment(ch, op);
+            self.slots[i].step_phase(inc);
+        }
     }
 
     /// $27: a load bit going 0 → 1 loads its timer, a reset bit clears its flag.
@@ -344,7 +348,7 @@ impl Ym2612 {
         self.csm_key = false;
         self.lfo.sample(self.regs[0][0x22]);
         if self.eg_div == 0 {
-            self.eg_counter = self.eg_counter.wrapping_add(1);
+            self.eg_counter = self.eg_counter % 4095 + 1;
         }
         self.eg_div = (self.eg_div + 1) % 3;
         let control = self.regs[0][0x27];
@@ -806,20 +810,27 @@ mod tests {
         assert!(a.slots.iter().any(|s| s.att != 0 && s.att != slot::MAX_ATT), "envelopes mid-way");
         assert_eq!(a.slots[4].eg, slot::EgPhase::Release);
         assert_ne!(a.lfo.counter, 0);
-        assert!(a.slots.iter().all(|s| s.phase != 0));
+        // (SSG-EG modes 8 and 12 on operator 2 can hold a phase at 0 while a slow attack is above $200)
+        assert!(a.slots.iter().filter(|s| s.phase != 0).count() >= 20);
     }
 
     #[test]
     fn the_eg_counter_counts_once_every_third_sample() {
         let mut y = Ym2612::default();
-        samples(&mut y, 1);
-        assert_eq!(y.eg_counter, 1, "the first sample is an EG clock");
-        samples(&mut y, 2);
         assert_eq!(y.eg_counter, 1);
         samples(&mut y, 1);
+        assert_eq!(y.eg_counter, 2, "the first sample is an EG clock");
+        samples(&mut y, 2);
         assert_eq!(y.eg_counter, 2);
+        samples(&mut y, 1);
+        assert_eq!(y.eg_counter, 3);
         samples(&mut y, 300);
-        assert_eq!(y.eg_counter, 102);
+        assert_eq!(y.eg_counter, 103);
+        // 12 bits with 4095 values: from 4095 back to 1
+        samples(&mut y, (4095 - 103) * 3);
+        assert_eq!(y.eg_counter, 4095);
+        samples(&mut y, 3);
+        assert_eq!(y.eg_counter, 1);
     }
 
     #[test]

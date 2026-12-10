@@ -144,12 +144,12 @@ pub const YM_BUSY_TICKS: u16 = 32 * 6;
 // The phase generator's, envelope generator's and LFO's undocumented details are ESTIMATE too,
 // each with its reason in its module doc (`genesis::sound::ym::{slot, lfo}`): how PM meets the
 // 17-bit wrap of the detuned increment, the PM step shape, the AM triangle's phase (and AM with
-// the LFO disabled), a disabled LFO held at 0, the EG counter's width and power-on phase, where in
-// an EG clock the phase changes are checked, the order of key edge, SSG-EG cycle and EG update
-// within a slot, SSG-EG's cycle checked every sample, and an SSG-EG release jumping from $200 to
-// $3FF. Task 14 records them. Two details are documented by Nemesis's hardware tests on
-// SpritesMind rather than estimated: the detune wrap at 17 bits, and a separate latch for each
-// high F-number register ("[YM2612] Double-checking latching FNUM MSB", 2014), where MAME and
+// the LFO disabled), a disabled LFO held at 0, which value the 12-bit EG counter skips (it has
+// 4095, GManiac's measurement) and its power-on value, where in an EG clock the phase changes are
+// checked, and SL 15's sustain level ($3E0 here, $3FF by Nemesis). Task 14 records them. The
+// envelope's rules otherwise follow Nemesis's corrected description (22 Feb 2009), and two more
+// details are documented by his hardware tests on SpritesMind rather than estimated: the detune
+// wrap at 17 bits, and a separate latch for each high F-number register ("[YM2612] Double-checking latching FNUM MSB", 2014), where MAME and
 // Genesis Plus GX share one latch; Task 14 keeps the hardware's behaviour where they differ.
 // The V counter steps at `HINT_PIXEL` (H counter A5h in H40, 85h in H32), ahead of `line`, which
 // steps at `LINE_START_PIXEL`: from there to the line's end the HV counter shows the next line.
