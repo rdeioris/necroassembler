@@ -5,7 +5,7 @@ import init, { assemble, targets, mnemonics, symbols, Debugger } from "./pkg/nec
 import { createSession } from "./debugger.js";
 import { PSX, loadBios } from "./psx-view.js";
 import { MD } from "./md-view.js";
-import { MODE_OF } from "./desk/layouts.js";
+import { MODE_OF } from "./desk/docks.js";
 import { toolsFor, syntax, cpuOf, consoleOf } from "./tools/core.js";
 import { loadTools } from "./tools/index.js";
 import { wordAt } from "./tools/refsearch.js";
@@ -47,7 +47,7 @@ let last = null, lastResult = null;
 const files = new Map();
 
 // ------------------------------------------------------------------------------ the desktop
-// Every panel is a window (web/desk/desktop.js, web/panels/). The editor and the output are always
+// Every panel is a tab in a docked area (web/desk/desktop.js, web/panels/). The editor and the output are always
 // open: `editor` and `O(id)` reach into them wherever they are.
 const bus = createBus();
 // the reference's index.json, fetched once (a promise, or null before the first look)
@@ -71,7 +71,7 @@ function panelContext({ id, kind, state, signal, setTitle, close }) {
   };
 }
 const desktop = createDesktop({
-  root: $("desktop"), taskbar: $("taskbar"), panels: PANELS, context: panelContext, storage: localStorage,
+  root: $("desktop"), panels: PANELS, context: panelContext, storage: localStorage,
   toast: (msg) => toast(msg),
   // keys pressed in a detached window go to the page's shortcuts too
   keys: { down: (e) => onKey(e), up: (e) => onKeyUp(e), blur: () => session?.pad.release() },
@@ -443,15 +443,11 @@ function showWindowMenu() {
   }
   const sep = document.createElement("div");
   sep.className = "sep";
-  const tileB = document.createElement("button");
-  tileB.textContent = "Tile";
-  tileB.title = "Arrange the windows in a grid over the desktop";
-  tileB.onclick = () => { menu.hidden = true; desktop.tile(); };
   const resetB = document.createElement("button");
   resetB.textContent = "Reset layout";
-  resetB.title = "Put this mode's windows back where they start";
+  resetB.title = "Put this mode's tabs back in the areas they start in";
   resetB.onclick = () => { menu.hidden = true; desktop.reset(); };
-  menu.append(sep, tileB, resetB);
+  menu.append(sep, resetB);
   placeMenu(menu, $("windows"));
 }
 $("windows").onclick = showWindowMenu;
@@ -484,9 +480,8 @@ const savedTarget = localStorage.getItem("necro.target");
 $("target").value = savedTarget && [...$("target").options].some((o) => o.value === savedTarget) ? savedTarget : "nes";
 const savedSrc = localStorage.getItem("necro.src") ?? EXAMPLES[$("target").value] ?? "";
 // The editor and the output open first, with the source in the editor, because a restored tool
-// window reads it; then the saved layout is restored: it moves those two windows (it reuses open
-// windows and raises each one in its own order, so the stacking it saved holds) and mounts the
-// others, which need the tools and the target.
+// panel reads it; then the saved layout is restored: it moves those two tabs into the areas it
+// says (it reuses open tabs) and mounts the others, which need the tools and the target.
 for (const kind of ["editor", "output"]) desktop.open(kind);
 editor = desktop.api("editor");
 editor.ta.value = savedSrc;

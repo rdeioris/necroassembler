@@ -154,38 +154,45 @@
   .dbg-s0 { background:#7dff4f12; } .dbg-s1 { background:#7dff4f1c; } .dbg-s2 { background:#7dff4f2a; }
   .dbg-s3 { background:#7dff4f3a; } .dbg-s4 { background:#7dff4f60; }
   .dbg-bp { background:#ff6b5b30; box-shadow:inset 3px 0 var(--err); }
-  /* the desktop's windows (web/desk/window.js) and the taskbar */
-  .win { position:absolute; display:flex; flex-direction:column; background:var(--bg); border:1px solid var(--line); border-radius:6px; box-shadow:0 6px 24px #0009; }
-  .win[hidden] { display:none; }
-  .win.active { border-color:var(--glow); }
-  .win-title { display:flex; align-items:center; gap:2px; height:26px; padding:0 4px 0 10px; background:var(--panel); border-bottom:1px solid var(--line); border-radius:6px 6px 0 0; cursor:move; user-select:none; touch-action:none; flex:none; }
-  .win-name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--dim); }
-  .win.active .win-name { color:var(--bone); }
-  .win-title button { padding:0 6px; border:0; background:none; color:var(--dim); font-size:12px; line-height:20px; }
-  .win-title button:hover { color:var(--glow); }
-  .win-title button[hidden] { display:none; }
-  .win-body { flex:1; min-height:0; overflow:auto; position:relative; }
-  .win.rolled { height:28px !important; }
-  .win.rolled .win-body, .win.rolled .win-edge { display:none; }
-  .win.dragging { opacity:.92; }
-  .win-edge { position:absolute; z-index:1; touch-action:none; }
-  .win-n, .win-s { left:8px; right:8px; height:6px; cursor:ns-resize; } .win-n { top:-3px; } .win-s { bottom:-3px; }
-  .win-e, .win-w { top:8px; bottom:8px; width:6px; cursor:ew-resize; } .win-e { right:-3px; } .win-w { left:-3px; }
-  .win-ne, .win-nw, .win-se, .win-sw { width:12px; height:12px; }
-  .win-ne { top:-4px; right:-4px; cursor:nesw-resize; } .win-sw { bottom:-4px; left:-4px; cursor:nesw-resize; }
-  .win-nw { top:-4px; left:-4px; cursor:nwse-resize; } .win-se { bottom:-4px; right:-4px; cursor:nwse-resize; }
-  #taskbar { display:flex; gap:4px; padding:3px 8px; border-top:1px solid var(--line); background:var(--panel); overflow-x:auto; flex:none; min-height:28px; }
-  #taskbar button { padding:1px 10px; font-size:12px; white-space:nowrap; }
-  #taskbar button.on { border-color:var(--glow); color:var(--glow); }
-  #taskbar button.min { color:var(--dim); font-style:italic; }
-  #taskbar button.pending { border-style:dashed; }
-  /* small screens (web/desk/desktop.js): one window at a time, filling the desktop */
-  #desktop.compact .win { left:0 !important; top:0 !important; right:0; bottom:0; width:auto !important; height:auto !important; border-radius:0; }
-  #desktop.compact .win.rolled .win-body { display:block; }
-  #desktop.compact .win-edge, #desktop.compact .win-roll, #desktop.compact .win-detach { display:none; }
-  #desktop.compact .win-title { cursor:default; border-radius:0; }
-  /* a window detached into a browser window of its own (web/desk/detach.js): its body fills it */
-  body.detached > .win-body { flex:1; }
+  /* the desktop's docked areas (web/desk/desktop.js, area.js): a strip of tabs over a body each,
+     splitters between them; the tabs' colours say what kind of panel each is */
+  :root { --cat-code:var(--glow); --cat-machine:#a78bfa; --cat-inspect:#f0b45a; --strip:#0b0e0a; }
+  .cat-code { --cat:var(--cat-code); } .cat-machine { --cat:var(--cat-machine); } .cat-inspect { --cat:var(--cat-inspect); }
+  .area { position:absolute; z-index:1; display:flex; flex-direction:column; background:var(--bg); border:1px solid var(--line); min-width:0; min-height:0; }
+  .area[hidden] { display:none; }
+  .area.active { border-color:var(--glow); }
+  .tabs { display:flex; align-items:stretch; height:28px; flex:none; background:var(--strip); border-bottom:1px solid var(--line); overflow-x:auto; overflow-y:hidden; scrollbar-width:none; user-select:none; }
+  .tab { position:relative; display:flex; align-items:center; gap:2px; flex:none; max-width:240px; padding:0 8px 0 12px; font-size:12px; color:var(--dim); border-right:1px solid var(--line); cursor:pointer; white-space:nowrap; touch-action:none; }
+  .tab::after { content:""; position:absolute; left:8px; right:8px; bottom:0; height:1px; background:var(--cat); opacity:.5; }
+  .tab:hover { color:var(--bone); background:#ffffff08; }
+  .tab.on { background:var(--bg); color:#fff; padding-right:4px; box-shadow:0 1px 0 var(--bg); }
+  .tab.on::after { left:0; right:0; top:0; bottom:auto; height:2px; opacity:1; }
+  .tab-title { overflow:hidden; text-overflow:ellipsis; }
+  .tab.detached .tab-title, .tab.pending .tab-title { font-style:italic; }
+  .tab.pending { outline:1px dashed var(--dim); outline-offset:-4px; }
+  .tab-btn { padding:0 5px; border:0; border-radius:3px; background:none; color:var(--dim); font-size:12px; line-height:18px; }
+  .tab-btn:hover { color:var(--glow); background:#ffffff12; }
+  .area-body { position:relative; flex:1; min-height:0; overflow:hidden; }
+  .tab-body { position:absolute; inset:0; overflow:auto; }
+  .tab-body[hidden], .area-note[hidden], .splitter[hidden] { display:none; }
+  .area-note { padding:32px 16px; color:var(--dim); font-style:italic; text-align:center; }
+  .splitter { position:absolute; z-index:2; touch-action:none; background:var(--bg); transition:background .1s; }
+  .splitter.vertical { cursor:col-resize; } .splitter.horizontal { cursor:row-resize; }
+  .splitter:hover, .splitter.dragging { background:#7dff4f66; }
+  /* dragging a tab: the strips it can go to light up, folded areas show a dashed strip */
+  #desktop.dragging, #desktop.dragging * { cursor:grabbing !important; }
+  .tabs.drop { background:#7dff4f10; box-shadow:inset 0 0 0 1px #7dff4f55; }
+  .tabs.drop.over { background:#7dff4f2a; box-shadow:inset 0 0 0 2px var(--glow); }
+  .drop-strip { position:absolute; z-index:5; border:2px dashed #7dff4f80; border-radius:4px; background:#10140fd0; }
+  .drop-strip.over { border-color:var(--glow); background:#7dff4f30; }
+  .tab-ghost { position:absolute; z-index:10; pointer-events:none; display:flex; align-items:center; height:28px; padding:0 12px; background:var(--panel); border:1px solid var(--line); border-top:2px solid var(--cat, var(--glow)); border-radius:3px; color:#fff; font-size:12px; white-space:nowrap; box-shadow:0 8px 24px #000b; opacity:.95; }
+  /* small screens (web/desk/desktop.js): every tab in one strip, one panel filling the desktop */
+  .compact-strip { left:0; top:0; right:0; height:28px; border:0; }
+  .compact-strip > .area-body { display:none; }
+  #desktop.compact .area:not(.compact-strip) { left:0 !important; top:28px !important; right:0; bottom:0; width:auto !important; height:auto !important; border:0; }
+  #desktop.compact .area:not(.compact-strip) > .tabs { display:none; }
+  /* a panel detached into a browser window of its own (web/desk/detach.js): its body fills it */
+  body.detached > .tab-body { position:relative; flex:1; min-height:0; }
 </style>
 </head>
 <body>
@@ -212,7 +219,6 @@
   <a id="repo" href="https://github.com/rdeioris/necroassembler" target="_blank" rel="noopener" title="Source code on GitHub"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</a>
 </nav>
 <main id="desktop"></main>
-<footer id="taskbar"></footer>
 <div id="toolmenu" class="menu" hidden></div>
 <div id="winmenu" class="menu" hidden></div>
 <div id="toast"></div>

@@ -1,11 +1,8 @@
-// The playground's desktop (web/desk/): window geometry, the event bus and the default layouts.
+// The playground's desktop (web/desk/): rects, the event bus, the docked areas' model and the
+// desktop itself through a stand-in DOM.
 import { test, assert, assertEqual } from "../harness.mjs";
-import {
-  SNAP, MIN_W, MIN_H, TITLE_H, KEEP_W, clampRect, snapMove, snapResize, toFractions, fromFractions,
-  tile, raise, serializeLayout, parseLayout,
-} from "../../../web/desk/geometry.js";
+import { MIN_W, MIN_H, TITLE_H, KEEP_W, clampRect, toFractions, fromFractions } from "../../../web/desk/geometry.js";
 import { createBus } from "../../../web/desk/bus.js";
-import { DEFAULTS, MODE_OF, defaultLayout, layoutKey, loadLayout, saveLayout, matchWindows } from "../../../web/desk/layouts.js";
 
 import * as docks from "../../../web/desk/docks.js";
 
@@ -17,54 +14,11 @@ test("desk: a window keeps its minimum size and its title bar on the desktop", (
   assertEqual(clampRect({ x: 2000, y: 900, w: 300, h: 200 }, desk), { x: desk.w - KEEP_W, y: desk.h - TITLE_H, w: 300, h: 200 }, "right and bottom");
 });
 
-test("desk: a moved window snaps to the desktop's edges and to other windows'", () => {
-  assertEqual(snapMove({ x: 5, y: 7, w: 200, h: 100 }, [], desk), { x: 0, y: 0, w: 200, h: 100 }, "top left corner");
-  assertEqual(snapMove({ x: 795, y: 300, w: 200, h: 100 }, [], desk).x, 800, "right edge");
-  const other = { x: 400, y: 100, w: 200, h: 200 };
-  assertEqual(snapMove({ x: 603, y: 300, w: 100, h: 100 }, [other], desk).x, 600, "beside another");
-  assertEqual(snapMove({ x: 290, y: 300, w: 104, h: 100 }, [other], desk).x, 296, "its right edge on another's left");
-  assertEqual(snapMove({ x: 300, y: 300, w: 100, h: 100 }, [other], desk, SNAP), { x: 300, y: 300, w: 100, h: 100 }, "too far: unchanged");
-  assertEqual(snapMove({ x: 3, y: 300, w: 100, h: 100 }, [{ x: 107, y: 0, w: 10, h: 10 }], desk).x, 0, "the nearest line wins");
-});
-
-test("desk: a resized window snaps only the edges being dragged", () => {
-  const r = { x: 100, y: 100, w: 300, h: 200 };
-  assertEqual(snapResize({ ...r, w: 896 }, "e", [], desk), { x: 100, y: 100, w: 900, h: 200 }, "east to the desktop's edge");
-  assertEqual(snapResize({ x: 4, y: 100, w: 396, h: 200 }, "w", [], desk), { x: 0, y: 100, w: 400, h: 200 }, "west: the right edge stays");
-  assertEqual(snapResize({ x: 100, y: 5, w: 300, h: 295 }, "nw", [], desk), { x: 100, y: 0, w: 300, h: 300 }, "north");
-  assertEqual(snapResize({ ...r, w: 896 }, "s", [], desk), { ...r, w: 896 }, "east not dragged: no snap");
-});
-
 test("desk: fractions of the desktop and back", () => {
   const r = { x: 250, y: 150, w: 500, h: 300 };
   assertEqual(toFractions(r, desk), { x: 0.25, y: 0.25, w: 0.5, h: 0.5 }, "fractions");
   assertEqual(fromFractions(toFractions(r, desk), desk), r, "round trip");
   assertEqual(fromFractions({ x: 0.5, y: 0.5, w: 0.5, h: 0.5 }, { w: 2000, h: 1000 }), { x: 1000, y: 500, w: 1000, h: 500 }, "a bigger desktop");
-});
-
-test("desk: tiling fills the desktop row by row", () => {
-  assertEqual(tile(0, desk), [], "none");
-  assertEqual(tile(1, desk), [{ x: 0, y: 0, w: 1000, h: 600 }], "one");
-  assertEqual(tile(3, { w: 900, h: 600 }), [
-    { x: 0, y: 0, w: 450, h: 300 }, { x: 450, y: 0, w: 450, h: 300 }, { x: 0, y: 300, w: 900, h: 300 },
-  ], "three: two columns, the last row shared");
-  assertEqual(tile(4, desk).length, 4, "four");
-});
-
-test("desk: raising a window puts it on top", () => {
-  assertEqual(raise([1, 2, 3], 1), [2, 3, 1], "raised");
-  assertEqual(raise([1, 2], 3), [1, 2, 3], "a new one");
-});
-
-test("desk: layouts round-trip and bad ones are dropped", () => {
-  const windows = [{ kind: "editor", state: {}, rect: { x: 0, y: 0, w: 0.5, h: 1 }, rolled: false, minimized: false, detached: false }];
-  assertEqual(parseLayout(serializeLayout(windows)), windows, "round trip");
-  assertEqual(parseLayout("{"), null, "not JSON");
-  assertEqual(parseLayout(JSON.stringify({ version: 2, windows })), null, "another version");
-  assertEqual(parseLayout(JSON.stringify({ version: 1, windows: [{ rect: windows[0].rect }] })), null, "no kind");
-  assertEqual(parseLayout(JSON.stringify({ version: 1, windows: [{ kind: "x", rect: { x: 0, y: 0, w: "a", h: 1 } }] })), null, "a bad rectangle");
-  assertEqual(parseLayout(JSON.stringify({ version: 1, windows: [{ kind: "x", rect: { x: 0, y: 0, w: 1, h: 1 } }] }))[0],
-    { kind: "x", state: {}, rect: { x: 0, y: 0, w: 1, h: 1 }, rolled: false, minimized: false, detached: false }, "defaults");
 });
 
 test("desk: the bus calls listeners until their signal aborts, and one failing doesn't stop the others", () => {
@@ -85,44 +39,6 @@ test("desk: the bus calls listeners until their signal aborts, and one failing d
   bus.on("y", () => got.push("never"), ac.signal);
   bus.emit("y");
   assertEqual(got.length, 3, "an aborted signal adds nothing");
-});
-
-const overlap = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
-
-test("desk: the default layouts fill the desktop without overlapping", () => {
-  for (const mode of ["edit", "psx", "md"]) {
-    const list = defaultLayout(mode);
-    assert(list.some((w) => w.kind === "editor"), mode + ": an editor");
-    assert(list.some((w) => w.kind === "output"), mode + ": an output");
-    assertEqual(parseLayout(serializeLayout(list)), list, mode + ": parses");
-    for (const w of list) {
-      const r = w.rect;
-      assert(r.x >= 0 && r.y >= 0 && r.x + r.w <= 1 + 1e-9 && r.y + r.h <= 1 + 1e-9, `${mode}: ${w.kind} inside the desktop`);
-    }
-    const shown = list.filter((w) => !w.minimized);
-    for (let i = 0; i < shown.length; i++) for (let j = i + 1; j < shown.length; j++) {
-      assert(overlap(shown[i].rect, shown[j].rect) < 1e-9, `${mode}: ${shown[i].kind} and ${shown[j].kind} overlap`);
-    }
-  }
-  assertEqual(MODE_OF, { psx: "psx", genesis: "md" }, "modes of the targets");
-  assert(defaultLayout("psx").some((w) => w.kind === "timeline"), "a timeline when debugging");
-  assert(defaultLayout("nothing") !== DEFAULTS.edit && defaultLayout("nothing")[0].kind === "editor", "an unknown mode edits, on a copy");
-});
-
-test("desk: layouts are kept per mode, and a stored one that doesn't parse is the default", () => {
-  const store = new Map();
-  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
-  assertEqual(layoutKey("psx"), "necro.layout.psx", "key");
-  assertEqual(loadLayout(storage, "psx"), defaultLayout("psx"), "nothing stored");
-  const mine = [{ kind: "editor", state: {}, rect: { x: 0.1, y: 0.1, w: 0.3, h: 0.3 }, rolled: true, minimized: false, detached: false }];
-  saveLayout(storage, "psx", mine);
-  assertEqual(loadLayout(storage, "psx"), mine, "stored");
-  assertEqual(loadLayout(storage, "edit"), defaultLayout("edit"), "another mode");
-  store.set("necro.layout.md", "garbage");
-  assertEqual(loadLayout(storage, "md"), defaultLayout("md"), "garbage");
-  const full = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("full"); } };
-  saveLayout(full, "edit", mine);
-  assertEqual(loadLayout(full, "edit"), defaultLayout("edit"), "storage refusing");
 });
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -146,13 +62,15 @@ test("desk: nothing in web/desk or web/panels uses the global document or window
   assertEqual(bad, [], "uses of the global document or window");
 });
 
-test("desk: every panel is registered under its kind and has what a window needs", () => {
+test("desk: every panel is registered under its kind and has what a tab needs", () => {
   for (const [kind, p] of Object.entries(PANELS)) {
     assertEqual(p.kind, kind, "kind");
     assert(typeof p.title === "string" && p.title, kind + ": a title");
     assert(typeof p.mount === "function", kind + ": mount");
     assert(Array.isArray(p.modes) && p.modes.length, kind + ": modes");
     assert(p.modes.every((m) => ["edit", "psx", "md"].includes(m)), kind + ": known modes");
+    assert(docks.HOME[kind], kind + ": a home area");
+    assert(docks.CATEGORY[kind], kind + ": a category");
   }
   for (const kind of ["editor", "output"]) {
     assertEqual(PANELS[kind].closable, false, kind + " can't be closed");
@@ -163,8 +81,12 @@ test("desk: every panel is registered under its kind and has what a window needs
     assertEqual(PANELS[kind].multi, true, kind + " can be opened more than once");
     assertEqual(PANELS[kind].modes, ["edit", "psx", "md"], kind + " in every mode");
   }
-  for (const mode of ["edit", "psx"]) for (const w of defaultLayout(mode)) assert(PANELS[w.kind], `${mode} layout: ${w.kind}`);
-  for (const w of defaultLayout("md")) assert(PANELS[w.kind], "md layout: " + w.kind);
+  for (const mode of ["edit", "psx", "md"]) {
+    for (const t of docks.compactOrder(docks.defaultLayout(mode))) {
+      assert(PANELS[t.kind], `${mode} layout: ${t.kind}`);
+      assert(PANELS[t.kind].modes.includes(mode), `${mode} layout: ${t.kind} belongs to the mode`);
+    }
+  }
   assertEqual(PANELS["md-vdp"].modes, ["md"], "the VDP for the Mega Drive");
   assertEqual(PANELS.memory.multi, true, "memory can be opened more than once");
   for (const kind of ["registers", "stop", "find", "timeline", "pad"]) assertEqual(PANELS[kind].modes, ["psx", "md"], kind + " when debugging");
@@ -172,7 +94,7 @@ test("desk: every panel is registered under its kind and has what a window needs
   assert(!PANELS["legacy-debugger"], "the old debugger window is gone");
 });
 
-// A stand-in for a window's body, permissive enough for a panel to build into: every element a
+// A stand-in for a panel's body, permissive enough for a panel to build into: every element a
 // panel looks for is a stub of its own, the same one each time it asks with the same selector.
 function fakeElement(doc) {
   const found = new Map();
@@ -221,53 +143,68 @@ test("panels: every panel mounts, unmounts and gives its state", async () => {
   await new Promise((r) => setTimeout(r, 0)); // what the panels queued (a missing tool closes itself)
 });
 
-test("desk: a layout reuses the open windows of its kinds, each once, and leaves the rest to open", () => {
-  const ws = [
-    { id: 1, kind: "editor", s: {} }, { id: 2, kind: "memory", s: { address: 16 } },
-    { id: 3, kind: "memory", s: { address: 32 } }, { id: 4, kind: "tool", s: { name: "a" } },
-  ];
-  const multi = (k) => k === "memory" || k === "tool", stateOf = (w) => w.s;
-  const items = [
-    { kind: "editor", state: {} }, { kind: "memory", state: { address: 32 } },
-    { kind: "memory", state: { address: 16 } }, { kind: "memory", state: { address: 48 } },
-    { kind: "tool", state: { name: "a" } }, { kind: "tool", state: { name: "a" } },
-  ];
-  assertEqual(matchWindows(ws, items, multi, stateOf).map((w) => w?.id ?? null), [1, 3, 2, null, 4, null], "matches");
-  const mem = [{ kind: "memory", state: {} }];
-  assertEqual(matchWindows([ws[1]], [mem[0], mem[0]], multi, () => ({})).map((w) => w?.id ?? null), [2, null], "the same window is not claimed twice");
-  const open = { id: 9, kind: "memory", s: { space: "cpu", addr: 64 } };
-  assertEqual(matchWindows([open], [{ kind: "memory", state: {} }], multi, stateOf).map((w) => w?.id ?? null), [9], "an empty-state item reuses a Memory window with an address");
-  assertEqual(matchWindows([open], [{ kind: "memory" }, { kind: "memory", state: {} }], multi, stateOf).map((w) => w?.id ?? null), [9, null], "two empty-state items claim one window once");
-  assertEqual(matchWindows([{ id: 8, kind: "tool", s: { id: 1 } }], [{ kind: "tool", state: { id: 2 } }], multi, stateOf).map((w) => w?.id ?? null), [null], "a tool with another id doesn't match");
-});
-
-// A desktop in a stand-in page: enough of the DOM for window.js, desktop.js and detach.js, with a
-// page that can open popups (or refuse to) and fire pagehide.
+// ---- the desktop (web/desk/desktop.js, area.js) in a stand-in page ----
+// Enough of the DOM for area.js, desktop.js and detach.js: a tree of elements (append moves a
+// node, events bubble up it), a page that can open popups (or refuse to) and fire pagehide, a media
+// query the test narrows, and elementFromPoint answered by the test.
 import { createDesktop } from "../../../web/desk/desktop.js";
 
 function fakeEvents(o) {
   const ls = {};
   o.addEventListener = (type, fn) => { (ls[type] ??= []).push(fn); };
-  o.removeEventListener = () => {};
-  o.fire = (type, e = {}) => { for (const fn of ls[type] ?? []) fn(e); };
+  o.removeEventListener = (type, fn) => { ls[type] = (ls[type] ?? []).filter((f) => f !== fn); };
+  o.listeners = (type) => [...(ls[type] ?? [])];
+  o.fire = (type, init = {}) => {
+    let stopped = false;
+    const ev = {
+      type, target: o, button: 0, clientX: 0, clientY: 0, pointerId: 1, key: "",
+      preventDefault() {}, stopPropagation() { stopped = true; }, stopImmediatePropagation() { stopped = true; }, ...init,
+    };
+    for (let n = o; n && !stopped; n = n.parentElement) for (const fn of n.listeners(type)) { ev.currentTarget = n; fn(ev); }
+    return ev;
+  };
   return o;
 }
 function fakeDom(view) {
   const doc = fakeEvents({ defaultView: view, title: "", baseURI: "http://127.0.0.1/" });
+  let hit = () => null;
+  doc.elementFromPoint = (x, y) => hit(x, y);
+  doc.pointAt = (fn) => { hit = fn; };
   const el = (tag) => {
-    const classes = new Set(), found = new Map();
+    const classes = new Set();
     const e = fakeEvents({
-      tagName: tag.toUpperCase(), ownerDocument: doc, children: [], style: {}, dataset: {}, textContent: "", title: "",
-      hidden: false, className: "", clientWidth: 1000, clientHeight: 600, onclick: null,
+      tagName: tag.toUpperCase(), ownerDocument: doc, children: [], parentElement: null, style: {}, dataset: {},
+      textContent: "", title: "", hidden: false, clientWidth: 1000, clientHeight: 600, box: null,
+      get className() { return [...classes].join(" "); },
+      set className(v) { classes.clear(); for (const c of String(v).split(/\s+/)) if (c) classes.add(c); },
       classList: {
-        add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c),
-        toggle: (c, on = !classes.has(c)) => (on ? classes.add(c) : classes.delete(c), on),
+        add: (...c) => c.forEach((x) => classes.add(x)), remove: (...c) => c.forEach((x) => classes.delete(x)),
+        contains: (c) => classes.has(c), toggle: (c, on = !classes.has(c)) => (on ? classes.add(c) : classes.delete(c), on),
       },
-      set innerHTML(v) { found.clear(); }, get innerHTML() { return ""; },
-      querySelector(sel) { if (!found.has(sel)) found.set(sel, el("div")); return found.get(sel); },
-      querySelectorAll: () => [],
-      append(...c) { e.children.push(...c); }, insertBefore(c) { e.children.push(c); },
-      replaceChildren(...c) { e.children = c; }, remove() {}, closest: () => null, setPointerCapture() {},
+      append(...c) {
+        for (const n of c) {
+          if (typeof n !== "object") continue;
+          n.remove();
+          n.parentElement = e;
+          e.children.push(n);
+        }
+      },
+      remove() {
+        const p = e.parentElement;
+        if (p) p.children = p.children.filter((x) => x !== e);
+        e.parentElement = null;
+      },
+      replaceChildren(...c) {
+        for (const n of e.children) n.parentElement = null;
+        e.children = [];
+        e.append(...c);
+      },
+      // a test gives an element a box; else its inline style is its place
+      getBoundingClientRect() {
+        const n = (v) => parseFloat(v) || 0;
+        return e.box ?? { left: n(e.style.left), top: n(e.style.top), width: n(e.style.width), height: n(e.style.height) };
+      },
+      querySelectorAll: () => [], querySelector: () => null, closest: () => null, setPointerCapture() {},
     });
     return e;
   };
@@ -281,7 +218,7 @@ function fakeDom(view) {
 function fakeView() {
   const view = fakeEvents({
     ResizeObserver: class { observe() {} disconnect() {} },
-    requestAnimationFrame: () => 0, setTimeout: () => 0, clearTimeout() {}, focus() {},
+    requestAnimationFrame: () => 0, setTimeout: () => 0, clearTimeout() {}, focus() { view.focused = (view.focused ?? 0) + 1; },
   });
   const media = fakeEvents({ matches: false });
   view.matchMedia = () => media;
@@ -289,8 +226,29 @@ function fakeView() {
   view.document = fakeDom(view);
   return view;
 }
-function fakePage({ allowPopups = true } = {}) {
-  const page = fakeView(), popups = [];
+
+// panels that record what is done to them
+function fakePanels(log) {
+  const p = (kind, more = {}) => ({
+    kind, title: kind[0].toUpperCase() + kind.slice(1), modes: ["edit", "psx"],
+    mount(root, ctx) {
+      log.push(["mount", kind, ctx.id]);
+      return {
+        state: () => ({ ...ctx.state }), unmount: () => log.push(["unmount", kind, ctx.id]),
+        resized: () => log.push(["resized", kind, ctx.id]), show: (s) => log.push(["show", kind, s]),
+      };
+    },
+    ...more,
+  });
+  return {
+    editor: p("editor", { closable: false }), output: p("output", { closable: false }),
+    registers: p("registers", { modes: ["psx"] }), timeline: p("timeline", { modes: ["psx"] }),
+    memory: p("memory", { multi: true }), reference: p("reference", { multi: true }),
+  };
+}
+
+function fakePage({ allowPopups = true, narrow = false } = {}) {
+  const page = fakeView(), popups = [], log = [], toasts = [];
   page.open = () => {
     if (!allowPopups) return null;
     const p = fakeView();
@@ -299,235 +257,488 @@ function fakePage({ allowPopups = true } = {}) {
     popups.push(p);
     return p;
   };
-  const store = new Map(), toasts = [];
-  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
-  const panels = {
-    a: { kind: "a", title: "A", modes: ["edit"], mount: () => ({ state: () => ({}) }) },
-    b: { kind: "b", title: "B", modes: ["edit"], mount: () => ({ state: () => ({}) }) },
+  let resizeRoot = null;
+  page.ResizeObserver = class {
+    constructor(cb) { this.cb = cb; }
+    observe(target) { if (target === root) resizeRoot = this.cb; }
+    disconnect() {}
   };
-  const taskbar = page.document.createElement("nav");
-  const make = () => createDesktop({
-    root: page.document.createElement("main"), taskbar, panels,
-    context: (c) => c, storage, toast: (t) => toasts.push(t), keys: { down() {}, up() {} },
-  });
-  return { page, popups, storage, toasts, taskbar, make };
-}
-const layoutOf = (storage) => JSON.parse(storage.getItem("necro.layout.edit")).windows;
-const rect = { x: 0, y: 0, w: 0.5, h: 0.5 };
-
-test("desk: a detached window moves into a popup, is saved as detached, and docks when the popup closes", () => {
-  const { page, popups, storage, make } = fakePage();
-  storage.setItem("necro.layout.edit", serializeLayout([{ kind: "a", state: {}, rect }]));
-  const desktop = make();
-  desktop.start("edit");
-  const [id] = desktop.find("a");
-  desktop.detach(id);
-  assertEqual(popups.length, 1, "a popup opened");
-  const popup = popups[0];
-  assertEqual(popup.document.body.className, "detached", "the popup's body is marked");
-  assertEqual(popup.document.body.children.length, 1, "the window's body moved into it");
-  assertEqual(popup.document.title, "A", "the popup has the window's title");
-  desktop.saveNow();
-  assertEqual(layoutOf(storage)[0].detached, true, "saved as detached");
-  desktop.detach(id);
-  assertEqual(popups.length, 1, "detaching again opens nothing");
-  popup.close();
-  desktop.saveNow();
-  assertEqual(layoutOf(storage)[0].detached, false, "docked once its popup closed");
-  desktop.detach(id);
-  page.fire("pagehide");
-  assertEqual(popups[1].closed, true, "leaving the page closes its popups");
-  assertEqual(layoutOf(storage)[0].detached, true, "and the layout saved on leaving still says detached");
-});
-
-test("desk: a blocked popup leaves the window docked, with a toast", () => {
-  const { toasts, storage, make } = fakePage({ allowPopups: false });
-  storage.setItem("necro.layout.edit", serializeLayout([{ kind: "a", state: {}, rect }]));
-  const desktop = make();
-  desktop.start("edit");
-  desktop.detach(desktop.find("a")[0]);
-  assert(toasts.some((t) => /blocked/.test(t)), "the toast says the browser blocked it");
-  desktop.saveNow();
-  assertEqual(layoutOf(storage)[0].detached, false, "still docked");
-});
-
-test("desk: after a reload each window that was detached gets a taskbar entry that detaches it again", () => {
-  const { popups, storage, toasts, taskbar: bar, make } = fakePage();
-  storage.setItem("necro.layout.edit", serializeLayout([
-    { kind: "a", state: {}, rect, detached: true }, { kind: "b", state: {}, rect, detached: true },
-  ]));
-  const desktop = make();
-  const taskbar = () => bar.children;
-  desktop.start("edit");
-  assertEqual(popups.length, 0, "nothing opens by itself");
-  assert(toasts.some((t) => /2 windows were/.test(t)), "a toast says so: " + toasts.join(" | "));
-  const entries = taskbar();
-  assertEqual(entries.map((b) => b.textContent), ["⧉ A", "⧉ B"], "both entries are marked");
-  assert(entries.every((b) => b.classList.contains("pending")), "and dashed");
-  desktop.saveNow();
-  assertEqual(layoutOf(storage).map((w) => w.detached), [true, true], "they stay detached in the layout until then");
-  entries[1].onclick();
-  assertEqual(popups.length, 1, "a click detaches that one");
-  assertEqual(popups[0].document.title, "B", "the one clicked");
-  const after = taskbar();
-  assertEqual(after.map((b) => b.classList.contains("pending")), [true, false], "only the other is still waiting");
-  desktop.close(desktop.find("a")[0]);
-  desktop.saveNow();
-  assertEqual(layoutOf(storage).map((w) => [w.kind, w.detached]), [["b", true]], "a closed window is forgotten");
-});
-
-test("desk: on a small screen one window shows at a time, nothing is saved, and widening restores the rects", () => {
-  const { page, popups, storage, taskbar, make } = fakePage();
-  storage.setItem("necro.layout.edit", serializeLayout([
-    { kind: "a", state: {}, rect }, { kind: "b", state: {}, rect: { x: 0.5, y: 0.5, w: 0.5, h: 0.5 } },
-  ]));
-  const root = page.document.createElement("main");
-  const desktop = createDesktop({
-    root, taskbar, panels: { a: { kind: "a", title: "A", modes: ["edit"], mount: () => ({}) }, b: { kind: "b", title: "B", modes: ["edit"], mount: () => ({}) } },
-    context: (c) => c, storage, toast() {}, keys: { down() {}, up() {} },
-  });
-  desktop.start("edit");
-  const [a] = desktop.find("a"), [b] = desktop.find("b");
-  const before = storage.getItem("necro.layout.edit");
-  page.narrow(true);
-  assert(root.classList.contains("compact"), "the desktop is marked compact");
-  taskbar.children[0].onclick();
-  desktop.detach(a);
-  desktop.tile();
-  desktop.saveNow();
-  page.fire("pagehide");
-  assertEqual(popups.length, 0, "nothing detaches while compact");
-  assertEqual(storage.getItem("necro.layout.edit"), before, "nothing is saved while compact");
-  root.clientWidth = 500; // the desktop is narrow while compact, and widens again
-  root.clientWidth = 1000;
-  page.narrow(false);
-  assert(!root.classList.contains("compact"), "leaving compact clears the mark");
-  desktop.saveNow();
-  const saved = Object.fromEntries(layoutOf(storage).map((w) => [w.kind, w.rect]));
-  assertEqual(saved.a, rect, "a is where it was");
-  assertEqual(saved.b, { x: 0.5, y: 0.5, w: 0.5, h: 0.5 }, "b is where it was");
-});
-
-// a desktop whose size and media query the test drives, with its resize observer's callback kept
-function narrowPage(panelKinds = ["a", "b"], modesOf = () => ["edit", "psx"]) {
-  const f = fakePage();
-  let observed = null;
-  f.page.ResizeObserver = class { constructor(cb) { observed = cb; } observe() {} disconnect() {} };
-  const root = f.page.document.createElement("main");
-  const panels = Object.fromEntries(panelKinds.map((k) => [k, { kind: k, title: k.toUpperCase(), modes: modesOf(k), mount: () => ({}) }]));
-  const desktop = createDesktop({ root, taskbar: f.taskbar, panels, context: (c) => c, storage: f.storage, toast: (t) => f.toasts.push(t), keys: { down() {}, up() {} } });
-  const size = (w) => { root.clientWidth = w; observed?.(); };
-  return { ...f, root, desktop, size };
-}
-const rectOf = (desktop, kind) => desktop.rects()[kind];
-
-test("desk: a desktop started on a small screen keeps its layout when it widens", () => {
-  const t = narrowPage();
-  t.root.clientWidth = 375;
-  t.page.narrow(true);
-  const stored = serializeLayout([{ kind: "a", state: {}, rect }, { kind: "b", state: {}, rect: { x: 0.5, y: 0.5, w: 0.5, h: 0.5 } }]);
-  t.storage.setItem("necro.layout.edit", stored);
-  t.desktop.start("edit");
-  t.size(375);
-  t.size(1200);
-  t.page.narrow(false);
-  assertEqual(rectOf(t.desktop, "a"), { x: 0, y: 0, w: 600, h: 300 }, "a is half the wide desktop");
-  assertEqual(rectOf(t.desktop, "b"), { x: 600, y: 300, w: 600, h: 300 }, "b is the other half");
-  t.desktop.saveNow();
-  assertEqual(layoutOf(t.storage).find((w) => w.kind === "a").rect, rect, "and what is saved is the layout's fractions");
-});
-
-test("desk: changing mode on a small screen places the new windows at the wide size", () => {
-  const t = narrowPage();
-  const other = serializeLayout([{ kind: "a", state: {}, rect: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 } }]);
-  t.storage.setItem("necro.layout.psx", other);
-  t.desktop.start("edit");
-  t.page.narrow(true);
-  t.root.clientWidth = 375;
-  t.desktop.setMode("psx");
-  t.root.clientWidth = 1000;
-  t.size(1000);
-  t.page.narrow(false);
-  assertEqual(rectOf(t.desktop, "a"), { x: 250, y: 150, w: 500, h: 300 }, "a is where the psx layout puts it");
-});
-
-test("desk: on a small screen only the top window shows", () => {
-  const t = narrowPage();
-  t.storage.setItem("necro.layout.edit", serializeLayout([{ kind: "a", state: {}, rect }, { kind: "b", state: {}, rect }]));
-  t.desktop.start("edit");
-  t.page.narrow(true);
-  const hid = () => t.desktop.find("a").concat(t.desktop.find("b")).map((id) => t.desktop.hidden(id));
-  assertEqual(hid().filter((h) => !h).length, 1, "one window shows");
-  t.taskbar.children[0].onclick();
-  assertEqual(hid().filter((h) => !h).length, 1, "still one after the taskbar switches");
-  t.page.narrow(false);
-  assertEqual(hid().filter((h) => !h).length, 2, "both show again when wide");
-});
-
-test("desk: a pending detach entry says it is unavailable on a small screen", () => {
-  const t = narrowPage();
-  t.storage.setItem("necro.layout.edit", serializeLayout([{ kind: "a", state: {}, rect, detached: true }]));
-  t.desktop.start("edit");
-  t.page.narrow(true);
-  t.taskbar.children[0].onclick();
-  assert(t.toasts.some((x) => /small screens/.test(x)), "toast: " + t.toasts.join("|"));
-  assertEqual(t.popups.length, 0, "nothing detached");
-});
-
-test("desk: leaving the page before the desktop starts keeps the stored layout", () => {
-  const { page, storage, make } = fakePage();
-  const stored = serializeLayout([{ kind: "a", state: {}, rect }, { kind: "b", state: {}, rect: { x: 0.5, y: 0.5, w: 0.5, h: 0.5 } }]);
-  storage.setItem("necro.layout.edit", stored);
-  const desktop = make();
-  desktop.saveNow();
-  page.fire("pagehide");
-  assertEqual(storage.getItem("necro.layout.edit"), stored, "nothing was saved over it");
-  page.fire("pageshow");
-  desktop.start("edit");
-  assertEqual(desktop.find("a").length + desktop.find("b").length, 2, "and it opens on the next start");
-});
-
-test("desk: a stored layout with no windows is the default", () => {
-  const store = new Map([["necro.layout.edit", serializeLayout([])]]);
+  const store = new Map();
   const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
-  assertEqual(loadLayout(storage, "edit"), defaultLayout("edit"), "the default");
+  const root = page.document.createElement("main");
+  if (narrow) page.narrow(true);
+  const panels = fakePanels(log);
+  const make = () => createDesktop({
+    root, panels, context: (c) => c, storage, toast: (t) => toasts.push(t), keys: { down() {}, up() {} },
+  });
+  const resize = (w, h) => { root.clientWidth = w; root.clientHeight = h; resizeRoot?.(); };
+  return { page, popups, storage, store, toasts, log, root, panels, make, resize };
+}
+
+const saved = (storage, mode = "edit") => JSON.parse(storage.getItem("necro.layout." + mode));
+const kindsIn = (d) => Object.fromEntries(Object.entries(d.dump().areas).map(([a, x]) => [a, x.kinds]));
+const tabEls = (d, area) => d.area(area).strip.children;
+const tabEl = (d, area, kind, n = 0) => tabEls(d, area).filter((t) => t.dataset.kind === kind)[n];
+const button = (tab, cls) => tab.children.find((c) => c.classList.contains(cls)) ?? null;
+const store = (t, mode, l) => t.storage.setItem("necro.layout." + mode, docks.serializeLayout(l));
+// a layout from { area: [kinds] }, selected first unless { selected }
+function layoutOf(areas, { sizes = { left: 0.3, right: 0.26, bottom: 0.28 }, selected = {}, detached = [] } = {}) {
+  const l = docks.defaultLayout("edit");
+  l.sizes = sizes;
+  for (const a of docks.AREAS) {
+    l.areas[a] = {
+      tabs: (areas[a] ?? []).map((k) => ({ kind: k, state: {}, detached: detached.includes(k) })), selected: selected[a] ?? 0,
+    };
+  }
+  return l;
+}
+// a started desktop: the editor and the output opened first, as app.js does
+function started(t, mode = "edit") {
+  const d = t.make();
+  d.open("editor");
+  d.open("output");
+  d.start(mode);
+  return d;
+}
+
+test("desk: the editor and output opened before start are reused by the default layout", () => {
+  const t = fakePage(), d = t.make();
+  const ed = d.open("editor"), out = d.open("output");
+  d.start("edit");
+  assertEqual(kindsIn(d), { left: ["editor"], center: ["output"], right: [], bottom: [] }, "the edit default");
+  assertEqual([d.find("editor"), d.find("output")], [[ed], [out]], "the same tabs");
+  assertEqual(t.log.filter((x) => x[0] === "mount").length, 2, "nothing mounted twice");
+  assertEqual(d.mode, "edit", "mode");
+  assert(d.area("right").el.hidden && d.area("bottom").el.hidden, "the empty areas fold away");
+  assert(!d.area("left").el.hidden && !d.area("center").el.hidden, "the others show");
+  assert(d.area("left").el.classList.contains("area"), "an area element");
+  assertEqual(d.area("left").el.dataset.area, "left", "named");
+  assertEqual(d.area("center").el.style.left, "506px", "center beside left at half the width (and a splitter)");
+  assert(!d.splitter("left").hidden && d.splitter("right").hidden && d.splitter("bottom").hidden, "only the left splitter");
+  assert(d.splitter("left").classList.contains("vertical") && d.splitter("bottom").classList.contains("horizontal"), "splitter classes");
 });
 
-test("desk: changing to a mode whose windows were detached says how to detach them again", () => {
-  const t = narrowPage();
-  t.storage.setItem("necro.layout.psx", serializeLayout([{ kind: "a", state: {}, rect, detached: true }]));
-  t.desktop.start("edit");
-  t.desktop.setMode("psx");
-  assert(t.toasts.some((x) => /1 window was/.test(x)), "toast: " + t.toasts.join("|"));
+test("desk: opening a panel adds a selected tab where the mode puts it; a single kind is reused; closing takes it away", () => {
+  const t = fakePage(), d = started(t);
+  const r1 = d.open("reference");
+  assertEqual(kindsIn(d).right, ["reference"], "the reference opens on the right, which unfolds");
+  assert(!d.area("right").el.hidden, "unfolded");
+  assertEqual(d.dump().active, "right", "its area is active");
+  assert(d.area("right").el.classList.contains("active"), "and has the active border");
+  assert(!d.area("left").el.classList.contains("active"), "the others don't");
+  const r2 = d.open("reference");
+  assert(r2 !== r1, "a multi kind opens again");
+  assertEqual(d.dump().areas.right, { kinds: ["reference", "reference"], selected: 1 }, "at the end, selected");
+  assertEqual(d.open("reference", { word: "lw" }, { reuse: true }), r2, "reuse: the last one");
+  assert(t.log.some((x) => x[0] === "show" && x[2].word === "lw"), "and it is shown the state");
+  assertEqual(d.open("editor"), d.find("editor")[0], "a single kind is reused");
+  assertEqual(d.dump().active, "left", "and its area becomes active");
+  assertEqual(d.open("nothing"), null, "an unknown kind opens nothing");
+  d.close(r1);
+  assertEqual(d.find("reference"), [r2], "closed");
+  assert(t.log.some((x) => x[0] === "unmount" && x[2] === r1), "unmounted");
+  d.close(r2);
+  assert(d.area("right").el.hidden, "the right area folds again");
 });
 
-test("desk: on a small screen a layout shows its mode's main window, and the taskbar can switch away", () => {
-  const t = narrowPage(["editor", "output", "registers"]);
-  t.storage.setItem("necro.layout.edit", serializeLayout([{ kind: "editor", state: {}, rect }, { kind: "output", state: {}, rect }]));
-  t.storage.setItem("necro.layout.psx", serializeLayout([{ kind: "registers", state: {}, rect }, { kind: "output", state: {}, rect }]));
-  t.page.narrow(true);
-  t.desktop.start("edit");
-  const showing = () => ["editor", "output", "registers"].flatMap((k) => t.desktop.find(k).map((id) => [k, id])).filter(([, id]) => !t.desktop.hidden(id)).map(([k]) => k);
-  assertEqual(showing(), ["editor"], "the editor when editing");
-  t.desktop.restore(t.desktop.find("output")[0]);
-  assertEqual(showing(), ["output"], "the output once picked");
-  t.desktop.setMode("psx");
-  assertEqual(showing(), ["registers"], "the registers when debugging");
+test("desk: tabs show their kind, category and buttons; a middle-click closes a closable tab", () => {
+  const t = fakePage(), d = started(t);
+  d.open("memory");
+  d.open("memory");
+  const [m0, m1] = tabEls(d, "bottom");
+  assertEqual(m0.dataset.kind, "memory", "data-kind");
+  assert(m0.classList.contains("cat-inspect") && tabEl(d, "left", "editor").classList.contains("cat-code"), "category classes");
+  assert(m1.classList.contains("on") && !m0.classList.contains("on"), "the selected one is on");
+  assert(button(m1, "tab-detach") && button(m1, "tab-close"), "the selected tab has ⧉ and ×");
+  assert(!button(m0, "tab-detach") && !button(m0, "tab-close"), "the others have none");
+  const ed = tabEl(d, "left", "editor");
+  assert(button(ed, "tab-detach") && !button(ed, "tab-close"), "the editor can't be closed");
+  ed.fire("auxclick", { button: 1 });
+  assertEqual(d.find("editor").length, 1, "a middle-click leaves the editor");
+  m0.fire("auxclick", { button: 1 });
+  assertEqual(d.dump().areas.bottom, { kinds: ["memory"], selected: 0 }, "and closes a memory tab");
+  button(tabEls(d, "bottom")[0], "tab-close").fire("click");
+  assert(d.area("bottom").el.hidden, "× closes it, and the bottom folds");
 });
 
-test("desk: a detached window's popup that reloads docks the window and is closed", () => {
-  const { page, popups, storage, make } = fakePage();
+test("desk: clicking a tab selects it and shows its body alone; a shown panel is told its size", () => {
+  const t = fakePage();
+  t.page.requestAnimationFrame = (fn) => { fn(); return 0; };
+  store(t, "edit", layoutOf({ left: ["editor", "output"] }));
+  const d = started(t);
+  const [ed] = d.find("editor"), [out] = d.find("output");
+  assertEqual([d.body(ed).hidden, d.body(out).hidden], [false, true], "the selected body shows, the other is hidden");
+  assert(d.body(ed).classList.contains("tab-body"), "a .tab-body");
+  assert(d.body(ed).parentElement === d.area("left").host, "in its area's body");
+  t.log.length = 0;
+  tabEl(d, "left", "output").fire("click");
+  assertEqual(d.dump().areas.left.selected, 1, "selected");
+  assertEqual([d.body(ed).hidden, d.body(out).hidden], [true, false], "its body shows instead");
+  assert(t.log.some((x) => x[0] === "resized" && x[2] === out), "the output is told its size");
+  d.open("memory");
+  assertEqual(d.dump().active, "bottom", "the memory's area is active");
+  d.area("left").el.fire("pointerdown");
+  assertEqual(d.dump().active, "left", "a pointer anywhere in an area makes it active");
+});
+
+test("desk: closing the selected tab selects its right neighbour, else its left one", () => {
+  const t = fakePage(), d = started(t);
+  const ids = [d.open("memory", { a: 1 }), d.open("memory", { a: 2 }), d.open("memory", { a: 3 })];
+  tabEls(d, "bottom")[1].fire("click");
+  d.close(ids[1]);
+  assertEqual(d.dump().areas.bottom.selected, 1, "the right neighbour (the third) takes its place");
+  assertEqual(d.body(ids[2]).hidden, false, "and shows");
+  d.close(ids[2]);
+  assertEqual(d.dump().areas.bottom.selected, 0, "the last one closed: the left neighbour");
+  assertEqual(d.body(ids[0]).hidden, false, "shows");
+  d.open("memory", { a: 4 });
+  tabEls(d, "bottom")[0].fire("click");
+  d.close(d.find("memory")[1]);
+  assertEqual(d.dump().areas.bottom.selected, 0, "closing another tab keeps the selection");
+});
+
+// drags a tab to (x, y), with `over` the element the pointer is over when it lets go
+function dragTab(t, tab, x, over, { y = 10, end = "pointerup" } = {}) {
+  t.page.document.pointAt(() => over);
+  tab.fire("pointerdown", { clientX: 5, clientY: 10 });
+  tab.fire("pointermove", { clientX: 5 + 7, clientY: 10 });
+  tab.fire("pointermove", { clientX: x, clientY: y });
+  if (end) tab.fire(end, { clientX: x, clientY: y });
+}
+// gives a strip's tabs boxes 100 px wide from x0
+const boxes = (d, area, x0 = 0) => tabEls(d, area).forEach((el, i) => { el.box = { left: x0 + i * 100, top: 0, width: 100, height: 28 }; });
+
+test("desk: a tab dragged to another strip goes in at the pointer, selected, and its body moves with it", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor", "output"], center: ["memory"], right: ["reference"] }));
+  const d = started(t);
+  boxes(d, "center", 400);
+  const out = tabEl(d, "left", "output");
+  dragTab(t, out, 420, d.area("center").strip, { end: null });
+  const ghost = t.root.children.find((c) => c.classList.contains("tab-ghost"));
+  assert(ghost, "a ghost follows the pointer");
+  assert(ghost.classList.contains("cat-code"), "in the tab's colour");
+  assert(["left", "center", "right"].every((a) => d.area(a).strip.classList.contains("drop")), "the strips light up");
+  assert(d.area("center").strip.classList.contains("over"), "the one under the pointer more");
+  const drops = t.root.children.filter((c) => c.classList.contains("drop-strip"));
+  assertEqual(drops.map((x) => x.dataset.area), ["bottom"], "the folded bottom shows a drop strip");
+  out.fire("pointerup", { clientX: 420, clientY: 10 });
+  assertEqual(kindsIn(d), { left: ["editor"], center: ["output", "memory"], right: ["reference"], bottom: [] }, "before memory");
+  assertEqual(d.dump().areas.center.selected, 0, "selected there");
+  assertEqual(d.dump().active, "center", "its area is active");
+  assert(d.body(d.find("output")[0]).parentElement === d.area("center").host, "its body moved");
+  assert(!t.root.children.some((c) => c.classList.contains("tab-ghost") || c.classList.contains("drop-strip")), "ghost and drop strips gone");
+  assert(!d.area("center").strip.classList.contains("drop"), "the strips no longer lit");
+  boxes(d, "center", 400);
+  dragTab(t, tabEl(d, "center", "memory"), 900, d.area("right").strip);
+  assertEqual(kindsIn(d).right, ["reference", "memory"], "after the reference");
+  d.saveNow();
+  assertEqual(saved(t.storage).areas.right.tabs.map((x) => x.kind), ["reference", "memory"], "saved");
+});
+
+test("desk: a tab dragged along its own strip is reordered", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], bottom: ["memory", "reference", "output"] }));
+  const d = started(t);
+  boxes(d, "bottom");
+  dragTab(t, tabEl(d, "bottom", "memory"), 260, d.area("bottom").strip);
+  assertEqual(kindsIn(d).bottom, ["reference", "output", "memory"], "the first moved to the end");
+  boxes(d, "bottom");
+  dragTab(t, tabEl(d, "bottom", "memory"), 120, d.area("bottom").strip);
+  assertEqual(kindsIn(d).bottom, ["reference", "memory", "output"], "and back between");
+  assertEqual(d.dump().areas.bottom.selected, 1, "selected where it went");
+});
+
+test("desk: a tab dropped on a folded area's strip unfolds it at its default size", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory"] }, { sizes: { left: 0.4, right: 0.1, bottom: 0.5 } }));
+  const d = started(t);
+  dragTab(t, tabEl(d, "center", "memory"), 500, null, { end: null });
+  const strip = t.root.children.find((c) => c.classList.contains("drop-strip") && c.dataset.area === "bottom");
+  assert(strip && t.root.children.some((c) => c.dataset.area === "right" && c.classList.contains("drop-strip")), "right and bottom strips");
+  assertEqual(strip.style.height, docks.DROP + "px", "32 px");
+  t.page.document.pointAt(() => strip);
+  tabEl(d, "center", "memory").fire("pointerup", { clientX: 500, clientY: 590 });
+  assertEqual(kindsIn(d).bottom, ["memory"], "docked in the bottom");
+  assert(!d.area("bottom").el.hidden && !d.splitter("bottom").hidden, "which unfolds, with its splitter");
+  assertEqual(d.dump().sizes.bottom, docks.defaultLayout("edit").sizes.bottom, "at its default size");
+});
+
+test("desk: a tab drag is cancelled by Escape, by a drop off the strips, and is no drag under 6 px", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory"] }));
+  const d = started(t);
+  const mem = tabEl(d, "center", "memory");
+  dragTab(t, mem, 100, d.area("left").strip, { end: null });
+  t.page.document.fire("keydown", { key: "Escape" });
+  assert(!t.root.children.some((c) => c.classList.contains("tab-ghost")), "Escape drops the ghost");
+  mem.fire("pointerup", { clientX: 100, clientY: 10 });
+  assertEqual(kindsIn(d).center, ["output", "memory"], "and nothing moved");
+  dragTab(t, tabEl(d, "center", "memory"), 100, d.area("left").host);
+  assertEqual(kindsIn(d).center, ["output", "memory"], "a drop over a body moves nothing (yet)");
+  assert(!t.root.classList.contains("dragging"), "the drag is over");
+  const out = tabEl(d, "center", "output");
+  t.page.document.pointAt(() => d.area("left").strip);
+  out.fire("pointerdown", { clientX: 5, clientY: 10 });
+  out.fire("pointermove", { clientX: 9, clientY: 12 });
+  out.fire("pointerup", { clientX: 9, clientY: 12 });
+  out.fire("click");
+  assertEqual(kindsIn(d).center, ["output", "memory"], "a small move is a click");
+  assertEqual(d.dump().areas.center.selected, 0, "which selects");
+});
+
+test("desk: moving the last tab out folds its area, and the others take its space", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output"], right: ["memory"] }));
+  const d = started(t);
+  assert(!d.splitter("right").hidden, "a splitter between center and right");
+  dragTab(t, tabEl(d, "right", "memory"), 100, d.area("left").strip);
+  assert(d.area("right").el.hidden, "right folds");
+  assert(d.splitter("right").hidden, "and its splitter");
+  assertEqual(d.area("center").el.style.width, 1000 - 306 + "px", "center takes the top");
+});
+
+test("desk: dragging a splitter resizes the areas, clamped; a double-click gives the default back", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output"] }, { sizes: { left: 0.3, right: 0.26, bottom: 0.28 } }));
+  const d = started(t);
+  const s = d.splitter("left");
+  s.fire("pointerdown", { clientX: 303, clientY: 50 });
+  s.fire("pointermove", { clientX: 403, clientY: 50 });
+  assertEqual(d.dump().sizes.left, 0.4, "follows the pointer");
+  assertEqual(d.area("center").el.style.left, "406px", "the areas move");
+  s.fire("pointermove", { clientX: 990, clientY: 50 });
+  assertEqual(d.dump().sizes.left, (1000 - 6 - 160) / 1000, "clamped: center keeps its minimum");
+  s.fire("pointerup", { clientX: 990, clientY: 50 });
+  d.saveNow();
+  assertEqual(saved(t.storage).sizes.left, 0.834, "saved");
+  s.fire("dblclick");
+  assertEqual(d.dump().sizes.left, docks.defaultLayout("edit").sizes.left, "the mode's default");
+});
+
+test("desk: the areas follow the desktop's size", () => {
+  const t = fakePage(), d = started(t);
+  t.resize(2000, 600);
+  assertEqual(d.area("center").el.style.left, "1006px", "half of the wider desktop");
+});
+
+test("desk: a layout is saved as version 2 and restored as it was", () => {
+  const t = fakePage();
+  const d = started(t);
+  d.open("memory", { address: 16 });
+  d.open("reference", { word: "lw" });
+  d.open("reference", { word: "sw" });
+  tabEls(d, "right")[0].fire("click");
+  d.saveNow();
+  const l = saved(t.storage);
+  assertEqual(l.version, 2, "version 2");
+  assertEqual(l.areas.right, { tabs: [{ kind: "reference", state: { word: "lw" }, detached: false }, { kind: "reference", state: { word: "sw" }, detached: false }], selected: 0 }, "the right area, with states");
+  assertEqual(l.floating, [], "nothing floats");
+  const t2 = fakePage();
+  t2.storage.setItem("necro.layout.edit", t.storage.getItem("necro.layout.edit"));
+  const d2 = started(t2);
+  assertEqual(kindsIn(d2), kindsIn(d), "the same areas");
+  assertEqual(d2.dump().areas.right.selected, 0, "the same selection");
+  assertEqual(t2.log.filter((x) => x[0] === "mount").length, 5, "each tab mounted once");
+});
+
+test("desk: a version 1 layout loads the mode's default, and is overwritten on the next save", () => {
+  const t = fakePage();
+  t.storage.setItem("necro.layout.edit", JSON.stringify({ version: 1, windows: [{ kind: "memory", state: {}, rect: { x: 0, y: 0, w: 1, h: 1 } }] }));
+  const d = started(t);
+  assertEqual(kindsIn(d), { left: ["editor"], center: ["output"], right: [], bottom: [] }, "the default");
+  d.saveNow();
+  assertEqual(saved(t.storage).version, 2, "overwritten");
+});
+
+test("desk: nothing is saved before start; changes are saved a moment later and on leaving", () => {
+  const t = fakePage();
+  const timers = [];
+  t.page.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+  const stored = docks.serializeLayout(layoutOf({ left: ["editor"], bottom: ["memory"] }));
+  t.storage.setItem("necro.layout.edit", stored);
+  const d = t.make();
+  d.open("editor");
+  d.open("output");
+  d.saveNow();
+  t.page.fire("pagehide");
+  assertEqual(t.storage.getItem("necro.layout.edit"), stored, "nothing saved over it before start");
+  t.page.fire("pageshow");
+  d.start("edit");
+  assertEqual(timers.length, 0, "starting isn't a change");
+  assertEqual(t.storage.getItem("necro.layout.edit"), stored, "nor saved");
+  assertEqual(kindsIn(d).center, ["output"], "a tab the layout doesn't list stays open, in its area");
+  d.open("reference");
+  assert(timers.length > 0, "a change is saved a moment later");
+  timers.pop()();
+  assertEqual(saved(t.storage).areas.right.tabs.map((x) => x.kind), ["reference"], "saved");
+  d.close(d.find("reference")[0]);
+  t.page.fire("pagehide");
+  assertEqual(saved(t.storage).areas.right.tabs, [], "saved on leaving");
+});
+
+test("desk: a mode switch keeps the shared tabs, closes the others and arranges the next mode's", () => {
+  const t = fakePage(), d = started(t);
+  const [ed] = d.find("editor"), [out] = d.find("output");
+  const ref = d.open("reference");
+  d.setMode("psx");
+  assertEqual(d.find("editor"), [ed], "the editor is kept");
+  assertEqual(d.find("output"), [out], "the output is kept");
+  assertEqual(d.find("reference"), [ref], "a tab the layout doesn't list stays");
+  assertEqual(kindsIn(d), {
+    left: ["editor", "output"], center: [], right: ["registers", "reference"], bottom: ["timeline", "memory"],
+  }, "psx's default (with what this test has), the reference after it");
+  d.setMode("edit");
+  assertEqual(d.find("registers"), [], "the debugger's tabs close");
+  assertEqual(kindsIn(d).center, ["output"], "the output beside the editor again");
+  dragTab(t, tabEl(d, "center", "output"), 100, d.area("left").strip);
+  d.reset();
+  assertEqual(kindsIn(d), { left: ["editor"], center: ["output"], right: ["reference"], bottom: ["memory"] },
+    "reset: back to the default; the reference and the memory (open in both modes) stay");
+});
+
+test("desk: a detached tab stays, marked, its body in the popup, and docks when the popup closes", () => {
+  const t = fakePage();
+  t.page.requestAnimationFrame = (fn) => { fn(); return 0; };
+  const d = started(t);
+  const [out] = d.find("output");
+  button(tabEl(d, "center", "output"), "tab-detach").fire("click");
+  assertEqual(t.popups.length, 1, "a popup opened");
+  const popup = t.popups[0];
+  assertEqual(popup.document.body.className, "detached", "the popup's body is marked");
+  assert(popup.document.body.children.length === 1 && popup.document.body.children[0] === d.body(out), "the tab's body moved into it");
+  assertEqual(popup.document.title, "Output", "the popup has the tab's title");
+  const tab = tabEl(d, "center", "output");
+  assert(tab.classList.contains("detached"), "the tab stays, marked");
+  assert(!button(tab, "tab-detach"), "with no ⧉ button");
+  assert(!d.area("center").host.children.find((c) => c.classList.contains("area-note")).hidden, "a note in its area's body");
+  d.saveNow();
+  assertEqual(saved(t.storage).areas.center.tabs[0].detached, true, "saved as detached");
+  tab.fire("click");
+  assertEqual(popup.focused, 1, "a click brings its window forward");
+  d.detach(out);
+  assertEqual(t.popups.length, 1, "detaching again opens nothing");
+  t.log.length = 0;
+  popup.close();
+  assert(d.body(out).parentElement === d.area("center").host, "closing it docks the body back");
+  assertEqual(d.body(out).hidden, false, "shown");
+  assert(t.log.some((x) => x[0] === "resized"), "and told its size");
+  assert(!tabEl(d, "center", "output").classList.contains("detached"), "no longer marked");
+  d.saveNow();
+  assertEqual(saved(t.storage).areas.center.tabs[0].detached, false, "saved docked");
+  d.detach(out);
+  t.page.fire("pagehide");
+  assertEqual(t.popups[1].closed, true, "leaving the page closes its popups");
+  assertEqual(saved(t.storage).areas.center.tabs[0].detached, true, "and the layout saved on leaving still says detached");
+});
+
+test("desk: a blocked popup leaves the tab docked, with a toast", () => {
+  const t = fakePage({ allowPopups: false }), d = started(t);
+  d.detach(d.find("output")[0]);
+  assert(t.toasts.some((x) => /blocked/.test(x)), "the toast says the browser blocked it");
+  d.saveNow();
+  assertEqual(saved(t.storage).areas.center.tabs[0].detached, false, "still docked");
+});
+
+test("desk: a detached tab's popup that reloads docks the body and is closed", () => {
+  const t = fakePage();
   const later = [];
-  page.setTimeout = (fn) => later.push(fn);
-  storage.setItem("necro.layout.edit", serializeLayout([{ kind: "a", state: {}, rect }]));
-  const desktop = make();
-  desktop.start("edit");
-  desktop.detach(desktop.find("a")[0]);
-  popups[0].fire("pagehide"); // F5 in the popup: it unloads but stays open
+  t.page.setTimeout = (fn) => later.push(fn);
+  const d = started(t);
+  d.detach(d.find("output")[0]);
+  t.popups[0].fire("pagehide"); // F5 in the popup: it unloads but stays open
   for (const fn of later.splice(0)) fn();
-  assertEqual(popups[0].closed, true, "the empty popup is closed");
-  desktop.saveNow();
-  assertEqual(layoutOf(storage)[0].detached, false, "the window is docked");
+  assertEqual(t.popups[0].closed, true, "the empty popup is closed");
+  d.saveNow();
+  assertEqual(saved(t.storage).areas.center.tabs[0].detached, false, "the tab is docked");
+});
+
+test("desk: after a reload a detached tab waits, dashed, and a click detaches it again", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory"] }, { detached: ["output", "memory"] }));
+  const d = started(t);
+  assertEqual(t.popups.length, 0, "nothing opens by itself");
+  assert(t.toasts.some((x) => /2 panels were/.test(x)), "a toast says so: " + t.toasts.join(" | "));
+  const tabs = tabEls(d, "center");
+  assert(tabs.every((x) => x.classList.contains("pending")), "both are dashed");
+  assert(tabs.every((x) => x.children[0].textContent.startsWith("⧉ ")), "and marked ⧉");
+  d.saveNow();
+  assertEqual(saved(t.storage).areas.center.tabs.map((x) => x.detached), [true, true], "they stay detached in the layout until then");
+  tabs[1].fire("click");
+  assertEqual(t.popups.length, 1, "a click detaches that one");
+  assertEqual(t.popups[0].document.title, "Memory", "the one clicked");
+  assertEqual(tabEls(d, "center").map((x) => x.classList.contains("pending")), [true, false], "only the other is still waiting");
+  d.close(d.find("memory")[0]);
+  d.saveNow();
+  assertEqual(saved(t.storage).areas.center.tabs.map((x) => [x.kind, x.detached]), [["output", true]], "a closed tab is forgotten");
+});
+
+test("desk: a mode whose tabs were detached says how to detach them again", () => {
+  const t = fakePage();
+  store(t, "psx", layoutOf({ left: ["editor", "output"], right: ["registers"] }, { detached: ["registers"] }));
+  const d = started(t);
+  d.setMode("psx");
+  assert(t.toasts.some((x) => /1 panel was/.test(x)), "toast: " + t.toasts.join("|"));
+});
+
+test("desk: on a small screen every tab is in one strip and one panel fills the desktop", () => {
+  const t = fakePage();
+  store(t, "psx", layoutOf({ left: ["editor", "output"], right: ["registers"], bottom: ["timeline", "memory"] }));
+  const d = started(t);
+  d.setMode("psx");
+  const before = t.storage.getItem("necro.layout.psx");
+  t.page.narrow(true);
+  assert(t.root.classList.contains("compact"), "the desktop is marked compact");
+  const strip = d.area("compact");
+  assert(!strip.el.hidden, "the single strip shows");
+  assertEqual(strip.strip.children.map((x) => x.dataset.kind), ["editor", "output", "registers", "timeline", "memory"], "in compactOrder");
+  const shown = () => ["editor", "output", "registers", "timeline", "memory"].filter((k) => !d.body(d.find(k)[0]).hidden);
+  assertEqual(shown().length, 1, "one body shows");
+  assert(["left", "center", "right", "bottom"].filter((a) => !d.area(a).el.hidden).length === 1, "in one area");
+  assert(d.splitter("left").hidden && d.splitter("bottom").hidden, "no splitters");
+  strip.strip.children[3].fire("click");
+  assertEqual(shown(), ["timeline"], "a tab picked shows");
+  assertEqual(d.dump().compact, "timeline", "it is the compact one");
+  dragTab(t, strip.strip.children[3], 300, d.area("left").strip);
+  assertEqual(kindsIn(d).bottom, ["timeline", "memory"], "no dragging");
+  button(strip.strip.children[3], "tab-detach").fire("click");
+  assertEqual(t.popups.length, 0, "nothing detaches");
+  assert(t.toasts.some((x) => /small screens/.test(x)), "a toast says so");
+  d.open("reference");
+  d.saveNow();
+  t.page.fire("pagehide");
+  assertEqual(t.storage.getItem("necro.layout.psx"), before, "nothing is saved while compact");
+  d.close(d.find("reference")[0]);
+  t.page.narrow(false);
+  assert(!t.root.classList.contains("compact"), "widening clears the mark");
+  assertEqual(d.dump().areas.bottom.selected, 0, "the areas' selections are as they were");
+  assertEqual(shown().sort(), ["editor", "registers", "timeline"], "each area shows its selected tab again");
+});
+
+test("desk: on a small screen a mode switch shows its main tab", () => {
+  const t = fakePage({ narrow: true });
+  store(t, "psx", layoutOf({ left: ["editor", "output"], right: ["registers"] }));
+  const d = started(t);
+  assertEqual(d.dump().compact, "editor", "the editor when editing");
+  d.area("compact").strip.children[1].fire("click");
+  assertEqual(d.dump().compact, "output", "the output once picked");
+  d.setMode("psx");
+  assertEqual(d.dump().compact, "registers", "the CPU when debugging");
+});
+
+test("desk: a desktop started on a small screen keeps the stored layout", () => {
+  const t = fakePage({ narrow: true });
+  const stored = docks.serializeLayout(layoutOf({ left: ["editor"], center: ["output"], bottom: ["memory"] }, { sizes: { left: 0.2, right: 0.3, bottom: 0.4 } }));
+  t.storage.setItem("necro.layout.edit", stored);
+  const d = started(t);
+  d.saveNow();
+  t.page.fire("pagehide");
+  t.page.fire("pageshow");
+  assertEqual(t.storage.getItem("necro.layout.edit"), stored, "nothing saved while narrow");
+  t.page.narrow(false);
+  assertEqual(d.dump().sizes, { left: 0.2, right: 0.3, bottom: 0.4 }, "the stored sizes once wide");
+  d.saveNow();
+  assertEqual(saved(t.storage).areas.bottom.tabs.map((x) => x.kind), ["memory"], "and saving works again");
 });
 
 // ---- docked areas: the pure model (web/desk/docks.js) ----
