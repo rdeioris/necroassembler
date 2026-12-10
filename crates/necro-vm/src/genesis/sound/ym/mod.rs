@@ -6,7 +6,15 @@
 //! prescaler divides that by [`PRESCALER`]; each prescaled cycle runs one of the [`SLOTS`]
 //! operator slots (6 channels × 4 operators), so a sample takes [`SAMPLE_TICKS`] ticks. The slot
 //! pipeline itself (phase, envelope, operators) comes with later tasks; here the pipeline only
-//! keeps its position, which the timers count from.
+//! keeps its position, which the timers count from, and steps each slot's phase ([`slot`]) as it
+//! passes; the LFO ([`lfo`]) steps at the end of each sample.
+//!
+//! The F-numbers: a write to $A4-$A6 (block and F-number bits 10-8) only latches the high byte;
+//! the following write to $A0-$A2 (bits 7-0) sets the channel's frequency from both. Channel 3's
+//! per-operator frequencies latch the same way, $AC-$AE then $A8-$AA, and in special and CSM mode
+//! its operators 1, 2 and 3 take $A9, $AA and $A8 (operator 4 keeps $A2). ESTIMATE: whether the
+//! chip has one latch for the three high registers or one each is not documented; here each
+//! register is its own latch.
 //!
 //! The chip has two ports, each an address register and a data register: an address write
 //! selects one of the port's 256 registers, a data write sets it. Port 0 holds the global
@@ -32,8 +40,14 @@
 //! read through port 1's addresses are not settled by the documentation (reasons in `timing.rs`);
 //! Task 14 checks them against MAME and BlastEm.
 
+pub mod lfo;
+pub mod slot;
+pub mod tables;
+
 use crate::genesis::timing::YM_BUSY_TICKS;
 use crate::{Component, Reader, Writer};
+use lfo::Lfo;
+use slot::Slot;
 
 /// 68000 ticks per prescaled cycle: one operator slot.
 pub const PRESCALER: u8 = 6;
@@ -45,6 +59,9 @@ pub const SAMPLE_TICKS: u32 = PRESCALER as u32 * SLOTS as u32;
 pub const BUSY_TICKS: u16 = YM_BUSY_TICKS;
 /// Samples per count of timer B.
 pub const TIMER_B_DIVIDER: u8 = 16;
+
+/// The register offset ($30 + offset + channel) of operators 1-4: the chip's order 1, 3, 2, 4.
+pub const OP_OFFSET: [u8; 4] = [0, 8, 4, 12];
 
 /// Status bits.
 pub const STATUS_BUSY: u8 = 0x80;
@@ -84,6 +101,13 @@ pub struct Ym2612 {
     key: [u8; 6],
     /// Channel 3 keyed on by a CSM overflow, until the end of the next sample.
     csm_key: bool,
+    /// Each channel's frequency, block << 11 | F-number, set by its $A0-$A2 write.
+    freq: [u16; 6],
+    /// Channel 3's per-operator frequencies from $A8-$AA, in that order.
+    freq3: [u16; 3],
+    /// The operator slots, by channel × 4 + operator (0-3 for operators 1-4).
+    pub slots: [Slot; 24],
+    pub lfo: Lfo,
 }
 
 impl Default for Ym2612 {
@@ -100,6 +124,10 @@ impl Default for Ym2612 {
             flags: 0,
             key: [0; 6],
             csm_key: false,
+            freq: [0; 6],
+            freq3: [0; 3],
+            slots: [Slot::default(); 24],
+            lfo: Lfo::default(),
         }
     }
 }
@@ -129,10 +157,53 @@ impl Ym2612 {
                         self.key[ch] = v >> 4;
                     }
                 }
+                0xA8..=0xAA => self.freq3[reg as usize - 0xA8] = self.latched(0, reg, v),
                 _ => {}
             }
         }
+        if let 0xA0..=0xA2 = reg {
+            self.freq[p * 3 + reg as usize - 0xA0] = self.latched(p, reg, v);
+        }
         self.regs[p][reg as usize] = v;
+    }
+
+    /// The frequency a low F-number byte `v` written to `reg` sets, with the high byte latched 4
+    /// registers above: block << 11 | F-number.
+    fn latched(&self, p: usize, reg: u8, v: u8) -> u16 {
+        ((self.regs[p][reg as usize + 4] & 0x3F) as u16) << 8 | v as u16
+    }
+
+    /// The frequency (block << 11 | F-number) operator `op` (0-3) of channel `ch` (0-5) plays.
+    pub fn op_freq(&self, ch: usize, op: usize) -> u16 {
+        if ch == 2 && op < 3 && self.ch3_mode() != Ch3Mode::Normal {
+            self.freq3[[1, 2, 0][op]]
+        } else {
+            self.freq[ch]
+        }
+    }
+
+    /// Operator `op`'s (0-3) phase increment in channel `ch` (0-5) now: its frequency, detune and
+    /// multiple, with the LFO's PM by the channel's FMS.
+    pub fn phase_increment(&self, ch: usize, op: usize) -> u32 {
+        let (p, c) = (ch / 3, ch % 3);
+        let f = self.op_freq(ch, op);
+        let (fnum, block) = (f & 0x7FF, (f >> 11) as u8);
+        let dt_mul = self.regs[p][0x30 + OP_OFFSET[op] as usize + c];
+        let pm = self.lfo.pm(fnum, self.regs[p][0xB4 + c] & 7);
+        slot::phase_increment(fnum, block, dt_mul >> 4, dt_mul & 15, pm)
+    }
+
+    /// The channel (0-5) and operator (0-3) pipeline slot `slot` runs: operator 1 of each channel,
+    /// then operator 3, 2 and 4. The pipeline's exact order and its delays are Task 12's.
+    pub fn slot_order(slot: u8) -> (usize, usize) {
+        (slot as usize % 6, [0, 2, 1, 3][slot as usize / 6])
+    }
+
+    /// Run pipeline slot `slot`: its operator's phase advances by a sample's increment.
+    fn step_slot(&mut self, slot: u8) {
+        let (ch, op) = Self::slot_order(slot);
+        let inc = self.phase_increment(ch, op);
+        self.slots[ch * 4 + op].step_phase(inc);
     }
 
     /// $27: a load bit going 0 → 1 loads its timer, a reset bit clears its flag.
@@ -196,6 +267,7 @@ impl Ym2612 {
             return;
         }
         self.prescale = 0;
+        self.step_slot(self.slot);
         self.slot += 1;
         if self.slot == SLOTS {
             self.slot = 0;
@@ -203,9 +275,10 @@ impl Ym2612 {
         }
     }
 
-    /// A sample's end: CSM's key-on ends, the timers count.
+    /// A sample's end: CSM's key-on ends, the LFO and the timers count.
     fn end_sample(&mut self) {
         self.csm_key = false;
+        self.lfo.sample(self.regs[0][0x22]);
         let control = self.regs[0][0x27];
         if control & 1 != 0 {
             self.timer_a += 1;
@@ -250,6 +323,13 @@ impl Component for Ym2612 {
         w.u8(self.flags);
         w.bytes(&self.key);
         w.bool(self.csm_key);
+        for f in self.freq.iter().chain(&self.freq3) {
+            w.u16(*f);
+        }
+        for s in &self.slots {
+            w.u32(s.phase);
+        }
+        self.lfo.save(w);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -266,6 +346,13 @@ impl Component for Ym2612 {
         self.flags = r.u8();
         self.key.copy_from_slice(r.bytes());
         self.csm_key = r.bool();
+        for f in self.freq.iter_mut().chain(self.freq3.iter_mut()) {
+            *f = r.u16();
+        }
+        for s in self.slots.iter_mut() {
+            s.phase = r.u32();
+        }
+        self.lfo.restore(r);
     }
 }
 
@@ -487,5 +574,146 @@ mod tests {
             assert_eq!(a.key(2), b.key(2));
         }
         assert_eq!(a, b);
+    }
+
+    /// Channel `ch` (0-5) at block and F-number, high byte first.
+    fn freq(y: &mut Ym2612, ch: u8, block: u8, fnum: u16) {
+        let (p, c) = (ch / 3, ch % 3);
+        set(y, p, 0xA4 + c, block << 3 | (fnum >> 8) as u8);
+        set(y, p, 0xA0 + c, fnum as u8);
+    }
+
+    #[test]
+    fn the_high_fnum_byte_waits_for_the_low_one() {
+        let mut y = Ym2612::default();
+        freq(&mut y, 4, 4, 1081);
+        assert_eq!(y.op_freq(4, 0), 4 << 11 | 1081);
+        set(&mut y, 1, 0xA5, 0x3F); // latched only
+        assert_eq!(y.op_freq(4, 0), 4 << 11 | 1081);
+        set(&mut y, 1, 0xA1, 0x12);
+        assert_eq!(y.op_freq(4, 0), 0x3F12);
+        assert_eq!(y.op_freq(1, 0), 0, "port 0's channel 2 untouched");
+    }
+
+    #[test]
+    fn each_slot_advances_its_phase_once_a_sample() {
+        let mut y = Ym2612::default();
+        freq(&mut y, 0, 4, 1081);
+        freq(&mut y, 5, 4, 1081);
+        set(&mut y, 0, 0x30, 0x01); // ch1 op1: MUL 1
+        set(&mut y, 0, 0x34, 0x32); // ch1 op3: DT 3, MUL 2
+        set(&mut y, 1, 0x3E, 0x00); // ch6 op4: MUL 0
+        samples(&mut y, 3);
+        assert_eq!(y.slots[0].phase, 3 * 8648);
+        assert_eq!(y.slots[2].phase, 3 * (8648 + 9) * 2);
+        assert_eq!(y.slots[5 * 4 + 3].phase, 3 * 4324);
+        assert_eq!(y.slots[4].phase, 0, "channel 2 has no frequency");
+        // a slot steps when the pipeline passes it: ch1 op1 is slot 0, within the first 6 ticks
+        let mut y = Ym2612::default();
+        freq(&mut y, 0, 4, 1081);
+        set(&mut y, 0, 0x30, 0x01);
+        for _ in 0..PRESCALER - 1 {
+            y.tick();
+        }
+        assert_eq!(y.slots[0].phase, 0);
+        y.tick();
+        assert_eq!(y.slots[0].phase, 8648);
+    }
+
+    #[test]
+    fn channel_3_special_and_csm_modes_give_operators_1_to_3_their_own_frequencies() {
+        let mut y = Ym2612::default();
+        freq(&mut y, 2, 4, 1081); // $A2: operator 4's in special mode
+        for (lo, hi, f) in [(0xA9, 0xAD, 0x100), (0xAA, 0xAE, 0x200), (0xA8, 0xAC, 0x300)] {
+            set(&mut y, 0, hi, 1 << 3 | (f >> 8) as u8);
+            set(&mut y, 0, lo, f as u8);
+        }
+        assert_eq!([0, 1, 2, 3].map(|op| y.op_freq(2, op)), [4 << 11 | 1081; 4], "normal mode");
+        for mode in [0x40, 0x80, 0xC0] {
+            set(&mut y, 0, 0x27, mode);
+            assert_eq!([0, 1, 2, 3].map(|op| y.op_freq(2, op)), [0x900, 0xA00, 0xB00, 4 << 11 | 1081]);
+            assert_eq!(y.op_freq(1, 0), 0, "channel 3 only");
+        }
+        // port 1's $A8-$AE are no frequencies
+        set(&mut y, 1, 0xAC, 0x0F);
+        set(&mut y, 1, 0xA8, 0xFF);
+        assert_eq!(y.op_freq(5, 2), 0);
+        assert_eq!(y.op_freq(2, 2), 0xB00);
+        // the operators' phases follow
+        set(&mut y, 0, 0x27, 0x40);
+        for op in 0..4 {
+            set(&mut y, 0, 0x32 + OP_OFFSET[op], 0x01);
+        }
+        samples(&mut y, 1);
+        assert_eq!(y.slots[8].phase, (0x100 << 1) >> 1);
+        assert_eq!(y.slots[9].phase, (0x200 << 1) >> 1);
+        assert_eq!(y.slots[10].phase, (0x300 << 1) >> 1);
+        assert_eq!(y.slots[11].phase, 8648);
+    }
+
+    #[test]
+    fn pm_reaches_the_phase_through_the_channels_fms() {
+        let mut y = Ym2612::default();
+        freq(&mut y, 0, 0, 0x7FF);
+        set(&mut y, 0, 0x30, 0x01);
+        set(&mut y, 0, 0xB4, 0x07);
+        y.lfo.counter = 7 << 2;
+        assert_eq!(y.phase_increment(0, 0), (0x7FF + 96) >> 1);
+        set(&mut y, 0, 0xB4, 0x00);
+        assert_eq!(y.phase_increment(0, 0), 0x7FF >> 1);
+    }
+
+    #[test]
+    fn the_lfo_steps_at_the_end_of_each_sample() {
+        let mut y = Ym2612::default();
+        set(&mut y, 0, 0x22, 0x08 | 7); // 5 samples a step
+        samples(&mut y, 5 * 3);
+        assert_eq!(y.lfo.counter, 3);
+        for _ in 0..SAMPLE_TICKS - 1 {
+            y.tick();
+        }
+        assert_eq!(y.lfo.counter, 3);
+        set(&mut y, 0, 0x22, 0);
+        y.tick();
+        assert_eq!(y.lfo.counter, 0, "disabled: held at 0");
+    }
+
+    #[test]
+    fn save_and_restore_mid_sample_replay_the_phases_and_lfo() {
+        let mut a = Ym2612::default();
+        set(&mut a, 0, 0x22, 0x08 | 6);
+        set(&mut a, 0, 0x27, 0x40);
+        for ch in 0..6 {
+            freq(&mut a, ch, ch, 600 + 211 * ch as u16);
+            let (p, c) = (ch / 3, ch % 3);
+            for op in 0..4 {
+                set(&mut a, p, 0x30 + OP_OFFSET[op] + c, (op as u8 * 3 + ch) << 4 & 0x70 | (op as u8 + ch) & 15);
+            }
+            set(&mut a, p, 0xB4 + c, ch + 1);
+        }
+        set(&mut a, 0, 0xAD, 0x22);
+        set(&mut a, 0, 0xA9, 0x45);
+        set(&mut a, 0, 0xAE, 0x13);
+        set(&mut a, 0, 0xAA, 0x9C);
+        set(&mut a, 0, 0xAC, 0x1A); // latched, not yet applied
+        for _ in 0..30 * SAMPLE_TICKS + 61 {
+            a.tick();
+        }
+        let mut w = Writer::new();
+        a.save(&mut w);
+        let mut b = Ym2612::default();
+        let mut r = Reader::new(&w.buf);
+        b.restore(&mut r);
+        assert!(r.done());
+        assert_eq!(a, b);
+        set(&mut a, 0, 0xA8, 0x77);
+        set(&mut b, 0, 0xA8, 0x77);
+        for _ in 0..40 * SAMPLE_TICKS + 3 {
+            a.tick();
+            b.tick();
+        }
+        assert_eq!(a, b);
+        assert_ne!(a.lfo.counter, 0);
+        assert!(a.slots.iter().all(|s| s.phase != 0));
     }
 }

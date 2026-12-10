@@ -141,6 +141,10 @@ pub const YM_BUSY_TICKS: u16 = 32 * 6;
 //   (which would make the first count come sooner); Task 14 settles it against MAME and BlastEm.
 // - The status reads the same at port 1's addresses ($A04002/3, $4002/3) as at port 0's. The
 //   manuals document the read at port 0's address only; Task 14 settles what port 1 gives.
+// The phase generator's and LFO's undocumented details are ESTIMATE too, each with its reason in
+// its module doc (`genesis::sound::ym::{slot, lfo}`) and the frequency latch in `ym`'s: the 17-bit
+// wrap of the detuned increment and how PM meets it, the PM step shape, the AM triangle's phase,
+// a disabled LFO held at 0, and one latch per high F-number register. Task 14 records them.
 // The V counter steps at `HINT_PIXEL` (H counter A5h in H40, 85h in H32), ahead of `line`, which
 // steps at `LINE_START_PIXEL`: from there to the line's end the HV counter shows the next line.
 // ESTIMATE, measured against BlastEm 1.0 with tests/vm/genesis/refresh.s's HV sweeps: the last
