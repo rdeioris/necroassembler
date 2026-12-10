@@ -1,6 +1,7 @@
 //! The frame's tests: timing, R, MEMPTR, wait states, the bus request, HALT and save/restore at
 //! any T-state, on a bus of 64 KB of RAM.
 
+use super::exec::{C, H, N, P, S, X, Y, Z};
 use super::*;
 use crate::{Component, Reader, Writer};
 
@@ -348,5 +349,526 @@ fn state_json_has_the_registers() {
     let s = c.state_json();
     for f in [r#""af":"42FF""#, r#""pc":"0002""#, r#""sp":"FFFF""#, r#""iff1":false"#, r#""halted":false"#] {
         assert!(s.contains(f), "{f} in {s}");
+    }
+}
+
+// ---- Task 2: the unprefixed instructions ----
+
+/// Runs one instruction from address 0 after `setup`: the Z80, its bus and the T-states taken.
+fn run(code: &[u8], setup: impl FnOnce(&mut Z80, &mut TestBus)) -> (Z80, TestBus, u32) {
+    let mut bus = TestBus::new(code);
+    let mut c = cpu();
+    setup(&mut c, &mut bus);
+    let (t, _) = step(&mut c, &mut bus);
+    (c, bus, t)
+}
+
+/// Runs `n` instructions, returning the T-states of the last.
+fn run_n(code: &[u8], n: usize, setup: impl FnOnce(&mut Z80, &mut TestBus)) -> (Z80, TestBus, u32) {
+    let mut bus = TestBus::new(code);
+    let mut c = cpu();
+    setup(&mut c, &mut bus);
+    let mut t = 0;
+    for _ in 0..n {
+        t = step(&mut c, &mut bus).0;
+    }
+    (c, bus, t)
+}
+
+#[test]
+fn alu_with_a_gives_the_documented_results_flags_and_timing() {
+    // (code, A, B, F in, A out, F out, T)
+    #[rustfmt::skip]
+    let cases: &[(&[u8], u8, u8, u8, u8, u8, u32)] = &[
+        (&[0x80], 0x7F, 0x01, 0x00, 0x80, 0x94, 4),       // ADD A,B: S H P/V
+        (&[0x80], 0xFF, 0x01, 0x00, 0x00, 0x51, 4),       // ADD: Z H C
+        (&[0x88], 0x01, 0x01, 0x01, 0x03, 0x00, 4),       // ADC A,B with carry
+        (&[0x88], 0xFF, 0x00, 0x01, 0x00, 0x51, 4),       // ADC wraps
+        (&[0x90], 0x00, 0x01, 0x00, 0xFF, 0xBB, 4),       // SUB B: S Y H X N C
+        (&[0x90], 0x80, 0x01, 0x00, 0x7F, 0x3E, 4),       // SUB: overflow, H, N
+        (&[0x98], 0x00, 0x00, 0x01, 0xFF, 0xBB, 4),       // SBC A,B with carry
+        (&[0xA0], 0xF0, 0x0F, 0x01, 0x00, 0x54, 4),       // AND B: Z H P/V, C cleared
+        (&[0xA8], 0xFF, 0xFF, 0xFF, 0x00, 0x44, 4),       // XOR B: Z P/V
+        (&[0xB0], 0x81, 0x01, 0x01, 0x81, 0x84, 4),       // OR B: S, parity of $81 even
+        (&[0xB8], 0x10, 0x28, 0x00, 0x10, 0xBB, 4),       // CP B: Y and X from the operand
+        (&[0xB8], 0x40, 0x40, 0x00, 0x40, 0x42, 4),       // CP equal: Z N
+        (&[0xFE, 0x28], 0x10, 0x00, 0x00, 0x10, 0xBB, 7), // CP n
+        (&[0xC6, 0x01], 0x7F, 0x00, 0x00, 0x80, 0x94, 7), // ADD A,n
+        (&[0xD6, 0x01], 0x00, 0x00, 0x00, 0xFF, 0xBB, 7), // SUB n
+    ];
+    for &(code, a, b, f, a_out, f_out, t_out) in cases {
+        let (c, _, t) = run(code, |c, _| {
+            c.af = (a as u16) << 8 | f as u16;
+            c.bc = (b as u16) << 8 | b as u16;
+        });
+        assert_eq!((c.a(), c.f(), t), (a_out, f_out, t_out), "{code:02X?} A={a:02X} B={b:02X} F={f:02X}");
+    }
+    // ADD A,(HL): 7 T and no MEMPTR change
+    let (c, _, t) = run(&[0x86], |c, bus| {
+        c.af = 0x1000;
+        c.hl = 0x4000;
+        c.memptr = 0x1234;
+        bus.mem[0x4000] = 0x22;
+    });
+    assert_eq!((c.a(), t, c.memptr), (0x32, 7, 0x1234));
+}
+
+#[test]
+fn daa_after_add_and_after_sub() {
+    // LD A,$15; ADD A,$27; DAA
+    let (c, _, t) = run_n(&[0x3E, 0x15, 0xC6, 0x27, 0x27], 3, |_, _| {});
+    assert_eq!((c.a(), c.f(), t), (0x42, H | P, 4));
+    // $99 + 1 = $9A -> $00 with carry
+    let (c, ..) = run_n(&[0x3E, 0x99, 0xC6, 0x01, 0x27], 3, |_, _| {});
+    assert_eq!((c.a(), c.f()), (0x00, Z | P | H | C));
+    // LD A,$42; SUB $27; DAA -> $15 (N stays)
+    let (c, ..) = run_n(&[0x3E, 0x42, 0xD6, 0x27, 0x27], 3, |_, _| {});
+    assert_eq!((c.a(), c.f()), (0x15, N));
+}
+
+#[test]
+fn inc_and_dec_8_keep_carry_and_set_overflow_and_half_carry() {
+    let (c, _, t) = run(&[0x3C], |c, _| c.af = 0x7F01); // INC A
+    assert_eq!((c.a(), c.f(), t), (0x80, S | H | P | C, 4));
+    let (c, ..) = run(&[0x3D], |c, _| c.af = 0x8000); // DEC A
+    assert_eq!((c.a(), c.f()), (0x7F, Y | H | X | P | N));
+    let (c, _, t) = run(&[0x04], |c, _| {
+        c.bc = 0xFF00;
+        c.af = 0;
+    }); // INC B
+    assert_eq!((c.bc, c.f(), t), (0x0000, Z | H, 4));
+    // INC (HL): 11 T
+    let (c, bus, t) = run(&[0x34], |c, bus| {
+        c.af = 0;
+        c.hl = 0x4000;
+        bus.mem[0x4000] = 0x0F;
+    });
+    assert_eq!((bus.mem[0x4000], c.f(), t), (0x10, H, 11));
+    let (c, bus, t) = run(&[0x35], |c, bus| {
+        c.af = 0;
+        c.hl = 0x4000;
+        bus.mem[0x4000] = 0x01;
+    });
+    assert_eq!((bus.mem[0x4000], c.f(), t), (0x00, Z | N, 11));
+}
+
+#[test]
+fn sixteen_bit_arithmetic() {
+    let (c, _, t) = run(&[0x03], |c, _| c.bc = 0xFFFF); // INC BC: no flags
+    assert_eq!((c.bc, c.f(), t), (0, 0xFF, 6));
+    let (c, _, t) = run(&[0x3B], |c, _| c.sp = 0); // DEC SP
+    assert_eq!((c.sp, t), (0xFFFF, 6));
+    // ADD HL,BC: H from bit 11, S Z P/V kept, Y X from the high byte
+    let (c, _, t) = run(&[0x09], |c, _| {
+        c.hl = 0x0FFF;
+        c.bc = 0x0001;
+        c.af = 0x00C4;
+    });
+    assert_eq!((c.hl, c.f(), c.memptr, t), (0x1000, S | Z | P | H, 0x1000, 11));
+    let (c, ..) = run(&[0x29], |c, _| {
+        c.hl = 0x8800;
+        c.af = 0;
+    });
+    assert_eq!((c.hl, c.f()), (0x1000, H | C));
+    let (c, ..) = run(&[0x19], |c, _| {
+        c.hl = 0x2800;
+        c.de = 0x0800;
+        c.af = 0;
+    });
+    assert_eq!((c.hl, c.f()), (0x3000, Y | H));
+}
+
+#[test]
+fn accumulator_rotates_and_flag_instructions() {
+    let (c, _, t) = run(&[0x07], |c, _| c.af = 0x85C4); // RLCA
+    assert_eq!((c.a(), c.f(), t), (0x0B, S | Z | P | X | C, 4));
+    let (c, ..) = run(&[0x0F], |c, _| c.af = 0x0100); // RRCA
+    assert_eq!((c.a(), c.f()), (0x80, C));
+    let (c, ..) = run(&[0x17], |c, _| c.af = 0x8001); // RLA
+    assert_eq!((c.a(), c.f()), (0x01, C));
+    let (c, ..) = run(&[0x1F], |c, _| c.af = 0x0101); // RRA
+    assert_eq!((c.a(), c.f()), (0x80, C));
+    let (c, ..) = run(&[0x2F], |c, _| c.af = 0x0AC1); // CPL: H N, Y X from A
+    assert_eq!((c.a(), c.f()), (0xF5, 0xF3));
+}
+
+#[test]
+fn scf_and_ccf_take_y_and_x_from_a() {
+    let (c, _, t) = run(&[0x37], |c, _| c.af = 0x28C6); // SCF clears H and N
+    assert_eq!((c.f(), t), (S | Z | P | C | Y | X, 4));
+    let (c, ..) = run(&[0x3F], |c, _| c.af = 0x0001); // CCF: H gets the old carry
+    assert_eq!(c.f(), H);
+    let (c, ..) = run(&[0x3F], |c, _| c.af = 0x2800); // CCF
+    assert_eq!(c.f(), Y | X | C);
+}
+
+#[test]
+fn loads_8_bit_with_their_timing_and_memptr() {
+    let (c, _, t) = run(&[0x41], |c, _| c.bc = 0x0000 | 0x00); // LD B,C
+    assert_eq!((c.bc, t), (0, 4));
+    let (c, _, t) = run(&[0x78], |c, _| c.bc = 0x5500); // LD A,B
+    assert_eq!((c.a(), t), (0x55, 4));
+    let (c, _, t) = run(&[0x06, 0x99], |_, _| {}); // LD B,n
+    assert_eq!((c.bc >> 8, t), (0x99, 7));
+    let (c, _, t) = run(&[0x7E], |c, bus| {
+        // LD A,(HL)
+        c.hl = 0x4000;
+        bus.mem[0x4000] = 0x5A;
+    });
+    assert_eq!((c.a(), t), (0x5A, 7));
+    let (_, bus, t) = run(&[0x77], |c, _| {
+        // LD (HL),A
+        c.hl = 0x4000;
+        c.af = 0x6600;
+    });
+    assert_eq!((bus.mem[0x4000], t), (0x66, 7));
+    let (_, bus, t) = run(&[0x36, 0x77], |c, _| c.hl = 0x4000); // LD (HL),n
+    assert_eq!((bus.mem[0x4000], t), (0x77, 10));
+    // LD (BC),A: MEMPTR = A << 8 | (BC + 1) & $FF
+    let (c, bus, t) = run(&[0x02], |c, _| {
+        c.bc = 0x40FF;
+        c.af = 0x1200;
+    });
+    assert_eq!((bus.mem[0x40FF], c.memptr, t), (0x12, 0x1200, 7));
+    let (c, bus, t) = run(&[0x12], |c, _| {
+        c.de = 0x4010;
+        c.af = 0x3400;
+    });
+    assert_eq!((bus.mem[0x4010], c.memptr, t), (0x34, 0x3411, 7));
+    // LD A,(BC): MEMPTR = BC + 1
+    let (c, _, t) = run(&[0x0A], |c, bus| {
+        c.bc = 0x4000;
+        bus.mem[0x4000] = 0x77;
+    });
+    assert_eq!((c.a(), c.memptr, t), (0x77, 0x4001, 7));
+    let (c, _, t) = run(&[0x1A], |c, bus| {
+        c.de = 0x4000;
+        bus.mem[0x4000] = 0x78;
+    });
+    assert_eq!((c.a(), c.memptr, t), (0x78, 0x4001, 7));
+    // LD A,(nn)
+    let (c, _, t) = run(&[0x3A, 0x00, 0x40], |_, bus| bus.mem[0x4000] = 0x9C);
+    assert_eq!((c.a(), c.memptr, t), (0x9C, 0x4001, 13));
+}
+
+#[test]
+fn loads_16_bit_with_their_timing_and_memptr() {
+    for (op, which) in [(0x01u8, 0), (0x11, 1), (0x21, 2), (0x31, 3)] {
+        let (c, _, t) = run(&[op, 0x34, 0x12], |_, _| {});
+        let v = [c.bc, c.de, c.hl, c.sp][which];
+        assert_eq!((v, t), (0x1234, 10), "{op:02X}");
+    }
+    let (_, bus, t) = run(&[0x22, 0x00, 0x40], |c, _| c.hl = 0xBEEF); // LD (nn),HL
+    assert_eq!((bus.mem[0x4000], bus.mem[0x4001], t), (0xEF, 0xBE, 16));
+    let (c, _, t) = run(&[0x2A, 0x00, 0x40], |_, bus| {
+        // LD HL,(nn)
+        bus.mem[0x4000] = 0xCD;
+        bus.mem[0x4001] = 0xAB;
+    });
+    assert_eq!((c.hl, c.memptr, t), (0xABCD, 0x4001, 16));
+    let (c, _, t) = run(&[0xF9], |c, _| c.hl = 0x1234); // LD SP,HL
+    assert_eq!((c.sp, t), (0x1234, 6));
+    let (c, _, t) = run(&[0xE9], |c, _| {
+        // JP (HL)
+        c.hl = 0x1234;
+        c.memptr = 0x4321;
+    });
+    assert_eq!((c.pc, c.memptr, t), (0x1234, 0x4321, 4));
+}
+
+#[test]
+fn exchanges() {
+    let (c, _, t) = run(&[0x08], |c, _| {
+        c.af = 0x1122;
+        c.af2 = 0x3344;
+    });
+    assert_eq!((c.af, c.af2, t), (0x3344, 0x1122, 4));
+    let (c, _, t) = run(&[0xD9], |c, _| {
+        c.bc = 1;
+        c.de = 2;
+        c.hl = 3;
+        c.bc2 = 4;
+        c.de2 = 5;
+        c.hl2 = 6;
+    });
+    assert_eq!(((c.bc, c.de, c.hl, c.bc2, c.de2, c.hl2), t), ((4, 5, 6, 1, 2, 3), 4));
+    let (c, _, t) = run(&[0xEB], |c, _| {
+        c.de = 0x1111;
+        c.hl = 0x2222;
+    });
+    assert_eq!((c.de, c.hl, t), (0x2222, 0x1111, 4));
+    // EX (SP),HL: 19 T, MEMPTR = the new HL
+    let (c, bus, t) = run(&[0xE3], |c, bus| {
+        c.sp = 0x8000;
+        c.hl = 0x1234;
+        bus.mem[0x8000] = 0xCD;
+        bus.mem[0x8001] = 0xAB;
+    });
+    assert_eq!((c.hl, c.memptr, c.sp, t), (0xABCD, 0xABCD, 0x8000, 19));
+    assert_eq!((bus.mem[0x8000], bus.mem[0x8001]), (0x34, 0x12));
+}
+
+#[test]
+fn jumps_calls_returns_and_restarts() {
+    // JP cc,nn: 10 T taken or not, MEMPTR = nn either way
+    let (c, _, t) = run(&[0xC2, 0x00, 0x40], |c, _| c.af = Z as u16); // JP NZ, not taken
+    assert_eq!((c.pc, c.memptr, t), (3, 0x4000, 10));
+    let (c, _, t) = run(&[0xC2, 0x00, 0x40], |c, _| c.af = 0);
+    assert_eq!((c.pc, c.memptr, t), (0x4000, 0x4000, 10));
+    let (c, ..) = run(&[0xFA, 0x00, 0x40], |c, _| c.af = S as u16); // JP M
+    assert_eq!(c.pc, 0x4000);
+    // CALL nn: 17 T, pushes the return address, MEMPTR = nn
+    let (c, bus, t) = run(&[0xCD, 0x00, 0x40], |c, _| c.sp = 0x8000);
+    assert_eq!((c.pc, c.sp, c.memptr, t), (0x4000, 0x7FFE, 0x4000, 17));
+    assert_eq!((bus.mem[0x7FFF], bus.mem[0x7FFE]), (0x00, 0x03));
+    // CALL cc,nn: 17 T taken, 10 T not
+    let (c, _, t) = run(&[0xC4, 0x00, 0x40], |c, _| {
+        c.sp = 0x8000;
+        c.af = 0;
+    }); // CALL NZ
+    assert_eq!((c.pc, c.sp, t), (0x4000, 0x7FFE, 17));
+    let (c, bus, t) = run(&[0xCC, 0x00, 0x40], |c, _| {
+        c.sp = 0x8000;
+        c.af = 0;
+    }); // CALL Z, not taken
+    assert_eq!((c.pc, c.sp, c.memptr, t), (3, 0x8000, 0x4000, 10));
+    assert!(bus.log.iter().all(|s| !matches!(s, Seen::Write(..))));
+    // RET: 10 T, MEMPTR = the address
+    let (c, _, t) = run(&[0xC9], |c, bus| {
+        c.sp = 0x8000;
+        bus.mem[0x8000] = 0x34;
+        bus.mem[0x8001] = 0x12;
+    });
+    assert_eq!((c.pc, c.sp, c.memptr, t), (0x1234, 0x8002, 0x1234, 10));
+    // RET cc: 11 T taken, 5 T not
+    let (c, _, t) = run(&[0xC0], |c, bus| {
+        c.af = 0;
+        c.sp = 0x8000;
+        bus.mem[0x8000] = 0x34;
+        bus.mem[0x8001] = 0x12;
+    });
+    assert_eq!((c.pc, c.sp, t), (0x1234, 0x8002, 11));
+    let (c, _, t) = run(&[0xC8], |c, _| {
+        c.af = 0;
+        c.sp = 0x8000;
+    });
+    assert_eq!((c.pc, c.sp, t), (1, 0x8000, 5));
+    // RST $28: 11 T
+    let (c, bus, t) = run(&[0xEF], |c, _| c.sp = 0x8000);
+    assert_eq!((c.pc, c.memptr, c.sp, t), (0x28, 0x28, 0x7FFE, 11));
+    assert_eq!((bus.mem[0x7FFF], bus.mem[0x7FFE]), (0x00, 0x01));
+}
+
+#[test]
+fn relative_jumps_and_djnz() {
+    let (c, _, t) = run(&[0x18, 0xFE], |_, _| {}); // JR $ (to itself)
+    assert_eq!((c.pc, c.memptr, t), (0, 0, 12));
+    let (c, _, t) = run(&[0x18, 0x05], |_, _| {});
+    assert_eq!((c.pc, c.memptr, t), (7, 7, 12));
+    // JR NZ / Z / NC / C
+    for (op, flags, taken) in [
+        (0x20, 0, true),
+        (0x20, Z, false),
+        (0x28, Z, true),
+        (0x28, 0, false),
+        (0x30, 0, true),
+        (0x30, C, false),
+        (0x38, C, true),
+        (0x38, 0, false),
+    ] {
+        let (c, _, t) = run(&[op, 0x10], |c, _| c.af = flags as u16);
+        assert_eq!((c.pc, t), if taken { (0x12, 12) } else { (2, 7) }, "{op:02X} F={flags:02X}");
+    }
+    // DJNZ: 13 T taken (MEMPTR = target), 8 T when B reaches 0
+    let (c, _, t) = run(&[0x10, 0xFE], |c, _| c.bc = 0x0200);
+    assert_eq!((c.bc, c.pc, c.memptr, t), (0x0100, 0, 0, 13));
+    let (c, _, t) = run(&[0x10, 0xFE], |c, _| {
+        c.bc = 0x0105;
+        c.memptr = 0x7777;
+    });
+    assert_eq!((c.bc, c.pc, c.memptr, t), (0x0005, 2, 0x7777, 8));
+    let (c, _, t) = run(&[0x10, 0x00], |c, _| c.bc = 0x0000); // B wraps to $FF: taken
+    assert_eq!((c.bc >> 8, t), (0xFF, 13));
+}
+
+#[test]
+fn push_and_pop() {
+    let (c, bus, t) = run(&[0xC5], |c, _| {
+        c.sp = 0x8000;
+        c.bc = 0x1234;
+    });
+    assert_eq!((c.sp, bus.mem[0x7FFF], bus.mem[0x7FFE], t), (0x7FFE, 0x12, 0x34, 11));
+    let (_, bus, _) = run(&[0xF5], |c, _| {
+        c.sp = 0x8000;
+        c.af = 0xAB45;
+    });
+    assert_eq!((bus.mem[0x7FFF], bus.mem[0x7FFE]), (0xAB, 0x45));
+    let (c, _, t) = run(&[0xF1], |c, bus| {
+        c.sp = 0x8000;
+        bus.mem[0x8000] = 0x45;
+        bus.mem[0x8001] = 0xAB;
+    });
+    assert_eq!((c.af, c.sp, t), (0xAB45, 0x8002, 10));
+    let (c, _, t) = run(&[0xE1], |c, bus| {
+        c.sp = 0xFFFF;
+        bus.mem[0xFFFF] = 0x11;
+        bus.mem[0] = 0xE1; // the high byte wraps to address 0
+    });
+    assert_eq!((c.hl, c.sp, t), (0xE111, 0x0001, 10));
+}
+
+#[test]
+fn di_and_ei_set_the_flip_flops() {
+    let (c, _, t) = run(&[0xFB], |_, _| {});
+    assert_eq!((c.iff1, c.iff2, t), (true, true, 4));
+    let (c, _, t) = run(&[0xF3], |c, _| {
+        c.iff1 = true;
+        c.iff2 = true;
+    });
+    assert_eq!((c.iff1, c.iff2, t), (false, false, 4));
+}
+
+#[test]
+fn every_unprefixed_opcode_has_its_documented_timing() {
+    fn expected(op: u8, f: u8) -> u32 {
+        let (x, y, z) = (op >> 6, (op >> 3) & 7, op & 7);
+        let cc = |cc: u8| match cc {
+            0 => f & Z == 0,
+            1 => f & Z != 0,
+            2 => f & C == 0,
+            3 => f & C != 0,
+            4 => f & P == 0,
+            5 => f & P != 0,
+            6 => f & S == 0,
+            _ => f & S != 0,
+        };
+        match (x, z) {
+            (0, 0) => match y {
+                0 | 1 => 4,
+                2 => 13, // B is 2 in this test
+                3 => 12,
+                _ => {
+                    if cc(y - 4) {
+                        12
+                    } else {
+                        7
+                    }
+                }
+            },
+            (0, 1) => {
+                if y & 1 == 0 {
+                    10
+                } else {
+                    11
+                }
+            }
+            (0, 2) => match y {
+                0..=3 => 7,
+                4 | 5 => 16,
+                _ => 13,
+            },
+            (0, 3) => 6,
+            (0, 4 | 5) => {
+                if y == 6 {
+                    11
+                } else {
+                    4
+                }
+            }
+            (0, 6) => {
+                if y == 6 {
+                    10
+                } else {
+                    7
+                }
+            }
+            (0, _) => 4,
+            (1, _) => {
+                if op == 0x76 {
+                    4
+                } else if y == 6 || z == 6 {
+                    7
+                } else {
+                    4
+                }
+            }
+            (2, 6) => 7,
+            (2, _) => 4,
+            (3, 0) => {
+                if cc(y) {
+                    11
+                } else {
+                    5
+                }
+            }
+            (3, 1) => [10, 10, 10, 4, 10, 4, 10, 6][y as usize],
+            (3, 2) => 10,
+            (3, 3) => [10, 4, 11, 11, 19, 4, 4, 4][y as usize],
+            (3, 4) => {
+                if cc(y) {
+                    17
+                } else {
+                    10
+                }
+            }
+            (3, 5) => {
+                if y & 1 == 0 {
+                    11
+                } else {
+                    17
+                }
+            }
+            (3, 6) => 7,
+            _ => 11,
+        }
+    }
+    for op in 0..=255u8 {
+        if [0xCB, 0xDD, 0xED, 0xFD].contains(&op) {
+            continue;
+        }
+        for f in [0x00u8, 0xFF] {
+            let (_, _, t) = run(&[op, 0x00, 0x50], |c, _| {
+                c.af = f as u16;
+                c.bc = 0x0200;
+                c.hl = 0x4000;
+                c.sp = 0x8000;
+            });
+            assert_eq!(t, expected(op, f), "opcode {op:02X} with F={f:02X}");
+        }
+    }
+}
+
+#[test]
+fn save_and_restore_mid_instruction_replays_identically() {
+    // CALL nn, EX (SP),HL, PUSH, LD (nn),HL, DJNZ, RET Z: stop at every T-state, save, run on
+    for code in [&[0xCD, 0x00, 0x40][..], &[0xE3], &[0xC5], &[0x22, 0x00, 0x40], &[0x10, 0xFE], &[0xC9]] {
+        let mut bus = TestBus::new(code);
+        let mut base = cpu();
+        base.sp = 0x8000;
+        base.hl = 0x1234;
+        base.bc = 0x0200;
+        bus.mem[0x8000] = 0x78;
+        bus.mem[0x8001] = 0x56;
+        let mut total = 0;
+        {
+            let (mut c, mut b) = (base.clone(), bus.clone());
+            total += step(&mut c, &mut b).0;
+        }
+        for cut in 0..total {
+            let (mut c, mut b) = (base.clone(), bus.clone());
+            for _ in 0..cut {
+                c.tick(&mut b);
+            }
+            let snap = saved(&c);
+            let mut d = cpu();
+            d.restore(&mut Reader::new(&snap));
+            let mut b2 = b.clone();
+            for _ in 0..(total - cut) {
+                c.tick(&mut b);
+                d.tick(&mut b2);
+            }
+            assert_eq!(saved(&c), saved(&d), "{code:02X?} cut at {cut}");
+            assert_eq!(b.mem, b2.mem);
+        }
     }
 }

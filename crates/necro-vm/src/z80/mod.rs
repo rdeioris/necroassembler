@@ -21,6 +21,8 @@
 //! asserted with IFF1 set, not right after EI), HALT's next idle M1, or the next instruction.
 
 pub mod bus;
+mod decode;
+pub mod exec;
 #[cfg(test)]
 mod tests;
 
@@ -169,80 +171,10 @@ fn build(p: Program) -> Vec<Op> {
     match p {
         Program::Next => vec![Op::Fetch, Op::Decode(Table::Main)],
         Program::Halted => vec![Op::HaltFetch],
-        Program::Instr(table, op) => decode(table, op),
+        Program::Instr(table, op) => decode::decode(table, op),
         // Task 3: the interrupt responses
         Program::Int(_) | Program::Nmi => vec![Op::Unimplemented],
     }
-}
-
-/// An opcode's program after its M1.
-fn decode(table: Table, op: u8) -> Vec<Op> {
-    match table {
-        Table::Main => main(op),
-        _ => vec![Op::Unimplemented],
-    }
-}
-
-/// The two reads of a 16-bit immediate into `t.data`, low byte first.
-const IMM16: [Op; 2] = [Op::Read { at: At::Pc, hi: false }, Op::Read { at: At::Pc, hi: true }];
-const IMM8: Op = Op::Read { at: At::Pc, hi: false };
-
-fn main(op: u8) -> Vec<Op> {
-    let mut ops = vec![];
-    match op {
-        // NOP
-        0x00 => {}
-        // LD (nn),A: MEMPTR = A << 8 | (nn + 1) & $FF
-        0x32 => {
-            ops.extend(IMM16);
-            ops.push(Op::Do(|c| {
-                let nn = c.t.data;
-                c.t.addr = nn;
-                c.t.data = c.a() as u16;
-                c.memptr = (c.a() as u16) << 8 | (nn.wrapping_add(1) & 0xFF);
-            }));
-            ops.push(Op::Write { at: At::Addr(0), hi: false });
-        }
-        // LD A,n
-        0x3E => ops.extend([IMM8, Op::Do(|c| c.set_a(c.t.data as u8))]),
-        // HALT
-        0x76 => ops.push(Op::Do(|c| c.halted = true)),
-        // JP nn: MEMPTR = nn
-        0xC3 => {
-            ops.extend(IMM16);
-            ops.push(Op::Do(|c| {
-                c.pc = c.t.data;
-                c.memptr = c.t.data;
-            }));
-        }
-        // OUT (n),A: port A << 8 | n, MEMPTR = A << 8 | (n + 1) & $FF
-        0xD3 => ops.extend([
-            IMM8,
-            Op::Do(|c| {
-                let (a, n) = (c.a() as u16, c.t.data & 0xFF);
-                c.t.addr = a << 8 | n;
-                c.memptr = a << 8 | ((n + 1) & 0xFF);
-                c.t.data = a;
-            }),
-            Op::Out,
-        ]),
-        // IN A,(n): port A << 8 | n, MEMPTR = port + 1
-        0xDB => ops.extend([
-            IMM8,
-            Op::Do(|c| {
-                c.t.addr = (c.a() as u16) << 8 | (c.t.data & 0xFF);
-                c.memptr = c.t.addr.wrapping_add(1);
-            }),
-            Op::In,
-            Op::Do(|c| c.set_a(c.t.data as u8)),
-        ]),
-        0xCB => ops.extend([Op::Fetch, Op::Decode(Table::Cb)]),
-        0xDD => ops.extend([Op::Fetch, Op::Decode(Table::Dd)]),
-        0xED => ops.extend([Op::Fetch, Op::Decode(Table::Ed)]),
-        0xFD => ops.extend([Op::Fetch, Op::Decode(Table::Fd)]),
-        _ => ops.push(Op::Unimplemented),
-    }
-    ops
 }
 
 /// The temporaries a program works with.
