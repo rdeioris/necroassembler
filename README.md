@@ -230,6 +230,10 @@ The Mega Drive's 68000 is also checked against SingleStepTests' vectors, which a
 `python3 tools/vm/fetch-68000-tests.py` downloads them into `target/68000-tests`, and
 `cargo test -p necro-vm --release --test m68k_vectors -- --nocapture` runs them (it skips when they
 are missing; `M68K_ONLY=MOVE.w,LEA` runs only those files, `M68K_SHOW=5` prints five failures per file).
+Its Z80 is checked the same way: `python3 tools/vm/fetch-z80-tests.py` downloads SingleStepTests' Z80
+vectors into `target/z80-tests` and zexdoc and zexall into `target/zex`, and
+`cargo test -p necro-vm --release --test z80_vectors --test z80_zex -- --nocapture` runs them
+(`Z80_ONLY=00,ed_b0` runs only those files, `Z80_SHOW=5` prints five failures per file).
 
 ## Hardware reference
 

@@ -1280,6 +1280,125 @@ fn ini_ind_outi_outd_and_their_repeats() {
     }
 }
 
+/// One instruction at `pc` (code written there), after `setup`.
+fn step_at(pc: u16, code: &[u8], setup: impl FnOnce(&mut Z80, &mut TestBus)) -> (Z80, TestBus, u32) {
+    let mut bus = TestBus::new(&[]);
+    bus.mem[pc as usize..pc as usize + code.len()].copy_from_slice(code);
+    let mut c = cpu();
+    setup(&mut c, &mut bus);
+    c.set_pc(pc);
+    let (t, at) = step(&mut c, &mut bus);
+    assert_eq!(at, pc);
+    (c, bus, t)
+}
+
+#[test]
+fn a_repeating_pass_sets_memptr_to_the_instruction_plus_1_and_y_x_from_its_high_byte() {
+    // LDDR at $2800, BC 2 -> 1: Y and X from $28, not from A + the byte
+    let (c, _, t) = step_at(0x2800, &[0xED, 0xB8], |c, bus| {
+        (c.af, c.hl, c.de, c.bc, c.memptr) = (0, 0x4001, 0x5001, 2, 0x7777);
+        bus.mem[0x4001] = 0x00;
+    });
+    assert_eq!((t, c.pc, c.bc, c.memptr, c.f()), (21, 0x2800, 1, 0x2801, Y | X | P));
+    // CPDR, no match
+    let (c, _, t) = step_at(0x2800, &[0xED, 0xB9], |c, bus| {
+        (c.af, c.hl, c.bc, c.memptr) = (0x0100, 0x4001, 2, 0x7777);
+        bus.mem[0x4001] = 0x00;
+    });
+    assert_eq!((t, c.pc, c.bc, c.hl, c.memptr, c.f()), (21, 0x2800, 1, 0x4000, 0x2801, Y | X | P | N));
+    // CPIR ending on BC = 0 without a match: 16 T, Z and P/V clear, MEMPTR + 1 as CPI's
+    let (c, _, t) = step_at(0x2800, &[0xED, 0xB1], |c, bus| {
+        (c.af, c.hl, c.bc, c.memptr) = (0x0100, 0x4000, 1, 0x1000);
+        bus.mem[0x4000] = 0x00;
+    });
+    assert_eq!((t, c.pc, c.bc, c.hl, c.memptr, c.f()), (16, 0x2802, 0, 0x4001, 0x1001, N));
+    // INIR INDR OTIR OTDR: MEMPTR = the instruction + 1, not BC +- 1 as INI's
+    for op in [0xB2, 0xBA, 0xB3, 0xBB] {
+        let (c, _, t) = step_at(0x2800, &[0xED, op], |c, _| (c.bc, c.hl) = (0x0210, 0x4000));
+        assert_eq!((t, c.pc, c.bc, c.memptr, c.f() & (Y | X)), (21, 0x2800, 0x0110, 0x2801, Y | X), "ED {op:02X}");
+    }
+}
+
+/// The repeating I/O block instructions' H and P/V, in each of their cases (C set with the byte's
+/// bit 7 set or clear, H set or not; C clear), from SingleStepTests' vectors (the test named).
+#[test]
+fn a_repeating_io_pass_changes_h_and_p_v() {
+    // (vector, opcode, PC, BC, HL, AF, the byte, the final F)
+    let cases = [
+        ("ED B2 0003", 0xB2, 0x8B51, 0xD516, 0x4A2E, 0xA24C, 0x1A, 0x8C),
+        ("ED B2 0001", 0xB2, 0x361D, 0x3237, 0x42E9, 0x811B, 0x9A, 0x22),
+        ("ED B2 0000", 0xB2, 0x7BD7, 0x6D9D, 0x13B2, 0x2774, 0x76, 0x29),
+        ("ED B2 00B2", 0xB2, 0xEB25, 0xB0AD, 0x3960, 0x37B6, 0x68, 0xBD),
+        ("ED B2 0007", 0xB2, 0x5F7E, 0xFFD8, 0xA02C, 0xE55D, 0xAC, 0x8B),
+        ("ED B2 0024", 0xB2, 0xBE65, 0xC17B, 0x0766, 0x0E1C, 0xDA, 0xBB),
+        ("ED B3 0006", 0xB3, 0xCCDA, 0x718B, 0x6020, 0x3F63, 0xF5, 0x1F),
+        ("ED BA 0020", 0xBA, 0x72A3, 0xA096, 0x60B7, 0x3582, 0x73, 0xB5),
+        ("ED BB 0002", 0xBB, 0x50EA, 0x2683, 0x12D1, 0x123C, 0x83, 0x07),
+    ];
+    for (name, op, pc, bc, hl, af, v, f) in cases {
+        let (c, ..) = step_at(pc, &[0xED, op], |c, bus| {
+            (c.bc, c.hl, c.af) = (bc, hl, af);
+            bus.io_value = v;
+            bus.mem[hl as usize] = v;
+        });
+        assert_eq!((c.f(), c.memptr), (f, pc.wrapping_add(1)), "{name}");
+    }
+}
+
+#[test]
+fn q_gives_scf_and_ccf_f_s_y_and_x_unless_the_instruction_before_set_the_flags() {
+    // after NOP (no flags set, Q = 0): Y X = A | F
+    let mut bus = TestBus::new(&[0x00, 0x37]);
+    let mut c = cpu();
+    c.af = 0x0028;
+    step(&mut c, &mut bus);
+    assert_eq!(c.q, 0);
+    step(&mut c, &mut bus);
+    assert_eq!((c.f(), c.q), (Y | X | C, Y | X | C));
+    // after CP (flags set, Q = F): Y X = A only
+    let mut bus = TestBus::new(&[0xFE, 0x00, 0x3F]);
+    let mut c = cpu();
+    c.af = 0x2000;
+    step(&mut c, &mut bus);
+    assert_eq!(c.q, c.f());
+    step(&mut c, &mut bus);
+    assert_eq!(c.f() & (Y | X), Y);
+    // RES and SET do not set the flags (CB 80: RES 0,B; DD CB d C6: SET 0,(IX+d))
+    for code in [&[0xFE, 0x00, 0xCB, 0x80][..], &[0xFE, 0x00, 0xDD, 0xCB, 0x00, 0xC6]] {
+        let mut bus = TestBus::new(code);
+        let mut c = cpu();
+        step(&mut c, &mut bus);
+        step(&mut c, &mut bus);
+        assert_eq!(c.q, 0, "{code:02X?}");
+    }
+    // POP AF and EX AF,AF' do not set the flags; a DD prefix clears Q
+    let mut bus = TestBus::new(&[0xFE, 0x00, 0x08, 0x37]);
+    let mut c = cpu();
+    c.af2 = 0x0008;
+    step(&mut c, &mut bus);
+    step(&mut c, &mut bus);
+    assert_eq!(c.q, 0);
+    let mut bus = TestBus::new(&[0xFE, 0x00, 0xDD, 0x37]);
+    let mut c = cpu();
+    step(&mut c, &mut bus);
+    (c.af, c.q) = (0x0028, 0x28); // as if the CP had set Y and X: SCF would take none of them
+    step(&mut c, &mut bus);
+    assert_eq!(c.f() & (Y | X), Y | X, "Q was cleared by DD, so F's Y and X count");
+}
+
+#[test]
+fn set_pc_starts_an_instruction_there() {
+    let mut bus = TestBus::new(&[0x00]);
+    bus.mem[0x1234] = 0x3E; // LD A,n
+    bus.mem[0x1235] = 0x77;
+    let mut c = cpu();
+    c.tick(&mut bus); // inside the NOP at 0
+    c.set_pc(0x1234);
+    assert_eq!(c.instr_pc(), 0x1234);
+    assert_eq!(step(&mut c, &mut bus), (7, 0x1234));
+    assert_eq!(c.a(), 0x77);
+}
+
 #[test]
 fn ix_and_iy_take_hl_s_place() {
     let (c, _, t) = run(&[0xDD, 0x21, 0x34, 0x12], |_, _| {});

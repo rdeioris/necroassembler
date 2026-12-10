@@ -10,9 +10,10 @@
 //! register operand (`reg8_real`); EX DE,HL and EXX are not affected by a prefix.
 //!
 //! Flags follow *The Undocumented Z80 Documented*: S Z Y H X P/V N C, with Y (bit 5) and X (bit 3)
-//! copied from the result (from the operand for CP; from A for SCF and CCF; from the tested value
+//! copied from the result (from the operand for CP; for SCF and CCF from A, ORed with F's unless
+//! the instruction before set the flags (Q, Patrik Rak's finding); from the tested value
 //! for BIT r, from MEMPTR's high byte for BIT n,(HL) and (IX+d); as that document gives them for
-//! the block instructions).
+//! the block instructions, but from PC's high byte on a repeating pass).
 
 use super::{Program, Table, Z80};
 
@@ -398,7 +399,7 @@ pub fn alu_data(c: &mut Z80) {
 }
 fn alu_with(c: &mut Z80, b: u8) {
     let (a, f) = alu(c.t.opcode >> 3, c.a(), b, c.f());
-    c.af = (a as u16) << 8 | f as u16;
+    c.set_af(a, f);
 }
 pub fn inc_reg(c: &mut Z80) {
     let i = c.t.opcode >> 3;
@@ -443,23 +444,28 @@ pub fn add_hl_rr(c: &mut Z80) {
 }
 pub fn rot_a(c: &mut Z80) {
     let (a, f) = rot_acc(c.t.opcode >> 3, c.a(), c.f());
-    c.af = (a as u16) << 8 | f as u16;
+    c.set_af(a, f);
 }
 pub fn daa_a(c: &mut Z80) {
     let (a, f) = daa(c.a(), c.f());
-    c.af = (a as u16) << 8 | f as u16;
+    c.set_af(a, f);
 }
 pub fn cpl(c: &mut Z80) {
     let a = !c.a();
     c.set_a(a);
     c.set_f((c.f() & (S | Z | P | C)) | H | N | (a & (Y | X)));
 }
+/// SCF and CCF's Y and X: A's bits ORed with F's where the last instruction did not set the flags
+/// (Q, the flags it set, is 0 then; where it set them, F ^ Q is 0 and only A's bits count).
+fn scf_ccf_yx(c: &Z80) -> u8 {
+    ((c.q ^ c.f()) | c.a()) & (Y | X)
+}
 pub fn scf(c: &mut Z80) {
-    c.set_f((c.f() & (S | Z | P)) | C | (c.a() & (Y | X)));
+    c.set_f((c.f() & (S | Z | P)) | C | scf_ccf_yx(c));
 }
 pub fn ccf(c: &mut Z80) {
     let f = c.f();
-    c.set_f((f & (S | Z | P)) | if f & C != 0 { H } else { C } | (c.a() & (Y | X)));
+    c.set_f((f & (S | Z | P)) | if f & C != 0 { H } else { C } | scf_ccf_yx(c));
 }
 pub fn ex_af(c: &mut Z80) {
     std::mem::swap(&mut c.af, &mut c.af2);
@@ -495,7 +501,6 @@ pub fn di(c: &mut Z80) {
 pub fn ei(c: &mut Z80) {
     c.iff1 = true;
     c.iff2 = true;
-    c.ei = true;
 }
 
 // Absolute and relative jumps, calls, returns. The 16-bit operand is in `t.data`.
@@ -597,6 +602,12 @@ pub fn cb_reg(c: &mut Z80) {
     } else {
         let (r, f) = cb_op(op, v, c.f());
         c.set_reg8(op, r);
+        set_shift_flags(c, op, f);
+    }
+}
+/// The flags of a CB operation: the shifts set them; RES and SET leave them, and Q sees no flags set.
+fn set_shift_flags(c: &mut Z80, op: u8, f: u8) {
+    if op >> 6 == 0 {
         c.set_f(f);
     }
 }
@@ -607,7 +618,7 @@ pub fn cb_bit_data(c: &mut Z80) {
 pub fn cb_data(c: &mut Z80) {
     let (r, f) = cb_op(c.t.opcode, c.t.data as u8, c.f());
     c.t.data = r as u16;
-    c.set_f(f);
+    set_shift_flags(c, c.t.opcode, f);
 }
 /// DDCB/FDCB other than BIT: the result also goes to the register the opcode's bits 2-0 name
 /// (undocumented), unless they name (HL).
@@ -668,7 +679,7 @@ pub fn adc_sbc_hl(c: &mut Z80) {
 }
 pub fn neg(c: &mut Z80) {
     let (a, f) = sub8(0, c.a(), 0);
-    c.af = (a as u16) << 8 | f as u16;
+    c.set_af(a, f);
 }
 /// RETN and RETI (and their mirrors): IFF1 gets IFF2 back.
 pub fn retn(c: &mut Z80) {
@@ -776,14 +787,47 @@ pub fn cp_block_done(c: &Z80) -> bool {
 pub fn io_block_done(c: &Z80) -> bool {
     c.bc >> 8 == 0
 }
+/// The flags of a repeating pass (found in 2018, after *The Undocumented Z80 Documented*; checked
+/// against SingleStepTests' vectors): in its 5 extra T-states the Z80 moves PC back, and Y and X
+/// come from PC's high byte (`pch`, PC then the instruction's address). For INIR INDR OTIR OTDR
+/// (`io`: B after its decrement, and the byte moved) H and P/V change too. With C set (k > 255):
+/// if the byte's bit 7 is set, P/V is flipped by (B - 1) & 7 and H = B's low nibble is 0; if it is
+/// clear, P/V is flipped by (B + 1) & 7 and H = B's low nibble is $F. With C clear (H is clear),
+/// P/V is flipped by B & 7. A value flips P/V when its bit count is odd.
+pub fn block_repeat_flags(f: u8, pch: u8, io: Option<(u8, u8)>) -> u8 {
+    let mut f = (f & !(Y | X)) | (pch & (Y | X));
+    if let Some((b, v)) = io {
+        let flip = |f: &mut u8, n: u8| *f ^= parity(n & 7) ^ P;
+        if f & C != 0 {
+            f &= !H;
+            if v & 0x80 != 0 {
+                flip(&mut f, b.wrapping_sub(1));
+                if b & 0x0F == 0x00 {
+                    f |= H;
+                }
+            } else {
+                flip(&mut f, b.wrapping_add(1));
+                if b & 0x0F == 0x0F {
+                    f |= H;
+                }
+            }
+        } else {
+            flip(&mut f, b);
+        }
+    }
+    f
+}
 /// A repeat of LDIR, LDDR, CPIR, CPDR: PC goes back to the instruction, MEMPTR = its address + 1.
 pub fn block_repeat_memptr(c: &mut Z80) {
     c.pc = c.pc.wrapping_sub(2);
     c.memptr = c.pc.wrapping_add(1);
+    c.set_f(block_repeat_flags(c.f(), (c.pc >> 8) as u8, None));
 }
-/// A repeat of INIR, INDR, OTIR, OTDR: PC goes back to the instruction.
+/// A repeat of INIR, INDR, OTIR, OTDR: PC goes back to the instruction, MEMPTR = its address + 1.
 pub fn block_repeat(c: &mut Z80) {
     c.pc = c.pc.wrapping_sub(2);
+    c.memptr = c.pc.wrapping_add(1);
+    c.set_f(block_repeat_flags(c.f(), (c.pc >> 8) as u8, Some(((c.bc >> 8) as u8, c.t.data as u8))));
 }
 
 // Interrupts.

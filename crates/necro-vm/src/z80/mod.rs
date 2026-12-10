@@ -36,6 +36,10 @@
 //! address of the instruction they interrupted (after a HALT, the one after it) and leave HALT.
 //! An INT accepted right after `LD A,I` or `LD A,R` clears that instruction's P/V (the NMOS chip
 //! latches IFF2 into it after the acknowledge has cleared IFF2); an NMI does not, as IFF2 stays.
+//!
+//! When an instruction ends, Q becomes the flags it set, or 0 if it set none (POP AF and EX AF,AF'
+//! set none; fetching a DD or FD prefix clears Q too); SCF and CCF read it (Patrik Rak's finding,
+//! which SingleStepTests' vectors carry).
 
 pub mod bus;
 mod decode;
@@ -243,8 +247,11 @@ pub struct Z80 {
     pub memptr: u16,
     /// HALT ran: the Z80 repeats idle M1 cycles until an interrupt or a reset.
     pub halted: bool,
-    /// The last instruction was EI: no INT is taken at its end.
+    /// The last instruction to end was EI (`DD FB` and `FD FB` included): no INT is taken at its end.
     pub ei: bool,
+    /// Q: the flags the last instruction set, or 0 if it set none (and after a DD or FD prefix).
+    /// SCF and CCF take their Y and X from it.
+    pub q: u8,
     /// What held the Z80 on the last T-state, if anything.
     pub wait: Option<Wait>,
     pub t: Temps,
@@ -257,6 +264,8 @@ pub struct Z80 {
     clock: u8,
     /// The address of the instruction running (or about to, while its first M1 is held).
     instr_pc: u16,
+    /// The instruction running has set the flags (it becomes Q when it ends).
+    flags_set: bool,
 }
 
 impl Default for Z80 {
@@ -290,6 +299,7 @@ impl Z80 {
             memptr: 0,
             halted: false,
             ei: false,
+            q: 0,
             wait: None,
             t: Temps::default(),
             nmi_line: false,
@@ -298,6 +308,7 @@ impl Z80 {
             op: 0,
             clock: 0,
             instr_pc: 0,
+            flags_set: false,
         };
         z.reset();
         z
@@ -331,8 +342,26 @@ impl Z80 {
     pub fn f(&self) -> u8 {
         self.af as u8
     }
+    /// Sets F as an instruction does: the flags are set, which Q records when it ends.
     pub fn set_f(&mut self, v: u8) {
         self.af = (self.af & 0xFF00) | v as u16;
+        self.flags_set = true;
+    }
+    /// A and F from an ALU result (F as `set_f`).
+    pub fn set_af(&mut self, a: u8, f: u8) {
+        self.set_a(a);
+        self.set_f(f);
+    }
+
+    /// Starts the next instruction at `pc`, dropping whatever was running and leaving HALT: what
+    /// a debugger's "set PC" and a test harness need (assigning `pc` alone would leave the
+    /// instruction in progress, and `instr_pc`, as they were).
+    pub fn set_pc(&mut self, pc: u16) {
+        self.pc = pc;
+        self.halted = false;
+        self.wait = None;
+        self.flags_set = false;
+        self.start(Program::Next);
     }
 
     /// The address of the instruction running: during its first M1 the address it is fetched
@@ -402,7 +431,13 @@ impl Z80 {
                     f(self);
                 }
                 Op::Jump(cond, to) => self.op = if cond(self) { to } else { self.op + 1 },
-                Op::Decode(table) => self.enter(Program::Instr(table, self.t.opcode)),
+                Op::Decode(table) => {
+                    // fetching a DD or FD prefix clears Q
+                    if matches!(table, Table::Dd | Table::Fd) {
+                        self.q = 0;
+                    }
+                    self.enter(Program::Instr(table, self.t.opcode))
+                }
                 Op::Internal(0) => self.op += 1,
                 _ => return,
             }
@@ -519,7 +554,10 @@ impl Z80 {
             Program::Int(_) | Program::Nmi => Tick::Interrupt { vector: self.pc },
             Program::Next | Program::Halted => Tick::Busy,
         };
-        let after_ei = std::mem::replace(&mut self.ei, false);
+        // EI, DD FB and FD FB (a prefix before EI runs it as it is)
+        self.ei = matches!(self.prog, Program::Instr(Table::Main | Table::Dd | Table::Fd, 0xFB));
+        let after_ei = self.ei;
+        self.q = if std::mem::take(&mut self.flags_set) { self.f() } else { 0 };
         let next = if self.nmi_pending {
             self.nmi_pending = false;
             self.halted = false;
@@ -528,7 +566,7 @@ impl Z80 {
         } else if self.iff1 && !after_ei && bus.int() {
             // LD A,I and LD A,R: the NMOS chip's P/V reads the IFF2 the acknowledge clears
             if matches!(self.prog, Program::Instr(Table::Ed, 0x57 | 0x5F)) {
-                self.set_f(self.f() & !exec::P);
+                self.af &= !(exec::P as u16);
             }
             self.halted = false;
             self.iff1 = false;
@@ -606,7 +644,8 @@ impl Component for Z80 {
         w.u8(self.i);
         w.u8(self.r);
         w.u8(self.im);
-        for b in [self.iff1, self.iff2, self.halted, self.ei, self.nmi_line, self.nmi_pending] {
+        w.u8(self.q);
+        for b in [self.iff1, self.iff2, self.halted, self.ei, self.nmi_line, self.nmi_pending, self.flags_set] {
             w.bool(b);
         }
         w.u8(match self.wait {
@@ -653,9 +692,16 @@ impl Component for Z80 {
         self.i = r.u8();
         self.r = r.u8();
         self.im = r.u8();
-        for b in
-            [&mut self.iff1, &mut self.iff2, &mut self.halted, &mut self.ei, &mut self.nmi_line, &mut self.nmi_pending]
-        {
+        self.q = r.u8();
+        for b in [
+            &mut self.iff1,
+            &mut self.iff2,
+            &mut self.halted,
+            &mut self.ei,
+            &mut self.nmi_line,
+            &mut self.nmi_pending,
+            &mut self.flags_set,
+        ] {
             *b = r.bool();
         }
         self.wait = match r.u8() {
