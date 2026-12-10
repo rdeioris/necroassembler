@@ -1,7 +1,7 @@
 //! The Mega Drive's state at the cursor as JSON, for the debugger's right column: the 68000
 //! (registers, SR and its flags by name, IRD and IRC, the instruction running and the prefetched one
-//! with their source lines, the one that retired on this cycle and the address after it, the bus cycle in progress, the wait cause, the exception being
-//! processed), the VDP (its 24 registers raw and decoded, the command latch, the FIFO's entries, the
+//! with their source lines, the one that retired on this cycle and the address after it, the bus
+//! cycle in progress, the wait cause, the exception being processed), the VDP (its 24 registers raw and decoded, the command latch, the FIFO's entries, the
 //! DMA in progress, the status, the HV counter, the beam, the pending interrupts), the bus owner
 //! (the 68000, a VDP DMA or the Z80's bank window), the interrupt level on IPL, the Z80 (its
 //! registers, the instruction running and the next, its INT line, what it waits for, BUSREQ,

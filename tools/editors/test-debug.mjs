@@ -650,6 +650,56 @@ test("engine (Mega Drive): step over a bsr lands after it; step out returns to t
   assertEqual(b.top().line, mdAt("loop"), "step in: the next instruction");
 });
 
+test("engine (Mega Drive): Step Out stopped on the rts lands after the call", async () => {
+  const { s, top, launch } = mdEngine();
+  await launch();
+  s.setBreakpoints({ file: MD_FIXTURE, lines: [mdAt("return")] });
+  await s.continue();
+  assertEqual(top().line, mdAt("return"), "the rts has run");
+  s.setBreakpoints({ file: MD_FIXTURE, lines: [] });
+  const t0 = Date.now();
+  await s.stepOut();
+  assertEqual(top().line, mdAt("after"), "the caller's next instruction, not its caller's return");
+  assert(Date.now() - t0 < 1000, `promptly: ${Date.now() - t0} ms`);
+});
+
+test("engine (Mega Drive): Step Over on a branch to itself is one step", async () => {
+  const { s, top, stops, launch } = mdEngine();
+  await launch();
+  s.setBreakpoints({ file: MD_FIXTURE, lines: [mdAt("loop")] });
+  await s.continue();
+  assertEqual(top().line, mdAt("loop"));
+  const cycle = s.status().cycle, t0 = Date.now();
+  await s.next();
+  assert(Date.now() - t0 < 1000, `promptly: ${Date.now() - t0} ms`);
+  assertEqual(stops().at(-1).reason, "step");
+  assertEqual(top().line, mdAt("loop"), "still the loop");
+  assert(s.status().cycle - cycle < 100, `one instruction: ${s.status().cycle - cycle} cycles`);
+});
+
+test("engine (Mega Drive): a Step Out that never returns runs like Continue, and Pause stops it", async () => {
+  const { s, stops, events, launch } = mdEngine();
+  await launch();
+  s.setBreakpoints({ file: MD_FIXTURE, lines: [mdAt("loop")] });
+  await s.continue();
+  s.setBreakpoints({ file: MD_FIXTURE, lines: [] });
+  const n = events.length;
+  const out = s.stepOut(); // the main loop returns nowhere
+  await sleep(100);
+  s.pause();
+  await out;
+  assertEqual(stops().at(-1).reason, "pause");
+  assert(events.slice(n).some((e) => e.event === "status"), "status while it runs");
+  assertEqual(s.temp.length, 0, "the return breakpoint is gone");
+});
+
+test("engine: the PlayStation's entry stop stays at cycle 0", async () => {
+  const { s, stops } = engine();
+  await s.launch({ program: FIXTURE, stopOnEntry: true });
+  assertEqual(stops().map((x) => x.reason), ["entry"]);
+  assertEqual(s.status().cycle, 0);
+});
+
 test("engine (Mega Drive): the snapshot carries the VDP's memories and the Z80's disassembly; hovers read big-endian", async () => {
   const { s, launch } = mdEngine();
   await launch();

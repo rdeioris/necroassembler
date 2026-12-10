@@ -13,6 +13,10 @@
 //! of channel N (1-6); `ymtimer` when timer A or B overflows, `ymtimer:A` or `ymtimer:B` for one.
 //! Both are seen at the end of the sample (144 ticks) they happen in.
 //!
+//! `return:FFFDFC` when an `rts`, `rtr` or `rte` retires and leaves A7 above $FFFDFC: given A7
+//! where a step out starts, the return of the function it is in (a deeper call's return leaves A7
+//! at or below it, recursion included). The debugger's Step Out runs to it.
+//!
 //! The 68000's PC has 32 bits but only A23-A1 go out, and Mega Drive code often runs at $FFxxxx
 //! with a PC of $00FFxxxx or $FFFFxxxx: every address here is 24 bits.
 //!
@@ -20,6 +24,7 @@
 //! as $FF0000-$FFFFFF: an access through a mirror is taken at $FFxxxx (the stop names the address
 //! as issued), and a range inside one mirror's 64 KB is read as the same range at $FFxxxx.
 
+use super::m68k::bus::CpuBus;
 use super::Genesis;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +48,12 @@ pub enum Breakpoint {
     YmKey(Option<u8>),
     /// The timers: bit 0 A, bit 1 B.
     YmTimer(u8),
+    /// A return (`rts`, `rtr`, `rte`) that leaves A7 above this (24 bits).
+    Return(u32),
 }
+
+/// The opcodes of RTS, RTR and RTE.
+const RETURNS: [u16; 3] = [0x4E75, 0x4E77, 0x4E73];
 
 const MASK: u32 = 0xFF_FFFF;
 /// Where work RAM's mirrors start; `| RAM` moves an address in them onto $FF0000-$FFFFFF.
@@ -107,6 +117,7 @@ impl Breakpoint {
                 let ch = arg.parse::<u8>().ok().filter(|n| (1..=6).contains(n));
                 Breakpoint::YmKey(Some(ch.ok_or_else(|| format!("'{s}': expected a YM2612 channel, 1-6"))? - 1))
             }
+            "return" => Breakpoint::Return(hex(arg).map_err(|_| format!("'{s}': expected a stack pointer"))? & MASK),
             "ymtimer" => Breakpoint::YmTimer(match arg {
                 "" => 3,
                 "A" | "a" => 1,
@@ -115,7 +126,7 @@ impl Breakpoint {
             }),
             _ => {
                 return Err(format!(
-                    "unknown breakpoint '{s}': expected pc:ADDR, read:A-B, write:A-B, irq:N, vdpreg:NN, dma, unmapped, tmss, z80pc:ADDR, z80int, z80bank, z80bank:A-B, z80step, ymkey, ymkey:N, ymtimer, ymtimer:A or ymtimer:B"
+                    "unknown breakpoint '{s}': expected pc:ADDR, read:A-B, write:A-B, irq:N, vdpreg:NN, dma, unmapped, tmss, z80pc:ADDR, z80int, z80bank, z80bank:A-B, z80step, ymkey, ymkey:N, ymtimer, ymtimer:A, ymtimer:B or return:SP"
                 ))
             }
         })
@@ -164,6 +175,11 @@ impl Breakpoint {
                     format!("YM2612 ch{} key on {}", ch + 1, ops.join(" "))
                 })
             }),
+            Breakpoint::Return(sp) => {
+                let pc = g.cpu.retired? & MASK;
+                let a7 = g.cpu.a[7] & MASK;
+                (RETURNS.contains(&g.sys.peek(pc)?) && a7 > sp).then(|| format!("returned at {pc:06X}"))
+            }
             Breakpoint::YmTimer(timers) => [(1, "A"), (2, "B")]
                 .iter()
                 .find(|(bit, _)| timers & h.ym_overflow & bit != 0)
@@ -340,6 +356,27 @@ mod tests {
         assert_eq!(Breakpoint::Read(0xFF_FFFE, 0xFF_FFFF).hit(&g), Some("read at FEFFFE".into()));
         g.sys.happened.read = Some((0xA0_1234, 0xA0_1235)); // the Z80's RAM is not work RAM
         assert_eq!(Breakpoint::Read(0xFF_1234, 0xFF_1235).hit(&g), None);
+    }
+
+    #[test]
+    fn return_stops_on_the_return_of_the_function_it_started_in() {
+        assert_eq!(Breakpoint::parse("return:00FFFDFC"), Ok(Breakpoint::Return(0xFF_FDFC)));
+        assert_eq!(Breakpoint::parse("return:FFFFFDFC"), Ok(Breakpoint::Return(0xFF_FDFC)), "24 bits");
+        let e = Breakpoint::parse("return:zz").unwrap_err();
+        assert!(e.contains("return:zz") && e.contains("stack pointer"), "{e}");
+        assert!(Breakpoint::parse("return").is_err());
+        // 200: bsr.s f ; 202: nop ; 204: bra.s * ; f, 206: bsr.s g ; 208: rts ; g, 20A: rts
+        let code = [0x61, 0x04, 0x4E, 0x71, 0x60, 0xFE, 0x61, 0x02, 0x4E, 0x75, 0x4E, 0x75];
+        let mut t = Timeline::new(Genesis::new(&rom(&code)).unwrap());
+        t.m.breakpoints = vec![Breakpoint::Pc(0x200)];
+        let Some(Stop::Breakpoint(_)) = t.run(1000) else { panic!("no stop") };
+        let sp = t.m.cpu.a[7] & MASK;
+        assert_eq!(sp, 0xFF_FDFC, "in f: the return address pushed");
+        t.m.breakpoints = vec![Breakpoint::Return(sp)];
+        let Some(Stop::Breakpoint(why)) = t.run(1000) else { panic!("no stop") };
+        assert_eq!(why, "returned at 000208", "g's return leaves A7 at f's: not f's return");
+        assert_eq!(t.m.cpu.a[7] & MASK, 0xFF_FE00);
+        assert_eq!(t.run(1000), None, "nothing returns above $FFFE00 after it");
     }
 
     #[test]

@@ -19,7 +19,8 @@ impl Debuggable for Genesis {
     /// state paths of the instruction that retired (where a breakpoint or a step stops, as the
     /// PlayStation's WB stage), the one running and the one prefetched, top first. `scopes` keys
     /// may be paths (`sound.ym`). `step`: a call (`jsr`, `bsr`) runs to `returnAt`, the address
-    /// after the call that retired, and Step Out runs until a `return` (`rts`, `rtr`) retires.
+    /// after the call that retired; Step Out runs to a `return:SP` breakpoint with SP from
+    /// `returnStack` (A7), or, stopped on a `return` (`rts`, `rtr`, `rte`), steps once.
     /// `memory` is read big-endian (`endian`); `chunk` is a frame (`CPU_PER_FRAME`). The VDP view
     /// draws from four memories; `disassembly`: for a view, the state path of the Z80 PC the
     /// panel disassembles around (`z80_dasm`). The audio log: 144 68000 clocks a sample,
@@ -38,7 +39,7 @@ impl Debuggable for Genesis {
         r#"{"id":"dma","label":"VDP DMA"},{"id":"z80pc","label":"Z80 PC","condition":"Z80 address, 0000-FFFF (hex)"},"#,
         r#"{"id":"z80int","label":"Z80 interrupt"},{"id":"z80bank","label":"Z80 bank window access"},"#,
         r#"{"id":"ymkey","label":"YM2612 key on"},{"id":"ymtimer","label":"YM2612 timer overflow"}],"#,
-        r#""step":{"call":"^(jsr|bsr)","returnAt":"cpu.retired.after","return":"^(rts|rtr)"},"#,
+        r#""step":{"call":"^(jsr|bsr)","returnAt":"cpu.retired.after","return":"^(rts|rtr|rte)","returnStack":"cpu.a.7"},"#,
         r#""memory":"cpu","endian":"big","chunk":128005,"#,
         r#""views":["vdp","z80","sound","pad","timeline"],"#,
         r#""memories":{"vdp":[["vram",65536],["cram",128],["vsram",80],["frame",153600]]},"#,
@@ -142,6 +143,8 @@ mod tests {
         }
         assert!(d.contains(r#""views":["vdp","z80","sound","pad","timeline"]"#), "{d}");
         assert!(d.contains(r#""step":{"call":"^(jsr|bsr)","returnAt":"cpu.retired.after""#), "{d}");
+        assert!(d.contains(r#""returnStack":"cpu.a.7""#), "Step Out's stack pointer: {d}");
+        assert!(Breakpoint::parse("return:00FFFE00").is_ok(), "the breakpoint Step Out sets");
         assert!(d.contains(&format!(r#""chunk":{},"#, crate::genesis::timing::CPU_PER_FRAME)), "a frame a chunk");
         // every breakpoint it offers parses, with a condition where it asks for one
         for (id, condition) in [

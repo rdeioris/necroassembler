@@ -5,8 +5,9 @@
 
 const norm = (p) => String(p).replace(/\\/g, "/").toLowerCase();
 const hex8 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(8, "0");
-/** The most instructions one Step Over runs before giving up and stopping. */
-const STEP_LIMIT = 100_000;
+/** The most instructions one Step Over runs on its line (one of several instructions: a macro, a
+ *  pseudo-instruction) before it stops. */
+const LINE_LIMIT = 256;
 const tick = () => new Promise((r) => setImmediate(r));
 /** The value at a dotted path of the state ("cpu.retired.after"), or undefined. */
 const at = (o, path) => String(path).split(".").reduce((v, k) => (v === null || v === undefined ? undefined : v[k]), o);
@@ -90,7 +91,7 @@ export class Session {
       if (stop.kind === "breakpoint") entry();
       else this._reportStop(stop);
     } else if (args.stopOnEntry !== false) {
-      this._toFirstFrame();
+      if (Array.isArray(this.desc.frames)) this._toFirstFrame();
       entry();
     } else {
       this.continue().catch((e) => {
@@ -102,8 +103,9 @@ export class Session {
     return { description: this.desc, target: this.target };
   }
 
-  /** A machine still in its reset (the Mega Drive's 68000 reading its vectors) has no instruction
-   *  to show: the entry stop moves on to the first one. */
+  /** A machine whose frames are state paths (the Mega Drive) has no instruction to show while
+   *  still in its reset (the 68000 reading its vectors): the entry stop moves on to the first one.
+   *  The PlayStation's (a pipeline) stays at cycle 0. */
   _toFirstFrame() {
     for (let n = 0; n < ENTRY_LIMIT && !this.frames().length; n++) this.d.step_cycle(1);
   }
@@ -145,7 +147,11 @@ export class Session {
   setPanelBreakpoints({ owner = null, list = [] } = {}) {
     if (owner === null || owner === undefined) this.panelBps.clear();
     else if (list.length) {
-      this.d.set_breakpoints(list); // a bad one fails here, before it is kept
+      try {
+        this.d.set_breakpoints(list); // a bad one fails here, before it is kept
+      } finally {
+        this._apply();
+      }
       this.panelBps.set(owner, [...list]);
     } else this.panelBps.delete(owner);
     this._apply();
@@ -252,19 +258,22 @@ export class Session {
 
   /** Until an instruction of another line retires. The highlighted instruction has already
    *  retired, so when it is a call, the callee (and a delay slot) is run through at once, to its
-   *  return address; a call met on the way is a new line, and stops there. */
+   *  return address; a call met on the way is a new line, and stops there. An instruction that
+   *  branches to itself (`bra.s *`) is one step. */
   async next() {
     const start = this.frames()[0];
     let top = start;
-    for (let n = 0; n < STEP_LIMIT; n++) {
+    for (let n = 0; n < LINE_LIMIT; n++) {
       const ret = this._returnOf(top);
       if (ret !== undefined) {
         if (await this._runTo(ret)) return;
       } else {
         this.d.step_instr(1);
       }
+      const was = top;
       top = this.frames()[0];
       if (!top || !start || top.file !== start.file || top.line !== start.line) break;
+      if (was && top.pc === was.pc) break;
     }
     this._stopped("step");
   }
@@ -280,44 +289,43 @@ export class Session {
     return typeof v === "string" ? parseInt(v, 16) >>> 0 : undefined;
   }
 
-  /** Until the function returns: to the address in the description's `returnRegister` (the
-   *  PlayStation's $ra) or, for a machine that returns through the stack, until an instruction of
-   *  `step.return` retires (the calls met on the way run through), and the one after it. */
+  /** Until the function returns, and the instruction at its return address retires: a run to the
+   *  description's `returnRegister` (the PlayStation's $ra) or, for a machine that returns through
+   *  the stack, a run to the VM's `return:SP` breakpoint, SP from `returnStack` (a return that
+   *  leaves the stack above where it is now: deeper calls and recursion don't stop it), then one
+   *  step. Stopped on a return (`step.return`) itself, it is that one step. The runs are Continue's:
+   *  chunked, paused by Pause, ended by a seek. */
   async stepOut() {
     const step = this.desc.step;
+    const state = JSON.parse(this.d.state());
     if (step.returnRegister) {
-      const ra = parseInt(at(JSON.parse(this.d.state()), step.returnRegister), 16);
-      if (!(await this._runTo(ra))) this._stopped("step");
+      if (!(await this._runTo(parseInt(at(state, step.returnRegister), 16)))) this._stopped("step");
       return;
     }
-    const ret = new RegExp(step.return);
-    let top = this.frames()[0];
-    for (let n = 0; n < STEP_LIMIT; n++) {
-      const to = this._returnOf(top);
-      if (to !== undefined) {
-        if (await this._runTo(to)) return;
-      } else {
-        this.d.step_instr(1);
-      }
-      top = this.frames()[0];
-      if (top && top.text && ret.test(top.text)) {
-        this.d.step_instr(1);
-        break;
-      }
+    const top = this.frames()[0];
+    if (!(top && top.text && step.return && new RegExp(step.return).test(top.text))) {
+      const sp = parseInt(at(state, step.returnStack), 16) >>> 0;
+      if (await this._runWith("return:" + hex8(sp), (stop) => /^returned at /.test(stop.text))) return;
     }
+    this.d.step_instr(1);
     this._stopped("step");
   }
 
   /** Runs until the instruction at `addr` retires. True if something else stopped it first
    *  (a breakpoint, an error or Pause), which is then reported. */
   async _runTo(addr) {
-    const target = "pc:" + hex8(addr);
-    this.temp = [target];
+    return this._runWith("pc:" + hex8(addr), () => this.frames()[0]?.pc === (addr >>> 0) && !this._userBreakAt(addr));
+  }
+
+  /** Runs with the temporary breakpoint `bp` until it stops: false when `reached(stop)` says the
+   *  stop is `bp`'s own (not reported), true when something else stopped it (reported). */
+  async _runWith(bp, reached) {
+    this.temp = [bp];
     this._apply();
     try {
       const stop = await this._run();
       if (this.seeking) return true; // a seek ended this step: it reports the one stop
-      if (stop && stop.kind === "breakpoint" && this.frames()[0]?.pc === (addr >>> 0) && !this._userBreakAt(addr)) return false;
+      if (stop && stop.kind === "breakpoint" && reached(stop)) return false;
       if (stop) this._reportStop(stop);
       return !!stop;
     } finally {

@@ -55,8 +55,10 @@ doesn't start.
 * Gutter breakpoints work in every necro language. A breakpoint stops once its line's instruction
   has run.
 * Step Over runs a call through: on the PlayStation a `jal` and its delay slot, on the Mega Drive
-  a `bsr` or `jsr`, to the instruction after it. Step Out runs to `$ra` on the PlayStation, and
-  on the Mega Drive until the function's `rts` has run.
+  a `bsr` or `jsr`, to the instruction after it; a branch to itself (`bra.s *`) is one step.
+  Step Out runs to `$ra` on the PlayStation, and on the Mega Drive until the function's `rts`
+  (or `rtr`, `rte`) has run, recursion included, and the instruction after the call. Both run
+  like Continue: Pause stops them.
 * Step Back and Reverse Continue go backwards through the timeline.
 * The Call Stack shows the PlayStation's pipeline, WB first; on the Mega Drive the instruction
   that has run, the one running and the one prefetched.
