@@ -219,3 +219,102 @@ fn tas() {
     let lost = t.points.iter().filter(|p| p.text == "TAS write lost, as on the Mega Drive").count();
     assert_eq!(lost, 4, "a point for each TAS on work RAM");
 }
+
+/// DAA as Sean Young's "The Undocumented Z80 Documented" gives it: the correction from A, C and
+/// H, added or subtracted by N; C and H after it; S, Z, Y, X and parity from the result.
+fn daa(a: u8, f: u8) -> (u8, u8) {
+    let (n, h, c) = (f & 0x02 != 0, f & 0x10 != 0, f & 0x01 != 0);
+    let mut diff = 0u8;
+    if h || a & 0x0F > 9 {
+        diff |= 0x06;
+    }
+    let carry = c || a > 0x99;
+    if carry {
+        diff |= 0x60;
+    }
+    let half = if n { h && a & 0x0F < 6 } else { a & 0x0F > 9 };
+    let r = if n { a.wrapping_sub(diff) } else { a.wrapping_add(diff) };
+    let parity = r.count_ones().is_multiple_of(2);
+    let f = r & 0xA8 | ((r == 0) as u8) << 6 | (half as u8) << 4 | (parity as u8) << 2 | f & 0x02 | carry as u8;
+    (r, f)
+}
+
+#[test]
+fn z80_cpu() {
+    let g = run("tests/vm/genesis/z80_cpu.s", 6, |_| {});
+    let r = &g.sys.ram;
+    assert_eq!(be16(r, 0) as u32, PASS);
+    // F then A after each test, in z80_cpu.s's order. Compared with MAME 0.276 and BlastEm 1.0
+    // (tools/vm/compare.py --target genesis, 2026-12-10): MAME agrees on every word but the
+    // first (AF as reset left it: 0040h there, 0000h in BlastEm; FFFFh here, as Young documents);
+    // BlastEm on none of the words that show MEMPTR or Q, nor on LD A,I and LD A,R's X and Y
+    // (KNOWN differences in tools/vm/compare.py). These are SingleStepTests' and the MEMPTR
+    // notes' values, which the core passes
+    let saves: Vec<u16> = (0..43).map(|k| be16(r, 0x0E00 + 2 * k)).collect();
+    #[rustfmt::skip]
+    let want: [u16; 43] = [
+        0xFFFF, // AF after reset
+        0x7C00, 0x5C00, 0x743A, // LD A,(nn): MEMPTR 2828h, 0800h, 2020h
+        0x7C28, 0x5400, // LD (nn),A: 2801h (A = 28h), 0001h (A = 0)
+        0x7C00, 0x5C00, 0x7420, // LD A,(BC) 2800h, LD A,(DE) 0800h, LD (BC),A 2000h
+        0x7C20, 0x5C20, // LD DE,(nn) 2800h, LD (nn),DE 0800h
+        0x7420, 0x7C20, 0x5C20, // ADD HL,BC 2020h, ADC HL,BC 2800h, SBC HL,BC 0800h
+        0x5C20, 0x7C20, 0x5420, // JP 0820h, CALL 2830h, RET (to 00xxh)
+        0x7C20, // EX (SP),HL: 2800h
+        0x7C10, 0x0010, 0x5C12, 0x0412, // RLD: MEMPTR 2800h, flags; RRD: 0800h, flags
+        0x7C12, 0x5C12, // BIT 0,(IX+10h) 2800h, BIT 7,(IX-10h) 0800h
+        0x7C12, 0x3E12, // CPI: MEMPTR 2800h; flags, X and Y from A-(HL)-H = 0Ah
+        0x7407, 0x4207, // CPD: MEMPTR 27FFh; flags
+        0x4C01, 0x681B, // LDI, LDD: X and Y from A+(HL)
+        0x2900, 0x2900, // SCF after POP AF, and after a NOP: Q = 0, X and Y from F
+        0x8100, 0xA900, // SCF after CP 28h (Q = F: X and Y from A), and after a NOP
+        0x9000, 0xB800, // CCF the same
+        0x2D28, // CCF after AND A
+        0x9580, 0x3F7F, 0x8780, // INC A to 80h, DEC A to 7Fh, NEG of 80h: overflow
+        0x3928, // BIT 3,A: X and Y from A
+        0x4100, // LD A,I: P/V = IFF2 = 0
+        0x0949, // LD A,R: the instructions (and prefixes) run since reset
+    ];
+    assert_eq!(saves, want, "{saves:04X?}");
+    assert_eq!(r.read8(0x0F00), 0xA5);
+    // DAA: AF pushed down from 1FFFh, F at the even address, for F = 00h, 01h, 10h, 11h, 02h,
+    // 03h, 12h, 13h in turn and A from 00h to FFh under each. Both references agree here
+    for (k, f) in [0x00, 0x01, 0x10, 0x11, 0x02, 0x03, 0x12, 0x13].into_iter().enumerate() {
+        for a in 0..=255u8 {
+            let at = 0x1FFE - 2 * (k * 256 + a as usize);
+            let got = (r.read8(at + 1), r.read8(at));
+            assert_eq!(got, daa(a, f), "DAA A={a:02X} F={f:02X}");
+        }
+    }
+}
+
+#[test]
+fn z80_bank() {
+    let g = run("tests/vm/genesis/z80_bank.s", 4, |_| {});
+    let r = &g.sys.ram;
+    assert_eq!(be16(r, 0) as u32, PASS);
+    // each check's counts over 48 lines: the Z80's loop (47 T-states and an access), the
+    // 68000's (busy 22 clocks, quiet 60). Compared with BlastEm 1.0 and MAME 0.276
+    // (tools/vm/compare.py --target genesis, 2026-12-10; the table in timing.rs): MAME charges no
+    // access anything, BlastEm about 3.3 T-states the Z80 and 8 clocks the 68000, which
+    // timing::Z80_BANK_WAIT and M68K_BANK_STALL are fitted to. Check 7 shows the Z80's VDP ports
+    // taking the 68000's bus as the window does (BlastEm: 218/969, as its window accesses)
+    let counts: Vec<(u16, u16)> = (0..8).map(|k| (be16(r, 0x10 + 4 * k), be16(r, 0x12 + 4 * k))).collect();
+    assert_eq!(
+        counts,
+        [(231, 1044), (219, 979), (219, 979), (219, 979), (231, 383), (219, 375), (219, 979), (219, 979)],
+        "{counts:?}"
+    );
+    assert_eq!(r.read8(0xF002), 0x5A, "check 4's write through the window");
+}
+
+#[test]
+fn z80_int() {
+    let g = run("tests/vm/genesis/z80_int.s", 8, |_| {});
+    let r = &g.sys.ram;
+    assert_eq!(be16(r, 0) as u32, PASS);
+    // the interrupts taken while INT is held, check by check. BlastEm 1.0 counts exactly these
+    // (tools/vm/compare.py --target genesis, 2026-12-10), which timing::Z80_INT_MCLK is set from;
+    // MAME 0.276 takes one each time (a KNOWN difference)
+    assert_eq!(r.bytes()[0x10..0x17], [5, 3, 3, 1, 4, 1, 2]);
+}

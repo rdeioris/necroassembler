@@ -16,7 +16,7 @@ mod common;
 
 use common::assemble_for;
 use necro_vm::genesis::Genesis;
-use necro_vm::{fnv64, Machine, Trace, FNV_START};
+use necro_vm::{fnv64, Lane, Machine, Trace, FNV_START};
 
 /// The run ends as the VDP starts this frame.
 const FRAMES: u64 = 31;
@@ -120,4 +120,28 @@ fn every_example_runs_and_draws_its_picture() {
         runs.into_iter().filter_map(|r| r.join().unwrap()).collect()
     });
     assert!(changed.is_empty(), "pictures changed: {changed:?}");
+}
+
+/// z80.s's music is the Z80's: the 68000 never writes the PSG, so every PSG lane point there is a
+/// Z80 write through $7F11. The first steps play A4 (period 0FEh) on tone 0 and A2 (3F9h) on tone
+/// 1, then fade them, and the start silences all four channels.
+#[test]
+fn z80s_psg_writes_show_on_the_psg_lane() {
+    let mut g = Genesis::new(&assemble_for("genesis", "examples/genesis/z80.s")).unwrap();
+    let mut t = Trace::on();
+    let mut psg = vec![];
+    while g.sys.vdp.frame < 12 {
+        g.tick(&mut t);
+        assert!(g.take_stop().is_none() && g.halted().is_none());
+        if g.cycle().is_multiple_of(10_000) {
+            psg.extend(t.points.iter().filter(|p| p.lane == Lane::Psg).map(|p| p.text.clone()));
+            t.keep_open();
+        }
+    }
+    psg.extend(t.points.iter().filter(|p| p.lane == Lane::Psg).map(|p| p.text.clone()));
+    let psg: Vec<&str> = psg.iter().map(|s| s.as_str()).collect();
+    assert_eq!(psg[..4], ["volume 0 15", "volume 1 15", "volume 2 15", "noise volume 15"], "{psg:?}");
+    for text in ["tone 0 period 0FEh", "tone 1 period 3F9h", "volume 0 0", "volume 0 1", "volume 1 2"] {
+        assert!(psg.contains(&text), "{text} not on the PSG lane: {psg:?}");
+    }
 }

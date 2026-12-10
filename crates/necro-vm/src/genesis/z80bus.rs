@@ -23,6 +23,7 @@
 
 use super::bus::System;
 use super::m68k::bus::Kind;
+use super::z80::BankAccess;
 use crate::z80::{Access, Z80Bus};
 use crate::{Lane, Trace};
 
@@ -63,27 +64,46 @@ impl Z80Side<'_> {
         }
     }
 
-    /// The VDP's ports at $7F00-$7F1F.
-    fn vdp(&mut self, addr: u16, v: Option<u8>) -> Access {
-        self.m68k_byte(0xC0_0000 | (addr as u32 & 0x1F), v)
-    }
-
-    /// The bank window at $8000-$FFFF.
-    fn window(&mut self, addr: u16, v: Option<u8>) -> Access {
-        use super::z80::BankAccess::*;
+    /// Takes the 68000's bus for an access through the bank window or to the VDP's ports
+    /// (`vdp_port`): `Some(Access::Wait)` while waiting for the 68000 to end its bus cycle or
+    /// through the wait states once the bus is taken, `None` when the access may be made.
+    fn take_68k_bus(&mut self, vdp_port: bool) -> Option<Access> {
+        use BankAccess::*;
         let z = &mut self.sys.z80;
         if matches!(z.bank_access, Idle | Waiting) {
+            z.vdp_port = vdp_port;
             if !self.m68k_free {
                 z.bank_access = Waiting;
-                return Access::Wait;
+                return Some(Access::Wait);
             }
             z.take_68k_bus();
         }
         if let Holding(left @ 1..) = z.bank_access {
             z.bank_access = Holding(left - 1);
-            return Access::Wait;
+            return Some(Access::Wait);
         }
-        let a = z.bank_address() | (addr as u32 & 0x7FFF);
+        None
+    }
+
+    /// The VDP's ports at $7F00-$7F1F. They are on the 68000's bus: an access takes it as the
+    /// bank window does (BlastEm 1.0 times the two alike: tests/vm/genesis/z80_bank.s).
+    fn vdp(&mut self, addr: u16, v: Option<u8>) -> Access {
+        if let Some(wait) = self.take_68k_bus(true) {
+            return wait;
+        }
+        let r = self.m68k_byte(0xC0_0000 | (addr as u32 & 0x1F), v);
+        if let Access::Ready(_) = r {
+            self.sys.z80.bank_access = BankAccess::Idle;
+        }
+        r
+    }
+
+    /// The bank window at $8000-$FFFF.
+    fn window(&mut self, addr: u16, v: Option<u8>) -> Access {
+        if let Some(wait) = self.take_68k_bus(false) {
+            return wait;
+        }
+        let a = self.sys.z80.bank_address() | (addr as u32 & 0x7FFF);
         let what = if v.is_some() { "write" } else { "read" };
         let had = self.sys.happened.unmapped.is_some();
         let r = if (0xA0_0000..=0xA0_FFFF).contains(&a) {
@@ -97,7 +117,7 @@ impl Z80Side<'_> {
             self.m68k_byte(a, v)
         };
         if let Access::Ready(_) = r {
-            self.sys.z80.bank_access = Idle;
+            self.sys.z80.bank_access = BankAccess::Idle;
             self.sys.happened.z80_bank = Some((addr, a, v.is_some()));
             // the 68000's decoding said nothing answers: say it came through the window
             if !had {
@@ -290,6 +310,49 @@ mod tests {
         }
         assert_eq!(holding, Z80_BANK_WAIT as u32, "the wait states once it holds the bus");
         assert!(waiting <= 4, "at most a 68000 bus cycle: {waiting}");
+    }
+
+    #[test]
+    fn a_vdp_port_access_takes_the_68000s_bus_as_the_bank_window_does() {
+        // LD A,($7F08) ; LD ($1000),A ; JR 0: the V counter, forever
+        let vdp_read = [0x3A, 0x08, 0x7F, 0x32, 0x00, 0x10, 0x18, 0xF8];
+        let mut g = machine(&COUNTING, &vdp_read);
+        let mut t = Trace::on();
+        let (mut waiting, mut holding, mut first) = (0, 0, true);
+        for _ in 0..20_000 {
+            let t_state = g.sys.z80.mclk + 7 >= 15;
+            let in_cycle = !g.cpu.bus_granted();
+            g.tick(&mut t);
+            assert!(g.take_stop().is_none());
+            if first && t_state && g.sys.z80.core.wait == Some(Wait::Bus) {
+                match g.sys.z80.bank_access {
+                    BankAccess::Waiting => {
+                        waiting += 1;
+                        assert!(in_cycle, "the 68000 is in a bus cycle");
+                    }
+                    BankAccess::Holding(_) => holding += 1,
+                    BankAccess::Idle => panic!("a wait with no access in progress"),
+                }
+            }
+            first &= g.sys.z80.core.instr_pc() == 0;
+            if matches!(g.sys.z80.bank_access, BankAccess::Holding(_)) {
+                assert!(g.sys.z80.vdp_port);
+                assert!(g.cpu.current.is_none() || g.cpu.waiting == Some(Z80_BANK), "the 68000 keeps off its bus");
+            }
+        }
+        assert_eq!(holding, Z80_BANK_WAIT as u32, "the wait states once it holds the bus");
+        assert!(waiting <= 4, "at most a 68000 bus cycle: {waiting}");
+        let z80: Vec<&str> = t.runs.iter().filter(|r| r.lane == Lane::Z80).map(|r| r.text.as_str()).collect();
+        assert!(z80.contains(&"VDP port: holding the 68000's bus"), "{z80:?}");
+        assert!(!z80.iter().any(|r| r.starts_with("bank window")), "{z80:?}");
+        assert!(t.runs.iter().any(|r| r.lane == Lane::Wait && r.text == Z80_BANK), "the 68000 lost clocks to the Z80");
+        assert!(g.sys.happened.z80_bank.is_none(), "not a bank window access");
+        let mut alone = machine(&COUNTING, &vdp_read);
+        alone.sys.z80.write_reset(0);
+        for _ in 0..20_000 {
+            alone.tick(&mut Trace::default());
+        }
+        assert!(g.cpu.d[0] < alone.cpu.d[0], "{} vs {}", g.cpu.d[0], alone.cpu.d[0]);
     }
 
     #[test]

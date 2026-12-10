@@ -238,7 +238,8 @@ impl System {
     }
 
     /// The `Z80` lane at this clock: the instruction running (a run each), the Z80 stopped for
-    /// the bus request, or its bank window waiting for the 68000's bus or holding it.
+    /// the bus request, or its bank window or VDP port access waiting for the 68000's bus or
+    /// holding it.
     fn z80_lane(&self, trace: &mut Trace, cycle: u64) {
         if !trace.enabled {
             return;
@@ -249,10 +250,10 @@ impl System {
                 trace.span(Lane::Z80, cycle, "busreq", 0, || "stopped: the 68000 has the Z80's bus".to_string())
             }
             (_, BankAccess::Waiting) => trace.span(Lane::Z80, cycle, "wait", 1, || {
-                "bank window: waiting for the 68000 to end its bus cycle".to_string()
+                format!("{}: waiting for the 68000 to end its bus cycle", z.bus_via())
             }),
             (_, BankAccess::Holding(_)) => {
-                trace.span(Lane::Z80, cycle, "wait", 2, || "bank window: holding the 68000's bus".to_string())
+                trace.span(Lane::Z80, cycle, "wait", 2, || format!("{}: holding the 68000's bus", z.bus_via()))
             }
             _ => trace.span(Lane::Z80, cycle, "instr", z.run_start, || self.z80_instr_text()),
         }

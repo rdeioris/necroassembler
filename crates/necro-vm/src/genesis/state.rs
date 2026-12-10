@@ -141,7 +141,11 @@ impl Genesis {
         // a DMA from the 68000's bus holds it while the 68000 has granted it; the Z80's bank window
         // while it holds it
         let owner = if matches!(sys.z80.bank_access, BankAccess::Holding(_)) {
-            "Z80 bank window"
+            if sys.z80.vdp_port {
+                "Z80 VDP port"
+            } else {
+                "Z80 bank window"
+            }
         } else if vdp.wants_bus() && cpu.bus_granted() {
             "VDP DMA"
         } else {
@@ -151,8 +155,8 @@ impl Genesis {
         let core = &z80.core;
         let z80_wait = match (core.wait, z80.bank_access) {
             (Some(Wait::BusReq), _) => str("busreq"),
-            (_, BankAccess::Waiting) => str("bank window: the 68000's bus cycle"),
-            (_, BankAccess::Holding(_)) => str("bank window: wait states"),
+            (_, BankAccess::Waiting) => str(&format!("{}: the 68000's bus cycle", z80.bus_via())),
+            (_, BankAccess::Holding(_)) => str(&format!("{}: wait states", z80.bus_via())),
             (Some(Wait::Bus), _) => str("wait"),
             _ => "null".to_string(),
         };

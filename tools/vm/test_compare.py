@@ -229,6 +229,16 @@ class GenesisVerdicts(unittest.TestCase):
             self.assertIn(name, ("MAME", "BlastEm"))
             self.assertTrue(program.endswith(".s") and at >= 0 and 0 <= pc < 1 << 24 and why)
 
+    def test_every_known_memory_difference_names_a_program_its_words_and_why(self):
+        mems = [m for m, _ in compare.GENESIS_MEMORIES]
+        for known in (compare.KNOWN_GENESIS_MAME_DIFFERENCES, compare.KNOWN_GENESIS_BLASTEM_DIFFERENCES):
+            for program, mem, ranges, count, why in known:
+                self.assertTrue(os.path.exists(os.path.join(compare.ROOT, "tests", "vm", "genesis", program)), program)
+                self.assertIn(mem, mems)
+                self.assertTrue(ranges and all(s < e for s, e in ranges) and why, program)
+                words = sum((e - s + 1) // 2 for s, e in ranges)
+                self.assertTrue(0 < count <= words, f"{program}: {count} words in {words}")
+
     def test_the_verdict_says_where_the_traces_part(self):
         vm = [(n, pc) for n, pc in enumerate([0x200, 0x202, 0x204, 0x206])]
         other = [(n, pc) for n, pc in enumerate([0x200, 0x202, 0x300, 0x302])]

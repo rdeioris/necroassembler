@@ -55,8 +55,12 @@ pub struct Z80 {
     pub core: Core,
     /// Master clocks not yet making a T-state (0-14).
     pub mclk: u8,
-    /// The bank window access in progress.
+    /// The access to the 68000's bus in progress: through the bank window, or to the VDP's ports
+    /// at $7F00 (`vdp_port`), which take the 68000's bus the same way.
     pub bank_access: BankAccess,
+    /// The access in `bank_access` is to the VDP's ports at $7F00-$7F1F, not through the bank
+    /// window.
+    pub vdp_port: bool,
     /// 68000 clocks the 68000 is still kept off its bus by the last bank window access.
     pub stall: u8,
     /// The cycle the instruction on the `Z80` lane began on: the key of its run.
@@ -74,6 +78,7 @@ impl Default for Z80 {
             core: Core::new(),
             mclk: 0,
             bank_access: BankAccess::Idle,
+            vdp_port: false,
             stall: 0,
             run_start: 0,
         }
@@ -154,7 +159,17 @@ impl Z80 {
         matches!(self.bank_access, BankAccess::Holding(_)) || self.stall > 0
     }
 
-    /// A bank window access takes the 68000's bus.
+    /// What the access to the 68000's bus in progress goes through, for the lanes and the state:
+    /// "bank window" or "VDP port".
+    pub fn bus_via(&self) -> &'static str {
+        if self.vdp_port {
+            "VDP port"
+        } else {
+            "bank window"
+        }
+    }
+
+    /// A bank window or VDP port access takes the 68000's bus.
     pub fn take_68k_bus(&mut self) {
         self.bank_access = BankAccess::Holding(Z80_BANK_WAIT);
         self.stall = M68K_BANK_STALL;
@@ -180,7 +195,7 @@ impl Component for Z80 {
             BankAccess::Waiting => (1, 0),
             BankAccess::Holding(n) => (2, n),
         };
-        w.u8(kind);
+        w.u8(kind | (self.vdp_port as u8) << 4);
         w.u8(left);
         w.u8(self.stall);
         w.u64(self.run_start);
@@ -194,7 +209,8 @@ impl Component for Z80 {
         self.core.restore(r);
         self.mclk = r.u8();
         let (kind, left) = (r.u8(), r.u8());
-        self.bank_access = match kind {
+        self.vdp_port = kind & 0x10 != 0;
+        self.bank_access = match kind & 0x0F {
             0 => BankAccess::Idle,
             1 => BankAccess::Waiting,
             _ => BankAccess::Holding(left),

@@ -17,7 +17,7 @@
 //!   set. Both are points on the `IRQ` lane when raised, HINT only while enabled (disabled, it
 //!   would mark every line). The external interrupt (level 2) is out. At the pixel VINT is raised
 //!   the VDP also asserts the Z80's INT, whatever register 1 says, and holds it for
-//!   `timing::Z80_INT_LINES` lines' worth of master clocks (`z80_int`).
+//!   `timing::Z80_INT_MCLK` master clocks from there (`z80_int`).
 //!
 //! - **Access slots and the FIFO** (`slots.rs`, `fifo.rs`): a slot is 2 pixels, and in each the
 //!   VDP does one memory access. Data port writes go into the 4-entry FIFO and reach memory in
@@ -49,8 +49,8 @@ use self::dma::Dma;
 use self::fifo::{Fifo, Mems};
 use self::slots::Slot;
 use super::timing::{
-    ACTIVE_PIXELS, H40_SLOW_PIXELS, HINT_PIXEL, LINES, LINE_START_PIXEL, MCLK_PER_LINE, MCLK_PER_PIXEL, PIXELS,
-    VINT_LINE, VINT_PIXEL, Z80_INT_LINES,
+    ACTIVE_PIXELS, H40_SLOW_PIXELS, HINT_PIXEL, LINES, LINE_START_PIXEL, MCLK_PER_PIXEL, PIXELS, VINT_LINE, VINT_PIXEL,
+    Z80_INT_MCLK,
 };
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
@@ -88,8 +88,12 @@ pub struct Vdp {
     pub frame: u64,
     pub vint_pending: bool,
     pub hint_pending: bool,
-    /// Master clocks the Z80's INT stays asserted for; 0 while it is not.
+    /// Master clocks the Z80's INT stays asserted for, from the end of this tick; 0 while it is
+    /// not.
     pub z80_int: u32,
+    /// Master clocks of the tick in progress after the pixel being entered (`tick`): not state,
+    /// only read while a pixel's events are handled.
+    tick_left: u32,
     pub hint_counter: u8,
     /// The HINT counter has not been loaded since power on: the first line that counts loads it
     /// from register 10 first, as if a blanking line had (the power-on beam starts at line 0).
@@ -141,6 +145,7 @@ impl Vdp {
             vint_pending: false,
             hint_pending: false,
             z80_int: 0,
+            tick_left: 0,
             hint_counter: 0,
             hint_unloaded: true,
             fired: 0,
@@ -207,6 +212,7 @@ impl Vdp {
             left -= step;
             if self.mclk >= len {
                 self.mclk = 0;
+                self.tick_left = left;
                 self.next_pixel(trace, cycle);
             }
         }
@@ -299,7 +305,8 @@ impl Vdp {
             match ev {
                 EV_VINT if self.line == VINT_LINE[self.v30() as usize] => {
                     self.vint_pending = true;
-                    self.z80_int = Z80_INT_LINES * MCLK_PER_LINE;
+                    // held from this pixel: the clocks of this tick after it count already
+                    self.z80_int = Z80_INT_MCLK.saturating_sub(self.tick_left);
                     let on = self.regs[1] & 0x20 != 0;
                     trace.point(Lane::Irq, cycle, "irq", || {
                         format!("VINT raised (level 6){}", if on { "" } else { ", disabled by reg 1" })
@@ -499,26 +506,30 @@ mod tests {
     }
 
     #[test]
-    fn the_z80s_int_is_asserted_for_a_line_from_the_vint_even_with_vint_disabled() {
-        let mut v = Vdp::new();
-        v.regs[1] = 0x44; // display on, VINT off
-        v.regs[12] = 0x81;
-        let mut t = Trace::default();
-        let mut clocks = 0;
-        let (mut from, mut asserted) = (None, 0u32);
-        while clocks < 262 * MCLK_PER_LINE {
-            let was = v.vint_pending;
-            v.tick(7, &mut t, 0);
-            clocks += 7;
-            if v.vint_pending && !was {
-                from = Some(clocks);
-                assert!(v.z80_int(), "INT with the VINT");
+    fn the_z80s_int_is_asserted_for_z80_int_mclk_from_the_vint_even_with_vint_disabled() {
+        // ticked a master clock at a time, the INT is held exactly Z80_INT_MCLK; 7 at a time
+        // (a 68000 clock), the ticks whose end it covers
+        for (step, want) in [(1, Z80_INT_MCLK..Z80_INT_MCLK + 1), (7, Z80_INT_MCLK / 7..Z80_INT_MCLK / 7 + 2)] {
+            let mut v = Vdp::new();
+            v.regs[1] = 0x44; // display on, VINT off
+            v.regs[12] = 0x81;
+            let mut t = Trace::default();
+            let mut clocks = 0;
+            let (mut from, mut asserted) = (None, 0u32);
+            while clocks < 262 * MCLK_PER_LINE {
+                let was = v.vint_pending;
+                v.tick(step, &mut t, 0);
+                clocks += step;
+                if v.vint_pending && !was {
+                    from = Some(clocks);
+                    assert!(v.z80_int(), "INT with the VINT");
+                }
+                asserted += v.z80_int() as u32;
             }
-            asserted += v.z80_int() as u32;
+            assert!(from.is_some());
+            assert!(want.contains(&asserted), "{step}: {asserted} ticks, not {want:?}");
+            assert!(!v.z80_int());
         }
-        assert!(from.is_some());
-        assert_eq!(asserted, MCLK_PER_LINE / 7 + 1, "one line's worth of master clocks, 7 at a time");
-        assert!(!v.z80_int());
     }
 
     /// The V counters seen over a frame, a value each time it changes.

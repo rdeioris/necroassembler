@@ -59,6 +59,8 @@ start:          move.w  #$2700,sr
                 bne.w   fail
                 cmp.b   #$11+5*7,d0
                 bne.w   fail
+                move.b  #$18,Z80_RAM            ; JR $ at $0000, for the Z80 to run once it has
+                move.b  #$FE,Z80_RAM+1          ; the bus back (the pattern isn't a program)
 
                 moveq   #4,d7                   ; check 4
                 move.b  #$28,YM                 ; port 0: key on/off

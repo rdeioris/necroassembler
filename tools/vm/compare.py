@@ -455,6 +455,8 @@ STACKED_PC = ("the PC an address error stacks: the MOVE's own here, as SingleSte
               "{} stacks the next word's (+2)")
 VINT_HV = ("the HV counter around the VINT: the polling loop reads it every 38 clocks and each "
            "machine's beam starts a little off the others' (BlastEm's after the TMSS stand-in)")
+Z80_RESET_AF = ("AF as the Z80's reset left it: FFFFh here, as Young's \"The Undocumented Z80 Documented\" "
+                "gives it after a reset; {} has {}")
 KNOWN_GENESIS_MAME_DIFFERENCES = [
     ("exceptions.s", "ram", [(0xFF002C, 0xFF002E), (0xFF004C, 0xFF004E)], 2, STACKED_PC.format("MAME 0.276")),
     ("exceptions.s", "ram", [(0xFF0040, 0xFF0044)], 2, VINT_HV),
@@ -478,6 +480,13 @@ KNOWN_GENESIS_MAME_DIFFERENCES = [
     ("vdp_ports.s", "cram", [(2, 4)], 1, "MAME 0.276 keeps CRAM's unused bits"),
     ("z80_bus.s", "ram", [(0xFF0000, 0xFF0002)], 1,
      "MAME 0.276 fails check 3, the Z80's RAM written and read back (BlastEm 1.0 passes it)"),
+    ("z80_cpu.s", "ram", [(0xFF0E00, 0xFF0E02)], 1, Z80_RESET_AF.format("MAME 0.276", "0040h")),
+    ("z80_bank.s", "ram", [(0xFF0012, 0xFF0030)], 15,
+     "MAME 0.276 charges a Z80 access to the 68000's bus nothing on either side (its counts are the Z80 RAM "
+     "loop's), and has no DRAM refresh (larger 68000 counts); BlastEm 1.0's costs are followed (timing.rs)"),
+    ("z80_int.s", "ram", [(0xFF0000, 0xFF0002), (0xFF0010, 0xFF0018), (0xFF0020, 0xFF0022)], 6,
+     "MAME 0.276 takes one interrupt an INT whatever the handler (1 in every check), and its Z80 has not "
+     "recorded check 7 when the 68000 looks, so check 1 fails; BlastEm 1.0's INT length is followed (timing.rs)"),
 ]
 KNOWN_GENESIS_BLASTEM_DIFFERENCES = [
     ("exceptions.s", "ram", [(0xFF002C, 0xFF002E), (0xFF004C, 0xFF004E)], 2, STACKED_PC.format("BlastEm 1.0")),
@@ -494,6 +503,15 @@ KNOWN_GENESIS_BLASTEM_DIFFERENCES = [
     ("vdp_ports.s", "ram", [(0xFF0012, 0xFF0014), (0xFFFDFE, 0xFFFE00)], 2,
      "HINTs taken while waiting for the first: 1 there, 2 here, as the beam's phase against the program "
      "differs by a few clocks"),
+    ("z80_cpu.s", "ram", [(0xFF0E00, 0xFF0E56)], 24,
+     Z80_RESET_AF.format("BlastEm 1.0", "0000h") + "; and BlastEm 1.0's Z80 has no MEMPTR (BIT n,(HL)'s X and Y), "
+     "no Q (SCF and CCF take X and Y from A alone) and other X and Y for LD A,I and LD A,R: necro-vm follows "
+     "SingleStepTests' vectors and the MEMPTR notes, as MAME 0.276 does (its words agree)"),
+    ("z80_bank.s", "ram", [(0xFF0012, 0xFF0030)], 13,
+     "the Z80's counts differ by one or two and the busy 68000's by 1%: BlastEm 1.0 charges each access a "
+     "fixed time, necro-vm arbitrates (the Z80 waits for the 68000's bus cycle, the 68000 only when it wants "
+     "its bus, so the quiet 68000 loses less), and a VDP read through the window costs more there (205/900); "
+     "timing.rs has the table"),
 ]
 
 # Traces known to part, by (reference, source file name): (where, necro-vm's PC there, why), where
@@ -509,7 +527,10 @@ KNOWN_GENESIS_TRACE_DIFFERENCES = {
     ("MAME", "vdp_ports.s"): (96, 0x458, "MAME 0.276 fails check 6 (a status read doesn't clear a pending first "
                                          "word)"),
     ("MAME", "z80_bus.s"): (27, 0x274, "MAME 0.276 fails check 3 (the Z80's RAM)"),
-    ("BlastEm", "z80_bus.s"): (40, 0x2C4, "BlastEm 1.0's YM2612 reads busy for a while after a write, so its trace "
+    ("MAME", "z80_bank.s"): (134, 0x38C, "the first sync loop runs another count: MAME 0.276's beam starts "
+                                         "elsewhere"),
+    ("MAME", "z80_int.s"): (44, 0x2D4, "MAME 0.276 fails check 1 (its Z80 is an interrupt behind)"),
+    ("BlastEm", "z80_bus.s"): (42, 0x2D4, "BlastEm 1.0's YM2612 reads busy for a while after a write, so its trace "
                                           "goes round check 4's wait; here the YM2612 is a stub and never busy"),
     ("BlastEm", "vdp_ports.s"): (138, 0x460, "BlastEm 1.0 takes no interrupt while its debugger has a breakpoint on "
                                              "every instruction, so its traced run never enters the VINT handler"),

@@ -50,22 +50,46 @@ pub const REFRESH_CLOCKS: u8 = 2;
 /// 68000 clocks. The bus request's grant takes no constant: the Z80 grants it when it stops before
 /// its next memory or I/O cycle (`z80::Z80`'s BUSREQ, sampled at T1 of that cycle).
 pub const MCLK_PER_Z80: u32 = 15;
-/// Wait states a Z80 access through the bank window ($8000-$FFFF) takes once it has the 68000's
-/// bus, on top of the wait for the 68000 to end the bus cycle it is in. ESTIMATE: Sega's documents
-/// only say the access is slow; the commonly given figure is about 3 Z80 clocks. Task 7 measures
-/// it against MAME and BlastEm (tests/vm/genesis/z80_bank.s).
-pub const Z80_BANK_WAIT: u8 = 3;
-/// 68000 clocks the 68000 is kept off its bus from the clock the Z80's bank window access takes
-/// it (and at least until the access ends): a bus cycle it starts meanwhile waits ("Z80 bank
-/// access" on the Wait lane). ESTIMATE: no public document gives it; 11 covers the Z80's access
-/// (3 T-states and `Z80_BANK_WAIT`, about 13 68000 clocks from its start, of which about 11 are
-/// after the take) and is the commonly given figure. Task 7 measures it.
-pub const M68K_BANK_STALL: u8 = 11;
-/// Lines the VDP holds the Z80's INT asserted from the start of vertical blank (the pixel where
-/// the 68000's VINT is raised): `Z80_INT_LINES * MCLK_PER_LINE` master clocks. ESTIMATE: one line
-/// is the commonly given figure (a Z80 with interrupts disabled for a whole line misses it). Task
-/// 7 measures it (tests/vm/genesis/z80_int.s).
-pub const Z80_INT_LINES: u32 = 1;
+/// Wait states a Z80 access to the 68000's bus (through the bank window at $8000-$FFFF, or to the
+/// VDP's ports at $7F00-$7F1F) takes once it has the bus, on top of the wait for the 68000 to end
+/// the bus cycle it is in. ESTIMATE: Sega's documents say only that the access is slow, and the
+/// two references disagree. tools/vm/compare.py --target genesis with tests/vm/genesis/z80_bank.s
+/// (2026-12-10), the Z80's loop of 47 T-states and one access counted over 48 lines (Z80 / 68000
+/// loops; here with these values, BlastEm 1.0, MAME 0.276):
+///
+/// | the access                    | here     | BlastEm  | MAME     |
+/// |-------------------------------|----------|----------|----------|
+/// | Z80 RAM, the 68000 busy       | 231/1044 | 231/1048 | 231/1061 |
+/// | ROM, 68000 busy               | 219/979  | 217/969  | 231/1059 |
+/// | work RAM read / write, busy   | 219/979  | 218/969  | 232/1062 |
+/// | ROM, 68000 quiet (MULU)       | 219/375  | 218/356  | 231/389  |
+/// | VDP HV counter at $7F08, busy | 219/979  | 218/969  | 232/1062 |
+/// | the same through the window   | 219/979  | 205/900  | 232/1062 |
+///
+/// MAME 0.276 charges neither side anything (its counts are the RAM loop's; it has no DRAM
+/// refresh, hence its larger 68000 counts). BlastEm 1.0 charges the Z80 about 3.3 T-states an
+/// access whatever the 68000 does, and the 68000 about 8 clocks, even while it runs MULU off the
+/// bus. These two constants (2 and 7, with this machine's arbitration: the Z80 waits for the
+/// 68000's bus cycle to end, the 68000 waits only if it wants its bus meanwhile) are the pair, of
+/// 0-3 and 6-12 tried, closest to BlastEm's busy counts; the quiet 68000 can't lose what BlastEm's
+/// does without stopping it off the bus, which the MC68000's BR/BG arbitration doesn't do.
+pub const Z80_BANK_WAIT: u8 = 2;
+/// 68000 clocks the 68000 is kept off its bus from the clock a Z80 access takes it (and at least
+/// until the access ends): a bus cycle it starts meanwhile waits ("Z80 bank access" on the Wait
+/// lane). ESTIMATE, fitted to BlastEm 1.0 with `Z80_BANK_WAIT` (see there); MAME 0.276 has none.
+pub const M68K_BANK_STALL: u8 = 7;
+/// Master clocks the VDP holds the Z80's INT asserted from the pixel where the 68000's VINT is
+/// raised (sampled at the end of each 68000 clock). ESTIMATE: the references disagree.
+/// tests/vm/genesis/z80_int.s (tools/vm/compare.py, 2026-12-10) counts the interrupts a mode 1
+/// handler that re-enables them takes while INT is held: BlastEm 1.0 takes 5, 3 and 3 with
+/// handlers of 35, 59 and 83 T-states and 4 with an `EI; NOP; DI` loop of 56, which puts the
+/// line's end 166-175 T-states after the first is taken; MAME 0.276 takes one an INT whatever
+/// the handler (as if the line dropped when the Z80 acknowledges it). On the
+/// VDP's timing BlastEm is followed: here the same counts come with any value from about 2550 to
+/// 2660 master clocks, and this is its middle (174 T-states, about three quarters of a line). An
+/// `EI; RET` handler (27 T-states a time with the acknowledge), as z80.s's, takes the INT 6 or 7
+/// times, by where the first is taken; MAME's once.
+pub const Z80_INT_MCLK: u32 = 2610;
 
 // The VDP's beam. Index 0 of each pair is H32, index 1 H40. A pixel index counts from the pixel
 // where the H counter reads 00h; the counter jumps (H32: 127h to 1D2h, H40: 16Ch to 1C9h, 9 bits,
