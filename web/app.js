@@ -58,7 +58,7 @@ const app = {
   toast: (msg) => toast(msg),
   referenceIndex: () => (refIndex ??= fetch("reference/index.json").then((r) => (r.ok ? r.json() : null)).catch(() => null)),
 };
-// the cycle-level debugger (web/debugger.js): one session at a time, its windows in web/panels/
+// the cycle-level debugger (web/debugger.js): one session at a time, its panels in web/panels/
 const MACHINES = { psx: PSX, genesis: MD };
 let session = null;
 let bios; // OpenBIOS (web/bios), looked for the first time the PlayStation is debugged; null if missing
@@ -77,7 +77,7 @@ const desktop = createDesktop({
   keys: { down: (e) => onKey(e), up: (e) => onKeyUp(e), blur: () => session?.pad.release() },
 });
 // The layout is restored (desktop.start) once WASM, the tools and the target are ready, near the end
-// of this file: a restored tool or reference window needs them. `editor` is set just before.
+// of this file: a restored tool or reference tab needs them. `editor` is set just before.
 let editor;
 const O = (id) => desktop.api("output").$(id);
 
@@ -429,7 +429,7 @@ function placeMenu(menu, button) {
   menu.style.left = Math.max(0, Math.min(button.offsetLeft, right)) + "px";
 }
 
-/** The Windows menu: the windows the current mode can open. */
+/** The Windows menu: the panels the current mode can open. */
 function showWindowMenu() {
   const menu = $("winmenu");
   if (!menu.hidden) { menu.hidden = true; return; }
@@ -453,7 +453,7 @@ function showWindowMenu() {
 $("windows").onclick = showWindowMenu;
 
 // ------------------------------------------------------------------ hardware reference
-// The Reference window is web/panels/reference.js.
+// The Reference tab is web/panels/reference.js.
 
 /** Opens the reference at the instruction or register under the editor's cursor. */
 function referenceAtCursor() {
@@ -549,7 +549,7 @@ function nextFrame(fn) {
   timer = setTimeout(once, shown ? 250 : 16);
 }
 
-/** Closes the debugger: its windows go with the debugging layout, and the editor is editable again. */
+/** Closes the debugger: its tabs go with the debugging layout, and the editor is editable again. */
 function stopDebugging() {
   if (!session) return;
   const s = session;
@@ -578,7 +578,7 @@ bus.on("refresh", ({ s }) => {
 });
 bus.on("breakpoints", () => drawLines(session?.state));
 bus.on("running", (on) => { $("dbgrun").textContent = on ? "Stop" : "Run"; });
-// a stop is about a window, brought to the front; an error with none is shown in the Status window
+// a stop is about a panel, whose tab is selected; an error with none is shown in the Status tab
 bus.on("stop", (stop) => {
   const kind = session?.desc.stopWindow(stop) ?? (stop.kind === "error" ? "stop" : null);
   if (kind) desktop.open(kind);

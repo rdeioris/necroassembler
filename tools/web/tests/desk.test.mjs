@@ -1025,19 +1025,6 @@ test("docks: a tab's state is kept only when it is an object", () => {
   assertEqual(docks.parseLayout(text).areas.left.tabs.map((t) => t.state), [{}, {}, {}, { x: 1 }], "states");
 });
 
-test("docks: inserting or moving a tab keeps the same tab selected", () => {
-  // a list a b c d with c (2) selected
-  assertEqual(docks.selectAfterInsert(2, 0), 3, "inserted before: shifts");
-  assertEqual(docks.selectAfterInsert(2, 2), 3, "inserted at it: shifts");
-  assertEqual(docks.selectAfterInsert(2, 3), 2, "inserted after: unchanged");
-  const check = (sel, from, to) => {
-    const list = ["a", "b", "c", "d"], moved = docks.move(list, from, to);
-    assertEqual(moved[docks.selectAfterMove(sel, from, to)], list[sel], `select ${sel}, move ${from} to ${to}`);
-  };
-  for (let sel = 0; sel < 4; sel++) for (let from = 0; from < 4; from++) for (let to = 0; to < 4; to++) check(sel, from, to);
-  assertEqual(docks.selectAfterMove(1, 1, 3), 3, "the selected tab moved: it follows");
-});
-
 test("docks: a drop goes after the tabs whose centres are left of the pointer", () => {
   assertEqual(docks.insertionIndex([50, 150, 250], 10), 0, "before all");
   assertEqual(docks.insertionIndex([50, 150, 250], 100), 1, "between the first two");
@@ -1630,4 +1617,44 @@ test("desk: during a drag other floating windows don't hide the strips under the
   const m = win(d, "memory");
   dragBar(t, m, 300, 130, 300, 210, d.area("left").strip);
   assertEqual(kindsIn(d).left, ["editor", "output", "memory"], "so does a floating window");
+});
+
+// ---- the final review: splitter drags that lose their release, double-clicks on dashed tabs ----
+
+test("desk: a splitter drag ends on a lost release, a lost capture or narrowing, and changes nothing more", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output"] }, { sizes: { left: 0.3, right: 0.26, bottom: 0.28 } }));
+  const d = started(t);
+  const s = d.splitter("left");
+  const listening = () => ["pointermove", "pointerup", "pointercancel", "lostpointercapture"].reduce((n, x) => n + s.listeners(x).length, 0);
+  const base = listening();
+  s.fire("pointerdown", { clientX: 303, clientY: 50 });
+  s.fire("pointermove", { clientX: 403, clientY: 50 });
+  s.fire("pointermove", { clientX: 503, clientY: 50, buttons: 0 });
+  assertEqual(d.dump().sizes.left, 0.4, "a move with no button held changes nothing");
+  assert(!s.classList.contains("dragging") && listening() === base, "and ends the drag");
+  s.fire("pointermove", { clientX: 603, clientY: 50 });
+  assertEqual(d.dump().sizes.left, 0.4, "later moves do nothing");
+  s.fire("pointerdown", { clientX: 403, clientY: 50 });
+  s.fire("lostpointercapture");
+  s.fire("pointermove", { clientX: 503, clientY: 50 });
+  assertEqual(d.dump().sizes.left, 0.4, "a lost capture ends it");
+  assertEqual(listening(), base, "no listener left");
+  s.fire("pointerdown", { clientX: 403, clientY: 50 });
+  t.page.narrow(true);
+  assertEqual(listening(), base, "narrowing ends it");
+  s.fire("pointermove", { clientX: 503, clientY: 50 });
+  t.page.narrow(false);
+  assertEqual(d.dump().sizes.left, 0.4, "and the sizes stay");
+});
+
+test("desk: a double-click on a dashed tab detaches it once and doesn't float it", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory"] }, { detached: ["memory"] }));
+  const d = started(t);
+  tabEl(d, "center", "memory").fire("click", { timeStamp: 1000 });
+  tabEl(d, "center", "memory").fire("click", { timeStamp: 1100 });
+  assertEqual(t.popups.length, 1, "detached once");
+  assertEqual(d.dump().floating, [], "not floating");
+  assertEqual(kindsIn(d).center, ["output", "memory"], "still docked");
 });

@@ -222,18 +222,6 @@ export function selectAfterRemove(selected, removed, length) {
   return Math.min(removed, length - 1);
 }
 
-/** The selected index once a tab that isn't selected has gone in at index `at`: a selection at or
- * after it shifts up with the list, so the same tab stays selected. */
-export const selectAfterInsert = (selected, at) => (at <= selected ? selected + 1 : selected);
-
-/** The selected index once the tab at `from` has moved to `to` (as move() does it): the moved tab
- * if it was the selected one, else the same tab as before, wherever the move left it. */
-export function selectAfterMove(selected, from, to) {
-  if (selected === from) return to;
-  const s = from < selected ? selected - 1 : selected;
-  return to <= s ? s + 1 : s;
-}
-
 /** Where a tab dropped at `x` goes in a strip whose other tabs' centres are `midpoints` (left to
  * right): after every tab whose centre is left of it. */
 export const insertionIndex = (midpoints, x) => midpoints.filter((m) => m < x).length;

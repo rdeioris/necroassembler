@@ -68,7 +68,8 @@ export function createArea(doc, name, cb) {
         cb.float(t.id);
         return;
       }
-      lastClick = { id: t.id, at: now };
+      // a click on a dashed tab detaches it: it isn't the first half of a double-click
+      lastClick = t.pending ? null : { id: t.id, at: now };
       cb.select(t.id);
     });
     // a middle-click closes a tab that can be closed (and doesn't start the browser's autoscroll)

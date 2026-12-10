@@ -53,6 +53,7 @@ export function createDesktop({ root, panels, context, storage, toast = () => {}
   let quiet = false; // while a layout is being applied: what changes is not the user's
   let started = false; // until start(), nothing is saved: a reload while the page loads keeps the layout
   let saveTimer = 0;
+  let endSplit = null; // ends the splitter drag going on, if any
   const pending = new Set(); // tabs that were detached before a reload: a click detaches them again
 
   const areaCallbacks = (name) => ({
@@ -588,6 +589,8 @@ export function createDesktop({ root, panels, context, storage, toast = () => {}
       const dx = s ? s.x + s.w / 2 - (e.clientX - box.left) : 0, dy = s ? s.y + s.h / 2 - (e.clientY - box.top) : 0;
       el.classList.add("dragging");
       const mv = (ev) => {
+        // no button held (the release was lost), or the page narrowed: the drag ends here
+        if ((ev.buttons === 0 && ev.pointerType !== "touch") || compact()) { up(); return; }
         sizes = sizeFromDrag(id, { x: ev.clientX - box.left + dx, y: ev.clientY - box.top + dy }, deskSize(), occupied(), sizes);
         layout();
       };
@@ -595,12 +598,17 @@ export function createDesktop({ root, panels, context, storage, toast = () => {}
         el.removeEventListener("pointermove", mv);
         el.removeEventListener("pointerup", up);
         el.removeEventListener("pointercancel", up);
+        el.removeEventListener("lostpointercapture", up);
         el.classList.remove("dragging");
+        if (endSplit === up) endSplit = null;
         changed();
       };
+      endSplit?.();
+      endSplit = up;
       el.addEventListener("pointermove", mv);
       el.addEventListener("pointerup", up);
       el.addEventListener("pointercancel", up);
+      el.addEventListener("lostpointercapture", up);
     });
     el.addEventListener("dblclick", () => {
       sizes = clampSizes({ ...sizes, [id]: defaultLayout(mode).sizes[id] }, occupied(), deskSize());
@@ -627,6 +635,7 @@ export function createDesktop({ root, panels, context, storage, toast = () => {}
   // narrowing or widening: one strip and one panel, or the areas as they were
   narrow.addEventListener("change", () => {
     if (drag) endDrag();
+    endSplit?.();
     if (compact()) compactSel = mainTabOrSelected();
     render();
   });

@@ -211,7 +211,7 @@ strongly and the one already prefetched faintly; the CPU tab shows the instructi
 cycle and what the 68000 waits for, D0-D7, A0-A7, USP, SSP, SR with its flags, IRD and IRC, the
 system's lines (the interrupt level, the bus owner, the Z80's bus, reset and bank, the pad, TMSS),
 and Memory tabs show memory (the 68000's space, VRAM, CRAM, VSRAM, the Z80's RAM and the frame
-buffer). The VDP tab has tabs over one canvas: Display, with the beam's line and pixel marked;
+buffer). The VDP panel switches between views over one canvas: Display, with the beam's line and pixel marked;
 Plane A, Plane B and the window, unscrolled; Sprites, outlined over the display and listed in link
 order; the 2048 tiles in a chosen palette; and CRAM. Hovering shows the pixel with the tile, palette
 and priority of the plane or sprite it comes from, and resizing the tab enlarges the view. Under
