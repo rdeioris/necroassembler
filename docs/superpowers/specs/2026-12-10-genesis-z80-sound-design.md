@@ -141,7 +141,7 @@ Drive leaves at $FF.
   timer A overflow.
 - **`ym/slot.rs`** — the operator pipeline: one slot per prescaled cycle in the chip's order;
   phase generator (F-number, block, detune from the documented table, multiple, PM from the LFO);
-  envelope generator (attack, decay, sustain, release, the 2-of-3 sample rate counter, the
+  envelope generator (attack, decay, sustain, release, the envelope clock once every third sample, the
   documented rate and increment tables, key scaling, SSG-EG's repeat, alternate, hold and invert);
   operator output from the log-sine and exponent tables with feedback and the eight algorithms;
   channel 3's per-operator frequencies.
