@@ -35,8 +35,10 @@ In:
 
 Out, for later milestones with their own specs:
 
-- Z80 code written in a Mega Drive source: the assembler takes one CPU per file, so a Z80 driver
-  stays hand-assembled bytes or an `.incbin` of a separately assembled binary.
+- Z80 code written in a Mega Drive source: its own spec,
+  `2026-12-10-genesis-z80-source-design.md` (a `.z80` file directive, a Source window per file,
+  Z80 line tints and `z80pc` breakpoints from the gutter, the Z80 as a second VS Code thread). Its
+  debugger part builds on this spec's `z80pc` and `z80step` breakpoints, which keep those names.
 - PAL, the 6-button pad, SRAM and mappers, the VDP's 128 KB mode, interlace mode 2 and mid-line
   drawing, as before.
 - Per-channel audio for muting or soloing channels on playback (as for the SPU).
@@ -53,6 +55,8 @@ As for the 68000 and the VDP:
 - No code is taken from other emulators, including MAME's ymfm, BlastEm's ym2612.c and
   Nuked-OPN2. Tables (the sine and exponent tables, the detune table, the envelope rate
   increments) are generated from the documented formulas or written from the documentation.
+- zexdoc and zexall (Frank Cringle's exercisers) are downloaded for the tests like the vectors and
+  never committed or redistributed.
 - SingleStepTests' Z80 vectors are used like its 68000 vectors: if the repository has no licence,
   a script downloads them for the tests and they are never committed. If it has one that allows
   redistribution, the same script still fetches them, so the tests work the same way either way.
@@ -68,7 +72,11 @@ takes 144 ticks. The order within a tick: the VDP, the Z80, the YM2612 and PSG, 
 
 ## The Z80
 
-`genesis/z80/` replaces `z80.rs`, split as `m68k/` is:
+The Z80 core is standalone and machine-agnostic, in `crates/necro-vm/src/z80/`, so a later Master
+System or Game Gear machine reuses it unchanged. It reaches the outside only through a small bus
+trait: memory `read` and `write` and I/O `io_read` and `io_write`, each answering `Ready` (with the
+value) or `Wait` (the cycle is repeated next T-state); the `int`, `nmi` and `busreq` lines; and a
+side-effect-free `peek` for the disassembler and the debugger. The core is split as `m68k/` is:
 
 - **`mod.rs`** — `Z80`: the registers (AF, BC, DE, HL, the alternate set, IX, IY, SP, PC, I, R,
   IFF1, IFF2, IM, MEMPTR, the halted and "EI just executed" states), the T-state machine, the
@@ -80,7 +88,11 @@ takes 144 ticks. The order within a tick: the VDP, the Z80, the YM2612 and PSG, 
 - **`exec.rs`** — the operations, with every flag, the undocumented bits 3 and 5 (from the result,
   from the operand for BIT and the block instructions, from MEMPTR for BIT n,(HL)), and MEMPTR.
 - **`dasm.rs`** — the disassembler the Z80 window and the Z80 lane use.
-- **`bus.rs`** — the Z80's memory map, below.
+- **`bus.rs`** — the bus trait.
+
+The Mega Drive's side stays in `genesis/`: `genesis/z80bus.rs` implements the trait with the memory
+map, the bank window and its arbitration below, and `genesis/z80.rs` keeps the bus request, reset
+and bank state it holds now, driving the core.
 
 The Z80 starts held in reset at power on, as now. Releasing reset starts it at 0 with IFF1, IFF2
 and IM cleared and SP and AF at $FFFF. Asserting reset stops it at once and resets it on release.
@@ -250,9 +262,12 @@ calls already exist, and `input`, `lanes` and `spaces` take the target.
      and rate, key scaling, SSG-EG's eight modes; the LFO's steps; the eight algorithms on known
      operator outputs; timers, overflow flags, the busy flag's length, CSM; the DAC and the ladder.
    - PSG: tone periods, the volume table, the noise sequences.
-2. **Vectors.** SingleStepTests' Z80 vectors, fetched by a script into `target/`, run as the
-   68000's are, every file required to pass, with any exception narrow, named and backed by the
-   documentation and both references.
+2. **Vectors and exercisers.** SingleStepTests' Z80 vectors, fetched by a script into `target/`,
+   run as the 68000's are, every file required to pass, with any exception narrow, named and
+   backed by the documentation and both references. The same script fetches zexdoc and zexall
+   into `target/` (never committed); a test runs each under a tiny CP/M stub on the bare core
+   (BDOS calls 2 and 9 at $0005 print, a jump to $0000 ends the run) and requires every check to
+   report OK. They run in release builds, as the vectors do.
 3. **MAME and BlastEm.** New `tests/vm/genesis` programs, compared with `compare.py --target
    genesis` on the build box: `z80_cpu.s` (the Z80 runs a test of its own and leaves its results
    in its RAM, which the 68000 copies to work RAM), `z80_bank.s` (the bank window and the 68000's
