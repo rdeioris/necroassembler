@@ -307,7 +307,7 @@ only for routing.
 
 - Operator output: phase (top 10 bits) + modulation → log-sine lookup with the quarter-wave
   symmetry → + attenuation<<2 → exponent lookup → 14-bit signed output.
-- Feedback (channel's op 1): average of its last two outputs >> (10 − FB) when FB ≠ 0.
+- Feedback (channel's op 1): the sum of its last two outputs >> (10 − FB) when FB ≠ 0.
 - The eight algorithms' connections, with the documented one-sample delays where a modulator's
   previous output is used (the pipeline order 1, 3, 2, 4 per channel and the slot order across
   channels, so the delays fall out of the order, not special cases).
