@@ -1,15 +1,18 @@
 // One docked area of the playground's desktop (web/desk/desktop.js): a strip of tabs over a body
 // that holds its panels' bodies. It knows nothing of the other areas: it draws the tabs it is
-// given, and reports clicks, the tab buttons and the start of a tab drag through callbacks.
+// given, and reports clicks, double-clicks, the tab buttons and the start of a tab drag through
+// callbacks.
 
 import { categoryOf } from "./docks.js";
 
 /** How far, in pixels, a tab is dragged before it is picked up. */
 export const DRAG_START = 6;
+/** Two clicks on the same tab within this many milliseconds are a double-click. */
+export const DOUBLE_CLICK = 400;
 
 /**
  * An area in `doc`, named `name` ("left", "center", "right", "bottom", or "compact" for the small
- * screen's single strip). `cb`: { activate(), select(id), close(id), detach(id),
+ * screen's single strip). `cb`: { activate(), select(id), float(id), close(id), detach(id),
  * dragStart(id, e, tabEl), dragMove(e), dragEnd(e), dragCancel() }.
  */
 export function createArea(doc, name, cb) {
@@ -30,6 +33,9 @@ export function createArea(doc, name, cb) {
 
   let tabEls = []; // [{ id, el }], in the strip's order
   let draggable = true;
+  // the last click on a tab: a second one on the same tab soon after floats it. Every redraw
+  // replaces the tab elements (the first click redraws the strip), so this is kept by tab id
+  let lastClick = null;
 
   function tabElement(t) {
     const tab = doc.createElement("div");
@@ -46,6 +52,7 @@ export function createArea(doc, name, cb) {
     title.textContent = (t.detached || t.pending ? "⧉ " : "") + t.title;
     tab.append(title);
     if (t.selected) {
+      if (draggable) tab.append(button("tab-float", "⇱", "Float it over the desktop (or double-click the tab)", () => cb.float(t.id)));
       if (!t.detached) {
         const detach = button("tab-detach", "⧉", "Detach into its own browser window", () => cb.detach(t.id));
         tab.append(detach);
@@ -54,7 +61,15 @@ export function createArea(doc, name, cb) {
     }
     tab.addEventListener("click", (e) => {
       if (suppressClick) { suppressClick = false; return; }
-      if (e.button === 0 || e.button === undefined) cb.select(t.id);
+      if (e.button !== 0 && e.button !== undefined) return;
+      const now = typeof e.timeStamp === "number" ? e.timeStamp : Date.now();
+      if (lastClick?.id === t.id && now - lastClick.at < DOUBLE_CLICK) {
+        lastClick = null;
+        cb.float(t.id);
+        return;
+      }
+      lastClick = { id: t.id, at: now };
+      cb.select(t.id);
     });
     // a middle-click closes a tab that can be closed (and doesn't start the browser's autoscroll)
     tab.addEventListener("auxclick", (e) => { if (e.button === 1 && t.closable) { e.preventDefault(); cb.close(t.id); } });
@@ -72,7 +87,8 @@ export function createArea(doc, name, cb) {
     b.textContent = text;
     b.title = title;
     b.addEventListener("pointerdown", (e) => e.stopPropagation());
-    b.addEventListener("click", (e) => { e.stopPropagation(); fn(); });
+    // a button's click is no tab click: it doesn't make a double-click with one
+    b.addEventListener("click", (e) => { e.stopPropagation(); lastClick = null; fn(); });
     return b;
   }
 

@@ -1,12 +1,12 @@
-// Rectangles on the playground's desktop (web/desk/desktop.js): keeping a window reachable, and
-// rects as fractions of the desktop. No DOM: a rectangle is { x, y, w, h } in CSS pixels, the
+// Rectangles on the playground's desktop (web/desk/desktop.js): keeping a floating window
+// reachable, and rects as fractions of the desktop. No DOM: a rectangle is { x, y, w, h } in CSS pixels, the
 // desktop { w, h }.
 
 export const MIN_W = 200, MIN_H = 60;
 /** The height of a window's title bar: it stays on the desktop however far the window is dragged. */
-export const TITLE_H = 26;
+const TITLE_H = 26;
 /** How much of a window's width stays on the desktop. */
-export const KEEP_W = 80;
+const KEEP_W = 80;
 
 /** r with at least the minimum size and its title bar on the desktop. */
 export function clampRect(r, desk) {

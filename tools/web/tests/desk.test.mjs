@@ -1,7 +1,7 @@
 // The playground's desktop (web/desk/): rects, the event bus, the docked areas' model and the
 // desktop itself through a stand-in DOM.
 import { test, assert, assertEqual } from "../harness.mjs";
-import { MIN_W, MIN_H, TITLE_H, KEEP_W, clampRect, toFractions, fromFractions } from "../../../web/desk/geometry.js";
+import { MIN_W, MIN_H, clampRect, toFractions, fromFractions } from "../../../web/desk/geometry.js";
 import { createBus } from "../../../web/desk/bus.js";
 
 import * as docks from "../../../web/desk/docks.js";
@@ -10,8 +10,9 @@ const desk = { w: 1000, h: 600 };
 
 test("desk: a window keeps its minimum size and its title bar on the desktop", () => {
   assertEqual(clampRect({ x: 10, y: 10, w: 50, h: 20 }, desk), { x: 10, y: 10, w: MIN_W, h: MIN_H }, "minimum");
-  assertEqual(clampRect({ x: -900, y: -50, w: 300, h: 200 }, desk), { x: KEEP_W - 300, y: 0, w: 300, h: 200 }, "left and top");
-  assertEqual(clampRect({ x: 2000, y: 900, w: 300, h: 200 }, desk), { x: desk.w - KEEP_W, y: desk.h - TITLE_H, w: 300, h: 200 }, "right and bottom");
+  // 80 px of its width and its 26 px title bar stay on the desktop
+  assertEqual(clampRect({ x: -900, y: -50, w: 300, h: 200 }, desk), { x: 80 - 300, y: 0, w: 300, h: 200 }, "left and top");
+  assertEqual(clampRect({ x: 2000, y: 900, w: 300, h: 200 }, desk), { x: desk.w - 80, y: desk.h - 26, w: 300, h: 200 }, "right and bottom");
 });
 
 test("desk: fractions of the desktop and back", () => {
@@ -477,8 +478,9 @@ test("desk: a tab drag is cancelled by Escape, by a drop off the strips, and is 
   assert(!t.root.children.some((c) => c.classList.contains("tab-ghost")), "Escape drops the ghost");
   mem.fire("pointerup", { clientX: 100, clientY: 10 });
   assertEqual(kindsIn(d).center, ["output", "memory"], "and nothing moved");
-  dragTab(t, tabEl(d, "center", "memory"), 100, d.area("left").host);
-  assertEqual(kindsIn(d).center, ["output", "memory"], "a drop over a body moves nothing (yet)");
+  dragTab(t, tabEl(d, "center", "memory"), 1100, null);
+  assertEqual(kindsIn(d).center, ["output", "memory"], "a drop outside the desktop moves nothing");
+  assertEqual(d.dump().floating, [], "and floats nothing");
   assert(!t.root.classList.contains("dragging"), "the drag is over");
   const out = tabEl(d, "center", "output");
   t.page.document.pointAt(() => d.area("left").strip);
@@ -905,6 +907,11 @@ test("docks: parsing drops bad items, fills in missing areas and clamps selected
   assertEqual(l.areas.center, { tabs: [], selected: 0 }, "a missing area is empty");
   assertEqual(l.floating, [{ kind: "tool", state: {}, detached: false, rect: { x: 0, y: 0, w: 0.5, h: 0.5 } }],
     "floating windows without a rectangle of numbers are dropped");
+  const from = (v) => docks.parseLayout(JSON.stringify({
+    version: 2, sizes: sz, areas: {}, floating: [{ kind: "tool", rect: { x: 0, y: 0, w: 1, h: 1 }, from: v }],
+  })).floating[0].from;
+  assertEqual([from("left"), from("bottom"), from("nowhere"), from(3), from(undefined)], ["left", "bottom", undefined, undefined, undefined],
+    "a floating window keeps the area it came from when it is one");
 });
 
 function fakeStorage(init = {}) {
@@ -1164,4 +1171,373 @@ test("desk: a splitter keeps where it was grabbed, and a double-click resets onl
   assertEqual(d.dump().sizes, { left: 0.4, right: 0.26, bottom: docks.defaultLayout("edit").sizes.bottom }, "bottom back to edit's default, the others kept");
   d.splitter("right").fire("dblclick");
   assertEqual(d.dump().sizes.right, docks.defaultLayout("edit").sizes.right, "right too");
+});
+
+// ---- floating tabs (web/desk/float.js) ----
+
+// a tab's floating window: { el, body, bar, rect }
+const win = (d, kind, n = 0) => d.float(d.find(kind)[n]);
+const fbtn = (w, cls) => w.bar.children.find((c) => c.classList.contains(cls)) ?? null;
+const edge = (w, e) => w.el.children.find((c) => c.dataset.edge === e);
+// selects the tab (a click long after any other), then clicks its ⇱
+let clock = 0;
+function floatTab(d, area, kind) {
+  tabEl(d, area, kind).fire("click", { timeStamp: (clock += 10000) });
+  button(tabEl(d, area, kind), "tab-float").fire("click", { timeStamp: (clock += 10000) });
+}
+const zOf = (w) => Number(w.el.style.zIndex);
+
+test("desk: ⇱ floats a tab near the middle, cascading; its area folds if it was the last", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output"], right: ["memory"], bottom: ["reference"] }));
+  const d = started(t);
+  const sel = tabEl(d, "right", "memory");
+  assert(button(sel, "tab-float"), "the selected tab has ⇱");
+  assertEqual(sel.children.slice(1).map((c) => c.textContent), ["⇱", "⧉", "×"], "beside ⧉ and ×");
+  floatTab(d, "right", "memory");
+  assertEqual(kindsIn(d).right, [], "it leaves its strip");
+  assert(d.area("right").el.hidden, "which folds");
+  assertEqual(d.dump().floating, ["memory"], "it floats");
+  const w = win(d, "memory");
+  assert(w.el.parentElement === t.root && w.el.classList.contains("float") && w.el.classList.contains("cat-inspect"), "a window in the desktop, in its colour");
+  assertEqual(w.rect, { x: 260, y: 120, w: 480, h: 360 }, "480x360 in the middle");
+  assert(d.body(d.find("memory")[0]).parentElement === w.body, "its body moved into the window");
+  assertEqual(d.body(d.find("memory")[0]).hidden, false, "and shows");
+  assertEqual(w.bar.children[0].textContent, "Memory", "titled");
+  assertEqual(w.bar.children.slice(1).map((c) => c.textContent), ["⇲", "⧉", "×"], "with ⇲ ⧉ ×");
+  floatTab(d, "bottom", "reference");
+  assertEqual(win(d, "reference").rect, { x: 284, y: 144, w: 480, h: 360 }, "the next one 24 px further");
+  assert(zOf(win(d, "reference")) > zOf(w), "on top");
+  floatTab(d, "left", "editor");
+  assert(!fbtn(win(d, "editor"), "float-close"), "the editor's window has no ×");
+  d.saveNow();
+  assertEqual(saved(t.storage).floating.map((x) => x.kind), ["memory", "reference", "editor"], "saved, bottom first");
+});
+
+test("desk: double-clicking a tab floats it; its buttons and slow clicks don't", () => {
+  const t = fakePage({ allowPopups: false });
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory", "reference"] }));
+  const d = started(t);
+  tabEl(d, "center", "memory").fire("click", { timeStamp: 1000 });
+  tabEl(d, "center", "memory").fire("click", { timeStamp: 1200 }); // the strip was redrawn in between
+  assertEqual(d.dump().floating, ["memory"], "two clicks on the same tab float it");
+  tabEl(d, "center", "output").fire("click", { timeStamp: 2000 });
+  tabEl(d, "center", "output").fire("click", { timeStamp: 2600 });
+  assertEqual(d.dump().floating, ["memory"], "too slow: two selections");
+  tabEl(d, "center", "reference").fire("click", { timeStamp: 3000 });
+  button(tabEl(d, "center", "reference"), "tab-detach").fire("click", { timeStamp: 3100 });
+  button(tabEl(d, "center", "reference"), "tab-detach").fire("click", { timeStamp: 3200 });
+  assertEqual(d.dump().floating, ["memory"], "a double-click on a button floats nothing");
+  tabEl(d, "center", "reference").fire("click", { timeStamp: 3300 });
+  assertEqual(d.dump().floating, ["memory"], "nor does a click on the tab after one on its button");
+  tabEl(d, "center", "output").fire("click", { timeStamp: 4000 });
+  tabEl(d, "center", "reference").fire("click", { timeStamp: 4100 });
+  assertEqual(d.dump().floating, ["memory"], "nor clicks on two tabs");
+});
+
+test("desk: a tab dropped over an area's body floats with its title bar under the pointer, clamped", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory", "reference"] }));
+  const d = started(t);
+  dragTab(t, tabEl(d, "center", "memory"), 500, d.area("center").host, { y: 300 });
+  assertEqual(d.dump().floating, ["memory"], "it floats");
+  assertEqual(win(d, "memory").rect, { x: 460, y: 288, w: 480, h: 360 }, "the title bar under the pointer");
+  assert(dragLeft(t), "the drag is over");
+  dragTab(t, tabEl(d, "center", "reference"), 990, null, { y: 590 });
+  assertEqual(win(d, "reference").rect, { x: 1000 - 80, y: 600 - 26, w: 480, h: 360 }, "clamped to the desktop");
+  dragTab(t, tabEl(d, "center", "output"), 500, null, { y: 700 });
+  assertEqual(kindsIn(d).center, ["output"], "a drop below the desktop cancels");
+});
+
+// moves a floating window's title bar from (x0, y0) to (x, y), over `over`
+function dragBar(t, w, x0, y0, x, y, over, { end = "pointerup" } = {}) {
+  t.page.document.pointAt(() => over);
+  w.bar.fire("pointerdown", { clientX: x0, clientY: y0 });
+  w.bar.fire("pointermove", { clientX: x, clientY: y });
+  if (end) t.page.document.fire(end, { clientX: x, clientY: y });
+}
+
+test("desk: a floating window dragged onto a strip docks there, at the pointer", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor", "output"], center: ["memory", "reference"] }));
+  const d = started(t);
+  floatTab(d, "center", "memory");
+  const w = win(d, "memory"), [mem] = d.find("memory");
+  boxes(d, "left");
+  dragBar(t, w, 300, 130, 120, 10, d.area("left").strip, { end: null });
+  assert(w.el.classList.contains("moving"), "the window is marked moving (it lets the pointer through)");
+  assert(d.area("left").strip.classList.contains("over") && d.area("center").strip.classList.contains("drop"), "the strips light up");
+  assertEqual(t.root.children.filter((c) => c.classList.contains("drop-strip")).map((c) => c.dataset.area).sort(), ["bottom", "right"], "and the folded areas' strips");
+  t.page.document.fire("pointerup", { clientX: 120, clientY: 10 });
+  assertEqual(kindsIn(d).left, ["editor", "memory", "output"], "docked between");
+  assertEqual(d.dump().areas.left.selected, 1, "selected");
+  assertEqual(d.dump().floating, [], "no longer floating");
+  assert(!w.el.parentElement, "its window is gone");
+  assert(d.body(mem).parentElement === d.area("left").host && !d.body(mem).hidden, "its body is in the area, shown");
+  assert(dragLeft(t), "nothing is lit");
+  floatTab(d, "left", "memory");
+  dragBar(t, win(d, "memory"), 300, 130, 980, 300, null, { end: null });
+  const right = t.root.children.find((c) => c.classList.contains("drop-strip") && c.dataset.area === "right");
+  t.page.document.pointAt(() => right);
+  t.page.document.fire("pointerup", { clientX: 980, clientY: 300 });
+  assertEqual(kindsIn(d).right, ["memory"], "a folded area's strip docks it there");
+  assert(!d.area("right").el.hidden, "and unfolds it");
+});
+
+test("desk: a floating window dragged elsewhere moves, clamped, and stays floating", () => {
+  const t = fakePage();
+  const timers = [];
+  t.page.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory"] }));
+  const d = started(t);
+  floatTab(d, "center", "memory");
+  const w = win(d, "memory");
+  w.bar.fire("pointerdown", { clientX: 300, clientY: 130 });
+  w.bar.fire("pointerup", { clientX: 300, clientY: 130 });
+  assert(!d.area("left").strip.classList.contains("drop"), "a click on the title lights nothing");
+  dragBar(t, w, 300, 130, 400, 180, d.area("center").host);
+  assertEqual(w.rect, { x: 360, y: 170, w: 480, h: 360 }, "moved with the pointer");
+  assertEqual(d.dump().floating, ["memory"], "still floating");
+  assert(!w.el.classList.contains("moving") && dragLeft(t), "nothing lit");
+  timers.pop()();
+  assertEqual(saved(t.storage).floating[0].rect, { x: 0.36, y: 170 / 600, w: 0.48, h: 0.6 }, "saved as fractions");
+  dragBar(t, w, 400, 180, 5000, 5000, null);
+  assertEqual(w.rect, { x: 920, y: 574, w: 480, h: 360 }, "its title bar stays on the desktop");
+  dragBar(t, w, 950, 580, -5000, -5000, null);
+  assertEqual(w.rect, { x: 80 - 480, y: 0, w: 480, h: 360 }, "on both sides");
+});
+
+test("desk: ⇲ docks a floating window where it came from, or in its home area", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor", "memory"], center: ["output"] }));
+  const d = started(t);
+  floatTab(d, "left", "memory");
+  fbtn(win(d, "memory"), "float-dock").fire("click");
+  assertEqual(kindsIn(d).left, ["editor", "memory"], "back at the end of the strip it came from");
+  assertEqual(d.dump().areas.left.selected, 1, "selected");
+  const l = layoutOf({ left: ["editor"], center: ["output"] });
+  l.floating = [
+    { kind: "memory", state: {}, detached: false, rect: { x: 0.1, y: 0.1, w: 0.4, h: 0.5 } },
+    { kind: "reference", state: {}, detached: false, rect: { x: 0.2, y: 0.2, w: 0.4, h: 0.5 }, from: "left" },
+  ];
+  const t2 = fakePage();
+  store(t2, "edit", l);
+  const d2 = started(t2);
+  fbtn(win(d2, "memory"), "float-dock").fire("click");
+  assertEqual(kindsIn(d2).bottom, ["memory"], "never docked: its home");
+  fbtn(win(d2, "reference"), "float-dock").fire("click");
+  assertEqual(kindsIn(d2).left, ["editor", "reference"], "the area the layout says it came from");
+});
+
+test("desk: a floating window is resized from its edges and corners, clamped", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory"] }));
+  const d = started(t);
+  floatTab(d, "center", "memory");
+  const w = win(d, "memory"), doc = t.page.document;
+  const pull = (e, dx, dy) => {
+    edge(w, e).fire("pointerdown", { clientX: 500, clientY: 300 });
+    doc.fire("pointermove", { clientX: 500 + dx, clientY: 300 + dy });
+    doc.fire("pointerup", { clientX: 500 + dx, clientY: 300 + dy });
+  };
+  pull("se", 100, 40);
+  assertEqual(w.rect, { x: 260, y: 120, w: 580, h: 400 }, "the corner follows");
+  pull("se", -2000, -2000);
+  assertEqual(w.rect, { x: 260, y: 120, w: MIN_W, h: MIN_H }, "not under the minimum");
+  pull("e", 300, 0);
+  pull("s", 0, 300);
+  pull("w", 2000, 0);
+  assertEqual(w.rect, { x: 260 + 300, y: 120, w: MIN_W, h: 360 }, "west: the right edge stays put at the minimum");
+  pull("n", 0, 2000);
+  assertEqual(w.rect, { x: 560, y: 120 + 300, w: MIN_W, h: MIN_H }, "north: the bottom edge stays put");
+  pull("nw", -100, -100);
+  assertEqual(w.rect, { x: 460, y: 320, w: 300, h: 160 }, "north-west");
+  pull("n", 0, -2000);
+  assertEqual(w.rect.y, 0, "not above the desktop");
+  d.saveNow();
+  assertEqual(saved(t.storage).floating[0].rect.w, 0.3, "saved");
+});
+
+test("desk: clicking a floating window raises it; focus and open raise it too", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output"], bottom: ["memory", "reference"] }));
+  const d = started(t);
+  floatTab(d, "bottom", "memory");
+  floatTab(d, "bottom", "reference");
+  const m = win(d, "memory"), r = win(d, "reference");
+  assertEqual(d.dump().floating, ["memory", "reference"], "bottom first");
+  m.body.fire("pointerdown");
+  assertEqual(d.dump().floating, ["reference", "memory"], "a click raises it");
+  assert(zOf(m) > zOf(r), "above the other");
+  d.focus(d.find("reference")[0]);
+  assertEqual(d.dump().floating, ["memory", "reference"], "focus raises");
+  floatTab(d, "center", "output");
+  d.focus(d.find("memory")[0]);
+  d.open("output");
+  assertEqual(d.dump().floating, ["reference", "memory", "output"], "open of a single kind raises it");
+  assertEqual(d.dump().areas.left, { kinds: ["editor"], selected: 0 }, "and leaves the areas alone");
+});
+
+test("desk: floating windows are saved and restored, rects as fractions, with where they came from", () => {
+  const t = fakePage();
+  const d = started(t);
+  d.open("memory", { address: 16 });
+  floatTab(d, "bottom", "memory");
+  d.open("reference", { word: "lw" });
+  dragTab(t, tabEl(d, "right", "reference"), 300, d.area("left").host, { y: 200 });
+  d.saveNow();
+  const l = saved(t.storage);
+  assertEqual(l.floating, [
+    { kind: "memory", state: { address: 16 }, detached: false, rect: { x: 0.26, y: 0.2, w: 0.48, h: 0.6 }, from: "bottom" },
+    { kind: "reference", state: { word: "lw" }, detached: false, rect: { x: 0.26, y: 188 / 600, w: 0.48, h: 0.6 }, from: "right" },
+  ], "bottom first, with fractions and their areas");
+  const t2 = fakePage();
+  t2.storage.setItem("necro.layout.edit", t.storage.getItem("necro.layout.edit"));
+  const d2 = started(t2);
+  assertEqual(d2.dump().floating, ["memory", "reference"], "floating again");
+  assertEqual(win(d2, "reference").rect, { x: 260, y: 188, w: 480, h: 360 }, "where they were");
+  assertEqual(kindsIn(d2), kindsIn(d), "the areas too");
+  assertEqual(t2.log.filter((x) => x[0] === "mount").length, 4, "each tab mounted once");
+  fbtn(win(d2, "reference"), "float-dock").fire("click");
+  assertEqual(kindsIn(d2).right, ["reference"], "from is kept");
+  const t3 = fakePage();
+  const v2 = layoutOf({ left: ["editor"], center: ["output"] });
+  v2.floating = [{ kind: "memory", state: {}, detached: false, rect: { x: 0.1, y: 0.1, w: 0.4, h: 0.5 } }];
+  store(t3, "edit", v2);
+  const d3 = started(t3);
+  assertEqual(win(d3, "memory").rect, { x: 100, y: 60, w: 400, h: 300 }, "a stored v2 layout's floating window");
+  t3.resize(2000, 1200);
+  assertEqual(win(d3, "memory").rect, { x: 200, y: 120, w: 800, h: 600 }, "scaled with the desktop");
+  t3.resize(300, 200);
+  t3.resize(1000, 600);
+  assertEqual(win(d3, "memory").rect, { x: 100, y: 60, w: 400, h: 300 }, "re-clamped from its fractions, not from a clamped rect");
+});
+
+test("desk: a floating tab the layout places is reused, wherever it goes", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output"], bottom: ["memory"] }));
+  const d = started(t);
+  const [mem] = d.find("memory");
+  floatTab(d, "bottom", "memory");
+  d.setMode("psx");
+  assertEqual(d.find("memory"), [mem], "the same tab");
+  assertEqual(kindsIn(d).bottom, ["timeline", "memory"], "docked where the next mode's layout puts it");
+  assertEqual(d.dump().floating, [], "not floating");
+  assert(!t.root.children.some((c) => c.classList.contains("float")), "no window left");
+});
+
+test("desk: Reset docks the floating tabs the default doesn't place into their home areas", () => {
+  const t = fakePage(), d = started(t);
+  d.open("memory");
+  floatTab(d, "bottom", "memory");
+  d.open("reference");
+  floatTab(d, "right", "reference");
+  floatTab(d, "center", "output");
+  d.reset();
+  assertEqual(kindsIn(d), { left: ["editor"], center: ["output"], right: ["reference"], bottom: ["memory"] }, "the default, the rest home");
+  assertEqual(d.dump().floating, [], "nothing floats");
+  assert(!t.root.children.some((c) => c.classList.contains("float")), "no windows");
+});
+
+test("desk: a mode switch closes the floating panels of other modes", () => {
+  const t = fakePage(), d = started(t);
+  d.setMode("psx");
+  floatTab(d, "right", "registers");
+  d.open("reference");
+  floatTab(d, "right", "reference");
+  d.setMode("edit");
+  assertEqual(d.find("registers"), [], "the CPU's window closes");
+  assertEqual(d.dump().floating, ["reference"], "a panel of both modes stays floating");
+  assert(t.root.children.filter((c) => c.classList.contains("float")).length === 1, "one window");
+});
+
+test("desk: on a small screen floating tabs are at the end of the strip, and float again when wide", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory"] }));
+  const d = started(t);
+  floatTab(d, "center", "memory");
+  const w = win(d, "memory"), [mem] = d.find("memory");
+  const before = t.storage.getItem("necro.layout.edit");
+  t.page.narrow(true);
+  assert(w.el.hidden, "the window is hidden");
+  const strip = d.area("compact").strip.children;
+  assertEqual(strip.map((x) => x.dataset.kind), ["editor", "output", "memory"], "the floating tab last");
+  assert(strip.every((x) => !button(x, "tab-float")), "no ⇱");
+  strip[2].fire("click");
+  assertEqual(d.dump().compact, "memory", "picked");
+  const host = d.body(mem).parentElement;
+  assert(docks.AREAS.some((a) => d.area(a).host === host && !d.area(a).el.hidden), "its body shows in the shown area");
+  assertEqual(d.body(mem).hidden, false, "shown");
+  assertEqual(["editor", "output"].filter((k) => !d.body(d.find(k)[0]).hidden), [], "alone");
+  w.bar.fire("pointerdown", { clientX: 300, clientY: 130 });
+  w.bar.fire("pointermove", { clientX: 400, clientY: 230 });
+  t.page.document.fire("pointerup", { clientX: 400, clientY: 230 });
+  assertEqual(w.rect, { x: 260, y: 120, w: 480, h: 360 }, "no moving");
+  d.area("compact").strip.children[1].fire("click", { timeStamp: 0 });
+  d.area("compact").strip.children[1].fire("click", { timeStamp: 10 });
+  assertEqual(d.dump().floating, ["memory"], "double-clicking floats nothing");
+  d.saveNow();
+  assertEqual(t.storage.getItem("necro.layout.edit"), before, "nothing saved");
+  t.page.narrow(false);
+  assert(!w.el.hidden, "the window is back");
+  assert(d.body(mem).parentElement === w.body && !d.body(mem).hidden, "with its body");
+  assertEqual(w.rect, { x: 260, y: 120, w: 480, h: 360 }, "where it was");
+});
+
+test("desk: a floating window detaches, stays as a placeholder, and takes its body back", () => {
+  const t = fakePage();
+  t.page.requestAnimationFrame = (fn) => { fn(); return 0; };
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory"] }));
+  const d = started(t);
+  floatTab(d, "center", "memory");
+  const w = win(d, "memory"), [mem] = d.find("memory");
+  fbtn(w, "float-detach").fire("click");
+  assertEqual(t.popups.length, 1, "a popup");
+  assert(t.popups[0].document.body.children[0] === d.body(mem), "with its body");
+  assert(w.el.parentElement === t.root && w.el.classList.contains("detached"), "the window stays, marked");
+  const note = w.body.children.find((c) => c.classList.contains("area-note"));
+  assert(note && !note.hidden && /own browser window/.test(note.textContent), "with the note");
+  assert(fbtn(w, "float-detach").hidden, "and no ⧉");
+  d.saveNow();
+  assertEqual(saved(t.storage).floating[0].detached, true, "saved detached");
+  note.fire("click");
+  assertEqual(t.popups[0].focused, 1, "a click on it brings its window forward");
+  d.focus(mem);
+  assertEqual(t.popups[0].focused, 2, "so does focus");
+  t.log.length = 0;
+  t.popups[0].close();
+  assert(d.body(mem).parentElement === w.body && !d.body(mem).hidden, "back in the floating window");
+  assert(note.hidden && !w.el.classList.contains("detached"), "no note");
+  assert(t.log.some((x) => x[0] === "resized"), "told its size");
+});
+
+test("desk: a floating window that was detached waits, and its dashed ⧉ detaches it again", () => {
+  const t = fakePage();
+  const l = layoutOf({ left: ["editor"], center: ["output"] });
+  l.floating = [{ kind: "memory", state: {}, detached: true, rect: { x: 0.1, y: 0.1, w: 0.4, h: 0.5 } }];
+  store(t, "edit", l);
+  const d = started(t);
+  assert(t.toasts.some((x) => /1 panel was/.test(x)), "the toast");
+  const w = win(d, "memory");
+  assert(fbtn(w, "float-detach").classList.contains("pending"), "its ⧉ is dashed");
+  d.saveNow();
+  assertEqual(saved(t.storage).floating[0].detached, true, "still detached in the layout");
+  fbtn(w, "float-detach").fire("click");
+  assertEqual(t.popups.length, 1, "a click detaches it");
+  assert(!fbtn(w, "float-detach").classList.contains("pending"), "no longer waiting");
+});
+
+test("desk: closing a floating tab takes its window away", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory"] }));
+  const d = started(t);
+  floatTab(d, "center", "memory");
+  const w = win(d, "memory"), [mem] = d.find("memory");
+  fbtn(w, "float-close").fire("click");
+  assertEqual(d.find("memory"), [], "closed");
+  assert(t.log.some((x) => x[0] === "unmount" && x[2] === mem), "unmounted");
+  assert(!w.el.parentElement, "its window is gone");
+  assertEqual(d.dump().floating, [], "nothing floats");
+  d.saveNow();
+  assertEqual(saved(t.storage).floating, [], "saved");
 });

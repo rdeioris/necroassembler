@@ -183,9 +183,28 @@
   #desktop.dragging, #desktop.dragging * { cursor:grabbing !important; }
   .tabs.drop { background:#7dff4f10; box-shadow:inset 0 0 0 1px #7dff4f55; }
   .tabs.drop.over { background:#7dff4f2a; box-shadow:inset 0 0 0 2px var(--glow); }
-  .drop-strip { position:absolute; z-index:5; border:2px dashed #7dff4f80; border-radius:4px; background:#10140fd0; }
+  .drop-strip { position:absolute; z-index:900; border:2px dashed #7dff4f80; border-radius:4px; background:#10140fd0; }
   .drop-strip.over { border-color:var(--glow); background:#7dff4f30; }
-  .tab-ghost { position:absolute; z-index:10; pointer-events:none; display:flex; align-items:center; height:28px; padding:0 12px; background:var(--panel); border:1px solid var(--line); border-top:2px solid var(--cat, var(--glow)); border-radius:3px; color:#fff; font-size:12px; white-space:nowrap; box-shadow:0 8px 24px #000b; opacity:.95; }
+  .tab-ghost { position:absolute; z-index:1000; pointer-events:none; display:flex; align-items:center; height:28px; padding:0 12px; background:var(--panel); border:1px solid var(--line); border-top:2px solid var(--cat, var(--glow)); border-radius:3px; color:#fff; font-size:12px; white-space:nowrap; box-shadow:0 8px 24px #000b; opacity:.95; }
+  /* floating tabs (web/desk/float.js): windows above the areas, their title bars in their category's colour */
+  .float { position:absolute; z-index:10; display:flex; flex-direction:column; min-width:0; min-height:0; background:var(--bg); border:1px solid var(--cat); box-shadow:0 10px 32px #000c; }
+  .float[hidden] { display:none; }
+  .float.moving { pointer-events:none; opacity:.85; }
+  .float-title { display:flex; align-items:center; gap:2px; height:26px; flex:none; padding:0 4px 0 10px; background:var(--cat); color:var(--bg); font-size:12px; font-weight:600; cursor:move; user-select:none; touch-action:none; }
+  .float-name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .float.detached .float-name { font-style:italic; }
+  .float-btn { padding:0 5px; border:0; border-radius:3px; background:none; color:var(--bg); font-size:12px; font-weight:600; line-height:18px; }
+  .float-btn:hover { background:#0003; }
+  .float-btn[hidden] { display:none; }
+  .float-btn.pending { outline:1px dashed var(--bg); outline-offset:-2px; }
+  .float-body { position:relative; flex:1; min-height:0; overflow:hidden; }
+  .float-note { cursor:pointer; }
+  .float-edge { position:absolute; z-index:1; touch-action:none; }
+  .float-n, .float-s { left:8px; right:8px; height:6px; cursor:ns-resize; } .float-n { top:-3px; } .float-s { bottom:-3px; }
+  .float-e, .float-w { top:8px; bottom:8px; width:6px; cursor:ew-resize; } .float-e { right:-3px; } .float-w { left:-3px; }
+  .float-ne, .float-nw, .float-se, .float-sw { width:12px; height:12px; }
+  .float-ne { top:-4px; right:-4px; cursor:nesw-resize; } .float-sw { bottom:-4px; left:-4px; cursor:nesw-resize; }
+  .float-nw { top:-4px; left:-4px; cursor:nwse-resize; } .float-se { bottom:-4px; right:-4px; cursor:nwse-resize; }
   /* small screens (web/desk/desktop.js): every tab in one strip, one panel filling the desktop */
   .compact-strip { left:0; top:0; right:0; height:28px; border:0; }
   .compact-strip > .area-body { display:none; }

@@ -136,7 +136,8 @@ export function clampSizes(sizes, occupied, desk) {
 // ---- saved layouts (version 2) ----
 
 /** A layout as stored: { version: 2, sizes, areas: { left: { tabs, selected }, ... }, floating }.
- * A tab is { kind, state, detached }; a floating one adds rect, in fractions of the desktop. */
+ * A tab is { kind, state, detached }; a floating one adds rect, in fractions of the desktop, and
+ * from, the area it docks back into (none: its home). Floating ones are listed bottom first. */
 export const serializeLayout = (l) => JSON.stringify({
   version: LAYOUT_VERSION, sizes: l.sizes, areas: l.areas, floating: l.floating,
 });
@@ -166,7 +167,10 @@ export function parseLayout(text) {
   const isRect = (r) => isObject(r) && ["x", "y", "w", "h"].every((k) => isNum(r[k]));
   const floating = (v.floating ?? [])
     .filter((t) => isObject(t) && typeof t.kind === "string" && isRect(t.rect))
-    .map((t) => ({ ...toItem(t), rect: { x: t.rect.x, y: t.rect.y, w: t.rect.w, h: t.rect.h } }));
+    .map((t) => ({
+      ...toItem(t), rect: { x: t.rect.x, y: t.rect.y, w: t.rect.w, h: t.rect.h },
+      ...(AREAS.includes(t.from) ? { from: t.from } : {}),
+    }));
   return {
     version: LAYOUT_VERSION, sizes: { left: v.sizes.left, right: v.sizes.right, bottom: v.sizes.bottom }, areas, floating,
   };
