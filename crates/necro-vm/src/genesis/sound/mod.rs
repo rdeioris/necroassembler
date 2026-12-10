@@ -1,6 +1,6 @@
-//! The sound chips' registers, decoded. The YM2612 has no synthesis yet: its writes are stored and
-//! turned into text on the `YM` lane, and its status always reads 0 (not busy, its timers
-//! stopped). The PSG's writes are decoded the same way onto the `PSG` lane and also synthesised by
+//! The sound chips' registers, decoded. The YM2612's writes go to the chip (`ym/`: its registers,
+//! busy flag, timers and status; no synthesis yet), clocked by `Sound::ym_tick` once per 68000
+//! tick, and are turned into text on the `YM` lane. The PSG's writes are decoded the same way onto the `PSG` lane and also synthesised by
 //! `psg.rs`, which `Sound::psg_step` clocks.
 //!
 //! The YM2612 has two ports of 256 registers each: a write to the address port ($A04000 for port
@@ -15,15 +15,15 @@
 //! Channel 3 is the noise: its `t` = 0 register is the noise control.
 
 pub mod psg;
+pub mod ym;
 
 use crate::{Component, Lane, Reader, Trace, Writer};
 use psg::Psg;
+use ym::Ym2612;
 
 pub struct Sound {
-    /// The register each YM2612 port selected last.
-    pub ym_addr: [u8; 2],
-    /// The YM2612's registers, by port.
-    pub ym: [[u8; 256]; 2],
+    /// The YM2612: its registers (and the register each port selected last), timers and status.
+    pub ym: Ym2612,
     /// The PSG's last latch byte.
     pub psg_latch: u8,
     /// The PSG's registers: tone periods 0-2, noise control, volumes of tones 0-2 and of the noise.
@@ -35,13 +35,7 @@ pub struct Sound {
 impl Default for Sound {
     fn default() -> Sound {
         // the PSG powers up with every volume off (15)
-        Sound {
-            ym_addr: [0; 2],
-            ym: [[0; 256]; 2],
-            psg_latch: 0,
-            psg: [0, 0, 0, 0, 15, 15, 15, 15],
-            synth: Psg::default(),
-        }
+        Sound { ym: Ym2612::default(), psg_latch: 0, psg: [0, 0, 0, 0, 15, 15, 15, 15], synth: Psg::default() }
     }
 }
 
@@ -56,27 +50,31 @@ fn channel_name(port: usize, reg: u8) -> Option<u8> {
 }
 
 impl Sound {
-    /// The YM2612's status: always not busy, both timers stopped.
+    /// The YM2612's status, read at any of its four addresses: bit 7 busy, bits 1-0 timers B and A.
     pub fn ym_status(&self) -> u8 {
-        0
+        self.ym.status()
+    }
+
+    /// One 68000 tick for the YM2612.
+    pub fn ym_tick(&mut self) {
+        self.ym.tick();
     }
 
     /// A byte written at `$A04000 + port`: 0 selects a register on port 0, 1 sets it, 2 and 3 are
     /// the same for port 1. Setting one is a point on the `YM` lane. (`port` is the low two bits of the address.)
     pub fn ym_write(&mut self, port: u8, v: u8, trace: &mut Trace, cycle: u64) {
         let p = (port >> 1 & 1) as usize;
+        let reg = self.ym.addr[p];
+        self.ym.write(port, v);
         if port & 1 == 0 {
-            self.ym_addr[p] = v;
             return;
         }
-        let reg = self.ym_addr[p];
-        self.ym[p][reg as usize] = v;
         trace.point(Lane::Ym, cycle, "ym", || self.ym_text(p, reg, v));
     }
 
     /// The register `reg` of port `p` just set to `v`, in words.
     fn ym_text(&self, p: usize, reg: u8, v: u8) -> String {
-        let rv = &self.ym[p];
+        let rv = &self.ym.regs[p];
         let unused = || format!("port {p} reg {reg:02X}h = {v:02X}h: not a register");
         if p == 0 {
             match reg {
@@ -217,12 +215,7 @@ impl Sound {
 
 impl Component for Sound {
     fn save(&self, w: &mut Writer) {
-        for b in self.ym_addr {
-            w.u8(b);
-        }
-        for port in &self.ym {
-            w.bytes(port);
-        }
+        self.ym.save(w);
         w.u8(self.psg_latch);
         for r in self.psg {
             w.u16(r);
@@ -231,12 +224,7 @@ impl Component for Sound {
     }
 
     fn restore(&mut self, r: &mut Reader) {
-        for b in self.ym_addr.iter_mut() {
-            *b = r.u8();
-        }
-        for port in self.ym.iter_mut() {
-            port.copy_from_slice(r.bytes());
-        }
+        self.ym.restore(r);
         self.psg_latch = r.u8();
         for v in self.psg.iter_mut() {
             *v = r.u16();
@@ -284,7 +272,7 @@ mod tests {
         w(&mut s, 1, 0xB5, 0xC0 | 0x13);
         w(&mut s, 0, 0xB0, 0x3D);
         w(&mut s, 0, 0x33, 1); // x3 is not a channel
-        assert_eq!(s.ym[1][0x40], 0x7F);
+        assert_eq!(s.ym.regs[1][0x40], 0x7F);
         assert_eq!(
             texts(&t),
             [
@@ -300,7 +288,7 @@ mod tests {
                 "port 0 reg 33h = 01h: not a register",
             ]
         );
-        assert_eq!(s.ym_status(), 0);
+        assert_eq!(s.ym_status(), 0x80, "busy after a data write");
     }
 
     #[test]
@@ -359,7 +347,8 @@ mod tests {
         let mut r = Reader::new(&w.buf);
         b.restore(&mut r);
         assert!(r.done());
-        assert_eq!((b.ym_addr, b.psg_latch, b.psg), (a.ym_addr, a.psg_latch, a.psg));
-        assert_eq!(b.ym[1][0xB4], 0xC7);
+        assert_eq!((b.psg_latch, b.psg), (a.psg_latch, a.psg));
+        assert_eq!(b.ym, a.ym);
+        assert_eq!(b.ym.regs[1][0xB4], 0xC7);
     }
 }

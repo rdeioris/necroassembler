@@ -106,6 +106,9 @@ impl Machine for Genesis {
         // the Z80's bank window takes the 68000's bus between its bus cycles, if no DMA has it
         let m68k_free = granted && !self.sys.vdp.wants_bus();
         self.sys.z80_tick(m68k_free, trace, self.cycle);
+        // the YM2612 after the Z80 and before the 68000 (the PSG steps inside `z80_tick`, on the
+        // Z80's clock)
+        self.sys.sound.ym_tick();
         self.sys.io.trace_pad(trace, self.cycle);
         self.cpu.tick(&mut self.sys, trace, self.cycle);
         self.sys.z80.stall_tick();

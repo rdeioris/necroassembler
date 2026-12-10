@@ -48,7 +48,10 @@ fn z80_bus() {
     assert!(!g.sys.z80.reset && !g.sys.z80.busreq, "released from reset, the bus given back");
     assert_eq!(g.sys.z80.bank, 0x1F8);
     assert_eq!(g.sys.z80.ram.read8(5), 0x11 + 5 * 7);
-    assert_eq!((g.sys.sound.ym[0][0x28], g.sys.sound.ym[1][0xB4], g.sys.sound.ym[0][0x44]), (0xF0, 0xC0, 0x20));
+    assert_eq!(
+        (g.sys.sound.ym.regs[0][0x28], g.sys.sound.ym.regs[1][0xB4], g.sys.sound.ym.regs[0][0x44]),
+        (0xF0, 0xC0, 0x20)
+    );
     assert_eq!(g.sys.sound.psg[0], 0x1AC);
     assert_eq!(g.sys.sound.psg[4..6], [15, 15]);
 }

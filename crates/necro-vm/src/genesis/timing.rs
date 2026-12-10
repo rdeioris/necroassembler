@@ -131,6 +131,10 @@ pub const VINT_PIXEL: [u16; 2] = [2, 4];
 pub const HINT_PIXEL: [u16; 2] = [0x10A, 0x14A];
 /// The line VINT is raised on, V28 and V30.
 pub const VINT_LINE: [u16; 2] = [224, 240];
+/// 68000 ticks the YM2612 stays busy after a data write: 32 of its internal cycles, each the 6
+/// ticks of its prescaler. ESTIMATE: Yamaha's manuals give the wait as a count of master cycles
+/// without fixing where it starts; Task 14 checks it against MAME and BlastEm.
+pub const YM_BUSY_TICKS: u16 = 32 * 6;
 // The V counter steps at `HINT_PIXEL` (H counter A5h in H40, 85h in H32), ahead of `line`, which
 // steps at `LINE_START_PIXEL`: from there to the line's end the HV counter shows the next line.
 // ESTIMATE, measured against BlastEm 1.0 with tests/vm/genesis/refresh.s's HV sweeps: the last

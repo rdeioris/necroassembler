@@ -619,6 +619,7 @@ impl Component for System {
 mod tests {
     use super::*;
     use crate::genesis::m68k::bus::{Access, Kind};
+    use crate::genesis::timing::YM_BUSY_TICKS;
 
     fn read(sys: &mut System, addr: u32, byte: bool) -> u16 {
         let a = Access { kind: Kind::Read, addr, byte, fc: 5, value: 0, rmw: false };
@@ -856,8 +857,13 @@ mod tests {
         write(&mut sys, 0xA0_4001, true, 0x01, &mut t);
         write(&mut sys, 0xA0_4002, true, 0xB4, &mut t);
         write(&mut sys, 0xA0_4003, true, 0xC0, &mut t);
-        assert_eq!((sys.sound.ym[0][0x28], sys.sound.ym[1][0xB4]), (1, 0xC0));
-        assert_eq!(read(&mut sys, 0xA0_4000, true), 0, "status: not busy");
+        assert_eq!((sys.sound.ym.regs[0][0x28], sys.sound.ym.regs[1][0xB4]), (1, 0xC0));
+        assert_eq!(read(&mut sys, 0xA0_4000, true), 0x80, "status: busy after a data write");
+        assert_eq!(read(&mut sys, 0xA0_4003, true), 0x80, "the same at port 1's addresses");
+        for _ in 0..YM_BUSY_TICKS {
+            sys.sound.ym_tick();
+        }
+        assert_eq!(read(&mut sys, 0xA0_4002, false), 0x0000, "status: not busy, on both halves of a word");
         for b in [0u16, 0, 0, 1, 1, 1, 1, 1, 1] {
             write(&mut sys, 0xA0_6000, true, b, &mut t);
         }

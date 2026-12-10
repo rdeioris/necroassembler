@@ -470,6 +470,43 @@ mod tests {
     }
 
     #[test]
+    fn the_z80_reads_the_yms_status_busy_and_timer_a_ticked_by_the_machine() {
+        // timer A = 3FFh: $24 = FFh (then LD A,($4000) ; LD ($1000),A keeps the status), $25 = 3;
+        // $27 = 05h loads and enables it; then the status is polled at port 1's address $4002
+        // until timer A's flag is up, and HALT
+        #[rustfmt::skip]
+        let z80 = [
+            0x3E, 0x24, 0x32, 0x00, 0x40, 0x3E, 0xFF, 0x32, 0x01, 0x40,
+            0x3A, 0x00, 0x40, 0x32, 0x00, 0x10,
+            0x3E, 0x25, 0x32, 0x00, 0x40, 0x3E, 0x03, 0x32, 0x01, 0x40,
+            0x3E, 0x27, 0x32, 0x00, 0x40, 0x3E, 0x05, 0x32, 0x01, 0x40,
+            0x3A, 0x02, 0x40, 0xE6, 0x01, 0x28, 0xF9, 0x76,
+        ];
+        let mut g = machine(&[], &z80);
+        let mut t = Trace::default();
+        let (mut loaded, mut flagged) = (None, None);
+        for _ in 0..2000 {
+            g.tick(&mut t);
+            if loaded.is_none() && g.sys.sound.ym.regs[0][0x27] == 0x05 {
+                loaded = Some(g.cycle());
+            }
+            if flagged.is_none() && g.sys.sound.ym_status() & 1 != 0 {
+                flagged = Some(g.cycle());
+                assert_eq!(g.sys.sound.ym.slot, 0, "at a sample's end");
+            }
+            if g.sys.z80.core.program() == Program::Halted {
+                break;
+            }
+        }
+        assert_eq!(g.sys.z80.core.program(), Program::Halted, "the poll saw timer A's flag");
+        assert_eq!(g.sys.z80.ram.read8(0x1000), 0x80, "busy just after a data write");
+        assert_eq!(g.sys.sound.ym_status() & 3, 1);
+        // the flag came within a sample of the load: the machine ticks the YM2612
+        let took = flagged.unwrap() - loaded.unwrap();
+        assert!((1..=144).contains(&took), "{took}");
+    }
+
+    #[test]
     fn the_z80s_psg_writes_show_on_the_psg_lane() {
         // LD A,$9F ; LD ($7F11),A ; LD A,$8C ; LD ($7F11),A ; LD A,$1A ; LD ($7F11),A ; HALT
         let z80 = [0x3E, 0x9F, 0x32, 0x11, 0x7F, 0x3E, 0x8C, 0x32, 0x11, 0x7F, 0x3E, 0x1A, 0x32, 0x11, 0x7F, 0x76];
