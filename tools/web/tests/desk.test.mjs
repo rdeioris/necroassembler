@@ -7,6 +7,8 @@ import {
 import { createBus } from "../../../web/desk/bus.js";
 import { DEFAULTS, MODE_OF, defaultLayout, layoutKey, loadLayout, saveLayout, matchWindows } from "../../../web/desk/layouts.js";
 
+import * as docks from "../../../web/desk/docks.js";
+
 const desk = { w: 1000, h: 600 };
 
 test("desk: a window keeps its minimum size and its title bar on the desktop", () => {
@@ -526,4 +528,243 @@ test("desk: a detached window's popup that reloads docks the window and is close
   assertEqual(popups[0].closed, true, "the empty popup is closed");
   desktop.saveNow();
   assertEqual(layoutOf(storage)[0].detached, false, "the window is docked");
+});
+
+// ---- docked areas: the pure model (web/desk/docks.js) ----
+
+const sz = { left: 0.3, right: 0.26, bottom: 0.28 };
+const all = { left: true, center: true, right: true, bottom: true };
+const rects = (occ) => docks.areaRects(sz, { ...all, ...occ }, desk);
+const split = (id, x, y, w, h, vertical) => ({ id, x, y, w, h, vertical });
+const sLeft = split("left", 300, 0, 6, 600, true);
+
+test("docks: all four areas shown, with their splitters between them", () => {
+  assertEqual(rects({}), {
+    left: { x: 0, y: 0, w: 300, h: 600 },
+    center: { x: 306, y: 0, w: 428, h: 426 },
+    right: { x: 740, y: 0, w: 260, h: 426 },
+    bottom: { x: 306, y: 432, w: 694, h: 168 },
+    splitters: [sLeft, split("right", 734, 0, 6, 426, true), split("bottom", 306, 426, 694, 6, false)],
+  }, "four");
+});
+
+test("docks: an empty area folds away and the others take its space", () => {
+  assertEqual(rects({ center: false }), {
+    left: { x: 0, y: 0, w: 300, h: 600 }, center: null,
+    right: { x: 306, y: 0, w: 694, h: 426 }, bottom: { x: 306, y: 432, w: 694, h: 168 },
+    splitters: [sLeft, split("bottom", 306, 426, 694, 6, false)],
+  }, "center empty: right takes the top");
+  assertEqual(rects({ right: false }), {
+    left: { x: 0, y: 0, w: 300, h: 600 }, center: { x: 306, y: 0, w: 694, h: 426 },
+    right: null, bottom: { x: 306, y: 432, w: 694, h: 168 },
+    splitters: [sLeft, split("bottom", 306, 426, 694, 6, false)],
+  }, "right empty: center takes the top");
+  assertEqual(rects({ center: false, right: false }), {
+    left: { x: 0, y: 0, w: 300, h: 600 }, center: null, right: null,
+    bottom: { x: 306, y: 0, w: 694, h: 600 }, splitters: [sLeft],
+  }, "both empty: bottom takes the whole right-hand part");
+  assertEqual(rects({ bottom: false }), {
+    left: { x: 0, y: 0, w: 300, h: 600 }, center: { x: 306, y: 0, w: 428, h: 600 },
+    right: { x: 740, y: 0, w: 260, h: 600 }, bottom: null,
+    splitters: [sLeft, split("right", 734, 0, 6, 600, true)],
+  }, "bottom empty: the top runs the full height");
+  assertEqual(rects({ left: false }), {
+    left: null, center: { x: 0, y: 0, w: 734, h: 426 },
+    right: { x: 740, y: 0, w: 260, h: 426 }, bottom: { x: 0, y: 432, w: 1000, h: 168 },
+    splitters: [split("right", 734, 0, 6, 426, true), split("bottom", 0, 426, 1000, 6, false)],
+  }, "left empty: the rest starts at the edge");
+});
+
+test("docks: only the left area, or none, leaves no splitter", () => {
+  assertEqual(rects({ center: false, right: false, bottom: false }), {
+    left: { x: 0, y: 0, w: 1000, h: 600 }, center: null, right: null, bottom: null, splitters: [],
+  }, "only left: the full desktop");
+  assertEqual(rects({ left: false, center: false, right: false }), {
+    left: null, center: null, right: null, bottom: { x: 0, y: 0, w: 1000, h: 600 }, splitters: [],
+  }, "only bottom");
+  const none = rects({ left: false, center: false, right: false, bottom: false });
+  assertEqual([none.left, none.center, none.right, none.bottom, none.splitters], [null, null, null, null, []], "nothing");
+});
+
+test("docks: splitters exist only between shown areas", () => {
+  const ids = (occ) => rects(occ).splitters.map((s) => s.id);
+  assertEqual(ids({}), ["left", "right", "bottom"], "all");
+  assertEqual(ids({ left: false }), ["right", "bottom"], "no left");
+  assertEqual(ids({ bottom: false, right: false }), ["left"], "left and center");
+  assertEqual(ids({ left: false, bottom: false }), ["right"], "center and right");
+  assertEqual(ids({ left: false, right: false }), ["bottom"], "center and bottom");
+});
+
+test("docks: clampSizes keeps every shown area at its minimum", () => {
+  const small = { left: 0.01, right: 0.01, bottom: 0.01 }, big = { left: 0.9, right: 0.9, bottom: 0.9 };
+  assertEqual(docks.clampSizes(small, all, desk), { left: 0.16, right: 0.16, bottom: 0.2 }, "minimums");
+  assertEqual(docks.clampSizes(big, all, desk), { left: 0.668, right: 0.16, bottom: 474 / 600 }, "maximums");
+  assertEqual(docks.clampSizes(sz, all, desk), sz, "in range: unchanged");
+  assertEqual(docks.clampSizes(big, { ...all, center: false }, desk), { left: 0.834, right: 0.9, bottom: 474 / 600 },
+    "right alone in the top row has no size to clamp; left leaves it a minimum");
+  assertEqual(docks.clampSizes(big, { left: true, center: false, right: false, bottom: false }, desk), big, "alone: unchanged");
+  assertEqual(docks.clampSizes(big, { ...all, bottom: false }, desk).bottom, 0.9, "no bottom: its size is kept");
+});
+
+test("docks: clampSizes on a desktop too small for the minimums shares it fairly, never negative", () => {
+  const out = docks.clampSizes(sz, all, { w: 300, h: 200 });
+  assertEqual(out, { left: 97 / 300, right: 96 / 300, bottom: 97 / 200 }, "shared");
+  for (const w of [0, 1, 50, 300]) for (const h of [0, 1, 50, 200]) {
+    const o = docks.clampSizes({ left: 5, right: -3, bottom: 9 }, all, { w, h });
+    assert(o.left >= 0 && o.right >= 0 && o.bottom >= 0, `non-negative on ${w}x${h}`);
+    assert(Object.values(o).every(Number.isFinite), `finite on ${w}x${h}`);
+  }
+});
+
+test("docks: the defaults are version 2 layouts, and a copy is handed out", () => {
+  assertEqual(docks.AREAS, ["left", "center", "right", "bottom"], "areas");
+  const kinds = (l, a) => l.areas[a].tabs.map((t) => t.kind);
+  const psx = docks.defaultLayout("psx");
+  assertEqual(psx.version, 2, "version");
+  assertEqual(psx.sizes, { left: 0.3, right: 0.26, bottom: 0.28 }, "psx sizes");
+  assertEqual(kinds(psx, "left"), ["editor", "output"], "psx left");
+  assertEqual(kinds(psx, "center"), ["psx-gpu"], "psx center");
+  assertEqual(kinds(psx, "right"), ["registers", "psx-gte", "psx-spu", "pad"], "psx right");
+  assertEqual(kinds(psx, "bottom"), ["timeline", "stop", "memory", "find"], "psx bottom");
+  const md = docks.defaultLayout("md");
+  assertEqual(kinds(md, "center"), ["md-vdp"], "md center");
+  assertEqual(kinds(md, "right"), ["registers", "pad"], "md right");
+  const edit = docks.defaultLayout("edit");
+  assertEqual(edit.sizes, { left: 0.5, right: 0.3, bottom: 0.3 }, "edit sizes");
+  assertEqual([kinds(edit, "left"), kinds(edit, "center"), kinds(edit, "right"), kinds(edit, "bottom")],
+    [["editor"], ["output"], [], []], "edit areas");
+  assertEqual(docks.defaultLayout("nonsense"), edit, "an unknown mode gets editing's");
+  assertEqual(psx.floating, [], "nothing floats");
+  psx.areas.left.tabs.pop();
+  assertEqual(kinds(docks.defaultLayout("psx"), "left"), ["editor", "output"], "a copy: the default is untouched");
+  assertEqual(docks.MODE_OF, { psx: "psx", genesis: "md" }, "MODE_OF");
+});
+
+test("docks: every kind has a home area and a category", () => {
+  assertEqual(docks.HOME.editor, "left", "editor");
+  assertEqual(docks.HOME["psx-gpu"], "center", "gpu");
+  assertEqual(docks.HOME.reference, "right", "reference");
+  assertEqual(docks.HOME.find, "bottom", "find");
+  assertEqual(docks.HOME["something-new"] ?? "right", "right", "unknown defaults at the call site");
+  assertEqual(docks.homeOf("something-new"), "right", "homeOf: unknown kinds go right");
+  assertEqual(docks.CATEGORY.editor, "code", "code");
+  assertEqual(docks.CATEGORY["psx-spu"], "machine", "machine");
+  assertEqual(docks.CATEGORY.memory, "inspect", "inspect");
+  assertEqual(docks.categoryOf("something-new"), "inspect", "unknown kinds are inspect");
+});
+
+test("docks: layouts round-trip, and v1, bad text and bad shapes don't parse", () => {
+  const layout = docks.defaultLayout("psx");
+  layout.areas.right.selected = 2;
+  layout.areas.left.tabs[0].detached = true;
+  layout.areas.bottom.tabs[1].state = { address: 4096 };
+  layout.floating = [{ kind: "tool", state: {}, detached: false, rect: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 } }];
+  assertEqual(docks.parseLayout(docks.serializeLayout(layout)), layout, "round trip");
+  assertEqual(docks.parseLayout("{"), null, "not JSON");
+  assertEqual(docks.parseLayout("null"), null, "null");
+  assertEqual(docks.parseLayout(JSON.stringify({ version: 1, windows: [] })), null, "version 1");
+  const ok = JSON.parse(docks.serializeLayout(layout));
+  const bad = (mut) => { const v = structuredClone(ok); mut(v); return docks.parseLayout(JSON.stringify(v)); };
+  assertEqual(bad((v) => { delete v.sizes; }), null, "no sizes");
+  assertEqual(bad((v) => { v.sizes.left = "a"; }), null, "a bad size");
+  assertEqual(bad((v) => { v.areas = []; }), null, "areas not an object");
+  assertEqual(bad((v) => { v.areas.left.tabs = "x"; }), null, "tabs not a list");
+  assertEqual(bad((v) => { v.floating = {}; }), null, "floating not a list");
+});
+
+test("docks: parsing drops bad items, fills in missing areas and clamps selected", () => {
+  const text = JSON.stringify({
+    version: 2, sizes: { left: 0.3, right: 0.2, bottom: 0.2 },
+    areas: {
+      left: { tabs: [{ kind: "editor" }, { kind: 7 }, null, { kind: "output", state: { a: 1 }, detached: 1 }], selected: 9 },
+      right: { tabs: [{ kind: "pad" }], selected: -4 },
+      bottom: { tabs: [], selected: 3 },
+    },
+    floating: [{ kind: "tool", rect: { x: 0, y: 0, w: 0.5, h: 0.5 } }, { kind: "tool", rect: { x: 0, y: 0, w: "a", h: 1 } }, { kind: "find" }],
+  });
+  const l = docks.parseLayout(text);
+  assertEqual(l.areas.left, {
+    tabs: [{ kind: "editor", state: {}, detached: false }, { kind: "output", state: { a: 1 }, detached: true }], selected: 1,
+  }, "bad items dropped, selected clamped down");
+  assertEqual(l.areas.right.selected, 0, "selected clamped up");
+  assertEqual(l.areas.bottom, { tabs: [], selected: 0 }, "empty area");
+  assertEqual(l.areas.center, { tabs: [], selected: 0 }, "a missing area is empty");
+  assertEqual(l.floating, [{ kind: "tool", state: {}, detached: false, rect: { x: 0, y: 0, w: 0.5, h: 0.5 } }],
+    "floating windows without a rectangle of numbers are dropped");
+});
+
+function fakeStorage(init = {}) {
+  const data = { ...init };
+  return { data, getItem: (k) => data[k] ?? null, setItem: (k, v) => { data[k] = v; } };
+}
+
+test("docks: loadLayout falls back to the default, and saveLayout survives a refusing storage", () => {
+  assertEqual(docks.layoutKey("psx"), "necro.layout.psx", "key");
+  const dflt = docks.defaultLayout("psx");
+  assertEqual(docks.loadLayout(fakeStorage(), "psx"), dflt, "nothing stored");
+  assertEqual(docks.loadLayout({ getItem() { throw new Error("no"); } }, "psx"), dflt, "storage throws");
+  assertEqual(docks.loadLayout(fakeStorage({ "necro.layout.psx": "oops" }), "psx"), dflt, "bad text");
+  assertEqual(docks.loadLayout(fakeStorage({ "necro.layout.psx": JSON.stringify({ version: 1, windows: [] }) }), "psx"), dflt, "version 1");
+  const empty = { ...dflt, areas: Object.fromEntries(docks.AREAS.map((a) => [a, { tabs: [], selected: 0 }])), floating: [] };
+  assertEqual(docks.loadLayout(fakeStorage({ "necro.layout.psx": JSON.stringify(empty) }), "psx"), dflt, "no tabs at all");
+  const storage = fakeStorage();
+  const mine = docks.defaultLayout("psx");
+  mine.sizes.left = 0.4;
+  docks.saveLayout(storage, "psx", mine);
+  assertEqual(docks.loadLayout(storage, "psx"), mine, "saved and loaded");
+  docks.saveLayout({ setItem() { throw new Error("full"); } }, "psx", mine);
+  const onlyFloating = { ...empty, floating: [{ kind: "tool", state: {}, detached: false, rect: { x: 0, y: 0, w: 0.5, h: 0.5 } }] };
+  assertEqual(docks.loadLayout(fakeStorage({ "necro.layout.md": docks.serializeLayout(onlyFloating) }), "md"), onlyFloating,
+    "a floating tab counts as a tab");
+});
+
+test("docks: tab-list helpers don't change their input", () => {
+  const list = ["a", "b", "c"];
+  assertEqual(docks.insertAt(list, 1, "x"), ["a", "x", "b", "c"], "insert in the middle");
+  assertEqual(docks.insertAt(list, 99, "x"), ["a", "b", "c", "x"], "insert past the end");
+  assertEqual(docks.insertAt(list, -5, "x"), ["x", "a", "b", "c"], "insert before the start");
+  assertEqual(docks.removeAt(list, 1), ["a", "c"], "remove");
+  assertEqual(docks.removeAt(list, 7), list, "remove out of range");
+  assertEqual(docks.move(list, 0, 2), ["b", "c", "a"], "move forward");
+  assertEqual(docks.move(list, 2, 0), ["c", "a", "b"], "move back");
+  assertEqual(docks.move(list, 1, 1), list, "move onto itself");
+  assertEqual(list, ["a", "b", "c"], "input untouched");
+});
+
+test("docks: after a removal the neighbour to the right is selected, else the one to the left", () => {
+  // `length` is the list's length after the removal
+  assertEqual(docks.selectAfterRemove(1, 1, 3), 1, "middle: the right neighbour takes its place");
+  assertEqual(docks.selectAfterRemove(0, 0, 3), 0, "first: the right neighbour");
+  assertEqual(docks.selectAfterRemove(3, 3, 3), 2, "last: the left neighbour");
+  assertEqual(docks.selectAfterRemove(0, 0, 0), 0, "the last one: nothing");
+  assertEqual(docks.selectAfterRemove(2, 0, 3), 1, "an earlier tab removed: the selection follows");
+  assertEqual(docks.selectAfterRemove(0, 2, 3), 0, "a later tab removed: unchanged");
+});
+
+test("docks: matchTabs reuses open tabs by kind, then by state, then any of the kind", () => {
+  const multi = (k) => k === "memory";
+  const stateOf = (t) => t.state;
+  const open = [
+    { id: 1, kind: "editor", state: {} },
+    { id: 2, kind: "memory", state: { a: 1 } },
+    { id: 3, kind: "memory", state: { a: 2 } },
+    { id: 4, kind: "pad", state: {} },
+  ];
+  const items = [
+    { kind: "memory", state: { a: 2 } }, { kind: "memory", state: {} }, { kind: "memory", state: { a: 9 } },
+    { kind: "editor", state: { ignored: true } }, { kind: "editor", state: {} }, { kind: "stop", state: {} },
+  ];
+  const got = docks.matchTabs(open, items, multi, stateOf).map((t) => t?.id ?? null);
+  assertEqual(got, [3, 2, null, 1, null, null],
+    "exact state first; an empty-state item takes what's left; a non-multi kind is used once; no kind, no tab");
+  assertEqual(docks.matchTabs(open, [{ kind: "pad", state: {} }, { kind: "pad", state: {} }], multi, stateOf).map((t) => t?.id ?? null),
+    [4, null], "each open tab at most once");
+});
+
+test("docks: compactOrder lists left, center, right and bottom tabs, then the floating ones", () => {
+  const l = docks.defaultLayout("psx");
+  l.floating = [{ kind: "tool", state: {}, detached: false, rect: { x: 0, y: 0, w: 0.5, h: 0.5 } }];
+  assertEqual(docks.compactOrder(l).map((t) => t.kind),
+    ["editor", "output", "psx-gpu", "registers", "psx-gte", "psx-spu", "pad", "timeline", "stop", "memory", "find", "tool"], "order");
+  assertEqual(docks.compactOrder(docks.defaultLayout("edit")).map((t) => t.kind), ["editor", "output"], "edit");
 });

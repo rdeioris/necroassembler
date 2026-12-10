@@ -37,8 +37,8 @@ export const DEFAULTS = {
   ],
 };
 
-/** The mode the debugger of each target uses. */
-export const MODE_OF = { psx: "psx", genesis: "md" };
+/** The mode the debugger of each target uses (it lives in docks.js now). */
+export { MODE_OF } from "./docks.js";
 
 /** A copy of a mode's default layout (editing's for a mode it doesn't know). */
 export const defaultLayout = (mode) => structuredClone(DEFAULTS[mode] ?? DEFAULTS.edit);
