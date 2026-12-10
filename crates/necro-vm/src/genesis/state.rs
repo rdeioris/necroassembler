@@ -1,6 +1,6 @@
 //! The Mega Drive's state at the cursor as JSON, for the debugger's right column: the 68000
 //! (registers, SR and its flags by name, IRD and IRC, the instruction running and the prefetched one
-//! with their source lines, the bus cycle in progress, the wait cause, the exception being
+//! with their source lines, the one that retired on this cycle and the address after it, the bus cycle in progress, the wait cause, the exception being
 //! processed), the VDP (its 24 registers raw and decoded, the command latch, the FIFO's entries, the
 //! DMA in progress, the status, the HV counter, the beam, the pending interrupts), the bus owner
 //! (the 68000, a VDP DMA or the Z80's bank window), the interrupt level on IPL, the Z80 (its
@@ -10,7 +10,8 @@
 //!
 //! Every address and PC is 24 bits, written as 6 hex digits: only A23-A1 go out.
 
-use super::m68k::bus::Kind;
+use super::m68k::bus::{CpuBus, Kind};
+use super::m68k::disasm::disasm as m68k_disasm;
 use super::m68k::kind_name;
 use super::z80::BankAccess;
 use super::Genesis;
@@ -79,6 +80,18 @@ impl Genesis {
         } else {
             "null".to_string()
         };
+        // the instruction that retired on this cycle (where a breakpoint or a step stops), and the
+        // address after it, in address order (where a call returns to)
+        let retired = match cpu.retired {
+            None => "null".to_string(),
+            Some(pc) => {
+                let pc = pc & MASK;
+                let (text, len) = m68k_disasm(pc, &|a| sys.peek(a & MASK).unwrap_or(0));
+                let mut f = vec![("pc", h6(pc)), ("text", str(&text)), ("after", h6(pc + len))];
+                source(&mut f, pc);
+                obj(&f)
+            }
+        };
         // the cycle's clock: a cycle is 4 clocks, and wait clocks after the third while waiting
         let bus = match cpu.current {
             None => "null".to_string(),
@@ -109,6 +122,7 @@ impl Genesis {
             ("irc", h4(cpu.irc)),
             ("instr", instr),
             ("next", next),
+            ("retired", retired),
             ("bus", bus),
             ("wait", opt(cpu.waiting.map(str::to_string))),
             ("exception", opt(cpu.processing())),
@@ -311,5 +325,25 @@ mod tests {
         let s = g.state_json(&|_| Some(("main.s".to_string(), 9)));
         assert!(s.contains("\"instr\":{\"pc\":\"000200\",\"text\":\"bra.s "), "{s}");
         assert!(s.contains("\"next\":{\"pc\":\"000200\",\"file\":\"main.s\",\"line\":9}"), "{s}");
+    }
+
+    #[test]
+    fn the_state_names_the_instruction_that_retired_and_what_follows_it() {
+        // vectors SSP FFFE00h, PC 200h; at 200h: moveq #5,d0; bsr.w 208h (4 bytes); at 206h bra.s *
+        let mut rom = moveq_rom();
+        rom[0x202..0x206].copy_from_slice(&[0x61, 0x00, 0x00, 0x04]);
+        rom[0x206..0x208].copy_from_slice(&[0x60, 0xFE]);
+        let mut g = Genesis::new(&rom).unwrap();
+        let mut t = Trace::default();
+        assert!(g.state_json(&|_| None).contains("\"retired\":null"), "nothing has retired at reset");
+        while g.cpu.retired != Some(0x202) {
+            g.tick(&mut t);
+            assert!(g.cycle() < 400, "the bsr never retired");
+        }
+        let s = g.state_json(&|pc| (pc == 0x202).then(|| ("main.s".to_string(), 4)));
+        assert!(
+            s.contains("\"retired\":{\"pc\":\"000202\",\"text\":\"bsr.w $000208\",\"after\":\"000206\",\"file\":\"main.s\",\"line\":4}"),
+            "{s}"
+        );
     }
 }

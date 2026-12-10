@@ -15,9 +15,36 @@ impl Debuggable for Genesis {
     const FIND_BUDGET: u64 = crate::timeline::FIND_BUDGET;
     /// The YM2612's sample: 144 68000 clocks, about 53,267 Hz.
     const SAMPLE_CYCLES: u64 = super::sound::ym::SAMPLE_TICKS as u64;
-    /// For now only the audio log's cycles per sample and rate (53,693,175 / 7 / 144, rounded);
-    /// the rest of the VS Code description comes later.
-    const DESCRIPTION: Option<&'static str> = Some(r#"{"audio":{"cycles":144,"rate":53267}}"#);
+    /// As the PlayStation's (see there), for a 68000 that returns through the stack. `frames`: the
+    /// state paths of the instruction that retired (where a breakpoint or a step stops, as the
+    /// PlayStation's WB stage), the one running and the one prefetched, top first. `scopes` keys
+    /// may be paths (`sound.ym`). `step`: a call (`jsr`, `bsr`) runs to `returnAt`, the address
+    /// after the call that retired, and Step Out runs until a `return` (`rts`, `rtr`) retires.
+    /// `memory` is read big-endian (`endian`); `chunk` is a frame (`CPU_PER_FRAME`). The VDP view
+    /// draws from four memories; `disassembly`: for a view, the state path of the Z80 PC the
+    /// panel disassembles around (`z80_dasm`). The audio log: 144 68000 clocks a sample,
+    /// 53,693,175 / 7 / 144 = 53,267 Hz, rounded.
+    const DESCRIPTION: Option<&'static str> = Some(concat!(
+        r#"{"machine":"genesis","#,
+        r#""frames":[{"name":"retired","key":"cpu.retired"},{"name":"running","key":"cpu.instr"},{"name":"prefetched","key":"cpu.next"}],"#,
+        r#""status":{"cycle":"cycle","frame":"frame","line":"scanline"},"#,
+        r#""scopes":[{"name":"68000","keys":["cpu"]},{"name":"Status","keys":["frame","scanline","pixel","busowner","irq","tmss"]},"#,
+        r#"{"name":"VDP","keys":["vdp"]},{"name":"Z80","keys":["z80"]},{"name":"YM2612","keys":["sound.ym"]},"#,
+        r#"{"name":"PSG","keys":["sound.psg"]},{"name":"Pad","keys":["pad"]}],"#,
+        r#""breakpoints":[{"id":"unmapped","label":"Unmapped access","default":true},"#,
+        r#"{"id":"tmss","label":"VDP used while TMSS is locked","default":true},"#,
+        r#"{"id":"irq","label":"Interrupt","condition":"Interrupt level, 1-7"},"#,
+        r#"{"id":"vdpreg","label":"VDP register write","condition":"VDP register, 00-17 (hex)"},"#,
+        r#"{"id":"dma","label":"VDP DMA"},{"id":"z80pc","label":"Z80 PC","condition":"Z80 address, 0000-FFFF (hex)"},"#,
+        r#"{"id":"z80int","label":"Z80 interrupt"},{"id":"z80bank","label":"Z80 bank window access"},"#,
+        r#"{"id":"ymkey","label":"YM2612 key on"},{"id":"ymtimer","label":"YM2612 timer overflow"}],"#,
+        r#""step":{"call":"^(jsr|bsr)","returnAt":"cpu.retired.after","return":"^(rts|rtr)"},"#,
+        r#""memory":"cpu","endian":"big","chunk":128005,"#,
+        r#""views":["vdp","z80","sound","pad","timeline"],"#,
+        r#""memories":{"vdp":[["vram",65536],["cram",128],["vsram",80],["frame",153600]]},"#,
+        r#""disassembly":{"z80":"z80.instr.pc"},"#,
+        r#""audio":{"cycles":144,"rate":53267}}"#
+    ));
     /// The frame buffer's size, the largest space.
     const MEMORY_MAX: u32 = (FB_W * FB_H * 2) as u32;
     fn lanes() -> Vec<Lane> {
@@ -102,6 +129,43 @@ mod tests {
         let hz = (crate::genesis::timing::MASTER_HZ as f64 / 7.0 / Genesis::SAMPLE_CYCLES as f64).round();
         assert_eq!(hz, 53_267.0);
         assert!(d.contains(&format!(r#""audio":{{"cycles":{},"rate":{hz}}}"#, Genesis::SAMPLE_CYCLES)), "{d}");
+    }
+
+    #[test]
+    fn the_description_is_what_vs_code_needs() {
+        let d = Genesis::DESCRIPTION.unwrap();
+        assert!(d.starts_with(r#"{"machine":"genesis","#) && d.ends_with('}'), "{d}");
+        assert_eq!(d.matches('{').count(), d.matches('}').count());
+        assert_eq!(d.matches('[').count(), d.matches(']').count());
+        for scope in ["68000", "Status", "VDP", "Z80", "YM2612", "PSG", "Pad"] {
+            assert!(d.contains(&format!(r#"{{"name":"{scope}","keys":["#)), "the {scope} scope");
+        }
+        assert!(d.contains(r#""views":["vdp","z80","sound","pad","timeline"]"#), "{d}");
+        assert!(d.contains(r#""step":{"call":"^(jsr|bsr)","returnAt":"cpu.retired.after""#), "{d}");
+        assert!(d.contains(&format!(r#""chunk":{},"#, crate::genesis::timing::CPU_PER_FRAME)), "a frame a chunk");
+        // every breakpoint it offers parses, with a condition where it asks for one
+        for (id, condition) in [
+            ("unmapped", ""),
+            ("tmss", ""),
+            ("irq", "6"),
+            ("vdpreg", "01"),
+            ("dma", ""),
+            ("z80pc", "0038"),
+            ("z80int", ""),
+            ("z80bank", ""),
+            ("ymkey", ""),
+            ("ymtimer", ""),
+        ] {
+            assert!(d.contains(&format!(r#"{{"id":"{id}","label":"#)), "{id} offered");
+            let spec = if condition.is_empty() { id.to_string() } else { format!("{id}:{condition}") };
+            assert!(Breakpoint::parse(&spec).is_ok(), "{spec}");
+        }
+        assert_eq!(d.matches(r#"{"id":"#).count(), 10, "no other breakpoint");
+        // the VDP view's memories are spaces it can read, none larger than MEMORY_MAX
+        for (space, size) in [("vram", 65536), ("cram", 128), ("vsram", 80), ("frame", 153_600)] {
+            assert!(d.contains(&format!(r#"["{space}",{size}]"#)), "{space}");
+            assert!(<Genesis as Debuggable>::spaces().contains(&space) && size <= Genesis::MEMORY_MAX);
+        }
     }
 
     #[test]
