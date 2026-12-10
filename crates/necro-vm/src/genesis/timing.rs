@@ -135,6 +135,12 @@ pub const VINT_LINE: [u16; 2] = [224, 240];
 /// ticks of its prescaler. ESTIMATE: Yamaha's manuals give the wait as a count of master cycles
 /// without fixing where it starts; Task 14 checks it against MAME and BlastEm.
 pub const YM_BUSY_TICKS: u16 = 32 * 6;
+// Two more YM2612 behaviours stay ESTIMATE (they are not constants; `genesis::sound::ym` has them):
+// - Timer B's divider of 16 samples restarts when B is loaded, so its first count comes 16 samples
+//   after the load. Yamaha's manuals give only the period, not whether the divider runs freely
+//   (which would make the first count come sooner); Task 14 settles it against MAME and BlastEm.
+// - The status reads the same at port 1's addresses ($A04002/3, $4002/3) as at port 0's. The
+//   manuals document the read at port 0's address only; Task 14 settles what port 1 gives.
 // The V counter steps at `HINT_PIXEL` (H counter A5h in H40, 85h in H32), ahead of `line`, which
 // steps at `LINE_START_PIXEL`: from there to the line's end the HV counter shows the next line.
 // ESTIMATE, measured against BlastEm 1.0 with tests/vm/genesis/refresh.s's HV sweeps: the last

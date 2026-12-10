@@ -1,7 +1,7 @@
 //! The sound chips' registers, decoded. The YM2612's writes go to the chip (`ym/`: its registers,
 //! busy flag, timers and status; no synthesis yet), clocked by `Sound::ym_tick` once per 68000
-//! tick, and are turned into text on the `YM` lane. The PSG's writes are decoded the same way onto the `PSG` lane and also synthesised by
-//! `psg.rs`, which `Sound::psg_step` clocks.
+//! tick, and are turned into text on the `YM` lane. The PSG's writes are decoded the same way onto
+//! the `PSG` lane and also synthesised by `psg.rs`, which `Sound::psg_step` clocks.
 //!
 //! The YM2612 has two ports of 256 registers each: a write to the address port ($A04000 for port
 //! 0, $A04002 for port 1) selects a register, a write to the data port ($A04001, $A04003) sets it.
@@ -85,7 +85,7 @@ impl Sound {
                 0x25 => return format!("timer A low bits {}", v & 3),
                 0x26 => return format!("timer B period {v:02X}h"),
                 0x27 => {
-                    let mode = ["normal", "special", "CSM", "CSM"][(v >> 6) as usize];
+                    let mode = ["normal", "special", "CSM", "special"][(v >> 6) as usize];
                     let flags: Vec<&str> = [
                         (0x20, "reset B"),
                         (0x10, "reset A"),

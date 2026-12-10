@@ -472,7 +472,7 @@ mod tests {
     #[test]
     fn the_z80_reads_the_yms_status_busy_and_timer_a_ticked_by_the_machine() {
         // timer A = 3FFh: $24 = FFh (then LD A,($4000) ; LD ($1000),A keeps the status), $25 = 3;
-        // $27 = 05h loads and enables it; then the status is polled at port 1's address $4002
+        // $27 = 05h loads and enables it; then the status is polled at $4000
         // until timer A's flag is up, and HALT
         #[rustfmt::skip]
         let z80 = [
@@ -480,7 +480,7 @@ mod tests {
             0x3A, 0x00, 0x40, 0x32, 0x00, 0x10,
             0x3E, 0x25, 0x32, 0x00, 0x40, 0x3E, 0x03, 0x32, 0x01, 0x40,
             0x3E, 0x27, 0x32, 0x00, 0x40, 0x3E, 0x05, 0x32, 0x01, 0x40,
-            0x3A, 0x02, 0x40, 0xE6, 0x01, 0x28, 0xF9, 0x76,
+            0x3A, 0x00, 0x40, 0xE6, 0x01, 0x28, 0xF9, 0x76,
         ];
         let mut g = machine(&[], &z80);
         let mut t = Trace::default();

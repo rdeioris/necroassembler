@@ -23,15 +23,14 @@
 //! Setting a load bit (0 → 1) loads the timer with its period and starts it; clearing it stops
 //! it. At an overflow a timer reloads and, if its enable bit is set, raises its flag in the
 //! status; a 1 in a reset bit of $27 clears that flag. $27's bits 7-6 are channel 3's mode:
-//! normal (0), special (1, its operators take their own frequencies) or CSM (2 and 3, as the lane
-//! text has it): in CSM mode each timer A overflow keys channel 3's four operators on for one
-//! sample and off again.
+//! normal (0), special (1 and 3, its operators take their own frequencies) or CSM (2 only): in CSM
+//! mode each timer A overflow keys channel 3's four operators on for one sample and off again.
 //!
 //! The status, read from any of the four addresses (port 1's read the same as port 0's): bit 7
 //! busy, bit 1 timer B's flag, bit 0 timer A's.
 //! ESTIMATE: the busy length, timer B's divider phase (restarted by a load here) and the status
-//! read through port 1's addresses are not settled by the documentation; Task 14 checks them
-//! against MAME and BlastEm.
+//! read through port 1's addresses are not settled by the documentation (reasons in `timing.rs`);
+//! Task 14 checks them against MAME and BlastEm.
 
 use crate::genesis::timing::YM_BUSY_TICKS;
 use crate::{Component, Reader, Writer};
@@ -178,8 +177,8 @@ impl Ym2612 {
     pub fn ch3_mode(&self) -> Ch3Mode {
         match self.regs[0][0x27] >> 6 {
             0 => Ch3Mode::Normal,
-            1 => Ch3Mode::Special,
-            _ => Ch3Mode::Csm,
+            2 => Ch3Mode::Csm,
+            _ => Ch3Mode::Special,
         }
     }
 
@@ -455,7 +454,11 @@ mod tests {
         assert_eq!(y.ch3_mode(), Ch3Mode::Special);
         samples(&mut y, 1);
         assert_eq!(y.key(2), 0);
-        assert_eq!(timer_a(1023, 0xC0).ch3_mode(), Ch3Mode::Csm);
+        // %11 is special mode, not CSM: no key on at the overflow
+        let mut y = timer_a(1023, 0xC0 | 0x01);
+        assert_eq!(y.ch3_mode(), Ch3Mode::Special);
+        samples(&mut y, 1);
+        assert_eq!(y.key(2), 0, "%11 doesn't key on");
     }
 
     #[test]
