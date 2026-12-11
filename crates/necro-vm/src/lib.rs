@@ -14,6 +14,7 @@ pub mod mos6502;
 pub mod nes;
 pub mod psx;
 pub mod session;
+pub mod sms;
 pub mod timeline;
 pub mod trace;
 pub mod z80;

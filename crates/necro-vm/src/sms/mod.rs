@@ -1,0 +1,415 @@
+//! The Sega Master System (315-5124 and 315-5246) and Game Gear (315-5378): a Z80 at the master
+//! clock / 15, 8 KB of RAM, the cartridge, the VDP, the PSG and, on the Japanese Master System, the
+//! YM2413 FM unit. One timeline cycle (a tick) is one Z80 T-state (`timing.rs`).
+//!
+//! The machine owns the Z80 (`crate::z80`, unchanged) and the system (`bus.rs`: the ROM, the RAM,
+//! the I/O port decoding) and ticks them once a cycle: the VDP, then the sound chips, then the Z80
+//! (the VDP and the sound come with their tasks; the order is the spec's). After the tick the
+//! breakpoints look at what it did.
+//!
+//! ## Start
+//!
+//! No BIOS runs. The cartridge starts at $0000 in the state the stand-in BIOS
+//! (`tests/emulator/support/sms_bios.s`, which MAME runs in the comparison) leaves when it jumps
+//! there, on every model:
+//!
+//! - **Z80**: PC $0000, SP $DFF0, AF $AB44 (A the last value written to $3E, F from `XOR A`),
+//!   BC DE HL IX IY 0, AF' BC' DE' HL' 0, I 0, R 4 (set to 0 by `LD R,A`, then four M1s), interrupt
+//!   mode 0 (the reset's: the BIOS doesn't change it), IFF1 and IFF2 clear, MEMPTR 0 (its last
+//!   instruction, `RET`, popped $0000), Q 0, not halted.
+//! - **RAM**: all 0 but the BIOS's trampoline, `OUT ($3E),A` `RET` (D3 3E C9) at $DFF0-$DFF2, and
+//!   the mapper's registers as written through the RAM, 00 00 01 02 at $DFFC-$DFFF. ($DFEE-$DFEF,
+//!   the trampoline's return address, are 0 too.)
+//! - **Mapper**: $FFFC-$FFFF = 0, 0, 1, 2 (its power-on values, SMS Power's Mapper page).
+//! - **Port $3E** = $AB: the cartridge, RAM and I/O chip enabled; the BIOS, card and expansion
+//!   slots disabled (SMS Power's Port3E: every bit active low, 7 expansion, 6 cartridge, 5 card,
+//!   4 RAM, 3 BIOS, 2 I/O, 1-0 unknown, left 1).
+//! - **Port $3F** = $FF: TH and TR of both pads are inputs.
+//! - **VDP registers** 0-10 = $04 $80 $FF $FF $FF $FF $FB $00 $00 $00 $FF: mode 4, display off,
+//!   192 lines, no interrupts, the name table at $3800, the sprites' at $3F00 with their tiles at
+//!   $0000. SMS Power doesn't document what Sega's BIOSes leave there; these are the mode 4 values
+//!   docs/reference/sms.md recommends (`VDP_START`).
+//!
+//! Task 26 checks this against MAME running the stand-in; `the_stand_in_bios_ends_in_the_start_state`
+//! runs it on this machine.
+
+pub mod breakpoint;
+pub mod bus;
+pub mod lanes;
+pub mod options;
+pub mod timing;
+
+pub use self::breakpoint::Breakpoint;
+pub use self::bus::System;
+pub use self::lanes::lanes;
+pub use self::options::{Model, Options, Region, Video};
+
+use self::bus::{Happened, Side};
+use crate::z80::dasm::dasm;
+use crate::z80::{Program, Tick, Z80};
+use crate::{Component, Lane, Machine, PagedMem, Reader, Stop, Trace, Writer};
+
+/// The stack pointer the cartridge starts with.
+pub const START_SP: u16 = 0xDFF0;
+/// AF at the start: A is port $3E's value, F what `XOR A` leaves (Z and P/V).
+pub const START_AF: u16 = 0xAB44;
+/// R at the start.
+pub const START_R: u8 = 4;
+/// Port $3E's start value.
+pub const MEMCTL_START: u8 = 0xAB;
+/// Port $3F's start value.
+pub const IOCTL_START: u8 = 0xFF;
+/// The mapper's registers $FFFC-$FFFF at the start.
+pub const MAPPER_START: [u8; 4] = [0, 0, 1, 2];
+/// The VDP's registers 0-10 at the start.
+pub const VDP_START: [u8; bus::VDP_REGS] = [0x04, 0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0xFB, 0x00, 0x00, 0x00, 0xFF];
+/// The BIOS's trampoline (`OUT ($3E),A` `RET`), left in RAM at `START_SP`.
+pub const TRAMPOLINE: [u8; 3] = [0xD3, 0x3E, 0xC9];
+
+pub struct Sms {
+    pub cpu: Z80,
+    pub sys: System,
+    /// The machine: saved with the state, so a snapshot says what it is.
+    pub opts: Options,
+    /// Settings, not machine state: neither saved nor restored.
+    pub breakpoints: Vec<Breakpoint>,
+    cycle: u64,
+    stop: Option<Stop>,
+    halted: Option<String>,
+    /// The instruction that retired in the last tick (taken right after it, so not saved).
+    retired: Option<u32>,
+    /// The audio sample the last tick made (none yet: the sound comes with Task 19).
+    sample: Option<(i16, i16)>,
+}
+
+impl Sms {
+    /// A machine with `rom` in the cartridge slot, in the start state (see the module doc).
+    pub fn new(rom: &[u8], opts: Options) -> Result<Sms, String> {
+        opts.check()?;
+        if rom.is_empty() {
+            return Err("the ROM is empty".into());
+        }
+        let mut cpu = Z80::new();
+        cpu.sp = START_SP;
+        cpu.af = START_AF;
+        (cpu.bc, cpu.de, cpu.hl, cpu.ix, cpu.iy) = (0, 0, 0, 0, 0);
+        (cpu.af2, cpu.bc2, cpu.de2, cpu.hl2) = (0, 0, 0, 0);
+        (cpu.i, cpu.r, cpu.im, cpu.memptr, cpu.q) = (0, START_R, 0, 0, 0);
+        let mut sys = System::new(rom, opts);
+        sys.vdp_regs = VDP_START;
+        sys.memctl = MEMCTL_START;
+        sys.ioctl = IOCTL_START;
+        sys.mapper = MAPPER_START;
+        sys.ram.write_slice(START_SP as usize & 0x1FFF, &TRAMPOLINE);
+        sys.ram.write_slice(0x1FFC, &MAPPER_START);
+        Ok(Sms { cpu, sys, opts, breakpoints: vec![], cycle: 0, stop: None, halted: None, retired: None, sample: None })
+    }
+
+    /// Ticks in a frame.
+    pub fn frame_ticks(&self) -> u64 {
+        timing::ticks_per_frame(self.opts.video)
+    }
+
+    /// The Z80's view of memory without side effects.
+    pub fn peek(&self, addr: u16) -> u8 {
+        self.sys.peek(addr)
+    }
+
+    /// The instruction running, as the `Z80` lane shows it: `$0038 DI`, or the interrupt being
+    /// processed.
+    pub fn instr_text(&self) -> String {
+        let pc = self.cpu.instr_pc();
+        match self.cpu.program() {
+            Program::Int(_) | Program::Nmi => self.cpu.program_name(),
+            Program::Halted => format!("${pc:04X} HALT (halted, waiting for an interrupt)"),
+            _ => format!("${pc:04X} {}", dasm(|a| self.sys.peek(a), pc).0),
+        }
+    }
+
+    /// One T-state of the Z80, and its lane.
+    fn z80_tick(&mut self, trace: &mut Trace) {
+        let cycle = self.cycle;
+        let program = self.cpu.program();
+        // the T-state belongs to the instruction it was spent on, the one that retires included
+        let key = self.sys.run_start;
+        let tick = self.cpu.tick(&mut Side { sys: &mut self.sys, trace, cycle, program });
+        match tick {
+            // a HALT's idle cycles ended: an interrupt's processing starts
+            Tick::Busy if program == Program::Halted && self.cpu.program() != Program::Halted => {
+                self.sys.run_start = cycle + 1;
+            }
+            Tick::Busy | Tick::BusStopped => {}
+            Tick::Retired { pc } => {
+                self.sys.happened.pc = Some(pc);
+                self.retired = Some(pc as u32);
+                self.sys.run_start = cycle + 1;
+            }
+            Tick::Interrupt { vector } => {
+                self.sys.happened.int = Some(vector);
+                self.sys.run_start = cycle + 1;
+                let name = match program {
+                    Program::Int(m) => format!("mode {m} interrupt"),
+                    _ => "NMI".to_string(),
+                };
+                trace.point(Lane::Z80, cycle, "int", || format!("interrupt taken: {name}, handler at ${vector:04X}"));
+            }
+        }
+        if trace.enabled {
+            trace.span(Lane::Z80, cycle, "instr", key, || self.instr_text());
+        }
+    }
+}
+
+impl Machine for Sms {
+    fn cycle(&self) -> u64 {
+        self.cycle
+    }
+
+    fn tick(&mut self, trace: &mut Trace) {
+        if self.halted.is_some() {
+            return;
+        }
+        self.sys.happened = Happened::default();
+        self.retired = None;
+        // the VDP, then the sound chips (their tasks), then the Z80
+        self.z80_tick(trace);
+        self.cycle += 1;
+        if let Some(why) = self.breakpoints.iter().find_map(|b| b.hit(self)) {
+            self.stop = Some(Stop::Breakpoint(why));
+        }
+    }
+
+    fn retired(&self) -> Option<u32> {
+        self.retired
+    }
+
+    fn take_stop(&mut self) -> Option<Stop> {
+        self.stop.take()
+    }
+
+    fn halted(&self) -> Option<String> {
+        self.halted.clone()
+    }
+
+    fn take_sample(&mut self) -> Option<(i16, i16)> {
+        self.sample.take()
+    }
+
+    fn save(&self, w: &mut Writer) {
+        let o = &self.opts;
+        w.u8(o.model as u8);
+        w.u8(o.video as u8);
+        w.u8(o.region as u8);
+        w.bool(o.fm);
+        self.cpu.save(w);
+        self.sys.save(w);
+        w.u64(self.cycle);
+        w.bool(self.halted.is_some());
+        w.bytes(self.halted.as_deref().unwrap_or("").as_bytes());
+    }
+
+    fn restore(&mut self, r: &mut Reader) {
+        let model = Model::ALL[r.u8() as usize];
+        let video = if r.u8() == 0 { Video::Ntsc } else { Video::Pal };
+        let region = if r.u8() == 0 { Region::Export } else { Region::Japan };
+        self.opts = Options { model, video, region, fm: r.bool() };
+        self.sys.opts = self.opts;
+        self.cpu.restore(r);
+        self.sys.restore(r);
+        self.cycle = r.u64();
+        let halted = r.bool();
+        let why = String::from_utf8_lossy(r.bytes()).into_owned();
+        self.halted = halted.then_some(why);
+        self.stop = None;
+        self.retired = None;
+        self.sample = None;
+    }
+
+    /// The RAM. Later tasks add, in this order: the cartridge RAM, VRAM, CRAM and the frame
+    /// buffer.
+    fn memories(&self) -> Vec<&PagedMem> {
+        vec![&self.sys.ram]
+    }
+
+    fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
+        vec![&mut self.sys.ram]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ROM with `code` at $0000.
+    fn rom(code: &[u8]) -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[..code.len()].copy_from_slice(code);
+        rom
+    }
+
+    /// A loop that counts in RAM through every kind of cycle: LD HL,$C100; loop: INC (HL);
+    /// LD A,(HL); OUT ($BE),A; IN A,($7E); EX (SP),HL; EX (SP),HL; JR loop.
+    fn counting() -> Vec<u8> {
+        rom(&[0x21, 0x00, 0xC1, 0x34, 0x7E, 0xD3, 0xBE, 0xDB, 0x7E, 0xE3, 0xE3, 0x18, 0xF6])
+    }
+
+    #[test]
+    fn it_starts_in_the_stand_in_bioss_state() {
+        let m = Sms::new(&counting(), Options::default()).unwrap();
+        let c = &m.cpu;
+        assert_eq!((c.pc, c.sp, c.af, c.bc, c.de, c.hl, c.ix, c.iy), (0, 0xDFF0, 0xAB44, 0, 0, 0, 0, 0));
+        assert_eq!((c.af2, c.bc2, c.de2, c.hl2, c.i, c.r, c.im), (0, 0, 0, 0, 0, 4, 0));
+        assert!(!c.iff1 && !c.iff2 && !c.halted);
+        assert_eq!(m.sys.ram.bytes()[0x1FF0..0x1FF3], TRAMPOLINE);
+        assert_eq!(m.sys.ram.bytes()[0x1FFC..], MAPPER_START);
+        assert_eq!(m.sys.ram.bytes().iter().filter(|&&b| b != 0).count(), 5, "the rest is 0");
+        assert_eq!((m.sys.memctl, m.sys.ioctl, m.sys.mapper, m.sys.vdp_regs), (0xAB, 0xFF, [0, 0, 1, 2], VDP_START));
+    }
+
+    #[test]
+    fn impossible_options_and_an_empty_rom_are_refused() {
+        let gg = Options { model: Model::Gg, ..Options::default() };
+        assert!(Sms::new(&counting(), Options { video: Video::Pal, ..gg }).is_err());
+        assert!(Sms::new(&counting(), Options { fm: true, ..gg }).is_err());
+        assert!(Sms::new(&[], Options::default()).is_err());
+        assert!(Sms::new(&counting(), gg).is_ok());
+    }
+
+    #[test]
+    fn it_runs_and_draws_the_z80_and_bus_lanes() {
+        let mut m = Sms::new(&counting(), Options::default()).unwrap();
+        let mut t = Trace::on();
+        let mut retired = vec![];
+        for _ in 0..500 {
+            m.tick(&mut t);
+            retired.extend(m.retired());
+        }
+        assert_eq!(m.cycle(), 500);
+        assert!(m.sys.ram.read8(0x100) > 3, "the loop counts");
+        assert_eq!(retired[..3], [0x0000, 0x0003, 0x0004]);
+        let z80: Vec<&str> = t.runs.iter().filter(|r| r.lane == Lane::Z80).map(|r| r.text.as_str()).collect();
+        assert_eq!(z80[0], "$0000 LD HL,$C100");
+        assert!(z80.contains(&"$0009 EX (SP),HL"), "{z80:?}");
+        let first = t.runs.iter().find(|r| r.lane == Lane::Z80).unwrap();
+        assert_eq!((first.from, first.to), (0, 9), "LD HL,nn: 10 T-states");
+        let bus: Vec<&str> = t.runs.iter().filter(|r| r.lane == Lane::Bus).map(|r| r.text.as_str()).collect();
+        assert_eq!(
+            bus[..4],
+            ["fetch $0000 = 21 (ROM)", "read $0001 = 00 (ROM)", "read $0002 = C1 (ROM)", "fetch $0003 = 34 (ROM)"]
+        );
+        assert!(bus.contains(&"write $C100 = 01 (RAM)"), "{bus:?}");
+        assert!(bus.iter().any(|s| s.starts_with("out $BE = ") && s.ends_with("(VDP data)")), "{bus:?}");
+        assert!(bus.contains(&"in $7E = FF (V counter/PSG)"), "{bus:?}");
+        assert!(bus.contains(&"write $DFF1 = C1 (RAM)"), "EX (SP),HL at SP $DFF0: {bus:?}");
+    }
+
+    #[test]
+    fn a_pc_breakpoint_stops_when_its_instruction_retires() {
+        let mut m = Sms::new(&counting(), Options::default()).unwrap();
+        m.breakpoints.push(Breakpoint::Pc(0x0007));
+        let mut t = Trace::default();
+        let stop = loop {
+            m.tick(&mut t);
+            if let Some(s) = m.take_stop() {
+                break s;
+            }
+            assert!(m.cycle() < 1000);
+        };
+        assert_eq!(stop, Stop::Breakpoint("pc:0007".into()));
+        assert_eq!(m.retired(), Some(7));
+    }
+
+    /// `a` and a machine restored from its snapshot run on alike.
+    fn replay(a: &mut Sms, rom: &[u8]) {
+        let mut w = Writer::new();
+        a.save(&mut w);
+        let mut b = Sms::new(rom, Options::default()).unwrap();
+        let mut r = Reader::new(&w.buf);
+        b.restore(&mut r);
+        assert!(r.done());
+        for (mb, ma) in b.memories_mut().into_iter().zip(a.memories()) {
+            mb.write_slice(0, ma.bytes());
+        }
+        assert_eq!(a.opts, b.opts);
+        assert_eq!(a.state_hash(), b.state_hash());
+        let (mut ta, mut tb) = (Trace::on(), Trace::on());
+        for _ in 0..3_000 {
+            a.tick(&mut ta);
+            b.tick(&mut tb);
+            assert_eq!(a.retired(), b.retired());
+        }
+        assert_eq!(a.cycle(), b.cycle());
+        assert_eq!(a.state_hash(), b.state_hash());
+        let log = |t: &Trace| -> Vec<(Lane, u64, u64, String)> {
+            t.runs.iter().map(|r| (r.lane, r.from, r.to, r.text.clone())).collect()
+        };
+        assert_eq!(log(&ta), log(&tb));
+    }
+
+    #[test]
+    fn save_and_restore_mid_instruction_replay_bit_exactly() {
+        let rom = counting();
+        let mut a = Sms::new(&rom, Options::default()).unwrap();
+        let mut t = Trace::default();
+        // into EX (SP),HL's 19 T-states, past its reads
+        while !(a.cpu.instr_pc() == 0x0009 && matches!(a.cpu.program(), Program::Instr(..))) {
+            a.tick(&mut t);
+        }
+        for _ in 0..8 {
+            a.tick(&mut t);
+        }
+        assert_eq!(a.retired(), None, "in the middle of an instruction");
+        replay(&mut a, &rom);
+    }
+
+    #[test]
+    fn the_options_are_in_the_snapshot() {
+        let rom = counting();
+        let opts = Options { model: Model::Sms1, video: Video::Pal, region: Region::Japan, fm: true };
+        let mut a = Sms::new(&rom, opts).unwrap();
+        let mut t = Trace::default();
+        for _ in 0..1_234 {
+            a.tick(&mut t);
+        }
+        replay(&mut a, &rom);
+        assert_eq!(a.frame_ticks(), 71_364);
+    }
+
+    #[test]
+    fn the_stand_in_bios_ends_in_the_start_state() {
+        use necroassembler::{assembler_for, source::StdFs};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/emulator/support/sms_bios.s");
+        let src = std::fs::read_to_string(&path).unwrap();
+        let fs = StdFs { include_paths: vec![] };
+        let asm = assembler_for("sms", &fs).unwrap();
+        let bios = asm.assemble_source(&path.to_string_lossy(), &src).unwrap_or_else(|_| panic!("sms_bios.s")).bytes;
+        // the BIOS in the cartridge's place, from a power-on Z80 and RAM full of garbage; it runs
+        // until its trampoline's RET retires (on a console that RET goes to the cartridge)
+        let mut m = Sms::new(&bios, Options::default()).unwrap();
+        m.cpu = Z80::new();
+        m.sys.ram.write_slice(0, &(0..0x2000u32).map(|k| (k * 7 + 5) as u8).collect::<Vec<_>>());
+        (m.sys.memctl, m.sys.ioctl, m.sys.mapper) = (0, 0, [9, 9, 9, 9]);
+        let mut t = Trace::default();
+        while m.retired() != Some(0xDFF2) {
+            m.tick(&mut t);
+            assert!(m.cycle() < 1_000_000, "the BIOS never handed over");
+        }
+        let want = Sms::new(&counting(), Options::default()).unwrap();
+        let (c, w) = (&m.cpu, &want.cpu);
+        let regs = |c: &Z80| {
+            [c.pc, c.sp, c.af, c.bc, c.de, c.hl, c.ix, c.iy, c.af2, c.bc2, c.de2, c.hl2, c.memptr]
+                .into_iter()
+                .chain([c.i, c.r, c.im, c.q].map(u16::from))
+                .collect::<Vec<u16>>()
+        };
+        assert_eq!(regs(c), regs(w));
+        assert_eq!((c.iff1, c.iff2, c.halted, c.program()), (false, false, false, Program::Next));
+        assert_eq!(m.sys.ram.bytes(), want.sys.ram.bytes());
+        assert_eq!((m.sys.memctl, m.sys.ioctl, m.sys.mapper), (want.sys.memctl, want.sys.ioctl, want.sys.mapper));
+        // the VDP's registers: its eleven writes, value then CMD_REG | n, are the start values
+        let table = bios.windows(2).position(|p| p == [VDP_START[0], 0x80]).expect("the register table");
+        for (n, v) in VDP_START.iter().enumerate() {
+            assert_eq!(bios[table + 2 * n..table + 2 * n + 2], [*v, 0x80 | n as u8], "register {n}");
+        }
+    }
+}

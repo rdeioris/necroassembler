@@ -60,7 +60,7 @@ pub enum Lane {
     Dmc,
     /// The NES's APU: register writes, decoded, and the frame counter's steps.
     Apu,
-    /// A cartridge mapper's bank switches.
+    /// A cartridge mapper's bank switches (the NES's, the Master System's Sega mapper).
     Mapper,
     /// The Atari 2600's TIA: its register writes, decoded, and collisions.
     Tia,
@@ -84,6 +84,8 @@ pub enum Lane {
     Sid,
     /// The C64's banking: the 6510's port and the VIC-II's bank.
     Bank,
+    /// The YM2413 FM synthesizer (the Master System's FM sound unit).
+    Fm,
 }
 
 impl Lane {
@@ -137,6 +139,7 @@ impl Lane {
             Lane::Cia2 => "CIA 2".into(),
             Lane::Sid => "SID".into(),
             Lane::Bank => "bank".into(),
+            Lane::Fm => "FM".into(),
         }
     }
     /// The lane of `lanes` called `s`.
