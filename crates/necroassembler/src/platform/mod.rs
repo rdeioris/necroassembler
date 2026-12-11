@@ -6,6 +6,7 @@ use crate::diag::{Result, Span};
 use crate::parse::Operand;
 
 pub mod amiga;
+pub mod atari2600;
 pub mod dos;
 pub mod gamecube;
 pub mod gameboy;
@@ -56,7 +57,7 @@ pub trait Platform: Sync {
 }
 
 pub fn all() -> Vec<&'static dyn Platform> {
-    vec![&gameboy::GameBoy, &nes::Nes, &sms::MasterSystem, &snes::Snes, &genesis::Genesis, &saturn::Saturn, &amiga::Amiga, &gba::Gba, &psx::Psx, &gamecube::GameCube, &dos::Dos]
+    vec![&gameboy::GameBoy, &nes::Nes, &sms::MasterSystem, &snes::Snes, &genesis::Genesis, &saturn::Saturn, &amiga::Amiga, &gba::Gba, &psx::Psx, &gamecube::GameCube, &dos::Dos, &atari2600::Atari2600]
 }
 
 pub fn by_name(name: &str) -> Option<&'static dyn Platform> {
@@ -64,6 +65,7 @@ pub fn by_name(name: &str) -> Option<&'static dyn Platform> {
     let n = match n.as_str() {
         "gb" | "dmg" => "gameboy",
         "famicom" => "nes",
+        "a26" | "vcs" | "2600" => "atari2600",
         "sfc" | "superfamicom" | "supernes" | "supernintendo" => "snes",
         "mastersystem" | "gg" | "gamegear" => "sms",
         "megadrive" | "md" | "megadriv" => "genesis",
