@@ -50,6 +50,18 @@ pub enum Lane {
     Psg,
     /// The 6502 (the NES, the Atari 2600, the Apple II, the C64): one run per instruction.
     Mos6502,
+    /// The NES's PPU: its register accesses, decoded.
+    Ppu,
+    /// The NES PPU's fetches over a line's dots.
+    PpuDots,
+    /// The NES's OAM DMA.
+    OamDma,
+    /// The NES APU's delta modulation channel: its sample fetches and IRQ.
+    Dmc,
+    /// The NES's APU: register writes, decoded, and the frame counter's steps.
+    Apu,
+    /// A cartridge mapper's bank switches.
+    Mapper,
 }
 
 impl Lane {
@@ -86,6 +98,12 @@ impl Lane {
             Lane::Ym => "YM".into(),
             Lane::Psg => "PSG".into(),
             Lane::Mos6502 => "6502".into(),
+            Lane::Ppu => "PPU".into(),
+            Lane::PpuDots => "dots".into(),
+            Lane::OamDma => "OAM DMA".into(),
+            Lane::Dmc => "DMC".into(),
+            Lane::Apu => "APU".into(),
+            Lane::Mapper => "mapper".into(),
         }
     }
     /// The lane of `lanes` called `s`.

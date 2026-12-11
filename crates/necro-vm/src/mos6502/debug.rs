@@ -12,7 +12,8 @@
 //!   - `IRQ`: a point when an interrupt's vector is taken (`irq`, `nmi`, `reset`, `brk`), naming an
 //!     NMI's hijack of BRK or IRQ.
 //! - **The breakpoints** every machine has (`CommonBreak`): `pc:ADDR`, `read:A-B`, `write:A-B`,
-//!   `irq`, `nmi` and `jam`. A machine parses its own forms first and hands the others here.
+//!   `irq`, `nmi`, `jam`, and `return:SS`, VS Code's Step Out. A machine parses its own forms first
+//!   and hands the others here.
 //! - **The CPU's state** as JSON (`cpu_json`) for the right column and VS Code.
 //!
 //! Every address is 16 bits, written as 4 hex digits.
@@ -105,7 +106,14 @@ pub enum CommonBreak {
     Nmi,
     /// `jam`: a JAM opcode stops the chip.
     Jam,
+    /// `return:SS`: an RTS or RTI retires and leaves S above SS. Given S inside a function, that is
+    /// the function's own return: a deeper call's return leaves S at or below where it was. (A
+    /// stack that wraps past $01FF defeats it.)
+    Return(u8),
 }
+
+/// The opcodes of RTS and RTI.
+const RETURNS: [u8; 2] = [0x60, 0x40];
 
 fn hex(s: &str) -> Result<u16, String> {
     u16::from_str_radix(s.trim_start_matches("0x").trim_start_matches('$'), 16)
@@ -134,6 +142,10 @@ impl CommonBreak {
             ("irq", true) => Ok(CommonBreak::Irq),
             ("nmi", true) => Ok(CommonBreak::Nmi),
             ("jam", true) => Ok(CommonBreak::Jam),
+            ("return", false) => match hex(arg) {
+                Ok(s) if s <= 0xFF => Ok(CommonBreak::Return(s as u8)),
+                _ => Err(format!("'{s}': expected a stack pointer, 00-FF")),
+            },
             _ => return None,
         })
     }
@@ -170,6 +182,12 @@ impl CommonBreak {
             }
             CommonBreak::Jam => (tick == Tick::Jammed && cpu.running.cycles == JAM_CYCLES)
                 .then(|| format!("jammed on {:02X} at {:04X}", cpu.opcode, cpu.running.pc)),
+            CommonBreak::Return(s) => match (tick, cpu.running.prog) {
+                (Tick::Retired { pc }, Program::Op(op)) if RETURNS.contains(&op) && cpu.s > s => {
+                    Some(format!("returned at {pc:04X}"))
+                }
+                _ => None,
+            },
         }
     }
 }
@@ -199,6 +217,8 @@ pub fn flags(p: u8) -> String {
 /// - `a x y s p pc`, `flags` (see `flags`);
 /// - `instr`: the instruction the last tick worked on, `{pc, text, after, file, line}`, `after`
 ///   being the address that follows it (a JSR's return, for a step over); null in a sequence;
+/// - `retired`: `instr` when it ended on the last tick, else null; `running`: `instr` while it
+///   hasn't ended, else null (VS Code's frames: one of them, then `next`);
 /// - `sequence`: `reset`, `irq` or `nmi` while one runs, else null; `cycles`: the cycles the
 ///   instruction or sequence has taken so far; `done`: it ended on the last tick;
 /// - `next`: once it ended, `{pc, file, line}` of the next instruction (or the sequence that comes
@@ -245,7 +265,9 @@ pub fn cpu_json(cpu: &Mos6502, line_of: &dyn Fn(u32) -> Option<(String, u32)>, p
         ("p", h2(cpu.p)),
         ("pc", h4(cpu.pc)),
         ("flags", str(&flags(cpu.p))),
-        ("instr", instr),
+        ("instr", instr.clone()),
+        ("retired", if cpu.fresh { instr.clone() } else { "null".into() }),
+        ("running", if cpu.fresh { "null".into() } else { instr }),
         ("sequence", opt(sequence(r.prog).map(str))),
         ("cycles", r.cycles.to_string()),
         ("done", cpu.fresh.to_string()),
@@ -384,6 +406,9 @@ mod tests {
         assert_eq!(CommonBreak::parse("dma"), None, "a machine's own form");
         assert!(matches!(CommonBreak::parse("pc:zz"), Some(Err(_))));
         assert!(matches!(CommonBreak::parse("read:20-10"), Some(Err(_))));
+        assert_eq!(CommonBreak::parse("return:000000FD"), Some(Ok(CommonBreak::Return(0xFD))), "VS Code's hex8");
+        assert!(matches!(CommonBreak::parse("return:100"), Some(Err(_))));
+        assert_eq!(CommonBreak::parse("return"), None);
         // LDA $10; STA $2000; NOP; NOP: a breakpoint at the second NOP stops when it retires
         let mut m = Tiny::new(&[0xA5, 0x10, 0x8D, 0x00, 0x20, 0xEA, 0xEA]);
         m.breaks = vec![CommonBreak::Read(0x10, 0x10), CommonBreak::Write(0x2000, 0x2000), CommonBreak::Pc(0x206)];
@@ -432,6 +457,7 @@ mod tests {
         let instr = r#""instr":{"pc":"0200","text":"JSR $0300","after":"0203","file":"main.s","line":4}"#;
         assert!(s.contains(instr), "{s}");
         assert!(s.contains("\"sequence\":null,\"cycles\":3,\"done\":false,\"next\":null"), "{s}");
+        assert!(s.contains("\"retired\":null,\"running\":{\"pc\":\"0200\""), "{s}");
         assert!(s.contains("\"bus\":{\"kind\":\"dummy read\",\"addr\":\"01FF\",\"value\":\"00\"}"), "{s}");
         assert!(s.contains("\"stalled\":false,\"jammed\":null"), "{s}");
         for _ in 0..3 {
@@ -440,5 +466,27 @@ mod tests {
         let mem = &m.bus.mem;
         let s = cpu_json(&m.cpu, &|_| None, &|a| mem[a as usize]);
         assert!(s.contains("\"done\":true,\"next\":{\"pc\":\"0300\"}"), "{s}");
+        let retired = r#""retired":{"pc":"0200","text":"JSR $0300","after":"0203"},"running":null"#;
+        assert!(s.contains(retired), "{s}");
+    }
+
+    #[test]
+    fn return_stops_on_the_return_of_the_function_it_started_in() {
+        // $0200: JSR f; NOP; JMP $0204 ... f ($0300): JSR g; RTS ... g ($0310): RTS
+        let mut m = Tiny::new(&[0x20, 0x00, 0x03, 0xEA, 0x4C, 0x04, 0x02]);
+        m.bus.mem[0x0300..0x0304].copy_from_slice(&[0x20, 0x10, 0x03, 0x60]);
+        m.bus.mem[0x0310] = 0x60;
+        m.breaks = vec![CommonBreak::Pc(0x0200)];
+        while m.tick().is_none() {}
+        let s = m.cpu.s;
+        assert_eq!(s, 0xFD, "in f: its return address pushed");
+        m.breaks = vec![CommonBreak::Return(s)];
+        let mut stops = vec![];
+        for _ in 0..40 {
+            if let Some(why) = m.tick() {
+                stops.push((why, m.cpu.s, m.cpu.pc));
+            }
+        }
+        assert_eq!(stops, [("returned at 0303".to_string(), 0xFF, 0x0203)], "g's RTS leaves S at f's");
     }
 }

@@ -13,17 +13,28 @@
 //! PPU starts at a fixed dot (`timing::POWER_ON_DOT`), so every run is the same.
 //!
 //! **A JAM** halts the machine with an error naming the opcode and its address.
+//!
+//! **In the debugger**: the lanes (`lanes.rs`), the breakpoints (`breakpoint.rs`), the state
+//! (`state.rs`) and the rest of `Debuggable` (`debuggable.rs`).
 
 pub mod apu;
+pub mod breakpoint;
 pub mod bus;
+pub mod debuggable;
+pub mod lanes;
 pub mod mapper;
 pub mod pad;
 pub mod palette;
 pub mod ppu;
+pub mod state;
 pub mod timing;
 
+pub use self::breakpoint::Breakpoint;
 pub use self::bus::Bus;
+pub use self::lanes::lanes;
 pub use self::mapper::{Cartridge, Mapper, Mirroring};
+use self::bus::DmaWork;
+use self::lanes::{Before, Happened};
 use crate::mos6502::debug::{trace_cycle, CommonBreak};
 use crate::mos6502::{Mos6502, Tick, Variant};
 use crate::{Component, Machine, PagedMem, Reader, Stop, Trace, Writer};
@@ -33,7 +44,7 @@ pub struct Nes {
     pub cpu: Mos6502,
     pub bus: Bus,
     /// Settings, not machine state: neither saved nor restored. `jam` is on from the start.
-    pub breakpoints: Vec<CommonBreak>,
+    pub breakpoints: Vec<Breakpoint>,
     /// What the last tick's CPU cycle did.
     pub last_tick: Tick,
     stop: Option<Stop>,
@@ -47,7 +58,7 @@ impl Nes {
         Ok(Nes {
             cpu: Mos6502::new(Variant::Ricoh2A03),
             bus: Bus::new(cart),
-            breakpoints: vec![CommonBreak::Jam],
+            breakpoints: vec![Breakpoint::Common(CommonBreak::Jam)],
             last_tick: Tick::Busy,
             stop: None,
             halted: None,
@@ -71,19 +82,22 @@ impl Machine for Nes {
             return;
         }
         let cycle = self.bus.cycle;
+        let before = Before::of(&self.bus);
         let tick = self.cpu.tick(&mut self.bus);
-        let mut cause = "DMA";
+        let mut dma = DmaWork::default();
         if let Tick::Stalled { addr } = tick {
-            cause = self.bus.dma_cycle(addr).cause();
+            dma = self.bus.dma_cycle(addr);
         }
         self.last_tick = tick;
         self.bus.after_cpu();
+        let happened = Happened::of(&before, &self.cpu, &self.bus, dma);
         let bus = &self.bus;
-        trace_cycle(trace, cycle, &self.cpu, tick, cause, &|a| {
+        trace_cycle(trace, cycle, &self.cpu, tick, dma.cause(), &|a| {
             use crate::mos6502::Mos6502Bus;
             bus.peek(a)
         });
-        if let Some(why) = self.breakpoints.iter().find_map(|b| b.hit(&self.cpu, tick)) {
+        lanes::trace(trace, cycle, self, &before, &happened);
+        if let Some(why) = self.breakpoints.iter().find_map(|b| b.hit(self, tick, &happened)) {
             self.stop = Some(Stop::Breakpoint(why));
         }
         if let (Some(op), Tick::Jammed) = (self.cpu.jammed, tick) {

@@ -189,7 +189,7 @@ impl Ppu {
     }
 
     /// The pattern address of slot `i`'s row on this line, plane 0.
-    pub(super) fn sprite_pattern(&self, i: usize) -> u16 {
+    pub(crate) fn sprite_pattern(&self, i: usize) -> u16 {
         let sec = &self.sprites.secondary[i * 4..i * 4 + 4];
         let (y, tile, attr) = (sec[0], sec[1], sec[2]);
         let h = self.sprite_height();

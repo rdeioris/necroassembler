@@ -1,4 +1,5 @@
-//! Every NES example assembles into an iNES file the machine loads and runs without a stop.
+//! Every NES example assembles into an iNES file the machine loads and runs for 120 frames without a
+//! stop, to its recorded RAM and picture; some are checked more closely.
 
 mod common;
 
@@ -17,19 +18,42 @@ fn examples() -> Vec<String> {
     names
 }
 
+/// Each example's hash of its 2 KB of RAM and its frame buffer once the PPU begins frame 120 (two
+/// seconds), recorded 2026-12-11 after looking at each one's frame then (`necro-vm nes X.nes
+/// --frames 120 --dump-frame X.ppm`): what its header comment says it draws (interrupts.s has
+/// counted 116 NMIs and 115 frame IRQs).
+const AFTER_120_FRAMES: [(&str, u64); 9] = [
+    ("audio.s", 3469355002427883410),
+    ("dma.s", 14267287480260007659),
+    ("input.s", 4742367128585479384),
+    ("interrupts.s", 15015395106710724401),
+    ("palette.s", 8715833125952483335),
+    ("scroll.s", 7590916317684509363),
+    ("split.s", 2235560301150127746),
+    ("sprites.s", 17277396319228786060),
+    ("video.s", 1878875160410690395),
+];
+
 #[test]
-fn every_example_loads_and_runs_a_frame() {
+fn every_example_runs_120_frames_to_its_recorded_ram_and_frame() {
     let names = examples();
-    assert!(names.len() >= 9, "{names:?}");
-    for name in names {
+    let recorded: Vec<&str> = AFTER_120_FRAMES.iter().map(|(n, _)| *n).collect();
+    assert_eq!(names, recorded, "an example without a recorded hash, or one gone");
+    let mut wrong = vec![];
+    for (name, want) in AFTER_120_FRAMES {
         let rom = assemble_for("nes", &format!("examples/nes/{name}"));
         let mut nes = Nes::new(&rom).unwrap_or_else(|e| panic!("{name}: {e}"));
         let mut t = Trace::default();
-        for _ in 0..timing::CPU_PER_FRAME {
+        while nes.bus.ppu.frame_count < 120 {
             nes.tick(&mut t);
             assert!(nes.take_stop().is_none(), "{name} stopped at cycle {}", nes.cycle());
         }
+        let h = necro_vm::fnv64(necro_vm::fnv64(necro_vm::FNV_START, nes.bus.ram.bytes()), nes.bus.ppu.frame.bytes());
+        if h != want {
+            wrong.push(format!("(\"{name}\", {h}),"));
+        }
     }
+    assert!(wrong.is_empty(), "hashes changed:\n{}", wrong.join("\n"));
 }
 
 /// Runs `name` until the PPU begins frame `frames`; the hash of the frame buffer then (the frame
