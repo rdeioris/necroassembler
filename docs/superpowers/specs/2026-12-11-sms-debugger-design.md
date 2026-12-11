@@ -212,8 +212,9 @@ in bit 6; NTSC in bit 5), $01-$05 (the serial port's registers, read back, nothi
 $06 (the PSG's stereo register). Port $3E and the Reset button are not there.
 
 Port $3F: on an export console TH and TR, set as outputs, read back at port $DD bits 7 and 6 what
-was written; on a Japanese console they read back inverted (the nationalisation check every
-export program can do). A change of TH from output-low to high latches the H counter, as a light
+was written; on a Japanese console TH reads 0 when it is an output (SMS Power's PeripheralPorts
+page; the Mark III has no TH line), while TR reads back on every console — the nationalisation
+check every export program does. A change of TH from output-low to high latches the H counter, as a light
 gun does.
 
 ### Interrupts
