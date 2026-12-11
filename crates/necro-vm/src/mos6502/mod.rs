@@ -29,8 +29,11 @@
 //! and saved.
 //!
 //! **Variants.** `Nmos` is the 6502/6507/6510; `Ricoh2A03` is the NES's CPU, which has no decimal
-//! mode (D is kept but ADC and SBC ignore it). An opcode without a program jams the core:
-//! `jammed` names it and `tick` answers `Jammed` until a reset.
+//! mode (D is kept but ADC and SBC ignore it).
+//!
+//! **JAM.** The twelve JAM opcodes ($02, $12, ... $F2) stop the chip: after their few cycles (see
+//! `ops.rs`) `jammed` names the opcode and every tick reads $FFFF and answers `Jammed`, until a
+//! reset. Only RESET gets the chip out; interrupts don't.
 
 pub mod alu;
 pub mod bus;
@@ -172,9 +175,10 @@ pub struct Mos6502 {
     /// The program counter.
     pub pc: u16,
     pub variant: Variant,
-    /// The constant ANE ($8B) ORs into A (it varies by chip and temperature).
+    /// The constant ANE ($8B) ORs into A. It varies by chip and temperature; the default, $EE, is
+    /// the one SingleStepTests' vectors were recorded with (no other value passes them).
     pub ane_magic: u8,
-    /// The constant LXA ($AB) ORs into A.
+    /// The constant LXA ($AB) ORs into A: $EE by default, as for ANE and for the same reason.
     pub lxa_magic: u8,
     /// The opcode the last fetch read.
     pub opcode: u8,
@@ -184,7 +188,7 @@ pub struct Mos6502 {
     pub base: u16,
     /// The byte reads fill and writes take.
     pub data: u8,
-    /// The opcode the core jammed on, until a reset.
+    /// The JAM opcode the core jammed on, until a reset.
     pub jammed: Option<u8>,
     /// The last cycle's bus access (unchanged by a stalled cycle).
     pub last: BusOp,
@@ -275,8 +279,7 @@ impl Mos6502 {
         }
         self.nmi_prev = nmi;
         if self.jammed.is_some() {
-            // ESTIMATE: a jammed NMOS 6502 keeps the address bus at $FFFF; the later work on the
-            // undocumented opcodes follows what the test vectors show.
+            // a jammed NMOS 6502 keeps reading $FFFF, as SingleStepTests' vectors show
             self.read(bus, 0xFFFF, BusKind::Dummy);
             return Tick::Jammed;
         }

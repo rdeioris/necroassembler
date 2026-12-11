@@ -199,12 +199,17 @@ fn rdy_holds_reads_and_lets_writes_through() {
 }
 
 #[test]
-fn an_opcode_without_a_program_jams() {
-    let (mut c, mut bus) = at(0x0200, &[0x02]);
-    assert_eq!(c.tick(&mut bus), Tick::Jammed);
+fn jam_reads_ffff_and_fffe_then_stays_jammed() {
+    let (mut c, mut bus) = at(0x0200, &[0x02, 0x77]);
+    bus.mem[0xFFFE] = 0x34;
+    bus.mem[0xFFFF] = 0x12;
+    let ticks: Vec<Tick> = (0..7).map(|_| c.tick(&mut bus)).collect();
+    assert_eq!(ticks, [Tick::Busy, Tick::Busy, Tick::Busy, Tick::Busy, Tick::Jammed, Tick::Jammed, Tick::Jammed]);
     assert_eq!(c.jammed, Some(0x02));
-    assert_eq!(c.tick(&mut bus), Tick::Jammed);
-    assert_eq!(bus.log.len(), 2, "a jammed cycle is still a bus cycle");
+    let r = Rw::Read;
+    let addrs: Vec<(u16, Rw)> = bus.log.iter().map(|&(a, _, rw)| (a, rw)).collect();
+    assert_eq!(addrs, [(0x0200, r), (0x0201, r), (0xFFFF, r), (0xFFFE, r), (0xFFFE, r), (0xFFFF, r), (0xFFFF, r)]);
+    assert_eq!(c.pc, 0x0201);
     c.reset();
     assert_eq!(c.jammed, None);
     assert_eq!(c.tick(&mut bus), Tick::Busy);
@@ -335,6 +340,30 @@ fn brk_pushes_b_and_bit_5_and_sets_i() {
     assert_eq!(step(&mut c, &mut bus), (7, 0x0200));
     assert_eq!((bus.mem[0x01FF], bus.mem[0x01FE], bus.mem[0x01FD]), (0x02, 0x02, 0x30));
     assert_eq!((c.pc, c.p), (0x9000, 0x24));
+}
+
+#[test]
+fn sha_crossing_a_page_writes_to_the_page_its_value_names() {
+    // LDA #$FF; LDX #$2F; LDY #$02; SHA $12FF,Y: the value is A & X & ($12 + 1) = $03, at $0301
+    let (mut c, mut bus) = at(0x0200, &[0xA9, 0xFF, 0xA2, 0x2F, 0xA0, 0x02, 0x9F, 0xFF, 0x12]);
+    for _ in 0..3 {
+        step(&mut c, &mut bus);
+    }
+    assert_eq!(step(&mut c, &mut bus), (5, 0x0206));
+    assert_eq!(bus.log.last(), Some(&(0x0301, 0x03, Rw::Write)));
+}
+
+#[test]
+fn ane_and_lxa_or_in_their_constants() {
+    // LDA #$00; LDX #$FF; ANE #$FF; LDA #$00; LXA #$0F
+    let (mut c, mut bus) = at(0x0200, &[0xA9, 0x00, 0xA2, 0xFF, 0x8B, 0xFF, 0xA9, 0x00, 0xAB, 0x0F]);
+    for _ in 0..3 {
+        step(&mut c, &mut bus);
+    }
+    assert_eq!(c.a, 0xEE);
+    step(&mut c, &mut bus);
+    step(&mut c, &mut bus);
+    assert_eq!((c.a, c.x), (0x0E, 0x0E));
 }
 
 /// The state a save records.

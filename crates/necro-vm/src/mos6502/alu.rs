@@ -140,6 +140,33 @@ impl Mos6502 {
         self.set_nz(r);
         r
     }
+
+    /// ARR (undocumented): A AND `m`, rotated right through C. In binary, C is the result's bit 6
+    /// and V is bit 6 XOR bit 5. In decimal (NMOS), N and Z come from the rotated byte, V from bit 6
+    /// changing in the rotation, and each nibble of the AND is corrected as ADC would: the low one
+    /// gets +6 if it was over 4 (counting its bit 0 twice), the high one +$60 and C set likewise.
+    pub(crate) fn arr(&mut self, m: u8) {
+        let t = self.a & m;
+        let r = t >> 1 | (self.p & C) << 7;
+        self.set_nz(r);
+        if !self.decimal() {
+            self.set_flag(C, r & 0x40 != 0);
+            self.set_flag(V, (r >> 6 ^ r >> 5) & 1 != 0);
+            self.a = r;
+            return;
+        }
+        self.set_flag(V, (t ^ r) & 0x40 != 0);
+        let mut r = r;
+        if (t & 0x0F) + (t & 0x01) > 5 {
+            r = (r & 0xF0) | (r.wrapping_add(6) & 0x0F);
+        }
+        let carry = (t >> 4) + (t >> 4 & 1) > 5;
+        if carry {
+            r = r.wrapping_add(0x60);
+        }
+        self.set_flag(C, carry);
+        self.a = r;
+    }
 }
 
 #[cfg(test)]

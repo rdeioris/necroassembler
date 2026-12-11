@@ -7,6 +7,9 @@
 //!     python3 tools/vm/fetch-6502-tests.py [--only a9,ad]
 //!     cargo test --release -p necro-vm --test mos6502_vectors -- --ignored
 //!
+//! The JAM opcodes never retire: their tests end after the cycles the vectors list, the core
+//! jammed (it reads $FFFF from then on) with the registers and RAM the vectors give.
+//!
 //! `ONLY=a9,ad` limits the opcodes; `SHOW=<n>` prints the first n failures of each file (5).
 
 use necro_vm::mos6502::{Mos6502, Mos6502Bus, Tick, Variant};
@@ -100,15 +103,15 @@ fn run(t: &Test, variant: Variant) -> Result<(), String> {
     let r = &t.init;
     (cpu.s, cpu.a, cpu.x, cpu.y, cpu.p) = (r[1] as u8, r[2] as u8, r[3] as u8, r[4] as u8, r[5] as u8);
     cpu.set_pc(r[0]);
-    // the instruction's cycles, and a few more to see it doesn't end
+    // the instruction's cycles, and a few more to see it doesn't end. A JAM opcode never ends: the
+    // vectors list its cycles up to a count of their choosing, so a jammed core ends the test there.
     let mut retired = false;
     for n in 0..t.cycles.len() + 8 {
         let tick = cpu.tick(&mut bus);
         match tick {
             Tick::Stalled { .. } => return Err("stalled with RDY high".into()),
-            Tick::Jammed => return Err(format!("jammed on opcode {:02X}", cpu.jammed.unwrap_or(0))),
             Tick::Interrupt { .. } => return Err("took an interrupt".into()),
-            Tick::Busy | Tick::Retired { .. } => {}
+            Tick::Busy | Tick::Retired { .. } | Tick::Jammed => {}
         }
         if bus.log.len() != n + 1 {
             return Err(format!("cycle {}: {} bus accesses", n + 1, bus.log.len() - n));
@@ -121,6 +124,10 @@ fn run(t: &Test, variant: Variant) -> Result<(), String> {
             if pc != r[0] {
                 return Err(format!("retired at {pc:04X}"));
             }
+            retired = true;
+            break;
+        }
+        if tick == Tick::Jammed && n + 1 == t.cycles.len() {
             retired = true;
             break;
         }

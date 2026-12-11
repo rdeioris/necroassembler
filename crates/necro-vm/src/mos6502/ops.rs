@@ -1,7 +1,7 @@
 //! The programs: each opcode's cycles after its fetch, and RESET's, as steps the sequencer in
-//! `mod.rs` runs one bus cycle a tick. They follow the per-cycle tables of 64doc ("6502.txt");
-//! SingleStepTests' vectors check them. The 151 documented opcodes have programs; the core jams on
-//! the others.
+//! `mod.rs` runs one bus cycle a tick. They follow the per-cycle tables of 64doc ("6502.txt"), and
+//! "No More Secrets" ("NMOS 6510 Unintended Opcodes") for the undocumented opcodes; SingleStepTests'
+//! vectors check all 256.
 //!
 //! **The steps.** A bus step is one cycle: `FetchOp`, `Read(at, to)`, `Write(at)` or
 //! `DummyWrite(at)`. `At` says where the address comes from (PC, the `addr` or `base` latch, the
@@ -34,6 +34,14 @@
 //! branch, whose last cycle depends on the outcome). The `Exec` after the last bus step runs after
 //! the poll, which is why CLI, SEI and PLP act one instruction late (RTI's pull of P comes before
 //! the poll, so it acts at once).
+//!
+//! **The unstable opcodes.** ANE ($8B) and LXA ($AB) OR A with a constant that varies between chips
+//! (`ane_magic`, `lxa_magic`). SHA, SHX, SHY and TAS store a register ANDed with the base address's
+//! high byte + 1, and when the index crosses a page that same value becomes the high byte of the
+//! address written: the chip's address and data buses collide on that cycle.
+//!
+//! **JAM.** The twelve JAM opcodes ($02, $12, ... $F2) read the byte after the opcode, then $FFFF,
+//! $FFFE and $FFFE, and stop: from then on the core reads $FFFF every cycle and only RESET frees it.
 
 use super::alu::{B, C, D, I, N, U, V, Z};
 use super::{Mos6502, Program};
@@ -180,18 +188,32 @@ fn opcode(op: u8) -> Option<Vec<Step>> {
     Some(match op & 3 {
         // ORA AND EOR ADC STA LDA CMP SBC
         1 => match (row, ALU_MODES[bbb as usize]) {
-            (4, Imm) => return None,
+            (4, Imm) => read(Imm, nop),
             (4, mode) => write(mode, sta),
             (_, mode) => read(mode, [ora, and, eor, adc, nop, lda, cmp, sbc][row]),
         },
-        // ASL ROL LSR ROR STX LDX DEC INC, and the register transfers
+        // the undocumented twin: the RMW of column 2 combined with the ALU operation of column 1
+        3 => match (row, ALU_MODES[bbb as usize]) {
+            (_, Imm) => read(Imm, [anc, anc, alr, arr, ane, lxa, sbx, sbc][row]),
+            (4, IndY) => unstable_store(IndY, sha),
+            (4, AbsY) => unstable_store(AbsY, tas),
+            (4, AbsX) => unstable_store(AbsY, sha),
+            (4, ZpX) => write(ZpY, sax),
+            (4, mode) => write(mode, sax),
+            (5, AbsY) => read(AbsY, las),
+            (5, AbsX) => read(AbsY, lax),
+            (5, ZpX) => read(ZpY, lax),
+            (5, mode) => read(mode, lax),
+            (_, mode) => rmw(mode, [slo, rla, sre, rra, nop, nop, dcp, isc][row]),
+        },
+        // ASL ROL LSR ROR STX LDX DEC INC, the register transfers, and JAM
         2 => match (row, bbb) {
             (5, 0) => read(Imm, ldx),
-            (_, 0 | 4) => return None,
+            (4 | 6 | 7, 0) => read(Imm, nop),
+            (_, 0 | 4) => jam(),
             (_, 2) => implied([asl_a, rol_a, lsr_a, ror_a, txa, tax, dex, nop][row]),
-            (4, 6) => implied(txs),
-            (5, 6) => implied(tsx),
-            (_, 6) | (4, 7) => return None,
+            (_, 6) => implied([nop, nop, nop, nop, txs, tsx, nop, nop][row]),
+            (4, 7) => unstable_store(AbsY, shx),
             (4 | 5, _) => {
                 let mode = [Zp, Zp, Zp, Abs, Zp, ZpY, Zp, AbsY][bbb as usize];
                 if row == 4 { write(mode, stx) } else { read(mode, ldx) }
@@ -202,7 +224,7 @@ fn opcode(op: u8) -> Option<Vec<Step>> {
             }
         },
         // the control column: BRK JSR RTI RTS, stack, branches, flags, BIT, JMP, STY LDY CPY CPX
-        0 => match (row, bbb) {
+        _ => match (row, bbb) {
             (0, 0) => brk(),
             (1, 0) => jsr(),
             (2, 0) => rti(),
@@ -225,19 +247,20 @@ fn opcode(op: u8) -> Option<Vec<Step>> {
                 Step::Read(At::BaseNext, To::Hi),
                 Step::Exec(jump),
             ],
+            (4, 7) => unstable_store(AbsX, shy),
             (_, _) => {
                 let mode = [Imm, Zp, Imm, Abs, Imm, ZpX, Imm, AbsX][bbb as usize];
                 match row {
                     1 if matches!(mode, Zp | Abs) => read(mode, bit),
-                    4 if matches!(mode, Zp | Abs | ZpX) => write(mode, sty),
+                    4 if mode == Imm => read(Imm, nop),
+                    4 => write(mode, sty),
                     5 => read(mode, ldy),
                     6 if matches!(mode, Imm | Zp | Abs) => read(mode, cpy),
                     7 if matches!(mode, Imm | Zp | Abs) => read(mode, cpx),
-                    _ => return None,
+                    _ => read(mode, nop),
                 }
             }
         },
-        _ => return None,
     })
 }
 
@@ -301,6 +324,16 @@ fn write(mode: Mode, f: fn(&mut Mos6502)) -> Vec<Step> {
 fn rmw(mode: Mode, f: fn(&mut Mos6502)) -> Vec<Step> {
     let mut steps = address(mode, true);
     steps.extend([Step::Read(At::Addr, To::Data), Step::DummyWrite(At::Addr), Step::Exec(f), Step::Write(At::Addr)]);
+    steps
+}
+
+/// SHA, SHX, SHY, TAS: a write whose address is fixed by `f` rather than by the mode (see
+/// `high_and`), so the mode's final fix is left out.
+fn unstable_store(mode: Mode, f: fn(&mut Mos6502)) -> Vec<Step> {
+    let mut steps = address(mode, true);
+    let fix = steps.pop();
+    debug_assert!(matches!(fix, Some(Step::Exec(_))));
+    steps.extend([Step::Exec(f), Step::Write(At::Addr)]);
     steps
 }
 
@@ -388,6 +421,19 @@ fn branch() -> Vec<Step> {
         Step::Poll,
         DUMMY_PC,
         Step::Exec(branch_fix),
+    ]
+}
+
+/// JAM: the byte after the opcode, $FFFF, $FFFE twice, and the core stops (see `Mos6502::tick`).
+fn jam() -> Vec<Step> {
+    vec![
+        DUMMY_PC,
+        Step::Exec(|c| c.base = 0xFFFF),
+        Step::Read(At::Base, To::Drop),
+        Step::Exec(|c| c.base = 0xFFFE),
+        Step::Read(At::Base, To::Drop),
+        Step::Read(At::Base, To::Drop),
+        Step::Exec(|c| c.jammed = Some(c.opcode)),
     ]
 }
 
@@ -702,6 +748,125 @@ fn plp(c: &mut Mos6502) {
     c.p = (c.data & !B) | U;
 }
 
+// The undocumented operations ("NMOS 6510 Unintended Opcodes").
+
+/// SLO: ASL the byte, ORA it.
+fn slo(c: &mut Mos6502) {
+    asl(c);
+    ora(c);
+}
+
+/// RLA: ROL the byte, AND it.
+fn rla(c: &mut Mos6502) {
+    rol(c);
+    and(c);
+}
+
+/// SRE: LSR the byte, EOR it.
+fn sre(c: &mut Mos6502) {
+    lsr(c);
+    eor(c);
+}
+
+/// RRA: ROR the byte, ADC it (with ROR's carry).
+fn rra(c: &mut Mos6502) {
+    ror(c);
+    adc(c);
+}
+
+/// DCP: DEC the byte, CMP it.
+fn dcp(c: &mut Mos6502) {
+    c.data = c.data.wrapping_sub(1);
+    cmp(c);
+}
+
+/// ISC: INC the byte, SBC it.
+fn isc(c: &mut Mos6502) {
+    c.data = c.data.wrapping_add(1);
+    sbc(c);
+}
+
+/// SAX: A AND X stored; no flags.
+fn sax(c: &mut Mos6502) {
+    c.data = c.a & c.x;
+}
+
+/// LAX: A and X loaded.
+fn lax(c: &mut Mos6502) {
+    lda(c);
+    c.x = c.a;
+}
+
+/// LAS: A, X and S all become the byte AND S.
+fn las(c: &mut Mos6502) {
+    c.s &= c.data;
+    c.data = c.s;
+    lax(c);
+}
+
+/// ANC: AND, and C copies N.
+fn anc(c: &mut Mos6502) {
+    and(c);
+    c.set_flag(C, c.a & 0x80 != 0);
+}
+
+/// ALR: AND, then LSR A.
+fn alr(c: &mut Mos6502) {
+    c.a &= c.data;
+    c.a = c.lsr(c.a);
+}
+
+fn arr(c: &mut Mos6502) {
+    c.arr(c.data);
+}
+
+/// SBX: X = (A AND X) - the byte, without borrow; C and N Z as CMP sets them.
+fn sbx(c: &mut Mos6502) {
+    let ax = c.a & c.x;
+    c.compare(ax, c.data);
+    c.x = ax.wrapping_sub(c.data);
+}
+
+/// ANE: A = (A OR magic) AND X AND the byte.
+fn ane(c: &mut Mos6502) {
+    c.a = (c.a | c.ane_magic) & c.x & c.data;
+    c.set_nz(c.a);
+}
+
+/// LXA: A = X = (A OR magic) AND the byte.
+fn lxa(c: &mut Mos6502) {
+    c.a = (c.a | c.lxa_magic) & c.data;
+    c.x = c.a;
+    c.set_nz(c.a);
+}
+
+/// The store of SHA, SHX, SHY and TAS: `v` ANDed with the base address's high byte + 1 (in `addr`,
+/// still unfixed) is the byte written; when the index crossed a page, it is also the high byte of
+/// the address written.
+fn high_and(c: &mut Mos6502, v: u8) {
+    let v = v & ((c.addr >> 8) as u8).wrapping_add(1);
+    c.addr = if c.addr == c.base { c.base } else { (v as u16) << 8 | (c.base & 0x00FF) };
+    c.data = v;
+}
+
+fn sha(c: &mut Mos6502) {
+    high_and(c, c.a & c.x);
+}
+
+fn shx(c: &mut Mos6502) {
+    high_and(c, c.x);
+}
+
+fn shy(c: &mut Mos6502) {
+    high_and(c, c.y);
+}
+
+/// TAS: S = A AND X, then stored as SHA stores.
+fn tas(c: &mut Mos6502) {
+    c.s = c.a & c.x;
+    high_and(c, c.s);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,7 +874,7 @@ mod tests {
     #[test]
     fn the_poll_comes_before_the_last_bus_step() {
         for op in (0..=255u8).filter(|op| op & 0x1F != 0x10) {
-            let Some(steps) = build(Program::Op(op)) else { continue };
+            let steps = build(Program::Op(op)).unwrap();
             let poll = steps.iter().position(|s| matches!(s, Step::Poll)).unwrap();
             let last = steps.iter().rposition(|s| s.is_bus()).unwrap();
             assert_eq!(poll + 1, last, "opcode {op:02X}");
@@ -717,13 +882,12 @@ mod tests {
     }
 
     #[test]
-    fn the_documented_opcodes_have_programs() {
-        assert_eq!((0..=255).filter(|&op| build(Program::Op(op)).is_some()).count(), 151);
-        assert!(build(Program::Op(0x02)).is_none());
+    fn every_opcode_has_a_program() {
+        assert!((0..=255).all(|op| build(Program::Op(op)).is_some()));
     }
 
-    /// The cycles each opcode takes without a page cross or a taken branch (64doc's table; the
-    /// undocumented opcodes' entries are for later).
+    /// The cycles each opcode takes without a page cross or a taken branch (64doc's table; JAM
+    /// counts the cycles until it stops).
     #[test]
     fn cycle_counts_match_the_table() {
         #[rustfmt::skip]
@@ -738,10 +902,9 @@ mod tests {
             2,6,2,8,3,3,5,5,2,2,2,2,4,4,6,6, 2,5,5,8,4,4,6,6,2,4,2,7,4,4,7,7,
         ];
         for op in 0..=255u8 {
-            let Some(steps) = build(Program::Op(op)) else { continue };
-            let bus = steps.iter().filter(|s| s.is_bus()).count();
+            let bus = build(Program::Op(op)).unwrap().iter().filter(|s| s.is_bus()).count();
             let skipped = if op & 0x1F == 0x10 { 2 } else { 0 };
-            let cross = steps.iter().any(|s| matches!(s, Step::SkipIf(_, 2)));
+            let cross = build(Program::Op(op)).unwrap().iter().any(|s| matches!(s, Step::SkipIf(_, 2)));
             assert_eq!(1 + bus - skipped - cross as usize, CYCLES[op as usize] as usize, "opcode {op:02X}");
         }
     }
