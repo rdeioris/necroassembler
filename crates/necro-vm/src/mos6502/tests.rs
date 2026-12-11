@@ -711,3 +711,18 @@ fn a_save_at_every_cycle_restores_exactly() {
         assert_eq!(sequences, 1 + nmi as usize, "RESET, and the NMI if asserted");
     }
 }
+
+#[test]
+fn the_disassemblers_lengths_are_how_far_the_core_moves_pc() {
+    for op in 0..=255u8 {
+        let (name, _) = dasm::decode(op);
+        let control = op & 0x1F == 0x10 || matches!(name, "JMP" | "JSR" | "RTS" | "RTI" | "BRK" | "JAM");
+        if control {
+            continue;
+        }
+        let (mut c, mut bus) = at(0x0200, &[op, 0x34, 0x12]);
+        step(&mut c, &mut bus);
+        let (_, len) = dasm::disasm(|a| bus.peek(a), 0x0200);
+        assert_eq!(c.pc, 0x0200 + len as u16, "{op:02X} {name}");
+    }
+}

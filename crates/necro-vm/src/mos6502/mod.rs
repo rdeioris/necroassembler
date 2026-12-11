@@ -59,6 +59,7 @@
 
 pub mod alu;
 pub mod bus;
+pub mod dasm;
 pub mod ops;
 #[cfg(test)]
 mod tests;
