@@ -31,9 +31,9 @@
 //! $C1). With the FM unit, a read of $F0 or $F1 is the pads' $DC or $DD (SMS Power's IOPortMap:
 //! the YM2413's ports are write only).
 //!
-//! There are no wait states: every access answers `Ready`. BUSREQ is never asserted; the INT line
-//! is low for now; NMI is the Pause button (`io.rs`); an interrupt acknowledge reads $FF (the bus is
-//! pulled up).
+//! There are no wait states: every access answers `Ready`. BUSREQ is never asserted; INT is the
+//! VDP's (`Vdp::int`: its frame and line interrupts); NMI is the Pause button (`io.rs`); an
+//! interrupt acknowledge reads $FF (the bus is pulled up), so mode 0 runs `RST $38` as mode 1 does.
 //!
 //! Each access is a one-tick run on the `bus` lane, at the T-state the Z80 makes it: what it was
 //! (fetch, read, write, in, out), the address or port, the value and the device.
@@ -143,6 +143,13 @@ pub struct Happened {
     pub pc: Option<u16>,
     /// An interrupt's (or NMI's) processing ended: the handler's address.
     pub int: Option<u16>,
+    /// That was INT's (not NMI's).
+    pub int_taken: bool,
+    /// The VDP raised its frame interrupt, its line interrupt (enabled or not).
+    pub frame_int: bool,
+    pub line_int: bool,
+    /// A VDP register was written: its number.
+    pub vdp_reg: Option<u8>,
     /// A read of something not there: a device port $3E disabled. What it was.
     pub unmapped: Option<String>,
 }
@@ -454,7 +461,7 @@ impl Z80Bus for Side<'_> {
     }
 
     fn int(&self) -> bool {
-        false
+        self.sys.vdp.int()
     }
 
     fn nmi(&self) -> bool {

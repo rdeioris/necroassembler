@@ -200,3 +200,42 @@ fn vdp_counters() {
         assert!(samples.iter().any(|s| s.0 >= 0xE9), "{opts:?}: past the H counter's jump");
     }
 }
+
+#[test]
+fn vdp_int() {
+    let mut cases = models().to_vec();
+    cases.push(Options { video: Video::Pal, ..models()[1] });
+    cases.push(Options { video: Video::Pal, ..models()[0] });
+    for opts in cases {
+        let m = run("tests/vm/sms/vdp_int.s", opts, 30);
+        assert_eq!(result(&m), PASS, "{opts:?}: unfinished");
+        let ram = m.sys.ram.bytes();
+        let records: Vec<[u8; 3]> =
+            (0..21).map(|k| [ram[0x100 + 3 * k], ram[0x101 + 3 * k], ram[0x102 + 3 * k]]).collect();
+        let v: Vec<u8> = records.iter().map(|r| r[0]).collect();
+        let frame_224 = if opts.model == Model::Sms1 { 0xC1 } else { 0xE1 };
+        #[rustfmt::skip]
+        let want = [
+            0, 1, 2, 3,             // register 10 = 0: every line
+            1, 3, 5, 7,             // 1: every other
+            5, 11, 17, 23,          // 5
+            95, 191, 95, 191,       // 95: twice a frame
+            192, 192,               // 192: the line after the active display
+            0xC1, 0xC1, frame_224,  // the frame interrupt (msvdp.txt's $C1 and $E1)
+        ];
+        assert_eq!(v, want, "{opts:?}: the V counter in the handler");
+        // the H counter latched about 84 T-states into the handler (126 pixels): past the line's
+        // end after a line interrupt (raised at H $80), in the next line's active display after a
+        // frame interrupt (raised at H $F9, as the line starts); a HALT's 4 T-states of jitter
+        for (k, r) in records.iter().enumerate() {
+            let (lo, hi) = if k < 18 { (0x15, 0x18) } else { (0x3A, 0x3C) };
+            assert!((lo..=hi).contains(&r[1]), "{opts:?}: record {k}: H {:02X}h", r[1]);
+            assert_eq!(r[2] & 0x1F, 0x1F, "{opts:?}: the status's low bits");
+        }
+        // the frame interrupt's flag is in the status a frame interrupt's handler reads; a line
+        // interrupt's sees it only if it was raised since the last status read
+        assert!(records[18..].iter().all(|r| r[2] & 0x80 != 0), "{opts:?}");
+        assert!(records[..14].iter().all(|r| r[2] & 0x80 == 0), "{opts:?}");
+        assert_eq!(records[14][2] & 0x80, 0x80, "{opts:?}: line 95 of the next frame, after line 193");
+    }
+}

@@ -103,6 +103,7 @@ impl Sms {
         (cpu.i, cpu.r, cpu.im, cpu.memptr, cpu.q) = (0, START_R, 0, 0, 0);
         let mut sys = System::new(rom, opts);
         sys.vdp.regs = VDP_START;
+        sys.vdp.line_counter = VDP_START[10];
         sys.memctl = MEMCTL_START;
         sys.io.ctl = IOCTL_START;
         sys.mapper.regs = MAPPER_START;
@@ -178,16 +179,45 @@ impl Sms {
             }
             Tick::Interrupt { vector } => {
                 self.sys.happened.int = Some(vector);
+                self.sys.happened.int_taken = program != Program::Nmi;
                 self.sys.run_start = cycle + 1;
                 let name = match program {
                     Program::Int(m) => format!("mode {m} interrupt"),
                     _ => "NMI".to_string(),
                 };
                 trace.point(Lane::Z80, cycle, "int", || format!("interrupt taken: {name}, handler at ${vector:04X}"));
+                if program != Program::Nmi {
+                    trace.point(Lane::Irq, cycle, "taken", || format!("INT taken: {name}, handler at ${vector:04X}"));
+                }
             }
         }
         if trace.enabled {
             trace.span(Lane::Z80, cycle, "instr", key, || self.instr_text());
+        }
+    }
+}
+
+impl Sms {
+    /// After the tick: what the VDP did for the breakpoints, and INT's edges on the `IRQ` lane.
+    fn vdp_done(&mut self, trace: &mut Trace) {
+        let vdp = &mut self.sys.vdp;
+        let h = &mut self.sys.happened;
+        h.frame_int = vdp.raised & vdp::RAISED_FRAME != 0;
+        h.line_int = vdp.raised & vdp::RAISED_LINE != 0;
+        h.vdp_reg = vdp.last_reg.take();
+        let now = vdp.int();
+        if now != vdp.int_line {
+            vdp.int_line = now;
+            if now {
+                let what = vdp.int_text();
+                trace.point(Lane::Irq, self.cycle, "int", || format!("INT asserted: {what}"));
+            } else {
+                let why = match h.vdp_reg {
+                    Some(n) => format!("reg {n} disabled it"),
+                    None => "the status read".to_string(),
+                };
+                trace.point(Lane::Irq, self.cycle, "clear", || format!("INT cleared: {why}"));
+            }
         }
     }
 }
@@ -214,6 +244,7 @@ impl Machine for Sms {
         // the VDP, then the sound chips (their task), then the Z80
         self.sys.vdp.tick(trace, self.cycle);
         self.z80_tick(trace);
+        self.vdp_done(trace);
         self.cycle += 1;
         if let Some(why) = self.breakpoints.iter().find_map(|b| b.hit(self)) {
             self.stop = Some(Stop::Breakpoint(why));
@@ -534,6 +565,83 @@ mod tests {
             assert!(a.sys.vdp.cram.bytes().iter().any(|&b| b != 0) || a.sys.vdp.vram.bytes().iter().any(|&b| b != 0));
             replay(&mut a, &rom);
         }
+    }
+
+    /// IM 1, the frame interrupt on (reg 1 = $A0), HALT in a loop; the handler at $0038 reads the
+    /// status and counts at $C000.
+    fn frames() -> Vec<u8> {
+        let mut code = vec![0u8; 0x42];
+        code[..0x12].copy_from_slice(&[
+            0xF3, 0xED, 0x56, 0x31, 0xF0, 0xDF, 0x3E, 0xA0, 0xD3, 0xBF, 0x3E, 0x81, 0xD3, 0xBF, 0xFB, 0x76, 0x18, 0xFD,
+        ]);
+        code[0x38..0x41].copy_from_slice(&[0xDB, 0xBF, 0x21, 0x00, 0xC0, 0x34, 0xFB, 0xED, 0x4D]);
+        rom(&code)
+    }
+
+    #[test]
+    fn the_frame_interrupt_is_taken_and_the_irq_lane_tells_it() {
+        let mut m = Sms::new(&frames(), Options::default()).unwrap();
+        let mut t = Trace::on();
+        for _ in 0..3 * m.frame_ticks() {
+            m.tick(&mut t);
+        }
+        assert_eq!(m.sys.ram.read8(0), 3, "once a frame");
+        let irq: Vec<(u64, &str)> =
+            t.points.iter().filter(|p| p.lane == Lane::Irq).map(|p| (p.cycle, p.text.as_str())).collect();
+        assert_eq!(irq[0], (193 * 228, "frame interrupt raised on line 193 (V C1h)"));
+        assert_eq!(irq[1], (193 * 228, "INT asserted: frame interrupt"));
+        assert_eq!(irq[2].1, "INT taken: mode 1 interrupt, handler at $0038");
+        assert!(irq[2].0 - irq[1].0 <= 3 + 13, "from HALT: at most 3 T-states, and the 13 of the acknowledge");
+        assert_eq!(irq[3].1, "INT cleared: the status read");
+        assert_eq!(irq.len(), 12);
+        let z80: Vec<&str> = t.points.iter().filter(|p| p.lane == Lane::Z80).map(|p| p.text.as_str()).collect();
+        assert_eq!(z80, ["interrupt taken: mode 1 interrupt, handler at $0038"; 3]);
+    }
+
+    #[test]
+    fn interrupt_and_vdp_breakpoints() {
+        for (b, name) in [
+            (Breakpoint::VdpReg(1), "vdpreg:01"),
+            (Breakpoint::FrameInt, "vdpint:frame"),
+            (Breakpoint::Int, "int"),
+            (Breakpoint::LineInt, "vdpint:line"),
+        ] {
+            let mut m = Sms::new(&frames(), Options::default()).unwrap();
+            m.breakpoints.push(b);
+            // the line counter from 2 (the start's $FF never runs down in 193 lines)
+            (m.sys.vdp.regs[10], m.sys.vdp.line_counter) = (2, 2);
+            let mut t = Trace::default();
+            let stop = loop {
+                m.tick(&mut t);
+                if let Some(s) = m.take_stop() {
+                    break s;
+                }
+                assert!(m.cycle() < 60_000, "{name}");
+            };
+            assert_eq!(stop, Stop::Breakpoint(name.into()));
+            match b {
+                Breakpoint::VdpReg(_) => assert_eq!(m.sys.vdp.regs[1], 0xA0),
+                Breakpoint::FrameInt => assert_eq!(m.cycle() - 1, 193 * 228),
+                Breakpoint::Int => assert_eq!(m.cpu.pc, 0x0038),
+                _ => {
+                    assert_eq!((m.cycle() - 1, m.sys.vdp.line), (2 * 228 + 179, 2));
+                    assert!(m.sys.vdp.regs[0] & 0x10 == 0, "raised, though disabled");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pending_interrupt_replays() {
+        let rom = frames();
+        let mut a = Sms::new(&rom, Options::default()).unwrap();
+        let mut t = Trace::default();
+        while !a.sys.vdp.int_line {
+            a.tick(&mut t);
+        }
+        a.tick(&mut t);
+        assert!(a.sys.vdp.int_line && matches!(a.cpu.program(), Program::Halted | Program::Int(_)));
+        replay(&mut a, &rom);
     }
 
     #[test]

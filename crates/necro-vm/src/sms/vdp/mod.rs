@@ -16,7 +16,8 @@
 //!   even address only latches the byte; the odd one writes both bytes of the colour.
 //! - **The status** ($BF read): bit 7 the frame interrupt pending, bit 6 sprite overflow, bit 5
 //!   sprite collision, bits 4-0 the fifth sprite's number in the legacy modes (`STATUS_LOW_START`
-//!   until something sets them). A read clears bits 7-5 and the line interrupt pending flag.
+//!   until something sets them). A read clears bits 7-5 and the line interrupt pending flag
+//!   (msvdp.txt: both stay set "until the control port is read").
 //! - Reading the status or the data port, and writing the data port, clears the command latch.
 //!
 //! - **The beam** (`counters.rs`): the VDP counts master clocks, 15 a tick, and steps a pixel every
@@ -25,6 +26,16 @@
 //!   border's first pixel; `pixel` counts from the active display's first. The beam starts so that
 //!   line 0 starts in the first tick (`Vdp::new`): every line starts in a tick 228 × its number
 //!   after a frame's start, and a frame's first tick is a multiple of the frame's ticks.
+//! - **Interrupts.** The frame interrupt (status bit 7) is raised as line height + 1 starts ($C1 in
+//!   192 lines: `timing::FRAME_INT_LINES_AFTER`, `FRAME_INT_PIXEL`). The line counter counts at
+//!   `timing::LINE_COUNTER_PIXEL`: on the active lines and the line after them it is decremented,
+//!   and when it would go below 0 it is reloaded from register 10 and the line interrupt is raised
+//!   (pending, not in the status); on the other lines it is reloaded. The INT line is (the frame
+//!   interrupt pending and register 1 bit 5) or (the line interrupt pending and register 0 bit 4):
+//!   level-sensitive, it stays asserted until the status read clears both pending flags or the
+//!   enables are cleared. The `IRQ` lane has a point when each is raised (the line interrupt only
+//!   while enabled: disabled, it would mark every line), and when INT is asserted and cleared;
+//!   the machine draws those (`Sms::tick`, from `int_line`).
 //!
 //! Accesses take effect at once (the access slots come with Task 11). Port accesses and register
 //! writes are points on the `VDP` lane, decoded ("reg 1 = E2h: display on, frame int on, 8x16
@@ -37,8 +48,8 @@ pub mod counters;
 use self::counters::{h_counter, height, line_kind, segment, v_counter, LineKind};
 use super::options::{Model, Options};
 use super::timing::{
-    lines, H_LATCH_START, LINE_START_PIXEL, MCLK_PER_PIXEL, MCLK_PER_TICK, PIXELS_PER_LINE, STATUS_LOW_START,
-    TICKS_PER_LINE,
+    lines, FRAME_INT_LINES_AFTER, FRAME_INT_PIXEL, H_LATCH_START, LINE_COUNTER_PIXEL, LINE_START_PIXEL, MCLK_PER_PIXEL,
+    MCLK_PER_TICK, PIXELS_PER_LINE, STATUS_LOW_START, TICKS_PER_LINE,
 };
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
@@ -54,6 +65,10 @@ pub const CODE_VRAM_READ: u8 = 0;
 pub const CODE_VRAM_WRITE: u8 = 1;
 pub const CODE_REG: u8 = 2;
 pub const CODE_CRAM: u8 = 3;
+
+/// `Vdp::raised`'s bits: the interrupts raised in the last tick.
+pub const RAISED_FRAME: u8 = 1;
+pub const RAISED_LINE: u8 = 2;
 
 /// CRAM's size on `model`.
 pub fn cram_size(model: Model) -> usize {
@@ -91,6 +106,14 @@ pub struct Vdp {
     pub mclk: u8,
     /// The H counter as TH last latched it; none before the first latch.
     pub h_latch: Option<u8>,
+    /// The line counter, and the line interrupt pending.
+    pub line_counter: u8,
+    pub line_pending: bool,
+    /// The INT line as the `IRQ` lane last showed it.
+    pub int_line: bool,
+    /// The interrupts raised in the last tick (`RAISED_*`), for the breakpoints: cleared as each
+    /// tick starts, so not saved.
+    pub raised: u8,
     /// The register the last control port write set, for `Happened::vdp_reg`: the machine takes it
     /// at the end of the tick, so it isn't saved.
     pub last_reg: Option<u8>,
@@ -114,7 +137,25 @@ impl Vdp {
             pixel: LINE_START_PIXEL - 1,
             mclk: MCLK_PER_PIXEL as u8,
             h_latch: None,
+            line_counter: 0,
+            line_pending: false,
+            int_line: false,
+            raised: 0,
             last_reg: None,
+        }
+    }
+
+    /// The INT line: an interrupt pending and enabled.
+    pub fn int(&self) -> bool {
+        (self.status & 0x80 != 0 && self.regs[1] & 0x20 != 0) || (self.line_pending && self.regs[0] & 0x10 != 0)
+    }
+
+    /// What drives INT, for the `IRQ` lane: `frame interrupt`, `line interrupt` or both.
+    pub fn int_text(&self) -> &'static str {
+        match (self.status & 0x80 != 0 && self.regs[1] & 0x20 != 0, self.line_pending && self.regs[0] & 0x10 != 0) {
+            (true, true) => "frame and line interrupts",
+            (true, false) => "frame interrupt",
+            _ => "line interrupt",
         }
     }
 
@@ -145,11 +186,12 @@ impl Vdp {
 
     /// One tick: 15 master clocks.
     pub fn tick(&mut self, trace: &mut Trace, cycle: u64) {
+        self.raised = 0;
         let mut left = MCLK_PER_TICK as u8;
         while left > 0 {
             if self.mclk == MCLK_PER_PIXEL as u8 {
                 self.mclk = 0;
-                self.next_pixel();
+                self.next_pixel(trace, cycle);
             }
             let step = (MCLK_PER_PIXEL as u8 - self.mclk).min(left);
             self.mclk += step;
@@ -161,7 +203,7 @@ impl Vdp {
     }
 
     /// Enters the next pixel.
-    fn next_pixel(&mut self) {
+    fn next_pixel(&mut self, trace: &mut Trace, cycle: u64) {
         self.pixel += 1;
         if self.pixel == PIXELS_PER_LINE as u16 {
             self.pixel = 0;
@@ -170,6 +212,38 @@ impl Vdp {
             self.line += 1;
             if self.line == lines(self.opts.video) as u16 {
                 self.line = 0;
+            }
+        }
+        if self.pixel == LINE_COUNTER_PIXEL {
+            self.count_line(trace, cycle);
+        }
+        if self.pixel == FRAME_INT_PIXEL && self.line == self.height() + FRAME_INT_LINES_AFTER {
+            self.status |= 0x80;
+            self.raised |= RAISED_FRAME;
+            let (line, v, on) = (self.line, self.v_counter(), self.regs[1] & 0x20 != 0);
+            trace.point(Lane::Irq, cycle, "frame", || {
+                format!(
+                    "frame interrupt raised on line {line} (V {v:02X}h){}",
+                    if on { "" } else { ", disabled by reg 1" }
+                )
+            });
+        }
+    }
+
+    /// The line counter's step: decremented on the active lines and the one after, reloaded on
+    /// the others; its underflow raises the line interrupt.
+    fn count_line(&mut self, trace: &mut Trace, cycle: u64) {
+        if self.line > self.height() {
+            self.line_counter = self.regs[10];
+        } else if self.line_counter > 0 {
+            self.line_counter -= 1;
+        } else {
+            self.line_counter = self.regs[10];
+            self.line_pending = true;
+            self.raised |= RAISED_LINE;
+            if self.regs[0] & 0x10 != 0 {
+                let (line, v) = (self.line, self.v_counter());
+                trace.point(Lane::Irq, cycle, "line", || format!("line interrupt raised on line {line} (V {v:02X}h)"));
             }
         }
     }
@@ -190,8 +264,8 @@ impl Vdp {
         };
         // every line starts in a tick 228 × its number from the start
         let key = cycle / TICKS_PER_LINE as u64 * 4 + seg as u64;
-        let (line, v) = (self.line, self.v_counter());
-        trace.span(Lane::Line, cycle, run, key, || format!("line {line} (V {v:02X}h): {what}"));
+        let (line, v, n) = (self.line, self.v_counter(), self.line_counter);
+        trace.span(Lane::Line, cycle, run, key, || format!("line {line} (V {v:02X}h): {what}, line counter {n}"));
     }
 
     fn gg(&self) -> bool {
@@ -294,6 +368,7 @@ impl Vdp {
     pub fn read_status(&mut self, trace: &mut Trace, cycle: u64) -> u8 {
         let v = self.peek_status();
         self.status &= 0x1F;
+        self.line_pending = false;
         self.latch = false;
         trace.point(Lane::Vdp, cycle, "status", || format!("status = {v:02X}h{}", status_text(v)));
         v
@@ -387,6 +462,9 @@ impl Component for Vdp {
         w.u8(self.mclk);
         w.bool(self.h_latch.is_some());
         w.u8(self.h_latched());
+        w.u8(self.line_counter);
+        w.bool(self.line_pending);
+        w.bool(self.int_line);
     }
 
     /// Takes the model from `opts`, set before: CRAM is sized for it.
@@ -407,6 +485,10 @@ impl Component for Vdp {
         let latched = r.bool();
         let h = r.u8();
         self.h_latch = latched.then_some(h);
+        self.line_counter = r.u8();
+        self.line_pending = r.bool();
+        self.int_line = r.bool();
+        self.raised = 0;
         self.last_reg = None;
     }
 }
@@ -414,6 +496,7 @@ impl Component for Vdp {
 #[cfg(test)]
 mod tests {
     use super::super::options::Video;
+    use super::counters::{h_counter, v_counter};
     use super::*;
 
     fn vdp(model: Model) -> Vdp {
@@ -653,14 +736,129 @@ mod tests {
         assert_eq!(
             runs[..5],
             [
-                (0, 7, "border", "line 0 (V 00h): left border"),
-                (8, 178, "active", "line 0 (V 00h): active display"),
-                (179, 188, "border", "line 0 (V 00h): right border"),
-                (189, 227, "blank", "line 0 (V 00h): horizontal blanking"),
-                (228, 235, "border", "line 1 (V 01h): left border"),
+                (0, 7, "border", "line 0 (V 00h): left border, line counter 0"),
+                (8, 178, "active", "line 0 (V 00h): active display, line counter 0"),
+                (179, 188, "border", "line 0 (V 00h): right border, line counter 0"),
+                (189, 227, "blank", "line 0 (V 00h): horizontal blanking, line counter 0"),
+                (228, 235, "border", "line 1 (V 01h): left border, line counter 0"),
             ]
         );
         assert_eq!(runs.len(), 8);
+    }
+
+    /// Runs `v` a frame from its start (its first tick), and returns the cycles each interrupt
+    /// was raised in, with the line.
+    fn frame_of_interrupts(v: &mut Vdp) -> (Vec<(u64, u16)>, Vec<(u64, u16)>) {
+        let mut t = Trace::default();
+        let (mut frame, mut line) = (vec![], vec![]);
+        for c in 0..lines(v.opts.video) as u64 * 228 {
+            v.tick(&mut t, c);
+            if v.raised & RAISED_FRAME != 0 {
+                frame.push((c, v.line));
+            }
+            if v.raised & RAISED_LINE != 0 {
+                line.push((c, v.line));
+            }
+        }
+        (frame, line)
+    }
+
+    #[test]
+    fn the_frame_interrupt_is_raised_as_line_193_starts() {
+        for (model, video, r0, r1, line) in [
+            (Model::Sms2, Video::Ntsc, 0x04, 0x00, 193),
+            (Model::Sms2, Video::Pal, 0x04, 0x00, 193),
+            (Model::Sms2, Video::Ntsc, 0x06, 0x10, 225),
+            (Model::Sms2, Video::Pal, 0x06, 0x08, 241),
+            (Model::Sms1, Video::Ntsc, 0x06, 0x10, 193),
+        ] {
+            let mut v = Vdp::new(Options { model, video, ..Options::default() });
+            (v.regs[0], v.regs[1]) = (r0, r1);
+            let (frame, _) = frame_of_interrupts(&mut v);
+            assert_eq!(frame, [(line as u64 * 228, line)], "{model:?} {video:?} {r0:02X} {r1:02X}");
+            let want = [0xC1, 0xE1, 0xF1][[193, 225, 241].iter().position(|&l| l == line).unwrap()];
+            assert_eq!(v_counter(line, v.height(), video), want);
+            assert_eq!(v.status & 0x80, 0x80);
+            assert!(!v.int(), "disabled");
+            v.regs[1] |= 0x20;
+            assert!(v.int());
+            let mut t = Trace::default();
+            v.read_status(&mut t, 0);
+            assert!(!v.int(), "the status read clears it");
+        }
+    }
+
+    #[test]
+    fn the_line_counter() {
+        // register 10 = N: raised on lines N, 2N + 1, ... up to 192, the line after the active
+        // display, at the end of each line's active display (pixel 256, 13 + 256 pixels from the
+        // line's start: 179 ticks into the line, as line 0 starts in tick 0)
+        for (n, want) in [
+            (0u8, (0..=192).collect::<Vec<u16>>()),
+            (1, (1..=192).step_by(2).collect()),
+            (5, (5..=192).step_by(6).collect()),
+            (95, vec![95, 191]),
+            (192, vec![192]),
+            (193, vec![]),
+        ] {
+            let mut v = vdp(Model::Sms2);
+            v.regs[10] = n;
+            v.line_counter = n;
+            let (_, line) = frame_of_interrupts(&mut v);
+            let lines: Vec<u16> = line.iter().map(|p| p.1).collect();
+            assert_eq!(lines, want, "reg 10 = {n}");
+            for (c, l) in line {
+                assert_eq!(c, l as u64 * 228 + 179, "pixel 256 of line {l}");
+                assert_eq!(h_counter(LINE_COUNTER_PIXEL), 0x80);
+            }
+        }
+    }
+
+    #[test]
+    fn register_10_is_taken_at_the_next_reload_or_underflow() {
+        let mut v = vdp(Model::Sms2);
+        v.regs[10] = 3;
+        v.line_counter = 3;
+        let mut t = Trace::default();
+        let mut c = 0;
+        while v.raised & RAISED_LINE == 0 {
+            v.tick(&mut t, c);
+            c += 1;
+        }
+        assert_eq!(v.line, 3);
+        v.regs[10] = 10;
+        assert_eq!(v.line_counter, 3, "reloaded from the old value at the underflow");
+        let (mut first, mut c) = (None, c);
+        while first.is_none() {
+            v.tick(&mut t, c);
+            c += 1;
+            if v.raised & RAISED_LINE != 0 {
+                first = Some(v.line);
+            }
+        }
+        assert_eq!(first, Some(7), "3 more lines, then the new value");
+    }
+
+    #[test]
+    fn int_follows_the_enables_and_the_status_read() {
+        let mut v = vdp(Model::Sms2);
+        let mut t = Trace::default();
+        v.line_pending = true;
+        assert!(!v.int());
+        v.regs[0] = 0x10;
+        assert!(v.int());
+        assert_eq!(v.int_text(), "line interrupt");
+        v.status |= 0x80;
+        v.regs[1] = 0x20;
+        assert_eq!(v.int_text(), "frame and line interrupts");
+        v.regs[0] = 0;
+        assert!(v.int());
+        assert_eq!(v.int_text(), "frame interrupt");
+        v.regs[1] = 0;
+        assert!(!v.int(), "disabling releases INT, the flags stay pending");
+        assert!(v.line_pending && v.status & 0x80 != 0);
+        assert_eq!(v.read_status(&mut t, 0) & 0x80, 0x80);
+        assert!(!v.line_pending && v.status & 0x80 == 0, "the status read clears both");
     }
 
     #[test]
@@ -676,6 +874,7 @@ mod tests {
             a.tick(&mut t, 0);
         }
         a.latch_h();
+        (a.line_counter, a.line_pending, a.int_line) = (7, true, true);
         let mut w = Writer::new();
         a.save(&mut w);
         // restored into a Master System's VDP set to the Game Gear: CRAM resized
@@ -690,6 +889,7 @@ mod tests {
             (a.regs, true, a.addr, CODE_CRAM, 0x56, 0x56, 0xA3)
         );
         assert_eq!((b.line, b.pixel, b.mclk, b.h_latch), (a.line, a.pixel, a.mclk, a.h_latch));
+        assert_eq!((b.line_counter, b.line_pending, b.int_line), (7, true, true));
         assert_eq!(a.mclk, 5, "mid-pixel");
     }
 }

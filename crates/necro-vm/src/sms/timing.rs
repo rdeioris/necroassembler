@@ -81,6 +81,23 @@ pub const VCOUNT_NTSC: [(u16, u16); 3] = [(0xDA, 0xD5), (0xEA, 0xE5), (0x105, 0x
 /// PAL: $00-$F2 then $BA-$FF; $00-$FF, $00-$02 then $CA-$FF; $00-$FF, $00-$0A then $D2-$FF.
 pub const VCOUNT_PAL: [(u16, u16); 3] = [(0xF2, 0xBA), (0x102, 0xCA), (0x10A, 0xD2)];
 
+// ---------------------------------------------------------------- interrupts
+
+/// The frame interrupt is raised on the line this many after the active display's last: $C1 in
+/// 192 lines, $E1 in 224, $F1 in 240 (msvdp.txt: "the VDP will attempt to generate a frame
+/// interrupt" on those lines; the spec's "the line after the active display" is the line after
+/// the one the line counter last counts, 192 in 192 lines).
+pub const FRAME_INT_LINES_AFTER: u16 = 1;
+/// The pixel the frame interrupt is raised at: as the line starts (`LINE_START_PIXEL`), when the
+/// V counter steps onto $C1. ESTIMATE: msvdp.txt has no information on where in a line events
+/// happen; Task 26 checks it against MAME and BlastEm.
+pub const FRAME_INT_PIXEL: u16 = LINE_START_PIXEL;
+/// The pixel the line counter counts at (reloaded from register 10 outside the active display
+/// and the line after it, decremented on those, raising the line interrupt as it underflows,
+/// msvdp.txt): the end of the line's active display, H counter $80, so register 10 = N raises it
+/// after line N's pixels. ESTIMATE, for the same reason; Task 26 checks it.
+pub const LINE_COUNTER_PIXEL: u16 = ACTIVE_PIXELS;
+
 /// The H counter's value before TH first rises (the port reads the latch only, msvdp.txt).
 /// ESTIMATE: nothing documents it; 0.
 pub const H_LATCH_START: u8 = 0;
