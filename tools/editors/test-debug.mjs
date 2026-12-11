@@ -178,6 +178,37 @@ test("engine: the entry breakpoint is the description's, and without one the loa
   assertEqual(none.s.status().cycle, 0, "stopped right after the load");
 });
 
+test("engine: with lineBreak rom a gutter breakpoint is rom: and the line's offset; a step over still hears it", async () => {
+  const listing = host.prepare({ program: FIXTURE }).listing;
+  const entry = (line) => listing.find((e) => e.line === line && e.length > 0);
+  const hex = (v, n) => (v >>> 0).toString(16).toUpperCase().padStart(n, "0");
+  for (const lineBreak of [undefined, "rom"]) {
+    const calls = [];
+    // the PlayStation knows no rom: breakpoints: the spy records them and passes it the others
+    const pass = (d) => new Proxy(d, { get: (t, k) => (k === "set_breakpoints" ? (l) => { calls.push([...l]); return t.set_breakpoints(l.filter((b) => !b.startsWith("rom:"))); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+    const { s, events } = wrapped(pass, (d) => (lineBreak ? { ...d, lineBreak } : d));
+    await s.launch({ program: FIXTURE, stopOnEntry: true });
+    const after = entry(at("after"));
+    assert(after.offset > 0, "the listing has the line's offset");
+    s.setBreakpoints({ file: FIXTURE, lines: [at("call"), at("after")] });
+    const want = lineBreak ? ["rom:" + hex(entry(at("call")).offset, 6), "rom:" + hex(after.offset, 6)] : ["pc:" + hex(entry(at("call")).address, 8), "pc:" + hex(after.address, 8)];
+    assertEqual(calls.at(-1).filter((b) => /^(pc|rom):/.test(b)), want, `the gutter's breakpoints (${lineBreak ?? "pc"})`);
+    if (lineBreak) {
+      // rom: breakpoints don't reach this PlayStation: stop at the call by its address
+      s.temp = ["pc:" + hex(entry(at("call")).address, 8)];
+      s._apply();
+    }
+    await s.continue();
+    s.temp = [];
+    s._apply();
+    assertEqual(s.frames()[0].line, at("call"), "at the call");
+    await s.next();
+    assertEqual(s.frames()[0].line, at("after"), "over the call");
+    const stops = events.filter((e) => e.event === "stopped").map((e) => e.body.reason);
+    assertEqual(stops.at(-1), "breakpoint", `the user's breakpoint at the return address is reported (${lineBreak ?? "pc"})`);
+  }
+});
+
 test("engine: a run that throws after launch is reported, not left unhandled", async () => {
   const { s, events } = wrapped((d) => new Proxy(d, { get: (t, k) => (k === "run" ? () => { throw new Error("boom"); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) }));
   await s.launch({ program: FIXTURE, stopOnEntry: false });

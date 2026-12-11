@@ -6,6 +6,7 @@
 const norm = (p) => String(p).replace(/\\/g, "/").toLowerCase();
 const hex8 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(8, "0");
 const hexN = (v, n) => (v >>> 0).toString(16).toUpperCase().padStart(n, "0");
+const hex6 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(6, "0");
 /** The most instructions one Step Over runs on its line (one of several instructions: a macro, a
  *  pseudo-instruction) before it stops. */
 const LINE_LIMIT = 256;
@@ -37,9 +38,9 @@ export class Session {
     /** The launch's target ("psx", "genesis"): the lanes and the pad are the target's. */
     this.target = null;
     this.symbols = {};
-    /** normalised file -> Map(line -> first address) */
+    /** normalised file -> Map(line -> { address, offset } of its first code) */
     this.code = new Map();
-    this.sourceBps = new Map(); // normalised file -> ["pc:..."]
+    this.sourceBps = new Map(); // normalised file -> ["pc:..."] (or ["rom:..."], see _lineBp)
     this.filterBps = [];
     /** The Machine panel's breakpoints (its Z80 lines, its "break on" menus), by the view that set them. */
     this.panelBps = new Map();
@@ -81,7 +82,7 @@ export class Session {
       const f = norm(e.file);
       if (!this.code.has(f)) this.code.set(f, new Map());
       const lines = this.code.get(f);
-      if (!lines.has(e.line)) lines.set(e.line, e.address >>> 0);
+      if (!lines.has(e.line)) lines.set(e.line, { address: e.address >>> 0, offset: e.offset >>> 0 });
     }
     this.filterBps = this.desc.breakpoints.filter((b) => b.default).map((b) => b.id);
     this._apply();
@@ -133,11 +134,18 @@ export class Session {
       while (l <= last && !code.has(l)) l++;
       if (!code.has(l)) { out.push({ line, verified: false, message: "no code on or after this line" }); continue; }
       out.push({ line: l, verified: true });
-      list.push("pc:" + hex8(code.get(l)));
+      list.push(this._lineBp(code.get(l)));
     }
     this.sourceBps.set(norm(file), list);
     this._apply();
     return out;
+  }
+
+  /** The VM breakpoint on a line's first code (`{ address, offset }`): `pc:` and its address, or,
+   *  when the description says `"lineBreak": "rom"` (banked code: one address, different code per
+   *  bank), `rom:` and its offset in the output, in at least 6 hex digits (a 16 MiB cartridge's). */
+  _lineBp({ address, offset }) {
+    return this.desc.lineBreak === "rom" ? "rom:" + hex6(offset) : "pc:" + hex8(address);
   }
 
   setFilters({ filters, conditions = {} }) {
@@ -360,8 +368,15 @@ export class Session {
     }
   }
 
+  /** Whether a gutter breakpoint is on the instruction at `addr`, where the machine has stopped.
+   *  With `rom:` breakpoints the address alone can't say (another bank's code may share it): it is
+   *  the line the machine is at, when `addr` is that line's first code and the line has one. */
   _userBreakAt(addr) {
-    return [...this.sourceBps.values()].flat().includes("pc:" + hex8(addr));
+    const bps = [...this.sourceBps.values()].flat();
+    if (this.desc.lineBreak !== "rom") return bps.includes("pc:" + hex8(addr));
+    const top = this.frames()[0];
+    const e = top && top.file !== undefined && this.code.get(norm(top.file))?.get(top.line);
+    return !!e && e.address === addr >>> 0 && bps.includes(this._lineBp(e));
   }
 
   /** Runs a chunk at a time until a breakpoint, an error or Pause: { kind, text? }. */

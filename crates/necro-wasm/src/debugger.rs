@@ -175,6 +175,7 @@ impl Debugger {
                         file: get(&e, "file").as_string()?,
                         line: get(&e, "line").as_f64()? as u32,
                         address: get(&e, "address").as_f64()? as u32,
+                        offset: get(&e, "offset").as_f64().unwrap_or(0.0) as u32,
                         length: get(&e, "length").as_f64()? as u32,
                     })
                 })

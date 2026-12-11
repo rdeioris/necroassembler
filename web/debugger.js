@@ -20,6 +20,7 @@ export { EVENTS_MAX, colourOf } from "./timeline-view.js";
 export const RUN_CHUNK = 500_000;
 
 export const hex8 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(8, "0");
+export const hex6 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(6, "0");
 /** Text made safe to put in HTML, attributes in double quotes included. */
 export const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
@@ -27,6 +28,19 @@ export const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "
 export function lineAddresses(listing, file = "main.s") {
   const m = new Map();
   for (const e of listing || []) if (e.file === file && e.length > 0 && !m.has(e.line)) m.set(e.line, e.address >>> 0);
+  return m;
+}
+
+/** line -> the VM breakpoint on the first code on it, for one source file of assemble()'s listing:
+ * `pc:` and its address, or, when the machine's description says `"lineBreak": "rom"` (banked
+ * code: one address, different code per bank), `rom:` and its offset in the output, in at least
+ * 6 hex digits (a 16 MiB cartridge's). */
+export function lineBreakpoints(listing, lineBreak, file = "main.s") {
+  const m = new Map();
+  for (const e of listing || []) {
+    if (e.file !== file || !(e.length > 0) || m.has(e.line)) continue;
+    m.set(e.line, lineBreak === "rom" ? "rom:" + hex6(e.offset) : "pc:" + hex8(e.address));
+  }
   return m;
 }
 
@@ -68,23 +82,24 @@ export function stoppedText(forward, resume) {
     : `not found back to cycle ${resume - 1} — search again to continue`;
 }
 
+/** The VM's description of `target` (`Debugger.describe`), or {} for a target without one. */
+export function described(Debugger, target) {
+  try {
+    return JSON.parse(Debugger.describe(target)) ?? {};
+  } catch {
+    return {};
+  }
+}
+
 /** The widest view the timeline draws for `target`: its description's `eventsMax` (the Rust
  *  side's EVENTS_MAX), EVENTS_MAX without one. */
 export function describedEventsMax(Debugger, target) {
-  try {
-    return JSON.parse(Debugger.describe(target)).eventsMax ?? EVENTS_MAX;
-  } catch {
-    return EVENTS_MAX;
-  }
+  return described(Debugger, target).eventsMax ?? EVENTS_MAX;
 }
 
 /** The `audio` entry of the VM's description of `target` (`{ cycles, rate }`), or null. */
 export function describedAudio(Debugger, target) {
-  try {
-    return JSON.parse(Debugger.describe(target)).audio ?? null;
-  } catch {
-    return null;
-  }
+  return described(Debugger, target).audio ?? null;
 }
 
 /**
@@ -111,6 +126,8 @@ export function describedAudio(Debugger, target) {
  */
 export function createSession({ Debugger, target, exe, listing, desc, emit, frame, gamepads = () => [], options = {} }) {
   const lineAddr = lineAddresses(listing);
+  // a line's breakpoint: `pc:` its address, or `rom:` its offset for banked code (`lineBreak`)
+  const lineBreak = lineBreakpoints(listing, described(Debugger, target).lineBreak);
   const breakpoints = new Map(); // line -> address
   const lanes = Debugger.lanes(target);
   /** `{ cycles, rate }`: the audio log's cycles per stereo sample and its rate; null without one. */
@@ -154,8 +171,8 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
 
   function applyBreakpoints() {
     if (!dbg) return;
-    const list = [...desc.alwaysBreak, ...[...extra.values()].flat(), ...[...breakpoints.values()].map((a) => "pc:" + hex8(a))];
-    if (tempLine !== null && lineAddr.has(tempLine)) list.push("pc:" + hex8(lineAddr.get(tempLine)));
+    const list = [...desc.alwaysBreak, ...[...extra.values()].flat(), ...[...breakpoints.keys()].map((l) => lineBreak.get(l))];
+    if (tempLine !== null && lineBreak.has(tempLine)) list.push(lineBreak.get(tempLine));
     dbg.set_breakpoints(list);
   }
 

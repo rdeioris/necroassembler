@@ -122,7 +122,7 @@ test("debugger: the GTE runs, shows its registers and its commands are found", (
   d.free();
 });
 
-import { lineAddresses, zoom, dumpLines, colourOf, searchStart, stoppedText, EVENTS_MAX } from "../../../web/debugger.js";
+import { lineAddresses, lineBreakpoints, zoom, dumpLines, colourOf, searchStart, stoppedText, EVENTS_MAX } from "../../../web/debugger.js";
 import { gteLines } from "../../../web/psx-view.js";
 const lanes = () => necro.Debugger.lanes("psx");
 
@@ -134,6 +134,14 @@ test("debugger view: helpers", () => {
     { file: "lib.s", line: 1, address: 0x8001000c, length: 4 },
   ]);
   assertEqual([...m], [[3, 0x80010000], [4, 0x80010008]], "main.s lines with code");
+  const banked = [
+    { file: "main.s", line: 3, address: 0x8000, offset: 0x8000, length: 0 },
+    { file: "main.s", line: 3, address: 0x8000, offset: 0x8000, length: 2 },
+    { file: "main.s", line: 7, address: 0x8000, offset: 0x1c000, length: 3 },
+    { file: "lib.s", line: 1, address: 0x8010, offset: 0x8010, length: 1 },
+  ];
+  assertEqual([...lineBreakpoints(banked)], [[3, "pc:00008000"], [7, "pc:00008000"]], "pc: and the address by default");
+  assertEqual([...lineBreakpoints(banked, "rom")], [[3, "rom:008000"], [7, "rom:01C000"]], "rom: and the offset for banked code");
   assertEqual(zoom([0, 1000], 500, 0.5, 10_000), [250, 750], "zoom in around the mouse");
   assertEqual(zoom([0, 1000], 0, 2, 1500), [0, 2000], "zoom out, clamped at 0");
   assertEqual(dumpLines(0x80010000, new Uint8Array([0x41, 0x42, 0, 0xff])), ["80010000  41 42 00 ff  AB.."], "dump");

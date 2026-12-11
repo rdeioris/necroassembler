@@ -4,18 +4,18 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { necro, check, test, assert, assertEqual } from "../harness.mjs";
-import { createSession } from "../../../web/debugger.js";
+import { createSession, hex8, hex6 } from "../../../web/debugger.js";
 import { PSX } from "../../../web/psx-view.js";
 import { MD } from "../../../web/md-view.js";
 import { PADS, bit } from "../../../web/pad.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
-function harness(target, path, desc) {
+function harness(target, path, desc, Debugger = necro.Debugger) {
   const r = check(target, readFileSync(join(root, path), "utf8"));
   const events = [], frames = [];
   const s = createSession({
-    Debugger: necro.Debugger, target, exe: r.bytes, listing: r.listing, desc,
+    Debugger, target, exe: r.bytes, listing: r.listing, desc,
     emit: (ev, arg) => events.push([ev, arg]), frame: (f) => frames.push(f),
   });
   const flush = (max = 1000) => { let n = 0; while (frames.length && n++ < max) frames.shift()(); return n; };
@@ -66,6 +66,39 @@ test("session: a line without code breaks on the next line with code", () => {
   assertEqual(h.s.breakpoints.map((b) => b[0]), [next], "moved forward to the next line with code");
   assert(next > blank, "strictly forward");
   h.s.close();
+});
+
+/** The real Debugger, its description changed by `describe`; `calls` gets every breakpoint list
+ * the session sets, and only the `pc:` and other forms the PlayStation knows reach it. */
+function spied(calls, describe) {
+  const D = necro.Debugger;
+  return {
+    lanes: (t) => D.lanes(t),
+    describe: (t) => JSON.stringify(describe(JSON.parse(D.describe(t)))),
+    load: (...a) => {
+      const d = D.load(...a), set = d.set_breakpoints.bind(d);
+      d.set_breakpoints = (l) => { calls.push([...l]); return set(l.filter((b) => !b.startsWith("rom:"))); };
+      return d;
+    },
+  };
+}
+
+test("session: a line's breakpoint is pc: its address, or rom: its offset when the description says lineBreak rom", () => {
+  for (const [lineBreak, expect] of [[undefined, (e) => "pc:" + hex8(e.address)], ["rom", (e) => "rom:" + hex6(e.offset)]]) {
+    const calls = [];
+    const h = harness("psx", "examples/psx/interrupts.s", PSX, spied(calls, (d) => (lineBreak ? { ...d, lineBreak } : d)));
+    h.s.restart();
+    const e = h.r.listing.find((x) => x.file === "main.s" && x.address === h.r.symbols.handler && x.length > 0);
+    assert(e.offset > 0, "the listing has the line's offset");
+    h.s.toggleBreakpoint(e.line);
+    assertEqual(calls.at(-1).at(-1), expect(e), "the gutter's breakpoint");
+    assertEqual(h.last("breakpoints"), [[e.line, e.address >>> 0]], "announced with its address either way");
+    h.s.toggleBreakpoint(e.line);
+    h.s.runToLine(e.line);
+    assertEqual(calls.at(-1).at(-1), expect(e), "the run to the line's");
+    h.s.stop();
+    h.s.close();
+  }
 });
 
 test("session: steps asked for before a frame are applied together, with one refresh", () => {
