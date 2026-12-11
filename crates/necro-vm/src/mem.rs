@@ -1,5 +1,7 @@
 //! Memory kept in 4 KB pages with a dirty bit each, so a snapshot only stores the pages written
-//! since the previous one. Little-endian; callers mask addresses into range.
+//! since the previous one. Little-endian; callers mask addresses into range. The 68000's machines
+//! (the Mega Drive, the Amiga) keep their memories in address order too, so their words go through
+//! `be16` and `set_be16`.
 
 pub const PAGE: usize = 4096;
 
@@ -69,6 +71,17 @@ impl PagedMem {
     }
 }
 
+/// The big-endian word at `a` (even): the 68000's view of memory.
+pub fn be16(m: &PagedMem, a: usize) -> u16 {
+    (m.read8(a) as u16) << 8 | m.read8(a + 1) as u16
+}
+
+/// Writes a big-endian word at `a` (even), the high byte first.
+pub fn set_be16(m: &mut PagedMem, a: usize, v: u16) {
+    m.write8(a, (v >> 8) as u8);
+    m.write8(a + 1, v as u8);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +113,14 @@ mod tests {
         assert_eq!(m.page(0).len(), 1024);
         m.write_slice(1000, &[1, 2, 3]);
         assert_eq!(m.dirty_pages(), vec![0]);
+    }
+
+    #[test]
+    fn be16_is_big_endian_in_address_order() {
+        let mut m = PagedMem::new(16);
+        set_be16(&mut m, 4, 0x1234);
+        assert_eq!(m.read8(4), 0x12);
+        assert_eq!(m.read8(5), 0x34);
+        assert_eq!(be16(&m, 4), 0x1234);
     }
 }

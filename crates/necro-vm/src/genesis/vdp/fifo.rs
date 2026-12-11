@@ -13,7 +13,7 @@
 //! one slot and is dropped. UNVERIFIED: what the hardware does with it.
 
 use super::{CRAM_SIZE, VSRAM_SIZE};
-use crate::genesis::set_be16;
+use crate::mem::set_be16;
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 /// Entries the FIFO holds.

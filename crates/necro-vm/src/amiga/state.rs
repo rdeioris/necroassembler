@@ -18,8 +18,8 @@ use super::denise::{bplcon0, PF2PRI};
 use super::input::{DOWN, FIRE, LEFT, RIGHT, UP};
 use super::paula::{int, state as audio};
 use super::Amiga;
-use crate::genesis::m68k::bus::Kind;
 use crate::json::{arr, hex, obj, str};
+use crate::m68k::bus::Kind;
 use crate::Machine;
 
 const MASK: u32 = 0xFF_FFFF;

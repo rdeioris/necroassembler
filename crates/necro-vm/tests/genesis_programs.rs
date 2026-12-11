@@ -3,7 +3,8 @@
 mod common;
 
 use common::{assemble_for, PASS};
-use necro_vm::genesis::{be16, Genesis};
+use necro_vm::genesis::Genesis;
+use necro_vm::mem::be16;
 use necro_vm::{Machine, Trace};
 
 /// Runs `path` for `frames` frames (or until a stop), after `setup` has had the machine, and

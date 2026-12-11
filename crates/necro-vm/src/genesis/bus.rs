@@ -47,13 +47,15 @@
 //! The rest of the bus (the VDP, I/O, the Z80's space) doesn't wait for it.
 
 use super::io::Io;
-use super::m68k::bus::{Access, CpuBus, Kind, Reply};
-use super::m68k::{kind_name, REFRESH, VDP_FIFO_FULL, VDP_READ, VPA};
 use super::sound::Sound;
-use super::timing::{DTACK_CLOCK, IACK_VPA_WAIT, REFRESH_CLOCKS, REFRESH_EVERY, REFRESH_FIRST};
+use super::timing::{IACK_VPA_WAIT, REFRESH_CLOCKS, REFRESH_EVERY, REFRESH_FIRST};
 use super::vdp::Vdp;
 use super::z80::{RAM_SIZE as Z80_RAM_SIZE, Z80};
-use super::{be16, set_be16};
+use crate::m68k::bus::{Access, CpuBus, Kind, Reply};
+use crate::m68k::causes::{REFRESH, VDP_FIFO_FULL, VDP_READ, VPA};
+use crate::m68k::kind_name;
+use crate::m68k::timing::DTACK_CLOCK;
+use crate::mem::{be16, set_be16};
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 /// What the last cycle did that breakpoints look at. Cleared at the start of every tick.
@@ -495,7 +497,16 @@ impl Component for System {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::genesis::m68k::bus::{Access, Kind};
+    use crate::m68k::bus::{Access, Kind};
+    use crate::m68k::causes::CAUSES;
+    use crate::m68k::BUS_GRANTED;
+
+    #[test]
+    fn every_wait_the_mega_drive_gives_is_in_causes() {
+        for c in [VPA, VDP_FIFO_FULL, VDP_READ, REFRESH, BUS_GRANTED] {
+            assert!(CAUSES.contains(&c), "{c}");
+        }
+    }
 
     fn read(sys: &mut System, addr: u32, byte: bool) -> u16 {
         let a = Access { kind: Kind::Read, addr, byte, fc: 5, value: 0, rmw: false };

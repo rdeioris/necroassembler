@@ -21,19 +21,8 @@ pub use self::bus::{Happened, System};
 
 use self::paula::int::NAMES;
 use self::timing::SAMPLE_TICKS;
-use crate::genesis::m68k::M68k;
+use crate::m68k::M68k;
 use crate::{Component, Lane, Machine, PagedMem, Reader, Stop, Trace, Writer};
-
-/// The big-endian word at `a` (even): the 68000's view of memory.
-pub fn be16(m: &PagedMem, a: usize) -> u16 {
-    (m.read8(a) as u16) << 8 | m.read8(a + 1) as u16
-}
-
-/// Writes a big-endian word at `a` (even), the high byte first.
-pub fn set_be16(m: &mut PagedMem, a: usize, v: u16) {
-    m.write8(a, (v >> 8) as u8);
-    m.write8(a + 1, v as u8);
-}
 
 /// A chip pointer with its high word (`low` false) or its low word set to `v` (a write to a
 /// register pair such as BPL1PTH and BPL1PTL), masked to chip RAM.
@@ -216,6 +205,7 @@ mod tests {
     use super::*;
     use crate::amiga::agnus::Owner;
     use crate::amiga::timing::SLOT_MAP;
+    use crate::mem::be16;
     use crate::{Machine, Trace};
 
     #[test]

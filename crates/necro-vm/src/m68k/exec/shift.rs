@@ -12,8 +12,8 @@
 //! read, the prefetch and its write.
 
 use super::{reg_x, PerSize, C, N, V, X, Z};
-use crate::genesis::m68k::ea::{self, Mode, Size, LOAD_D, STORE_D};
-use crate::genesis::m68k::{M68k, Op};
+use crate::m68k::ea::{self, Mode, Size, LOAD_D, STORE_D};
+use crate::m68k::{M68k, Op};
 
 const SIZES: [Size; 3] = [Size::B, Size::W, Size::L];
 
@@ -174,8 +174,8 @@ pub fn decode(op: u16) -> Option<Vec<Op>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::genesis::m68k::testbus::TestBus;
-    use crate::genesis::m68k::tests::clocks_to_retire;
+    use crate::m68k::testbus::TestBus;
+    use crate::m68k::tests::clocks_to_retire;
 
     fn exec(ird: u16, setup: impl Fn(&mut M68k)) -> (M68k, u64) {
         let mut bus = TestBus::default();

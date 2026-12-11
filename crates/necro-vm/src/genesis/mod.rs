@@ -8,14 +8,13 @@
 //! the cycle did. It starts at reset: the 68000 reads its SSP and PC from the cartridge's vectors.
 //!
 //! All the memories are bytes in address order, as the 68000 sees them; `PagedMem` is
-//! little-endian, so 68000 words go through `be16` and `set_be16`.
+//! little-endian, so 68000 words go through `crate::mem::{be16, set_be16}`.
 
 pub mod breakpoint;
 pub mod bus;
 mod debuggable;
 pub mod io;
 pub mod lanes;
-pub mod m68k;
 pub mod sound;
 mod state;
 pub mod timing;
@@ -25,17 +24,8 @@ pub mod z80;
 pub use self::breakpoint::Breakpoint;
 pub use self::bus::{Happened, System};
 pub use self::lanes::lanes;
-use self::m68k::M68k;
+use crate::m68k::M68k;
 use crate::{Component, Machine, PagedMem, Reader, Stop, Trace, Writer};
-
-/// Big-endian word access to a memory kept in address order.
-pub fn be16(m: &PagedMem, a: usize) -> u16 {
-    u16::from_be_bytes([m.read8(a), m.read8(a + 1)])
-}
-
-pub fn set_be16(m: &mut PagedMem, a: usize, v: u16) {
-    m.write_slice(a, &v.to_be_bytes());
-}
 
 pub struct Genesis {
     pub cpu: M68k,
@@ -165,6 +155,8 @@ impl Machine for Genesis {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::m68k::{self, causes};
+    use crate::mem::be16;
     use crate::Lane;
 
     #[test]
@@ -185,15 +177,6 @@ mod tests {
     #[test]
     fn a_rom_too_small_for_its_vectors_is_refused() {
         assert!(Genesis::new(&[0; 4]).is_err());
-    }
-
-    #[test]
-    fn be16_is_big_endian_in_address_order() {
-        let mut m = PagedMem::new(16);
-        set_be16(&mut m, 2, 0x1234);
-        assert_eq!(m.read8(2), 0x12);
-        assert_eq!(m.read8(3), 0x34);
-        assert_eq!(be16(&m, 2), 0x1234);
     }
 
     /// Vectors SSP FFFE00h, PC 200h; at 200h: a loop that counts in RAM.
@@ -286,7 +269,7 @@ mod tests {
         while waits < 3 {
             a.tick(&mut t);
             assert!(a.cycle() < 2 * timing::CPU_PER_FRAME, "no IACK");
-            waits = if a.cpu.waiting == Some(m68k::VPA) { waits + 1 } else { 0 };
+            waits = if a.cpu.waiting == Some(causes::VPA) { waits + 1 } else { 0 };
         }
         let mut w = Writer::new();
         a.save(&mut w);
@@ -317,17 +300,17 @@ mod tests {
     fn a_reset_abandons_an_iack_in_progress() {
         let mut g = Genesis::new(&vint_rom()).unwrap();
         let mut t = Trace::default();
-        while g.cpu.waiting != Some(m68k::VPA) {
+        while g.cpu.waiting != Some(causes::VPA) {
             g.tick(&mut t);
         }
         g.reset();
         // VINT is still pending: the next IACK waits its full count again
         let mut waits = 0;
-        while g.cpu.waiting != Some(m68k::VPA) {
+        while g.cpu.waiting != Some(causes::VPA) {
             g.tick(&mut t);
             assert!(g.cycle() < timing::CPU_PER_FRAME, "no IACK after the reset");
         }
-        while g.cpu.waiting == Some(m68k::VPA) {
+        while g.cpu.waiting == Some(causes::VPA) {
             waits += 1;
             g.tick(&mut t);
         }
@@ -392,7 +375,7 @@ mod tests {
         while waits < 3 {
             a.tick(&mut t);
             assert!(a.cycle() < timing::CPU_PER_FRAME, "no FIFO wait");
-            waits = if a.cpu.waiting == Some(m68k::VDP_FIFO_FULL) { waits + 1 } else { 0 };
+            waits = if a.cpu.waiting == Some(causes::VDP_FIFO_FULL) { waits + 1 } else { 0 };
         }
         assert!(a.sys.vdp.fifo.is_full());
         let mut w = Writer::new();
@@ -427,7 +410,7 @@ mod tests {
         while waits < 3 {
             g.tick(&mut t);
             assert!(g.cycle() < timing::CPU_PER_FRAME, "no FIFO wait");
-            waits = if g.cpu.waiting == Some(m68k::VDP_FIFO_FULL) { waits + 1 } else { 0 };
+            waits = if g.cpu.waiting == Some(causes::VDP_FIFO_FULL) { waits + 1 } else { 0 };
         }
         let s = g.state_json(&|_| None);
         assert!(s.contains("\"wait\":\"VDP FIFO full\""), "{s}");
@@ -547,7 +530,7 @@ mod tests {
                 clocks += 1;
                 if g.cpu.waiting == Some(m68k::BUS_GRANTED) {
                     waited += 1;
-                } else if g.cpu.waiting == Some(m68k::REFRESH) {
+                } else if g.cpu.waiting == Some(causes::REFRESH) {
                     refreshed += 1;
                 } else if g.sys.vdp.dma.as_ref().map_or(0, |d| d.left) < left {
                     words_meanwhile += 1;

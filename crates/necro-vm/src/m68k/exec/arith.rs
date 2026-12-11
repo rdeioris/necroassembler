@@ -11,8 +11,8 @@
 
 use super::{reg_x, reg_y, PerSize};
 pub use super::{C, N, V, X, Z};
-use crate::genesis::m68k::ea::{self, Mode, Size, LOAD_D, STORE_D};
-use crate::genesis::m68k::{At, M68k, Op, Sz};
+use crate::m68k::ea::{self, Mode, Size, LOAD_D, STORE_D};
+use crate::m68k::{At, M68k, Op, Sz};
 
 const SIZES: [Size; 3] = [Size::B, Size::W, Size::L];
 
@@ -404,8 +404,8 @@ fn cmpm(ops: &mut Vec<Op>, size: Size, y: u8, x: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::genesis::m68k::testbus::TestBus;
-    use crate::genesis::m68k::tests::clocks_to_retire;
+    use crate::m68k::testbus::TestBus;
+    use crate::m68k::tests::clocks_to_retire;
 
     #[test]
     fn add_and_sub_flags() {
@@ -467,8 +467,7 @@ mod tests {
             b.set_long(0x2000, 0x0000_FFFF);
         });
         assert_eq!((bus.word(0x2000), bus.word(0x2002), n), (0x0001, 0x0000, 20));
-        let writes: Vec<u32> =
-            bus.log.iter().filter(|l| l.0 == crate::genesis::m68k::bus::Kind::Write).map(|l| l.1).collect();
+        let writes: Vec<u32> = bus.log.iter().filter(|l| l.0 == crate::m68k::bus::Kind::Write).map(|l| l.1).collect();
         assert_eq!(writes, [0x2002, 0x2000]);
     }
 

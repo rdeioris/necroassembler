@@ -799,7 +799,7 @@ mod tests {
 
     /// The frame buffer's pixel (x, y).
     fn fb_pixel(v: &Vdp, y: usize, x: usize) -> u16 {
-        crate::genesis::be16(&v.frame_buffer, (y * render::FB_W + x) * 2)
+        crate::mem::be16(&v.frame_buffer, (y * render::FB_W + x) * 2)
     }
 
     #[test]
@@ -807,14 +807,14 @@ mod tests {
         let mut v = Vdp::new();
         v.regs[1] = 0x44; // display on, V28
         v.regs[12] = 0x81;
-        crate::genesis::set_be16(&mut v.cram, 0, 0x00E); // background: red
+        crate::mem::set_be16(&mut v.cram, 0, 0x00E); // background: red
         run_lines(&mut v, 10);
         let mut t = Trace::default();
         // into line 10, past its start: line 10 is drawn red; blue now shows from line 11
         while v.pixel != 100 {
             v.tick(1, &mut t, 0);
         }
-        crate::genesis::set_be16(&mut v.cram, 0, 0xE00);
+        crate::mem::set_be16(&mut v.cram, 0, 0xE00);
         run_lines(&mut v, 1);
         assert_eq!((fb_pixel(&v, 9, 0), fb_pixel(&v, 10, 319)), (0x007, 0x007));
         assert_eq!(fb_pixel(&v, 11, 0), 0x1C0);
@@ -838,7 +838,7 @@ mod tests {
         v.regs[12] = 0x81;
         let mut t = Trace::default();
         run_lines(&mut v, 5);
-        crate::genesis::set_be16(&mut v.cram, 0, 0x00E);
+        crate::mem::set_be16(&mut v.cram, 0, 0x00E);
         let mut switches = 0;
         while v.line < 40 {
             let line = v.line;
@@ -847,11 +847,11 @@ mod tests {
                 assert_eq!(v.line, line + 1);
                 // the line just drawn is red; now blue: a second draw in this pass would be blue
                 assert_eq!(fb_pixel(&v, v.line as usize, 0), 0x007, "line {}", v.line);
-                crate::genesis::set_be16(&mut v.cram, 0, 0xE00);
+                crate::mem::set_be16(&mut v.cram, 0, 0xE00);
             }
             match (v.h40(), v.pixel) {
                 // red again before either mode's line start (H32 329, H40 407)
-                (_, 300) => crate::genesis::set_be16(&mut v.cram, 0, 0x00E),
+                (_, 300) => crate::mem::set_be16(&mut v.cram, 0, 0x00E),
                 // H40 past H32's line start, and H32 between the two
                 (true, 380) | (false, 335) => {
                     v.regs[12] ^= 0x81;

@@ -2,10 +2,11 @@
 //! once per CPU cycle and reports what it does as trace events; a timeline keeps snapshots so any
 //! cycle can be revisited, backwards included. The PlayStation is the first machine.
 
+pub mod amiga;
 pub mod component;
 pub mod genesis;
-pub mod amiga;
 pub mod json;
+pub mod m68k;
 pub mod mem;
 pub mod psx;
 pub mod session;

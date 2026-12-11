@@ -14,9 +14,9 @@
 //! STOP loads SR and stops the 68000 until an interrupt or a trace wakes it.
 
 use super::{condition, opcode, privileged, reg_x, C, N, V, Z};
-use crate::genesis::m68k::ea::{self, Mode, Size};
-use crate::genesis::m68k::{At, M68k, Op, Sz, STOPPED};
-use crate::genesis::timing::RESET_LINE;
+use crate::m68k::ea::{self, Mode, Size};
+use crate::m68k::timing::RESET_LINE;
+use crate::m68k::{At, M68k, Op, Sz, STOPPED};
 
 /// The program of a flow instruction, or None when `op` is not one.
 pub fn decode(op: u16) -> Option<Vec<Op>> {
@@ -286,9 +286,9 @@ fn reset(ops: &mut Vec<Op>) {
 
 #[cfg(test)]
 mod tests {
-    use crate::genesis::m68k::testbus::TestBus;
-    use crate::genesis::m68k::tests::{clocks_to_retire, exception, run};
-    use crate::genesis::m68k::M68k;
+    use crate::m68k::testbus::TestBus;
+    use crate::m68k::tests::{clocks_to_retire, exception, run};
+    use crate::m68k::M68k;
     use crate::{Component, Reader, Writer};
 
     #[test]

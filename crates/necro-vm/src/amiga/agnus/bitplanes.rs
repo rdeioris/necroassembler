@@ -17,8 +17,9 @@
 //! DDFSTOP to $18 and $D8, BPU or DDF changes in the middle of a line, and a fetch window that
 //! runs past the end of the line ($E2).
 
+use super::super::set_half;
 use super::super::timing::CHIP_MASK;
-use super::super::{be16, set_half};
+use crate::mem::be16;
 use crate::{Component, PagedMem, Reader, Writer};
 
 /// Low-res fetch unit: the plane at each of its 8 CCKs (0 = none). HRM, "Bitplane DMA".
@@ -213,7 +214,7 @@ mod tests {
     #[test]
     fn fetch_reads_the_word_and_pointers_take_their_high_and_low_halves() {
         let mut chip = PagedMem::new(CHIP_RAM);
-        crate::amiga::set_be16(&mut chip, 0x1_2340, 0xBEEF);
+        crate::mem::set_be16(&mut chip, 0x1_2340, 0xBEEF);
         let mut b = lores(1);
         b.write_pt(1, false, 0x0001);
         b.write_pt(1, true, 0x2340);

@@ -63,8 +63,9 @@
 //! DMA even with BLTPRI set. It finishes by requesting the BLIT interrupt. BBUSY (DMACONR bit 14)
 //! reads set from `BBUSY_DELAY` CCKs after BLTSIZE is written; the blit starts with it.
 
+use super::super::set_half;
 use super::super::timing::{BBUSY_DELAY, CHIP_MASK};
-use super::super::{be16, set_be16, set_half};
+use crate::mem::{be16, set_be16};
 use crate::{Component, PagedMem, Reader, Writer};
 
 /// Each channel combination's cycles per word (BLTCON0 bits 11-8 = USEA..USED), as the HRM's

@@ -18,8 +18,8 @@
 //!   so nothing else latches it).
 
 use super::{Vdp, CRAM_SIZE, VSRAM_SIZE};
-use crate::genesis::be16;
 use crate::genesis::timing::{H_JUMP, LINES};
+use crate::mem::be16;
 use crate::{Lane, Trace};
 
 /// A code the data port reads with: VRAM, VSRAM, CRAM or the 8-bit VRAM read.

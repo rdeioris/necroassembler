@@ -1,9 +1,9 @@
 //! The 68000's disassembler against the assembler, and its timing against the reference docs
 //! (tools/docs/data/cpu/68000.json).
 
-use necro_vm::genesis::m68k::bus::{Access, CpuBus, Kind, Reply};
-use necro_vm::genesis::m68k::disasm::disasm;
-use necro_vm::genesis::m68k::M68k;
+use necro_vm::m68k::bus::{Access, CpuBus, Kind, Reply};
+use necro_vm::m68k::disasm::disasm;
+use necro_vm::m68k::M68k;
 use necro_vm::Trace;
 use necroassembler::assembler_for;
 use necroassembler::source::StdFs;

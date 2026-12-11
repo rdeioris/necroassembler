@@ -187,7 +187,7 @@ mod tests {
     use super::super::testbus::TestBus;
     use super::super::tests::{clocks_to_retire, exception};
     use super::super::{M68k, Program};
-    use crate::genesis::timing::INTERRUPT_CLOCKS;
+    use crate::m68k::timing::INTERRUPT_CLOCKS;
     use crate::{Component, Lane, Reader, Trace, Writer};
 
     #[test]

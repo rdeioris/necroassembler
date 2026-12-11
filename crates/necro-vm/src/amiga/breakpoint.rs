@@ -223,7 +223,7 @@ mod tests {
         ];
         let mut t = Timeline::new(machine(&code));
         for (i, w) in [0x0180, 0x0F00, 0xFFFF, 0xFFFE].into_iter().enumerate() {
-            crate::amiga::set_be16(&mut t.m.sys.chip, 0x1000 + 2 * i, w);
+            crate::mem::set_be16(&mut t.m.sys.chip, 0x1000 + 2 * i, w);
         }
         t.m.sys.agnus.copper.lc1 = 0x1000;
         t.m.sys.agnus.write_dmacon(0x8280);

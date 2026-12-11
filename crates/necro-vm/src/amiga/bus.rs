@@ -31,8 +31,8 @@ use super::denise::Denise;
 use super::input::Input;
 use super::paula::Paula;
 use super::timing::{CHIP_RAM, E_DIV, E_MIN_WAIT, E_SYNC, TICKS_PER_CCK};
-use super::{be16, set_be16};
-use crate::genesis::m68k::bus::{Access, CpuBus, Kind, Reply};
+use crate::m68k::bus::{Access, CpuBus, Kind, Reply};
+use crate::mem::{be16, set_be16};
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 /// The wait cause every Amiga wait gives the 68000: the core can only save the causes it knows.
@@ -601,7 +601,7 @@ mod tests {
     use crate::amiga::agnus::Owner;
     use crate::amiga::paula::int;
     use crate::amiga::timing::TICKS_PER_FRAME;
-    use crate::genesis::m68k::bus::{Access, Kind};
+    use crate::m68k::bus::{Access, Kind};
     use crate::{Reader, Trace, Writer};
 
     fn access(sys: &mut System, kind: Kind, addr: u32, byte: bool, value: u16) -> u16 {

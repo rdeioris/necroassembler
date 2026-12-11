@@ -1,16 +1,15 @@
 //! The Mega Drive's state at the cursor as JSON, for the debugger's right column: the 68000
-//! (registers, SR and its flags by name, IRD and IRC, the instruction running and the prefetched one
-//! with their source lines, the bus cycle in progress, the wait cause, the exception being
-//! processed), the VDP (its 24 registers raw and decoded, the command latch, the FIFO's entries, the
-//! DMA in progress, the status, the HV counter, the beam, the pending interrupts), the bus owner
-//! (the 68000 or a VDP DMA), the interrupt level on IPL, the Z80's BUSREQ, RESET and bank, the pad and TMSS.
+//! (`crate::m68k::state::cpu_json`: registers, SR and its flags by name, IRD and IRC, the
+//! instruction running and the prefetched one with their source lines, the bus cycle in progress,
+//! the wait cause, the exception being processed), the VDP (its 24 registers raw and decoded, the
+//! command latch, the FIFO's entries, the DMA in progress, the status, the HV counter, the beam,
+//! the pending interrupts), the bus owner (the 68000 or a VDP DMA), the interrupt level on IPL, the
+//! Z80's BUSREQ, RESET and bank, the pad and TMSS.
 //!
 //! Every address and PC is 24 bits, written as 6 hex digits: only A23-A1 go out.
 
-use super::m68k::bus::Kind;
-use super::m68k::kind_name;
 use super::Genesis;
-use crate::json::{arr, hex, obj, str};
+use crate::json::{arr, obj, str};
 
 const MASK: u32 = 0xFF_FFFF;
 
@@ -26,87 +25,13 @@ fn h6(v: u32) -> String {
     format!("\"{:06X}\"", v & MASK)
 }
 
-/// SR's set flags by name, and the interrupt mask always: `S I=7 Z`.
-fn flags(sr: u16) -> String {
-    let mut f = vec![];
-    if sr & 0x8000 != 0 {
-        f.push("T".to_string());
-    }
-    if sr & 0x2000 != 0 {
-        f.push("S".to_string());
-    }
-    f.push(format!("I={}", sr >> 8 & 7));
-    for (bit, name) in [(4, "X"), (3, "N"), (2, "Z"), (1, "V"), (0, "C")] {
-        if sr >> bit & 1 != 0 {
-            f.push(name.to_string());
-        }
-    }
-    f.join(" ")
-}
-
 impl Genesis {
     /// The state as a JSON object; `line_of` gives the source file and line of a 24-bit address.
     pub fn state_json(&self, line_of: &dyn Fn(u32) -> Option<(String, u32)>) -> String {
         let cpu = &self.cpu;
         let sys = &self.sys;
         let vdp = &sys.vdp;
-        let source = |f: &mut Vec<(&str, String)>, pc: u32| {
-            if let Some((file, line)) = line_of(pc & MASK) {
-                f.push(("file", str(&file)));
-                f.push(("line", line.to_string()));
-            }
-        };
-        let running = cpu.opcode().map(|op| (cpu.instr_pc() & MASK, op));
-        let instr = match running {
-            None => "null".to_string(),
-            Some((pc, op)) => {
-                let mut f = vec![("pc", h6(pc)), ("text", str(&cpu.instr_text(op, sys)))];
-                source(&mut f, pc);
-                obj(&f)
-            }
-        };
-        // the instruction in IRD, once the running one's `Ir` has latched it
-        let next = if cpu.next_latched() {
-            let mut f = vec![("pc", h6(cpu.ird_pc))];
-            source(&mut f, cpu.ird_pc);
-            obj(&f)
-        } else {
-            "null".to_string()
-        };
-        // the cycle's clock: a cycle is 4 clocks, and wait clocks after the third while waiting
-        let bus = match cpu.current {
-            None => "null".to_string(),
-            Some((a, clock)) => {
-                let size = if a.byte { "b" } else { "w" };
-                let k = clock as u32 + 1;
-                let at = if cpu.waiting.is_some() && k >= 3 {
-                    format!("clock {k}, waiting")
-                } else {
-                    format!("clock {k} of 4")
-                };
-                let what = if a.rmw && a.kind == Kind::Read { "tas" } else { kind_name(a.kind) };
-                str(&format!("{what}.{size} {:06X} ({at})", a.addr & MASK))
-            }
-        };
-        // A7 is the active one; the field of the active one is stale
-        let (usp, ssp) = if cpu.supervisor() { (cpu.usp, cpu.a[7]) } else { (cpu.a[7], cpu.ssp) };
-        let opt = |s: Option<String>| s.map_or_else(|| "null".to_string(), |s| str(&s));
-        let cpu_json = obj(&[
-            ("d", arr(cpu.d.iter().map(|&v| hex(v)))),
-            ("a", arr(cpu.a.iter().map(|&v| hex(v)))),
-            ("usp", h6(usp)),
-            ("ssp", h6(ssp)),
-            ("pc", h6(cpu.pc)),
-            ("sr", h4(cpu.sr)),
-            ("flags", str(&flags(cpu.sr))),
-            ("ird", h4(cpu.ird)),
-            ("irc", h4(cpu.irc)),
-            ("instr", instr),
-            ("next", next),
-            ("bus", bus),
-            ("wait", opt(cpu.waiting.map(str::to_string))),
-            ("exception", opt(cpu.processing())),
-        ]);
+        let cpu_json = crate::m68k::state::cpu_json(cpu, sys, line_of);
         let fifo = arr(vdp
             .fifo
             .entries()
@@ -203,6 +128,21 @@ mod tests {
         assert!(s.contains("\"pad\":0,\"tmss\":false"), "{s}");
         assert_eq!(s.matches('{').count(), s.matches('}').count());
         assert_eq!(s.matches('[').count(), s.matches(']').count());
+    }
+
+    /// The whole state JSON's hash after 5000 clocks of `moveq_rom`.
+    const PINNED: u64 = 5241762221186083613;
+
+    #[test]
+    fn the_state_json_is_pinned() {
+        // the 68000 part moves to m68k/state.rs in this task: not a byte of the Mega Drive's may change
+        let mut g = Genesis::new(&moveq_rom()).unwrap();
+        let mut t = Trace::default();
+        for _ in 0..5000 {
+            g.tick(&mut t);
+        }
+        let s = g.state_json(&|pc| (pc == 0x200).then(|| ("main.s".to_string(), 3)));
+        assert_eq!(crate::fnv64(crate::FNV_START, s.as_bytes()), PINNED, "{s}");
     }
 
     #[test]

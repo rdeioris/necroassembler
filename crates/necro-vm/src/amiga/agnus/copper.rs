@@ -18,8 +18,9 @@
 //! After a WAIT matches the copper's next fetch comes `COPPER_WAKE` CCKs later. COPJMP1 and
 //! COPJMP2 restart it at COP1LC or COP2LC, and so does the start of every frame, at COP1LC.
 
+use super::super::set_half;
 use super::super::timing::{CHIP_MASK, COPPER_WAKE};
-use super::super::{be16, set_half};
+use crate::mem::be16;
 use crate::{Component, PagedMem, Reader, Writer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,8 +196,8 @@ impl Component for Copper {
 mod tests {
     use super::super::{dmacon, Agnus, Events};
     use super::*;
-    use crate::amiga::set_be16;
     use crate::amiga::timing::{CCKS_PER_LINE, CHIP_RAM};
+    use crate::mem::set_be16;
 
     #[test]
     fn a_wait_compares_the_masked_beam_position_vertical_first() {

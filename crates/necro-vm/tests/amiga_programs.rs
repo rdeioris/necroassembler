@@ -5,6 +5,7 @@ mod amiga_common;
 use amiga_common::*;
 use necro_vm::amiga::hunks::Hunks;
 use necro_vm::amiga::Amiga;
+use necro_vm::mem::be16;
 use necro_vm::{Machine, Trace};
 
 #[test]
@@ -110,7 +111,7 @@ fn listing_addresses_map_to_the_loaded_hunks() {
 #[test]
 fn bitplanes_5_and_6_slow_the_68000_and_1_to_4_do_not() {
     let m = run_frames("tests/vm/amiga/cpu_contention.s", 10);
-    let word = |at: usize| necro_vm::amiga::be16(&m.sys.chip, 0x10000 + at);
+    let word = |at: usize| be16(&m.sys.chip, 0x10000 + at);
     let ccks: Vec<u16> = (1..5).map(|i| word(2 * i)).collect();
     println!("64 chip reads, in colour clocks, with 0, 4, 5 and 6 low-res planes: {ccks:?}");
     assert_eq!(word(0), 0x600D, "check {} failed; colour clocks {ccks:?}", word(0));
@@ -143,7 +144,7 @@ fn the_copper_writes_colour_0_at_its_waits_and_interrupts_once_a_frame() {
     }
     tl.m.breakpoints.clear();
     assert_eq!(tl.run(TICKS_PER_FRAME * 4), None);
-    let word = |at: usize| necro_vm::amiga::be16(&tl.m.sys.chip, 0x10000 + at);
+    let word = |at: usize| be16(&tl.m.sys.chip, 0x10000 + at);
     let vhpos: Vec<u16> = (0..3).map(|i| word(14 + 2 * i)).collect();
     println!("VHPOSR as the COPER handler starts, three frames: {vhpos:04X?}");
     // ESTIMATE: vAmiga (Task 24): where the handler starts depends on the interrupt's delay to
@@ -156,7 +157,7 @@ fn the_copper_writes_colour_0_at_its_waits_and_interrupts_once_a_frame() {
 #[test]
 fn the_blitter_copies_cuts_shifts_and_descends_and_shares_the_bus_by_bltpri() {
     let m = run_frames("tests/vm/amiga/blitter.s", 10);
-    let word = |at: usize| necro_vm::amiga::be16(&m.sys.chip, 0x10000 + at);
+    let word = |at: usize| be16(&m.sys.chip, 0x10000 + at);
     let (polls, nasty, copy) = (word(2), word(4), word(6));
     println!("DMACONR polls until BBUSY cleared (64 x 32 words):");
     println!("  clear {polls}, clear with BLTPRI {nasty}, copy with BLTPRI {copy}");
@@ -166,14 +167,14 @@ fn the_blitter_copies_cuts_shifts_and_descends_and_shares_the_bus_by_bltpri() {
 #[test]
 fn the_blitter_fills_outlines_inclusively_and_exclusively() {
     let m = run_frames("tests/vm/amiga/blitter_fill.s", 10);
-    let status = necro_vm::amiga::be16(&m.sys.chip, 0x10000);
+    let status = be16(&m.sys.chip, 0x10000);
     assert_eq!(status, 0x600D, "check {status} failed");
 }
 
 #[test]
 fn the_blitter_draws_a_star_in_every_octant_as_the_68000_does() {
     let m = run_frames("tests/vm/amiga/blitter_line.s", 10);
-    let word = |at: usize| necro_vm::amiga::be16(&m.sys.chip, 0x10000 + at);
+    let word = |at: usize| be16(&m.sys.chip, 0x10000 + at);
     let long = |at: usize| (word(at) as u32) << 16 | word(at + 2) as u32;
     // the beam before the first line and after the last: V8 in VPOSR bit 0, V7-V0 and H in VHPOSR
     let beam = |vpos: u16, vhpos: u16| ((vpos as u32 & 1) << 8 | (vhpos >> 8) as u32) * 227 + (vhpos & 0xFF) as u32;
@@ -201,7 +202,7 @@ fn every_test_program_finishes_cleanly_and_their_timings_together() {
         let path = format!("tests/vm/amiga/{name}");
         let mut m = Amiga::new(&boot_rom(&assemble_amiga(&path))).unwrap();
         let mut t = Trace::default();
-        let word = |m: &Amiga, at: usize| necro_vm::amiga::be16(&m.sys.chip, 0x10000 + at);
+        let word = |m: &Amiga, at: usize| be16(&m.sys.chip, 0x10000 + at);
         let mut ticks = 0;
         while word(&m, 0) != 0x600D {
             assert!(ticks < 60 * TICKS_PER_FRAME, "{name} did not finish: status {:04X}", word(&m, 0));
@@ -257,7 +258,7 @@ fn denise_draws_bars_ehb_ham_dual_playfield_and_a_copper_split_into_the_frame_bu
         assert_eq!(m.halted(), None);
         let v = m.sys.agnus.v;
         if v == 0 && last_v != 0 {
-            let shown = necro_vm::amiga::be16(&m.sys.chip, 0x10002) as usize;
+            let shown = be16(&m.sys.chip, 0x10002) as usize;
             if (1..=5).contains(&shown) && scenes[shown - 1].is_none() {
                 scenes[shown - 1] = Some(m.sys.denise.frame.bytes().to_vec());
             }
@@ -267,7 +268,7 @@ fn denise_draws_bars_ehb_ham_dual_playfield_and_a_copper_split_into_the_frame_bu
             break;
         }
     }
-    assert_eq!(necro_vm::amiga::be16(&m.sys.chip, 0x10000), 0x600D, "the program did not finish");
+    assert_eq!(be16(&m.sys.chip, 0x10000), 0x600D, "the program did not finish");
     let scenes: Vec<Vec<u8>> = scenes.into_iter().map(|s| s.expect("a scene never shown")).collect();
     // the colour of low-res pixel x (DIW units) on line v, from its first high-res column
     let px = |s: usize, x: u16, v: u16| {
@@ -325,7 +326,7 @@ fn denise_draws_bars_ehb_ham_dual_playfield_and_a_copper_split_into_the_frame_bu
 fn sprites_show_in_a_row_attached_reused_and_behind_the_playfield_and_collide() {
     use necro_vm::amiga::timing::{FRAME_W, FRAME_X0, FRAME_Y0, SPRITE_TO_PIXEL};
     let m = run_frames("tests/vm/amiga/sprites.s", 10);
-    let word = |at: usize| necro_vm::amiga::be16(&m.sys.chip, 0x10000 + at);
+    let word = |at: usize| be16(&m.sys.chip, 0x10000 + at);
     let clx: Vec<u16> = (1..4).map(|i| word(2 * i)).collect();
     println!("CLXDAT with CLXCON $00C3, with CLXCON 0, read again: {clx:04X?}");
     assert_eq!(word(0), 0x600D, "the program did not finish");
@@ -383,7 +384,7 @@ fn paula_plays_four_channels_by_dma_and_requests_aud0_at_each_block() {
             samples.extend([l, r]);
         }
     }
-    let word = |at: usize| necro_vm::amiga::be16(&m.sys.chip, 0x10000 + at);
+    let word = |at: usize| be16(&m.sys.chip, 0x10000 + at);
     let (blocks, frames) = (word(2), word(4));
     assert_eq!(word(0), 0x600D, "check {} failed; {blocks} blocks in {frames} frames", word(0));
     assert_eq!(samples.len() / 2, m.samples_before(m.cycle()));

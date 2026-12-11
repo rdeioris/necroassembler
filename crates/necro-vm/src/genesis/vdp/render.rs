@@ -388,7 +388,7 @@ fn sprites(v: &Vdp, y: usize, width: usize, out: &mut [u8; LAYER]) -> u16 {
 mod tests {
     use super::*;
     use crate::genesis::timing::{LINES, MCLK_PER_LINE};
-    use crate::genesis::{be16, set_be16};
+    use crate::mem::{be16, set_be16};
     use crate::{Lane, Trace};
 
     /// H40, display on, plane A at C000h, B at E000h, window at B000h, sprites at F000h, H-scroll

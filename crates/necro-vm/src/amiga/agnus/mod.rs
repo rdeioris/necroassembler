@@ -604,7 +604,7 @@ mod tests {
     fn a_bitplane_slot_fetches_the_planes_word_for_denise() {
         let mut a = Agnus::new();
         let mut chip = PagedMem::new(CHIP_RAM);
-        crate::amiga::set_be16(&mut chip, 0x3000, 0x1234);
+        crate::mem::set_be16(&mut chip, 0x3000, 0x1234);
         a.write_dmacon(0x8000 | dmacon::DMAEN | dmacon::BPLEN);
         (a.bpl.ddfstrt, a.bpl.ddfstop, a.bpl.diwstrt, a.bpl.diwstop) = (0x38, 0xD0, 0x2C81, 0x2CC1);
         a.bpl.bpu = 4;
@@ -640,8 +640,8 @@ mod tests {
 
     #[test]
     fn sprite_dma_fetches_control_words_then_data_from_vstart_and_the_next_control_words_at_vstop() {
-        use crate::amiga::set_be16;
         use crate::amiga::timing::{SPRITE_FIRST_LINE, SPRITE_SLOT};
+        use crate::mem::set_be16;
         let mut a = Agnus::new();
         let mut chip = PagedMem::new(CHIP_RAM);
         // sprite 0: lines $30-$31, then lines $40-$40, then the end

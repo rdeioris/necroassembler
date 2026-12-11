@@ -1,0 +1,54 @@
+//! Every cause a bus can give the 68000 for a wait (`Reply::Wait`), so `M68k::waiting` can be saved
+//! as an index into CAUSES. The core's own first, then the Mega Drive's, then the Amiga's. A cause
+//! missing here can't be saved: add it, after the others (the order is the snapshot format).
+
+/// The cause shown while another master holds the bus.
+pub const BUS_GRANTED: &str = "bus granted to DMA";
+/// The cause shown while STOP waits for an interrupt or a trace.
+pub const STOPPED: &str = "stopped";
+/// The Mega Drive's (the texts as they were in genesis/m68k/mod.rs): an IACK cycle, answered
+/// with VPA, waiting for the E clock.
+pub const VPA: &str = "IACK answered with VPA: waiting for the E clock";
+/// A write to the VDP's data port waiting for room in the FIFO.
+pub const VDP_FIFO_FULL: &str = "VDP FIFO full";
+/// A read of the VDP's data port waiting for the FIFO to empty and the read-ahead to read its word.
+pub const VDP_READ: &str = "VDP read";
+/// An access to ROM or work RAM waiting for a DRAM refresh.
+pub const REFRESH: &str = "DRAM refresh (estimate)";
+/// The Amiga's: the DMA channel holding the colour clock the 68000 wanted, the CIAs' E clock, and
+/// an odd colour clock.
+pub const BITPLANE_DMA: &str = "bitplane DMA";
+pub const COPPER: &str = "copper";
+pub const BLITTER: &str = "blitter";
+pub const SPRITE_DMA: &str = "sprite DMA";
+pub const AUDIO_DMA: &str = "audio DMA";
+pub const CHIP_REFRESH: &str = "refresh";
+pub const DISK_DMA: &str = "disk DMA";
+pub const E_CLOCK: &str = "E clock";
+pub const EVEN_CYCLE: &str = "even cycle";
+
+/// Every cause, in the order the snapshot saves them; "test" is the test bus's (`testbus`).
+#[rustfmt::skip]
+pub const CAUSES: &[&str] = &[
+    BUS_GRANTED, "test", STOPPED, VPA, VDP_FIFO_FULL, VDP_READ, REFRESH,
+    BITPLANE_DMA, COPPER, BLITTER, SPRITE_DMA, AUDIO_DMA, CHIP_REFRESH, DISK_DMA, E_CLOCK, EVEN_CYCLE,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_cause_is_listed_once() {
+        let mut c = CAUSES.to_vec();
+        c.sort();
+        c.dedup();
+        assert_eq!(c.len(), CAUSES.len());
+        assert!(CAUSES.len() < 255, "saved as a byte, 0xFF for none");
+    }
+
+    #[test]
+    fn the_mega_drive_s_causes_keep_their_places() {
+        assert_eq!(&CAUSES[..7], &[BUS_GRANTED, "test", STOPPED, VPA, VDP_FIFO_FULL, VDP_READ, REFRESH]);
+    }
+}

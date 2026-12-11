@@ -10,8 +10,8 @@
 //! any data alterable operand.
 
 use super::{reg_x, reg_y, C, N, V, X, Z};
-use crate::genesis::m68k::ea::{self, Mode, Size, LOAD_D, STORE_D};
-use crate::genesis::m68k::{M68k, Op};
+use crate::m68k::ea::{self, Mode, Size, LOAD_D, STORE_D};
+use crate::m68k::{M68k, Op};
 
 /// `d + s + x` in decimal: the result and the flags X N Z V C (Z set when the result is 0).
 pub fn abcd(d: u8, s: u8, x: bool) -> (u8, u16) {

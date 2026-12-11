@@ -26,9 +26,9 @@ pub enum Lane {
     Cd,
     Pad,
     Bios,
-    /// The Mega Drive's 68000: one run per instruction.
+    /// The 68000 (Mega Drive, Amiga): one run per instruction.
     M68k,
-    /// Clocks the 68000 spends waiting: DTACK held off, or the bus granted to another master.
+    /// Clocks the 68000 spends waiting, with the bus's cause.
     Wait,
     /// The 68000's exception processing.
     Exception,
@@ -153,7 +153,10 @@ impl Trace {
     pub fn keep_open(&mut self) {
         let mut runs = Vec::with_capacity(self.open.len());
         for i in self.open.values_mut() {
-            runs.push(std::mem::replace(&mut self.runs[*i], Run { lane: Lane::If, from: 0, to: 0, kind: "", text: String::new(), key: 0 }));
+            runs.push(std::mem::replace(
+                &mut self.runs[*i],
+                Run { lane: Lane::If, from: 0, to: 0, kind: "", text: String::new(), key: 0 },
+            ));
             *i = runs.len() - 1;
         }
         self.runs = runs;

@@ -17,8 +17,8 @@
 //! `t.count`, so the program follows the data.
 
 use super::{reg_x, C, N, V, Z};
-use crate::genesis::m68k::ea::{self, Mode, Size};
-use crate::genesis::m68k::{M68k, Op};
+use crate::m68k::ea::{self, Mode, Size};
+use crate::m68k::{M68k, Op};
 
 /// MULU's clocks with a register source: 38, and 2 for each 1 in the source.
 pub fn mulu_clocks(src: u16) -> u32 {
@@ -133,7 +133,7 @@ fn div<const SIGNED: bool>(c: &mut M68k) {
         // its eight idle clocks are the exception's processing's; the vectors' one zero divisor
         // clears N, Z, V and C
         c.sr &= !(N | Z | V | C);
-        c.raise(crate::genesis::m68k::exceptions::ZERO_DIVIDE);
+        c.raise(crate::m68k::exceptions::ZERO_DIVIDE);
         return;
     }
     let clocks = if SIGNED { divs_clocks(dividend, divisor) } else { divu_clocks(dividend, divisor) };
@@ -193,8 +193,8 @@ pub fn decode(op: u16) -> Option<Vec<Op>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::genesis::m68k::testbus::TestBus;
-    use crate::genesis::m68k::tests::clocks_to_retire;
+    use crate::m68k::testbus::TestBus;
+    use crate::m68k::tests::clocks_to_retire;
 
     #[test]
     fn mulu_time_counts_the_ones_and_muls_the_transitions() {
@@ -274,7 +274,7 @@ mod tests {
         cpu.d[0] = 1234;
         cpu.begin_at(0x1000, 0x80C1, 0x4E71); // divu.w d1,d0 with d1 = 0
         cpu.a[7] = 0x8000;
-        assert_eq!(crate::genesis::m68k::tests::exception(&mut cpu, &mut bus), (5, 0x1000));
+        assert_eq!(crate::m68k::tests::exception(&mut cpu, &mut bus), (5, 0x1000));
         assert_eq!(cpu.d[0], 1234);
         assert_eq!(bus.word(0x7FFE), 0x1002, "the manual: the next instruction's address");
     }

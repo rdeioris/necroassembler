@@ -13,8 +13,8 @@
 
 use super::arith::{from_register, immediate, prefetch_then_idle, to_register, unary};
 use super::{condition, opcode, privileged, refill, reg_x, set_logic, PerSize, Z};
-use crate::genesis::m68k::ea::{self, Mode, Size, LOAD_D, STORE_D};
-use crate::genesis::m68k::{At, M68k, Op};
+use crate::m68k::ea::{self, Mode, Size, LOAD_D, STORE_D};
+use crate::m68k::{At, M68k, Op};
 
 const SIZES: [Size; 3] = [Size::B, Size::W, Size::L];
 
@@ -278,9 +278,9 @@ fn tas(ops: &mut Vec<Op>, ea: Mode) {
 mod tests {
     use super::super::{N, X};
     use super::*;
-    use crate::genesis::m68k::bus::Kind;
-    use crate::genesis::m68k::testbus::TestBus;
-    use crate::genesis::m68k::tests::{clocks_to_retire, run};
+    use crate::m68k::bus::Kind;
+    use crate::m68k::testbus::TestBus;
+    use crate::m68k::tests::{clocks_to_retire, run};
     use crate::{Lane, Trace};
 
     fn exec(ird: u16, irc: u16, setup: impl Fn(&mut M68k, &mut TestBus)) -> (M68k, TestBus, u64) {
@@ -417,7 +417,7 @@ mod tests {
         let mut cpu = M68k::new();
         cpu.sr = 0;
         cpu.begin_at(0x1000, 0x007C, 0x0700); // ori #$0700,sr
-        assert_eq!(crate::genesis::m68k::tests::exception(&mut cpu, &mut bus), (8, 0x1000));
+        assert_eq!(crate::m68k::tests::exception(&mut cpu, &mut bus), (8, 0x1000));
         assert!(bus.log.iter().all(|l| l.0 != Kind::Fetch || l.1 != 0x1004), "no prefetch past the instruction");
     }
 

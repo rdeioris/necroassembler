@@ -28,8 +28,9 @@
 //! Agnus also sees the 68000's and the copper's writes to SPRxPOS and SPRxCTL, for VSTART and
 //! VSTOP.
 
+use super::super::set_half;
 use super::super::timing::{CHIP_MASK, SPRITE_FIRST_LINE, SPRITE_SLOT};
-use super::super::{be16, set_half};
+use crate::mem::be16;
 use crate::{Component, PagedMem, Reader, Writer};
 
 /// What a sprite's DMA does on the line.

@@ -4,8 +4,8 @@
 //! cycle; where the order departs from "operands, then the closing prefetch" a comment says so.
 
 use super::{opcode, privileged, refill, reg_x, reg_y, set_logic, FLAGS_LOGIC};
-use crate::genesis::m68k::ea::{self, Mode, Size, DISP, STORE_A, STORE_D};
-use crate::genesis::m68k::{At, M68k, Op, Sz};
+use crate::m68k::ea::{self, Mode, Size, DISP, STORE_A, STORE_D};
+use crate::m68k::{At, M68k, Op, Sz};
 
 /// The program of a move-family instruction, or None when `op` is not one.
 pub fn decode(op: u16) -> Option<Vec<Op>> {
@@ -490,9 +490,9 @@ fn movem(ops: &mut Vec<Op>, op: u16, ea: Mode) -> Option<()> {
 
 #[cfg(test)]
 mod tests {
-    use crate::genesis::m68k::testbus::TestBus;
-    use crate::genesis::m68k::tests::clocks_to_retire;
-    use crate::genesis::m68k::M68k;
+    use crate::m68k::testbus::TestBus;
+    use crate::m68k::tests::clocks_to_retire;
+    use crate::m68k::M68k;
 
     fn run(ird: u16, irc: u16, setup: impl Fn(&mut M68k, &mut TestBus)) -> (M68k, TestBus, u64) {
         let mut bus = TestBus::default();
@@ -577,7 +577,7 @@ mod tests {
             let mut cpu = M68k::new();
             setup(&mut cpu);
             cpu.begin_at(0x1000, ird, irc);
-            crate::genesis::m68k::tests::run(&mut cpu, &mut bus, 30);
+            crate::m68k::tests::run(&mut cpu, &mut bus, 30);
             let mut w = Writer::new();
             cpu.save(&mut w);
             let mut copy = M68k::new();
@@ -619,7 +619,7 @@ mod tests {
         let mut cpu = M68k::new();
         cpu.sr = 0x0000;
         cpu.begin_at(0x1000, 0x46C0, 0x4E71); // move d0,sr
-        assert_eq!(crate::genesis::m68k::tests::exception(&mut cpu, &mut bus), (8, 0x1000));
+        assert_eq!(crate::m68k::tests::exception(&mut cpu, &mut bus), (8, 0x1000));
         assert_eq!(cpu.sr, 0x2000, "supervisor mode, SR untouched by the move");
     }
 }

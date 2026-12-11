@@ -2,8 +2,8 @@
 //! tools/vm/fetch-68000-tests.py; never committed): every instruction's registers, RAM, bus
 //! cycles and length. Every file must pass completely, the tests in BAD_DATA excepted.
 
-use necro_vm::genesis::m68k::bus::{Access, CpuBus, Kind, Reply};
-use necro_vm::genesis::m68k::M68k;
+use necro_vm::m68k::bus::{Access, CpuBus, Kind, Reply};
+use necro_vm::m68k::M68k;
 use necro_vm::Trace;
 use std::collections::HashMap;
 use std::path::PathBuf;

@@ -1,13 +1,14 @@
-//! The Mega Drive's 68000, clock by clock. Each instruction (and reset, and each exception's
-//! processing) is a program: a list of bus cycles, idle clocks and computations the sequencer
-//! steps through one clock a tick. A bus cycle takes `BUS_CYCLE` clocks: the address goes out on
-//! the first, DTACK is sampled on `DTACK_CLOCK` and on every wait clock after it, and the cycle
-//! ends on the clock after the bus answered. Another master (the VDP's DMA) that asserts BR gets
-//! the bus as soon as no bus cycle runs (`bus_granted`); the 68000 goes on with its internal
-//! clocks, and before starting a bus cycle it checks BR and waits on the cycle's first clock
-//! until the bus comes back. TAS's read-modify-write is the exception: the 68000
-//! keeps the bus from its read to its write (AS stays asserted), so the write never yields to BR,
-//! and the bus lane shows the pair as one span.
+//! The 68000, clock by clock, shared by the Mega Drive and the Amiga: each machine gives it its
+//! bus (`CpuBus`), which answers each bus cycle at once or with a wait and its cause (`causes`).
+//! Each instruction (and reset, and each exception's processing) is a program: a list of bus
+//! cycles, idle clocks and computations the sequencer steps through one clock a tick. A bus cycle
+//! takes `BUS_CYCLE` clocks (`timing`): the address goes out on the first, DTACK is sampled on
+//! `DTACK_CLOCK` and on every wait clock after it, and the cycle ends on the clock after the bus
+//! answered. Another master (the Mega Drive's VDP DMA) that asserts BR gets the bus as soon as no
+//! bus cycle runs (`bus_granted`); the 68000 goes on with its internal clocks, and before starting
+//! a bus cycle it checks BR and waits on the cycle's first clock until the bus comes back. TAS's
+//! read-modify-write is the exception: the 68000 keeps the bus from its read to its write (AS
+//! stays asserted), so the write never yields to BR, and the bus lane shows the pair as one span.
 //!
 //! The prefetch queue is IRD (the opcode being executed) and IRC (the word after it). `Np`
 //! fetches the word at PC into IRC; `Ir` moves IRC into IRD, which is how the next instruction's
@@ -18,16 +19,21 @@
 //! instruction in IRD. Exceptions and interrupts are programs too (`exceptions.rs`).
 
 pub mod bus;
+pub mod causes;
 pub mod disasm;
 pub mod ea;
 pub mod exceptions;
 pub mod exec;
+pub mod state;
 #[cfg(test)]
 pub mod testbus;
+pub mod timing;
+
+pub use self::causes::{BUS_GRANTED, STOPPED};
 
 use self::bus::{Access, CpuBus, Kind, Reply};
 use self::exceptions::SR_T;
-use super::timing::{DTACK_CLOCK, RESET_IDLE};
+use self::timing::{DTACK_CLOCK, RESET_IDLE};
 use crate::{Component, Lane, Reader, Trace, Writer};
 use std::sync::OnceLock;
 
@@ -107,32 +113,6 @@ pub struct Temps {
     pub fault: u32,
     pub status: u32,
 }
-
-/// The wait causes the 68000 and the buses give, so `waiting` can be saved as an index. A cause
-/// missing here can't be saved: add it.
-const CAUSES: &[&str] = &[BUS_GRANTED, "test", STOPPED, VPA, VDP_FIFO_FULL, VDP_READ, REFRESH];
-
-/// The cause shown while STOP waits for an interrupt or a trace.
-pub const STOPPED: &str = "stopped";
-
-/// The cause the Mega Drive's bus gives while an IACK cycle, answered with VPA, waits for the E
-/// clock.
-pub const VPA: &str = "IACK answered with VPA: waiting for the E clock";
-
-/// The cause the Mega Drive's bus gives while a write to the VDP's data port waits for room in
-/// the FIFO.
-pub const VDP_FIFO_FULL: &str = "VDP FIFO full";
-
-/// The cause the Mega Drive's bus gives while an access to ROM or work RAM waits for a DRAM
-/// refresh.
-pub const REFRESH: &str = "DRAM refresh (estimate)";
-
-/// The cause the Mega Drive's bus gives while a read of the VDP's data port waits for the FIFO
-/// to empty and the read-ahead to read its word.
-pub const VDP_READ: &str = "VDP read";
-
-/// The cause shown while another master holds the bus.
-pub const BUS_GRANTED: &str = "bus granted to DMA";
 
 /// SR's bits the 68000 has: T, S, I2-I0, X, N, Z, V, C.
 const SR_MASK: u16 = 0xA71F;
@@ -727,7 +707,7 @@ impl M68k {
 
     fn wait(&mut self, cause: &'static str, trace: &mut Trace, cycle: u64) {
         self.waiting = Some(cause);
-        let key = CAUSES.iter().position(|&c| c == cause).unwrap_or(usize::MAX) as u64;
+        let key = causes::CAUSES.iter().position(|&c| c == cause).unwrap_or(usize::MAX) as u64;
         trace.span(Lane::Wait, cycle, "wait", key, || cause.to_string());
     }
 
@@ -814,7 +794,8 @@ impl Component for M68k {
         for v in [t.ea, t.data, t.src, t.count, t.vec, t.pc, t.sr, t.ir, t.fault, t.status] {
             w.u32(v);
         }
-        let cause = self.waiting.map(|c| CAUSES.iter().position(|&k| k == c).expect("a cause missing from CAUSES"));
+        let cause =
+            self.waiting.map(|c| causes::CAUSES.iter().position(|&k| k == c).expect("a cause missing from CAUSES"));
         w.u8(cause.map_or(0xFF, |i| i as u8));
         w.bool(self.current.is_some());
         let none = Access { kind: Kind::Fetch, addr: 0, byte: false, fc: 0, value: 0, rmw: false };
@@ -875,7 +856,7 @@ impl Component for M68k {
             fault: r.u32(),
             status: r.u32(),
         };
-        self.waiting = CAUSES.get(r.u8() as usize).copied();
+        self.waiting = causes::CAUSES.get(r.u8() as usize).copied();
         let some = r.bool();
         let kind = [Kind::Fetch, Kind::Read, Kind::Write, Kind::Iack][r.u8() as usize];
         let a = Access { kind, addr: r.u32(), byte: r.bool(), fc: r.u8(), value: r.u16(), rmw: r.bool() };

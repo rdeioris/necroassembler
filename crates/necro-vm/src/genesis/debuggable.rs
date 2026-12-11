@@ -54,7 +54,7 @@ impl Debuggable for Genesis {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::genesis::set_be16;
+    use crate::mem::set_be16;
 
     fn rom() -> Vec<u8> {
         let mut rom = vec![0u8; 0x400];
