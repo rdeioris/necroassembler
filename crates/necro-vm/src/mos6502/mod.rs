@@ -20,13 +20,29 @@
 //! **RESET** is a program of 7 cycles: two reads at PC, three dummy stack reads that take S down
 //! by 3, and the vector's two bytes at $FFFC and $FFFD, I set. `new` and `reset` start it.
 //!
-//! **Interrupts.** NMI is edge-triggered: its asserting edge is latched every cycle into
-//! `nmi_pending`, which stays live (the vector hijack of BRK and IRQ reads it as it is). Each
-//! opcode's program polls on the cycle before its last (`Step::Poll`): `irq_pending` takes IRQ
-//! masked by I, `nmi_polled` takes the NMI latch. When an instruction ends, an interrupt is taken
-//! only from those polled flags, never from the live latch, so an NMI edge after the poll waits for
-//! the next instruction. Taking it comes in a later step of the work; the flags are already here
-//! and saved.
+//! **Interrupts**, after the NESdev wiki's "CPU interrupts" and Visual6502's notes on interrupt
+//! timing:
+//! - NMI is edge-triggered: its asserting edge is latched every cycle into `nmi_pending`, which
+//!   stays set until an NMI is taken (or RESET). IRQ is a level, masked by I.
+//! - The lines a tick reads are the ones the chip sampled during the cycle before, so a line the
+//!   bus asserts before tick N is seen by a poll at the end of tick N.
+//! - Each opcode's program polls on the cycle before its last (`Step::Poll`): `irq_pending` takes
+//!   IRQ masked by I as it is then, `nmi_polled` takes the NMI latch. When an instruction ends, an
+//!   interrupt is taken only from those polled flags, NMI first, never from the live latch: an NMI
+//!   edge after the poll waits for the next instruction.
+//! - The poll sees I before the instruction's last cycle, so CLI, SEI and PLP change what it
+//!   masks one instruction late; RTI pulls P before its poll and acts at once. A taken branch that
+//!   stays in its page doesn't poll on its last cycle (see `ops.rs`).
+//! - The interrupt sequence takes 7 cycles: two dummy reads at PC (the opcode fetch it replaces
+//!   and the byte after it, PC kept), PCH, PCL and P pushed with B clear, then the vector, I set;
+//!   `tick` answers `Interrupt { vector }` on its last cycle. BRK runs the same cycles with PC + 2
+//!   and B set pushed.
+//! - The vector is chosen on the cycle P is pushed: an NMI edge latched by then (during the first
+//!   four cycles of BRK or of an IRQ's sequence) takes the sequence to $FFFA, the NMI is consumed,
+//!   and BRK's pushed B stays set. An NMI edge after that is taken after the handler's first
+//!   instruction.
+//! - BRK and the interrupt sequences don't poll: the handler's first instruction always runs, and
+//!   by its poll I is set, so a held IRQ isn't taken again.
 //!
 //! **Variants.** `Nmos` is the 6502/6507/6510; `Ricoh2A03` is the NES's CPU, which has no decimal
 //! mode (D is kept but ADC and SBC ignore it).
@@ -127,16 +143,22 @@ pub enum Program {
     Op(u8),
     /// RESET's sequence.
     Reset,
+    /// The IRQ sequence (hijacked to $FFFA by an NMI edge before its vector).
+    Irq,
+    /// The NMI sequence.
+    Nmi,
 }
 
 impl Program {
-    const COUNT: usize = 258;
+    const COUNT: usize = 260;
 
     fn index(self) -> usize {
         match self {
             Program::Op(op) => op as usize,
             Program::Next => 256,
             Program::Reset => 257,
+            Program::Irq => 258,
+            Program::Nmi => 259,
         }
     }
 
@@ -145,6 +167,8 @@ impl Program {
             0..=255 => Program::Op(i as u8),
             256 => Program::Next,
             257 => Program::Reset,
+            258 => Program::Irq,
+            259 => Program::Nmi,
             _ => unreachable!("program {i} in a snapshot"),
         }
     }
@@ -204,9 +228,6 @@ pub struct Mos6502 {
     nmi_polled: bool,
     /// The last poll saw IRQ asserted with I clear.
     irq_pending: bool,
-    /// The next poll is skipped (the taken branch without a page cross); set by a later step. It
-    /// may be dropped if the branch programs' own `Poll` placement covers that quirk.
-    poll_delay: bool,
 }
 
 impl Mos6502 {
@@ -236,20 +257,19 @@ impl Mos6502 {
             nmi_pending: false,
             nmi_polled: false,
             irq_pending: false,
-            poll_delay: false,
         };
         c.reset();
         c
     }
 
-    /// RESET: whatever ran is dropped and the 7-cycle RESET sequence starts on the next tick. The
-    /// registers stay; the sequence takes S down by 3, sets I and loads PC from $FFFC.
+    /// RESET: whatever ran is dropped (a jam included) and the 7-cycle RESET sequence starts on
+    /// the next tick. The registers stay; the sequence takes S down by 3, sets I and loads PC from
+    /// $FFFC. A latched NMI edge and the polled interrupts are forgotten.
     pub fn reset(&mut self) {
         self.jammed = None;
         self.nmi_pending = false;
         self.nmi_polled = false;
         self.irq_pending = false;
-        self.poll_delay = false;
         self.start(Program::Reset);
     }
 
@@ -407,17 +427,39 @@ impl Mos6502 {
         }
     }
 
-    /// The program ended: an instruction retires, RESET reports its vector; the next instruction
-    /// starts. (Taking a polled interrupt here instead comes with the interrupt sequences: only
-    /// `irq_pending` and `nmi_polled` decide it.)
+    /// The program ended: an instruction retires, a sequence (RESET, IRQ, NMI) reports its
+    /// vector. What comes next is an interrupt sequence if the instruction's poll saw one (NMI
+    /// first), the next instruction otherwise. BRK and the sequences don't poll, and the flags are
+    /// cleared when a sequence starts, so after them the next instruction always runs.
     fn finish(&mut self) -> Tick {
         let tick = match self.prog {
             Program::Op(_) => Tick::Retired { pc: self.instr_pc },
-            Program::Reset => Tick::Interrupt { vector: self.pc },
+            Program::Reset | Program::Irq | Program::Nmi => Tick::Interrupt { vector: self.pc },
             Program::Next => Tick::Busy,
         };
-        self.start(Program::Next);
+        let next = if self.nmi_polled {
+            self.nmi_pending = false;
+            Program::Nmi
+        } else if self.irq_pending {
+            Program::Irq
+        } else {
+            Program::Next
+        };
+        self.nmi_polled = false;
+        self.irq_pending = false;
+        self.start(next);
         tick
+    }
+
+    /// The vector BRK's and IRQ's sequences take, chosen on the cycle P is pushed: $FFFA if an
+    /// NMI edge is latched by then (the NMI is consumed), $FFFE otherwise. I is set.
+    // ESTIMATE: the NESdev wiki says an NMI asserted during BRK's first four cycles hijacks it;
+    // with the lines a tick reads being the previous cycle's, that is an edge latched by the
+    // fifth tick (the P push), the tick this runs at the end of. Not confirmed on hardware here.
+    pub(crate) fn irq_vector(&mut self) {
+        self.base = if self.nmi_pending { 0xFFFA } else { 0xFFFE };
+        self.nmi_pending = false;
+        self.p |= alu::I;
     }
 }
 
@@ -442,7 +484,7 @@ impl Component for Mos6502 {
         w.u16(self.prog.index() as u16);
         w.u8(self.step);
         w.u16(self.instr_pc);
-        for b in [self.nmi_prev, self.nmi_pending, self.nmi_polled, self.irq_pending, self.poll_delay] {
+        for b in [self.nmi_prev, self.nmi_pending, self.nmi_polled, self.irq_pending] {
             w.bool(b);
         }
     }
@@ -471,7 +513,6 @@ impl Component for Mos6502 {
             &mut self.nmi_pending,
             &mut self.nmi_polled,
             &mut self.irq_pending,
-            &mut self.poll_delay,
         ] {
             *b = r.bool();
         }

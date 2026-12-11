@@ -33,7 +33,8 @@
 //! `seal` puts a `Poll` before an opcode's last bus step unless the program places its own (a
 //! branch, whose last cycle depends on the outcome). The `Exec` after the last bus step runs after
 //! the poll, which is why CLI, SEI and PLP act one instruction late (RTI's pull of P comes before
-//! the poll, so it acts at once).
+//! the poll, so it acts at once). BRK, like the IRQ and NMI sequences it shares its cycles with, has
+//! no poll: the instruction after it always runs.
 //!
 //! **The unstable opcodes.** ANE ($8B) and LXA ($AB) OR A with a constant that varies between chips
 //! (`ane_magic`, `lxa_magic`). SHA, SHX, SHY and TAS store a register ANDed with the base address's
@@ -157,6 +158,10 @@ pub(super) fn build(p: Program) -> Option<Vec<Step>> {
     match p {
         Program::Next => Some(vec![Step::FetchOp, Step::Decode]),
         Program::Reset => Some(reset()),
+        Program::Irq => Some(interrupt(|c| c.irq_vector())),
+        Program::Nmi => Some(interrupt(nmi_vector)),
+        // BRK is the interrupt sequence and doesn't poll (see `interrupt`)
+        Program::Op(0x00) => opcode(0x00),
         Program::Op(op) => opcode(op).map(seal),
     }
 }
@@ -388,18 +393,38 @@ fn rti() -> Vec<Step> {
     ]
 }
 
-/// BRK: the byte after the opcode is read and skipped, PC and P (B and bit 5 set) pushed, then the
-/// vector. `brk_vector` picks the vector after the pushes, where an NMI's hijack is decided.
+/// BRK: the byte after the opcode is read and skipped, then the interrupt sequence's pushes
+/// (P with B and bit 5 set) and vector, an NMI's hijack included. 7 cycles with the fetch.
 fn brk() -> Vec<Step> {
+    let mut steps = vec![Step::Read(At::Pc, To::Drop)];
+    steps.extend(pushes_and_vector(php, |c| c.irq_vector()));
+    steps
+}
+
+/// An IRQ's or NMI's sequence, in place of the next instruction: a dummy read at PC where the
+/// opcode fetch would be and another of the byte after it (PC kept, so the pushed address is the
+/// instruction's that was not run), then PCH, PCL, P with B clear, and the vector. 7 cycles.
+///
+/// BRK and these sequences have no `Poll`: when they end the next instruction runs, whatever the
+/// lines do. An NMI edge latched after the vector's choice is taken after that instruction (its
+/// poll sees the latch), and an IRQ still held is masked by the I the sequence set.
+fn interrupt(vector: fn(&mut Mos6502)) -> Vec<Step> {
+    let mut steps = vec![DUMMY_PC, DUMMY_PC];
+    steps.extend(pushes_and_vector(|c| c.data = (c.p & !B) | U, vector));
+    steps
+}
+
+/// PCH, PCL and P (as `p` makes it) pushed; `vector` chooses the vector in `base` on the cycle P
+/// is pushed (where an NMI hijacks BRK and IRQ), then its two bytes are read and jumped to.
+fn pushes_and_vector(p: fn(&mut Mos6502), vector: fn(&mut Mos6502)) -> Vec<Step> {
     vec![
-        Step::Read(At::Pc, To::Drop),
         Step::Exec(pc_hi),
         Step::Write(At::Push),
         Step::Exec(pc_lo),
         Step::Write(At::Push),
-        Step::Exec(php),
+        Step::Exec(p),
         Step::Write(At::Push),
-        Step::Exec(brk_vector),
+        Step::Exec(vector),
         Step::Read(At::Base, To::Lo),
         Step::Read(At::BaseNext, To::Hi),
         Step::Exec(jump),
@@ -459,9 +484,9 @@ fn reset_vector(c: &mut Mos6502) {
     c.p |= I;
 }
 
-/// BRK's vector, $FFFE, and I set. (The interrupt sequences' NMI hijack goes here.)
-fn brk_vector(c: &mut Mos6502) {
-    c.base = 0xFFFE;
+/// The NMI sequence's vector, $FFFA, and I set.
+fn nmi_vector(c: &mut Mos6502) {
+    c.base = 0xFFFA;
     c.p |= I;
 }
 
@@ -873,11 +898,21 @@ mod tests {
 
     #[test]
     fn the_poll_comes_before_the_last_bus_step() {
-        for op in (0..=255u8).filter(|op| op & 0x1F != 0x10) {
+        for op in (1..=255u8).filter(|op| op & 0x1F != 0x10) {
             let steps = build(Program::Op(op)).unwrap();
             let poll = steps.iter().position(|s| matches!(s, Step::Poll)).unwrap();
             let last = steps.iter().rposition(|s| s.is_bus()).unwrap();
             assert_eq!(poll + 1, last, "opcode {op:02X}");
+        }
+    }
+
+    #[test]
+    fn brk_and_the_interrupt_sequences_do_not_poll() {
+        for p in [Program::Op(0x00), Program::Irq, Program::Nmi, Program::Reset] {
+            assert!(!build(p).unwrap().iter().any(|s| matches!(s, Step::Poll)), "{p:?}");
+        }
+        for p in [Program::Op(0x00), Program::Irq, Program::Nmi, Program::Reset] {
+            assert_eq!(build(p).unwrap().iter().filter(|s| s.is_bus()).count(), 6 + (p != Program::Op(0)) as usize);
         }
     }
 

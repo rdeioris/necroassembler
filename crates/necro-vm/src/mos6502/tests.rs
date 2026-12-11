@@ -1,7 +1,7 @@
-//! The core's tests: RESET, the first opcodes' bus cycles, RDY, jamming and save/restore at every
-//! cycle, on a bus of 64 KB of RAM.
+//! The core's tests: RESET, the opcodes' bus cycles, the interrupts and their timing, RDY, jamming and
+//! save/restore at every cycle, on a bus of 64 KB of RAM.
 
-use super::alu::{C, D, I, N, Z};
+use super::alu::{B, C, D, I, N, U, Z};
 use super::*;
 use crate::{Component, Reader, Writer};
 
@@ -366,6 +366,272 @@ fn ane_and_lxa_or_in_their_constants() {
     assert_eq!((c.a, c.x), (0x0E, 0x0E));
 }
 
+/// A core at $0200 with `code`, I clear, S = $FF, the IRQ/BRK vector at $0300 and the NMI vector at
+/// $0400, both handlers NOPs.
+fn irq_setup(code: &[u8]) -> (Mos6502, TestBus) {
+    let (mut c, mut bus) = at(0x0200, code);
+    (c.s, c.p) = (0xFF, U);
+    (bus.mem[0xFFFE], bus.mem[0xFFFF], bus.mem[0xFFFA], bus.mem[0xFFFB]) = (0x00, 0x03, 0x00, 0x04);
+    for handler in [0x0300, 0x0400] {
+        bus.mem[handler..handler + 16].fill(0xEA);
+    }
+    (c, bus)
+}
+
+/// `n` ticks.
+fn ticks(c: &mut Mos6502, bus: &mut TestBus, n: usize) -> Vec<Tick> {
+    (0..n).map(|_| c.tick(bus)).collect()
+}
+
+/// Ticks until an interrupt sequence ends (at most 100): the instructions retired on the way.
+fn until_interrupt(c: &mut Mos6502, bus: &mut TestBus) -> (Vec<u16>, u16) {
+    let mut retired = vec![];
+    for _ in 0..100 {
+        match c.tick(bus) {
+            Tick::Retired { pc } => retired.push(pc),
+            Tick::Interrupt { vector } => return (retired, vector),
+            _ => {}
+        }
+    }
+    panic!("no interrupt in 100 cycles");
+}
+
+#[test]
+fn an_irq_runs_its_seven_cycles_after_the_instruction() {
+    let (mut c, mut bus) = irq_setup(&[0xEA, 0xEA]);
+    bus.irq = true;
+    assert_eq!(ticks(&mut c, &mut bus, 2)[1], Tick::Retired { pc: 0x0200 });
+    bus.log.clear();
+    let t = ticks(&mut c, &mut bus, 7);
+    assert_eq!(&t[..6], &[Tick::Busy; 6]);
+    assert_eq!(t[6], Tick::Interrupt { vector: 0x0300 });
+    let (r, w) = (Rw::Read, Rw::Write);
+    assert_eq!(
+        bus.log,
+        [
+            (0x0201, 0xEA, r),
+            (0x0201, 0xEA, r),
+            (0x01FF, 0x02, w),
+            (0x01FE, 0x01, w),
+            (0x01FD, U, w),
+            (0xFFFE, 0x00, r),
+            (0xFFFF, 0x03, r),
+        ]
+    );
+    assert_eq!((c.pc, c.s, c.p & I), (0x0300, 0xFC, I));
+    // the handler's first instruction runs; the IRQ still held is masked by I now
+    assert_eq!(ticks(&mut c, &mut bus, 2)[1], Tick::Retired { pc: 0x0300 });
+    assert_eq!(c.tick(&mut bus), Tick::Busy);
+    assert_eq!(c.instr_pc(), 0x0301);
+}
+
+#[test]
+fn an_irq_is_masked_by_i() {
+    let (mut c, mut bus) = irq_setup(&[0xEA, 0xEA, 0xEA]);
+    c.p |= I;
+    bus.irq = true;
+    let t = ticks(&mut c, &mut bus, 6);
+    assert_eq!([t[1], t[3], t[5]], [0x0200, 0x0201, 0x0202].map(|pc| Tick::Retired { pc }));
+}
+
+#[test]
+fn an_nmi_is_taken_once_per_edge() {
+    let (mut c, mut bus) = irq_setup(&[0xEA; 8]);
+    c.p |= I;
+    bus.nmi = true;
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0200], 0x0400));
+    assert_eq!(bus.mem[0x01FD], U | I, "an NMI pushes B clear");
+    // the line held: no second NMI
+    assert_eq!(ticks(&mut c, &mut bus, 6)[5], Tick::Retired { pc: 0x0402 });
+    bus.nmi = false;
+    c.tick(&mut bus);
+    bus.nmi = true;
+    assert_eq!(until_interrupt(&mut c, &mut bus).1, 0x0400);
+}
+
+#[test]
+fn an_nmi_edge_after_the_poll_is_taken_after_the_next_instruction() {
+    let (mut c, mut bus) = irq_setup(&[0xEA; 4]);
+    c.tick(&mut bus);
+    bus.nmi = true; // seen at the end of NOP's last cycle, after its poll
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0200, 0x0201], 0x0400));
+    assert_eq!((bus.mem[0x01FF], bus.mem[0x01FE]), (0x02, 0x02));
+}
+
+#[test]
+fn an_nmi_by_brks_fifth_cycle_hijacks_it() {
+    for (late, vector) in [(false, 0x0400), (true, 0x0300)] {
+        let (mut c, mut bus) = irq_setup(&[0x00, 0xFF]);
+        // the lines a tick reads are the previous cycle's: before the 5th tick = during the 4th
+        ticks(&mut c, &mut bus, if late { 5 } else { 4 });
+        bus.nmi = true;
+        let t = ticks(&mut c, &mut bus, if late { 2 } else { 3 });
+        assert_eq!(*t.last().unwrap(), Tick::Retired { pc: 0x0200 });
+        assert_eq!(c.pc, vector, "late {late}");
+        assert_eq!(bus.mem[0x01FD], U | B, "BRK pushes B set, hijacked or not");
+        if late {
+            // too late to hijack: the NMI comes after the BRK handler's first instruction
+            assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0300], 0x0400));
+        } else {
+            // consumed by the hijack
+            assert_eq!(ticks(&mut c, &mut bus, 4)[3], Tick::Retired { pc: 0x0401 });
+        }
+    }
+}
+
+#[test]
+fn an_nmi_during_an_irqs_sequence_hijacks_it() {
+    let (mut c, mut bus) = irq_setup(&[0xEA, 0xEA]);
+    bus.irq = true;
+    ticks(&mut c, &mut bus, 2 + 4);
+    bus.nmi = true;
+    assert_eq!(ticks(&mut c, &mut bus, 3)[2], Tick::Interrupt { vector: 0x0400 });
+    assert_eq!(bus.mem[0x01FD], U, "the IRQ's P, B clear");
+    assert_eq!(&bus.log[bus.log.len() - 2..], [(0xFFFA, 0x00, Rw::Read), (0xFFFB, 0x04, Rw::Read)]);
+    // the NMI was consumed and I masks the IRQ: the handler runs on
+    assert_eq!(ticks(&mut c, &mut bus, 4)[3], Tick::Retired { pc: 0x0401 });
+}
+
+#[test]
+fn cli_sei_and_plp_change_the_mask_one_instruction_late() {
+    // CLI with IRQ held: not taken after CLI (its poll saw I set) but after the next instruction
+    let (mut c, mut bus) = irq_setup(&[0x58, 0xEA, 0xEA]);
+    c.p |= I;
+    bus.irq = true;
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0200, 0x0201], 0x0300));
+    // SEI with IRQ held: taken right after SEI (its poll saw I clear), with I set in the pushed P
+    let (mut c, mut bus) = irq_setup(&[0x78, 0xEA]);
+    bus.irq = true;
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0200], 0x0300));
+    assert_eq!(bus.mem[0x01FD], U | I);
+    // PLP pulling I clear: taken after the next instruction
+    let (mut c, mut bus) = irq_setup(&[0x28, 0xEA, 0xEA]);
+    (c.s, c.p) = (0xFE, U | I);
+    bus.mem[0x01FF] = U;
+    bus.irq = true;
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0200, 0x0201], 0x0300));
+}
+
+#[test]
+fn rti_restores_i_before_its_poll() {
+    // RTI returning to $0200 with I clear, IRQ held: taken at once, before the code at $0200
+    let (mut c, mut bus) = irq_setup(&[0x40]);
+    bus.mem[0x0500] = 0x40;
+    c.set_pc(0x0500);
+    (c.s, c.p) = (0xFC, U | I);
+    (bus.mem[0x01FD], bus.mem[0x01FE], bus.mem[0x01FF]) = (U, 0x00, 0x02);
+    bus.irq = true;
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0500], 0x0300));
+    assert_eq!((bus.mem[0x01FF], bus.mem[0x01FE]), (0x02, 0x00), "the pushed address is RTI's target");
+}
+
+#[test]
+fn a_taken_branch_in_its_page_doesnt_poll_on_its_last_cycle() {
+    // BEQ +0 taken (Z set) without a page cross; IRQ comes on the operand's cycle, after the poll
+    let (mut c, mut bus) = irq_setup(&[0xF0, 0x00, 0xEA, 0xEA]);
+    c.p |= Z;
+    c.tick(&mut bus);
+    bus.irq = true;
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0200, 0x0202], 0x0300));
+    // the same branch crossing a page polls before its 4th cycle: taken right after it
+    let (mut c, mut bus) = irq_setup(&[]);
+    (bus.mem[0x02FD], bus.mem[0x02FE]) = (0xF0, 0x10);
+    c.set_pc(0x02FD);
+    c.p |= Z;
+    ticks(&mut c, &mut bus, 2);
+    bus.irq = true;
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x02FD], 0x0300));
+    assert_eq!((bus.mem[0x01FF], bus.mem[0x01FE]), (0x03, 0x0F));
+    // and a not-taken branch polls before its last cycle as any instruction
+    let (mut c, mut bus) = irq_setup(&[0xF0, 0x00, 0xEA]);
+    bus.irq = true;
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0200], 0x0300));
+}
+
+#[test]
+fn rdy_lets_runs_of_writes_through_and_stops_at_the_next_read() {
+    // BRK: three pushes, then the vector's read waits
+    let (mut c, mut bus) = irq_setup(&[0x00, 0xFF]);
+    ticks(&mut c, &mut bus, 2);
+    bus.rdy = false;
+    assert_eq!(ticks(&mut c, &mut bus, 4), [Tick::Busy, Tick::Busy, Tick::Busy, Tick::Stalled { addr: 0xFFFE }]);
+    assert_eq!(bus.log.iter().filter(|e| e.2 == Rw::Write).count(), 3);
+    // an IRQ's sequence the same
+    let (mut c, mut bus) = irq_setup(&[0xEA, 0xEA]);
+    bus.irq = true;
+    ticks(&mut c, &mut bus, 4);
+    bus.rdy = false;
+    assert_eq!(ticks(&mut c, &mut bus, 4)[3], Tick::Stalled { addr: 0xFFFE });
+    // JSR: two pushes, then the target's high byte waits
+    let (mut c, mut bus) = irq_setup(&[0x20, 0x00, 0x03]);
+    ticks(&mut c, &mut bus, 3);
+    bus.rdy = false;
+    assert_eq!(ticks(&mut c, &mut bus, 3), [Tick::Busy, Tick::Busy, Tick::Stalled { addr: 0x0202 }]);
+    assert_eq!((bus.mem[0x01FF], bus.mem[0x01FE]), (0x02, 0x02));
+    // INC abs: the dummy write and the write, then the next fetch waits
+    let (mut c, mut bus) = irq_setup(&[0xEE, 0x00, 0x10]);
+    ticks(&mut c, &mut bus, 4);
+    bus.rdy = false;
+    let t = ticks(&mut c, &mut bus, 3);
+    assert_eq!(t, [Tick::Busy, Tick::Retired { pc: 0x0200 }, Tick::Stalled { addr: 0x0203 }]);
+    assert_eq!(bus.mem[0x1000], 1);
+    // a dummy read waits too: LDA $10FF,X crossing a page, held on the unfixed address
+    let (mut c, mut bus) = irq_setup(&[0xBD, 0xFF, 0x10]);
+    c.x = 1;
+    ticks(&mut c, &mut bus, 3);
+    bus.rdy = false;
+    assert_eq!(c.tick(&mut bus), Tick::Stalled { addr: 0x1000 });
+}
+
+#[test]
+fn an_nmi_edge_during_a_stall_is_latched() {
+    let (mut c, mut bus) = irq_setup(&[0xAD, 0x00, 0x10, 0xEA]);
+    c.tick(&mut bus);
+    bus.rdy = false;
+    bus.nmi = true;
+    c.tick(&mut bus);
+    bus.nmi = false;
+    c.tick(&mut bus);
+    bus.rdy = true;
+    // LDA abs polls before its last cycle and sees the latch
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0200], 0x0400));
+}
+
+#[test]
+fn reset_frees_a_jammed_core_and_forgets_a_latched_nmi() {
+    let (mut c, mut bus) = irq_setup(&[0x02]);
+    (bus.mem[0xFFFC], bus.mem[0xFFFD]) = (0x00, 0x05);
+    bus.mem[0x0500] = 0xEA;
+    ticks(&mut c, &mut bus, 8);
+    assert_eq!(c.jammed, Some(0x02));
+    bus.nmi = true;
+    c.tick(&mut bus);
+    assert!(c.nmi_pending);
+    c.reset();
+    bus.log.clear();
+    let t = ticks(&mut c, &mut bus, 7);
+    assert_eq!(t[6], Tick::Interrupt { vector: 0x0500 });
+    assert_eq!(bus.log.iter().filter(|e| e.2 == Rw::Write).count(), 0, "RESET's stack cycles are reads");
+    assert_eq!((c.jammed, c.s, c.p & I), (None, 0xFC, I));
+    // the NMI held across the reset makes no new edge
+    assert_eq!(ticks(&mut c, &mut bus, 2)[1], Tick::Retired { pc: 0x0500 });
+    assert_eq!(c.tick(&mut bus), Tick::Busy);
+    assert_eq!(c.instr_pc(), 0x0501);
+}
+
+#[test]
+fn reset_in_the_middle_of_an_instruction_drops_it() {
+    let (mut c, mut bus) = irq_setup(&[0x8D, 0x00, 0x10]);
+    (bus.mem[0xFFFC], bus.mem[0xFFFD]) = (0x00, 0x05);
+    ticks(&mut c, &mut bus, 2);
+    c.reset();
+    let t = ticks(&mut c, &mut bus, 7);
+    assert_eq!(t[6], Tick::Interrupt { vector: 0x0500 });
+    assert_eq!(bus.log.iter().filter(|e| e.2 == Rw::Write).count(), 0, "the store never happens");
+    // RESET's first two cycles read at the PC it found
+    assert_eq!((bus.log[2].0, bus.log[3].0), (0x0202, 0x0202));
+}
+
 /// The state a save records.
 fn saved(c: &Mos6502) -> Vec<u8> {
     let mut w = Writer::new();
@@ -376,34 +642,41 @@ fn saved(c: &Mos6502) -> Vec<u8> {
 #[test]
 fn a_save_at_every_cycle_restores_exactly() {
     let code = [0xAD, 0x34, 0x12, 0x8D, 0x00, 0x30, 0x4C, 0x00, 0x02];
-    let mut bus0 = TestBus::new(0x0200, &code);
-    bus0.mem[0x1234] = 0x99;
-    // the reference run: RESET, then LDA abs, STA abs, JMP abs
-    let total = 7 + 4 + 4 + 3;
-    let mut reference = Mos6502::new(Variant::Nmos);
-    let mut ref_bus = bus0.clone();
-    let mut ref_ticks = vec![];
-    for _ in 0..total {
-        ref_ticks.push(reference.tick(&mut ref_bus));
-    }
-    for cut in 0..=total {
-        let mut c = Mos6502::new(Variant::Nmos);
-        let mut bus = bus0.clone();
-        let mut ticks = vec![];
-        for _ in 0..cut {
-            ticks.push(c.tick(&mut bus));
+    for nmi in [false, true] {
+        let mut bus0 = TestBus::new(0x0200, &code);
+        bus0.mem[0x1234] = 0x99;
+        (bus0.mem[0xFFFA], bus0.mem[0xFFFB]) = (0x00, 0x02);
+        // the NMI's edge comes during RESET and is taken after LDA, in the cycles STA and JMP had
+        bus0.nmi = nmi;
+        // the reference run: RESET, then LDA abs, STA abs, JMP abs (or the NMI's sequence)
+        let total = 7 + 4 + 4 + 3;
+        let mut reference = Mos6502::new(Variant::Nmos);
+        let mut ref_bus = bus0.clone();
+        let mut ref_ticks = vec![];
+        for _ in 0..total {
+            ref_ticks.push(reference.tick(&mut ref_bus));
         }
-        let buf = saved(&c);
-        let mut fresh = Mos6502::new(Variant::Ricoh2A03);
-        let mut r = Reader::new(&buf);
-        fresh.restore(&mut r);
-        assert!(r.done());
-        assert_eq!(fresh, c, "cut at cycle {cut}");
-        for _ in cut..total {
-            ticks.push(fresh.tick(&mut bus));
+        for cut in 0..=total {
+            let mut c = Mos6502::new(Variant::Nmos);
+            let mut bus = bus0.clone();
+            let mut ticks = vec![];
+            for _ in 0..cut {
+                ticks.push(c.tick(&mut bus));
+            }
+            let buf = saved(&c);
+            let mut fresh = Mos6502::new(Variant::Ricoh2A03);
+            let mut r = Reader::new(&buf);
+            fresh.restore(&mut r);
+            assert!(r.done());
+            assert_eq!(fresh, c, "cut at cycle {cut}");
+            for _ in cut..total {
+                ticks.push(fresh.tick(&mut bus));
+            }
+            assert_eq!(ticks, ref_ticks, "cut at cycle {cut}");
+            assert_eq!(bus.log, ref_bus.log, "cut at cycle {cut}");
+            assert_eq!(saved(&fresh), saved(&reference), "cut at cycle {cut}");
         }
-        assert_eq!(ticks, ref_ticks, "cut at cycle {cut}");
-        assert_eq!(bus.log, ref_bus.log, "cut at cycle {cut}");
-        assert_eq!(saved(&fresh), saved(&reference), "cut at cycle {cut}");
+        let sequences = ref_ticks.iter().filter(|t| matches!(t, Tick::Interrupt { .. })).count();
+        assert_eq!(sequences, 1 + nmi as usize, "RESET, and the NMI if asserted");
     }
 }
