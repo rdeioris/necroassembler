@@ -28,15 +28,15 @@
 //!   line 0 starts in the first tick (`Vdp::new`): every line starts in a tick 228 × its number
 //!   after a frame's start, and a frame's first tick is a multiple of the frame's ticks.
 //! - **Interrupts.** The frame interrupt (status bit 7) is raised as line height + 1 starts ($C1 in
-//!   192 lines: `timing::FRAME_INT_LINES_AFTER`, `FRAME_INT_PIXEL`). The line counter counts at
-//!   `timing::LINE_COUNTER_PIXEL`: on the active lines and the line after them it is decremented,
-//!   and when it would go below 0 it is reloaded from register 10 and the line interrupt is raised
-//!   (pending, not in the status); on the other lines it is reloaded. The INT line is (the frame
-//!   interrupt pending and register 1 bit 5) or (the line interrupt pending and register 0 bit 4):
-//!   level-sensitive, it stays asserted until the status read clears both pending flags or the
-//!   enables are cleared. The `IRQ` lane has a point when each is raised (the line interrupt only
-//!   while enabled: disabled, it would mark every line), and when INT is asserted and cleared;
-//!   the machine draws those (`Sms::tick`, from `int_line`).
+//!   192 lines: `timing::FRAME_INT_LINES_AFTER`, `FRAME_INT_PIXEL`). The line counter counts as
+//!   each line starts too (`timing::LINE_COUNTER_PIXEL`): on the active lines and the line after
+//!   them it is decremented, and when it would go below 0 it is reloaded from register 10 and the
+//!   line interrupt is raised (pending, not in the status); on the other lines it is reloaded. The
+//!   INT line is (the frame interrupt pending and register 1 bit 5) or (the line interrupt pending
+//!   and register 0 bit 4): level-sensitive, it stays asserted until the status read clears both
+//!   pending flags or the enables are cleared. The `IRQ` lane has a point when each is raised (the
+//!   line interrupt only while enabled: disabled, it would mark every line), and when INT is
+//!   asserted and cleared; the machine draws those (`Sms::tick`, from `int_line`).
 //!
 //! - **Access slots** (`slots.rs`): data port accesses wait for a CPU slot, and one that comes
 //!   while another waits is lost; the fetches of the picture have their slots.
@@ -267,8 +267,8 @@ impl Vdp {
         }
     }
 
-    /// The line counter's step: decremented on the active lines and the one after, reloaded on
-    /// the others; its underflow raises the line interrupt.
+    /// The line counter's step, as a line starts: decremented on the active lines and the one
+    /// after, reloaded on the others; its underflow raises the line interrupt.
     fn count_line(&mut self, trace: &mut Trace, cycle: u64) {
         if self.line > self.height() {
             self.line_counter = self.regs[10];
@@ -868,8 +868,7 @@ mod tests {
     #[test]
     fn the_line_counter() {
         // register 10 = N: raised on lines N, 2N + 1, ... up to 192, the line after the active
-        // display, at the end of each line's active display (pixel 256, 13 + 256 pixels from the
-        // line's start: 179 ticks into the line, as line 0 starts in tick 0)
+        // display, as each starts (in tick 228 x its number, as line 0 starts in tick 0)
         for (n, want) in [
             (0u8, (0..=192).collect::<Vec<u16>>()),
             (1, (1..=192).step_by(2).collect()),
@@ -885,8 +884,8 @@ mod tests {
             let lines: Vec<u16> = line.iter().map(|p| p.1).collect();
             assert_eq!(lines, want, "reg 10 = {n}");
             for (c, l) in line {
-                assert_eq!(c, l as u64 * 228 + 179, "pixel 256 of line {l}");
-                assert_eq!(h_counter(LINE_COUNTER_PIXEL), 0x80);
+                assert_eq!(c, l as u64 * 228, "as line {l} starts");
+                assert_eq!(h_counter(LINE_COUNTER_PIXEL), 0xF9);
             }
         }
     }

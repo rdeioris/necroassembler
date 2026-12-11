@@ -645,7 +645,7 @@ mod tests {
                 Breakpoint::FrameInt => assert_eq!(m.cycle() - 1, 193 * 228),
                 Breakpoint::Int => assert_eq!(m.cpu.pc, 0x0038),
                 _ => {
-                    assert_eq!((m.cycle() - 1, m.sys.vdp.line), (2 * 228 + 179, 2));
+                    assert_eq!((m.cycle() - 1, m.sys.vdp.line), (2 * 228, 2), "as line 2 starts");
                     assert!(m.sys.vdp.regs[0] & 0x10 == 0, "raised, though disabled");
                 }
             }

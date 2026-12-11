@@ -60,7 +60,9 @@ pub const PIXEL_COUNTER_JUMP: u16 = 0x1D2;
 /// ESTIMATE: msvdp.txt says the V counter increments "at the end of each scanline" but has no
 /// information on where events happen within one; the left border's first pixel (H counter $F9)
 /// keeps a line's visible pixels together, as the Mega Drive's VDP does here (genesis/timing.rs's
-/// LINE_START_PIXEL). Task 26 checks it against MAME.
+/// LINE_START_PIXEL). Task 26: BlastEm 1.0's H counter, latched before and after its V counter steps
+/// (tests/vm/sms/vdp_counters.s's samples), puts the step between H $F0 and $FB, which $F9 is in;
+/// MAME 0.276 latches no H counter (it reads $00), so the pixel stays an ESTIMATE.
 pub const LINE_START_PIXEL: u16 = PIXELS_PER_LINE as u16 - LEFT_BORDER_PIXELS;
 
 // The vertical layout, from msvdp.txt's table: the active display, the bottom border, the bottom
@@ -90,13 +92,26 @@ pub const VCOUNT_PAL: [(u16, u16); 3] = [(0xF2, 0xBA), (0x102, 0xCA), (0x10A, 0x
 pub const FRAME_INT_LINES_AFTER: u16 = 1;
 /// The pixel the frame interrupt is raised at: as the line starts (`LINE_START_PIXEL`), when the
 /// V counter steps onto $C1. ESTIMATE: msvdp.txt has no information on where in a line events
-/// happen; Task 26 checks it against MAME and BlastEm.
+/// happen, and the references disagree (Task 26, a program polling the V counter with the frame
+/// interrupt on, timed in both traces): MAME 0.276 takes it 0-9 T-states after the step, as here,
+/// BlastEm 1.0 18-29 (about 26 pixels later; its H counter latched in tests/vm/sms/vdp_int.s's frame
+/// interrupt handler reads $47-$48 to necro-vm's $3A-$3C). Where MAME and BlastEm disagree on the
+/// VDP the spec follows BlastEm, but the line interrupt, where they agree, is raised at the step
+/// too: kept until a capture decides.
 pub const FRAME_INT_PIXEL: u16 = LINE_START_PIXEL;
 /// The pixel the line counter counts at (reloaded from register 10 outside the active display
 /// and the line after it, decremented on those, raising the line interrupt as it underflows,
-/// msvdp.txt): the end of the line's active display, H counter $80, so register 10 = N raises it
-/// after line N's pixels. ESTIMATE, for the same reason; Task 26 checks it.
-pub const LINE_COUNTER_PIXEL: u16 = ACTIVE_PIXELS;
+/// msvdp.txt): as the line starts, with the V counter's step, so register 10 = N raises it as
+/// line N starts and a handler reads the V counter as N. msvdp.txt doesn't say where in a line;
+/// MAME 0.276 and BlastEm 1.0 agree (Task 26): a program polling the V counter with line
+/// interrupts on every line, timed in both traces, has MAME take the interrupt 0-9 T-states after
+/// the step and BlastEm 4, as the interrupt waits for the polling loop's instruction to end; in
+/// tests/vm/sms/vdp_int.s's handler both read the V counter as N, and BlastEm's H counter latch,
+/// $39-$3C, is necro-vm's since. It was the end of the line's active display (H $80), 180
+/// T-states later. (MAME draws a line whole, so a colour its handler changes shows from the next
+/// line, where necro-vm's shows from the pixel the write lands on: examples/sms/interrupts.s's
+/// split, report only.)
+pub const LINE_COUNTER_PIXEL: u16 = LINE_START_PIXEL;
 
 /// The H counter's value before TH first rises (the port reads the latch only, msvdp.txt).
 /// ESTIMATE: nothing documents it; 0.
@@ -104,8 +119,9 @@ pub const H_LATCH_START: u8 = 0;
 
 /// The status register's bits 4-0 until a legacy mode's sprites set them (the fifth sprite's
 /// number). ESTIMATE: msvdp.txt says the Master System's VDPs leave them as garbage; $1F (the last
-/// sprite number, what a TMS9918 leaves after a line without a fifth sprite) is a choice, for Task
-/// 26 to check against MAME.
+/// sprite number, what a TMS9918 leaves after a line without a fifth sprite) is a choice. Task 26:
+/// the references disagree, MAME 0.276 reads $1F or $00 here (tests/vm/sms/vdp_int.s,
+/// vdp_render.s), BlastEm 1.0 $08 (and the Game Gear's MAME $04).
 pub const STATUS_LOW_START: u8 = 0x1F;
 
 // ---------------------------------------------------------------- access slots
@@ -147,7 +163,9 @@ pub const BLANK_CPU_EVERY: usize = 2;
 /// manual) and 28 (the Game Gear's). The capture's largest gap between CPU slots is 16 slots (32
 /// pixels, 21.3 T-states); with 7 pixels of setup a second write 26 T-states (39 pixels) after the
 /// first always finds it served, and one 25 T-states after it does not in 3 of a line's 228
-/// places. `slots.rs`'s tests and `vdp_access.s` pin it.
+/// places. `slots.rs`'s tests and `vdp_access.s` pin it. Task 26 can't settle it: neither reference
+/// loses a write (MAME 0.276 times no slots; BlastEm 1.0's sms1, sms2 and gg VDPs land every
+/// second write of vdp_access.s at every spacing).
 pub const ACCESS_SETUP_PIXELS: u8 = 7;
 
 /// Text's first column: column k's name is fetched at slot `TEXT_FIRST_SLOT + 3k` (mod 171), its
@@ -177,16 +195,22 @@ pub const GG_WINDOW_Y: std::ops::Range<u16> = 24..168;
 
 /// The PSG's level in the mix, in sixteenths of its centred output (±4096 a channel at volume 0),
 /// so ±1280 a channel. ESTIMATE: the Mega Drive's value (`genesis::timing::PSG_LEVEL`, between
-/// MAME's and BlastEm's there) as a start, until Task 26 measures MAME's `smsj` (`sound.rs`).
+/// MAME's and BlastEm's there) (`sound.rs`). Task 26 measured the references' levels (RMS against
+/// necro-vm's mix, examples/sms/fm.s on the PSG without the FM unit): BlastEm 1.0 0.99, MAME 0.276
+/// 3.76; they disagree, and neither is a measurement of the console's output.
 pub const PSG_LEVEL: i32 = 5;
 /// The YM2413's sum of 9-bit levels to the 16-bit sample: 7 puts its loudest output (±4608, every
 /// slot at full scale) just inside 16 bits, a melodic channel at full volume at ±1785, a little
-/// above a PSG channel. ESTIMATE, as `PSG_LEVEL`.
+/// above a PSG channel. ESTIMATE, as `PSG_LEVEL`. Task 26: MAME 0.276's `smsj`, playing necro-vm's
+/// own instrument table, is 2.1 times as loud on examples/sms/fm.s's FM tune (3.6 on
+/// tests/vm/sms/fm.s), against 3.76 for the PSG: its FM is about 0.56 of necro-vm's against the
+/// PSG. BlastEm 1.0 has no FM unit in Master System mode, so there is nothing to settle it with.
 pub const FM_GAIN: i32 = 7;
 /// Ticks per pulse of the C-Sync counter port $F2's bits 7-5 read (`sound.rs`): a pulse a line,
 /// counted from 0 at power on. ESTIMATE: the vertical sync's equalising and serration pulses,
 /// which C-Sync also carries, are not counted, and nothing documents the counter's power-on value.
-/// No program relies on it.
+/// No program relies on it, and neither reference shows the counter: Task 26's fm.s detects the
+/// FM unit through $F2 as MAME 0.276's `smsj` does.
 pub const CSYNC_PULSE_TICKS: u32 = TICKS_PER_LINE;
 
 // ---------------------------------------------------------------- estimates kept with their code

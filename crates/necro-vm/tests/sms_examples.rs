@@ -42,16 +42,19 @@ const FRAMES: u64 = 60;
 /// The audio log of 60 silent frames: the PSG's four channels at volume 15 from power on.
 const SILENT: u64 = 2073714521698862949;
 
-/// (example, hash of the frame buffer, hash of the audio log, after `FRAMES` frames).
+/// (example, hash of the frame buffer, hash of the audio log, after `FRAMES` frames). interrupts.s
+/// and raster.s were re-pinned when the line interrupt moved to the line's start (Task 26, where
+/// MAME and BlastEm have it: sms/timing.rs's LINE_COUNTER_PIXEL), a line's split and scroll a
+/// line's end earlier.
 const EXPECTED: &[(&str, u64, u64)] = &[
     ("audio.s", 13910965103910785137, 13559869063474067953),
     ("dma.s", 8419464995443951047, SILENT),
     ("fm.s", 6112500714455487957, 15891079654390637017),
     ("gamegear.s", 7096247989649969832, 11960882530363158683),
     ("input.s", 7339498344523359776, SILENT),
-    ("interrupts.s", 16528672370964404344, SILENT),
+    ("interrupts.s", 13105248683903265642, SILENT),
     ("palette.s", 13220087928316043365, SILENT),
-    ("raster.s", 537409974784400219, SILENT),
+    ("raster.s", 2782080628819000216, SILENT),
     ("scroll.s", 14001295626547850565, SILENT),
     ("sprites.s", 17701001051077751081, SILENT),
     ("video.s", 4149021839912262281, SILENT),

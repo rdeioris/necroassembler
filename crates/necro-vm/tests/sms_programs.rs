@@ -231,19 +231,21 @@ fn vdp_int() {
             0xC1, 0xC1, frame_224,  // the frame interrupt (msvdp.txt's $C1 and $E1)
         ];
         assert_eq!(v, want, "{opts:?}: the V counter in the handler");
-        // the H counter latched about 84 T-states into the handler (126 pixels): past the line's
-        // end after a line interrupt (raised at H $80), in the next line's active display after a
-        // frame interrupt (raised at H $F9, as the line starts); a HALT's 4 T-states of jitter
+        // the H counter latched about 84 T-states into the handler (126 pixels) after either
+        // interrupt, both raised as their line starts (H $F9), so in that line's active display; a
+        // HALT's 4 T-states of jitter. BlastEm 1.0 latches $39-$3C after a line interrupt, as here
+        // (tools/vm/compare.py; its frame interrupt comes about 26 pixels later, $47-$48: timing.rs)
         for (k, r) in records.iter().enumerate() {
-            let (lo, hi) = if k < 18 { (0x15, 0x18) } else { (0x3A, 0x3C) };
-            assert!((lo..=hi).contains(&r[1]), "{opts:?}: record {k}: H {:02X}h", r[1]);
+            assert!((0x3A..=0x3C).contains(&r[1]), "{opts:?}: record {k}: H {:02X}h", r[1]);
             assert_eq!(r[2] & 0x1F, 0x1F, "{opts:?}: the status's low bits");
         }
-        // the frame interrupt's flag is in the status a frame interrupt's handler reads; a line
-        // interrupt's sees it only if it was raised since the last status read
         assert!(records[18..].iter().all(|r| r[2] & 0x80 != 0), "{opts:?}");
         assert!(records[..14].iter().all(|r| r[2] & 0x80 == 0), "{opts:?}");
         assert_eq!(records[14][2] & 0x80, 0x80, "{opts:?}: line 95 of the next frame, after line 193");
+        // line 192's interrupt comes as line 192 starts, a line before line 193's frame
+        // interrupt; the next frame's handler is still running then and sees it (BlastEm 1.0's
+        // records 16 and 17 read $08 and $88 too)
+        assert_eq!((records[16][2] & 0x80, records[17][2] & 0x80), (0, 0x80), "{opts:?}");
     }
 }
 
