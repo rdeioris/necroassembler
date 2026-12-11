@@ -204,6 +204,18 @@ export function copperStatus(c) {
   return t;
 }
 
+/** Extra half-brite: a colour at half brightness, each component shifted right. */
+export const ehb = (c) => (num(c) >> 1) & 0x777;
+
+/** The bitplanes' 64 colours as RGB: the 32 registers, then (six planes, extra half-brite) each at
+ *  half brightness. */
+export function planePalette(colors) {
+  const out = new Uint8Array(64 * 3);
+  colourTable(colors, out);
+  colourTable(colors.map(ehb), out.subarray(96));
+  return out;
+}
+
 /** The colour registers (12-bit hex strings) as RGB, each component times 17. */
 export function colourTable(colors, out = new Uint8Array(colors.length * 3)) {
   colors.forEach((h, i) => {

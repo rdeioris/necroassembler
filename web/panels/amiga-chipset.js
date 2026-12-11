@@ -8,7 +8,7 @@
 
 import {
   FRAME_W, FRAME_H, SLOTS_W, SLOTS_H, frameToRgba, displayHover, beamPixel, slotsHover, slotName, slotColour,
-  copperList, copperStatus, blitterLines, planeWidth, decodePlanes, spriteData, spritePixels, colourTable,
+  copperList, copperStatus, blitterLines, planeWidth, decodePlanes, spriteData, spritePixels, colourTable, planePalette, ehb,
 } from "../amiga-view.js";
 import { esc } from "../m68k-view.js";
 
@@ -56,9 +56,14 @@ export default {
     const S = () => ctx.session();
 
     // --- the mouse: a click on the Display takes the pointer; its moves are summed and sent once a
-    // frame, its buttons at once (button 0 bit 0, button 2 bit 1); losing the pointer lets go of them
-    let buttons = 0, dx = 0, dy = 0, raf = 0, held = false;
+    // frame, its buttons at once (button 0 bit 0, button 2 bit 1); losing the pointer lets go of them.
+    // A page that may not lock the pointer (some embedded views) captures it instead: the moves and
+    // buttons over the picture, its cursor hidden, until the pointer leaves it or Escape.
+    let buttons = 0, dx = 0, dy = 0, raf = 0, held = false, captured = false;
     const locked = () => doc.pointerLockElement === canvas;
+    const grabbed = () => locked() || captured;
+    const CAPTURED = "The mouse is the Amiga's while the pointer is over the picture (this page may not lock it): "
+      + "moving it off the picture or Escape gives it back.";
     const flush = () => {
       raf = 0;
       if (dx || dy) { const x = dx, y = dy; dx = dy = 0; S()?.mouse(x, y, buttons); }
@@ -69,35 +74,56 @@ export default {
       dx = dy = 0;
       S()?.mouse(x, y, buttons);
     };
+    // lets go of what is held or not sent yet
+    const letGo = () => { if (buttons || dx || dy) { buttons = 0; sendButtons(); } };
+    const capture = () => {
+      if (captured || locked() || tab !== "display") return;
+      captured = true;
+      canvas.style.cursor = "none";
+      info.textContent = CAPTURED;
+    };
+    const uncapture = () => {
+      if (!captured) return;
+      captured = false;
+      canvas.style.cursor = tab === "display" ? "crosshair" : "";
+      letGo();
+      info.textContent = "";
+    };
     const buttonBit = (e) => (e.button === 0 ? 1 : e.button === 2 ? 2 : 0);
     canvas.addEventListener("click", () => {
-      if (tab !== "display" || locked() || !S()?.dbg) return;
-      // a page that may not lock the pointer (some embedded views) refuses: say so
-      Promise.resolve(canvas.requestPointerLock?.()).catch(() => { info.textContent = "This page may not take the pointer: the mouse can't be the Amiga's here."; });
+      if (tab !== "display" || grabbed() || !S()?.dbg) return;
+      if (!canvas.requestPointerLock) { capture(); return; }
+      try {
+        Promise.resolve(canvas.requestPointerLock()).catch(capture);
+      } catch { capture(); }
     }, { signal: ctx.signal });
+    doc.addEventListener("pointerlockerror", capture, { signal: ctx.signal });
+    doc.addEventListener("keydown", (e) => { if (captured && e.key === "Escape") uncapture(); }, { signal: ctx.signal });
     canvas.addEventListener("mousedown", (e) => {
-      if (!locked() || !buttonBit(e)) return;
+      if (!grabbed() || !buttonBit(e)) return;
       e.preventDefault();
       buttons |= buttonBit(e);
       sendButtons();
     }, { signal: ctx.signal });
     canvas.addEventListener("mouseup", (e) => {
-      if (!locked() || !buttonBit(e)) return;
+      if (!grabbed() || !buttonBit(e)) return;
       e.preventDefault();
       buttons &= ~buttonBit(e);
       sendButtons();
     }, { signal: ctx.signal });
-    canvas.addEventListener("contextmenu", (e) => { if (locked()) e.preventDefault(); }, { signal: ctx.signal });
+    canvas.addEventListener("contextmenu", (e) => { if (grabbed()) e.preventDefault(); }, { signal: ctx.signal });
     doc.addEventListener("pointerlockchange", () => {
       if (locked()) held = true;
       else if (held) {
         held = false;
-        buttons = 0;
-        sendButtons();
+        letGo();
       }
-      info.textContent = locked() ? "The mouse is the Amiga's: Escape gives it back." : "";
+      if (!captured) info.textContent = locked() ? "The mouse is the Amiga's: Escape gives it back." : "";
     }, { signal: ctx.signal });
-    const release = () => { if (locked()) doc.exitPointerLock(); };
+    const release = () => {
+      if (locked()) doc.exitPointerLock();
+      uncapture();
+    };
 
     // --- tabs
     function applyTab(name) {
@@ -106,8 +132,8 @@ export default {
       canvas.hidden = TEXT_ONLY.has(name);
       canvas.style.cursor = name === "display" ? "crosshair" : "";
       legend.hidden = name !== "dma";
-      info.textContent = "";
       if (name !== "display") release();
+      info.textContent = captured ? CAPTURED : "";
     }
     function setTab(name) {
       applyTab(name);
@@ -117,7 +143,7 @@ export default {
 
     // canvas pixel under the pointer: the canvas keeps its aspect (object-fit: contain)
     canvas.addEventListener("mousemove", (e) => {
-      if (locked()) {
+      if (grabbed()) {
         dx += e.movementX; dy += e.movementY;
         if (!raf) raf = win.requestAnimationFrame(flush);
         return;
@@ -129,7 +155,10 @@ export default {
       const y = Math.floor((e.clientY - r.top - (r.height - canvas.height * k) / 2) / k);
       info.textContent = x >= 0 && y >= 0 && x < canvas.width && y < canvas.height ? pic.hover(x, y) : "";
     }, { signal: ctx.signal });
-    canvas.addEventListener("mouseleave", () => { if (!locked()) info.textContent = ""; }, { signal: ctx.signal });
+    canvas.addEventListener("mouseleave", () => {
+      if (captured) uncapture();
+      else if (!locked()) info.textContent = "";
+    }, { signal: ctx.signal });
 
     function show(img, overlay, hover) {
       if (canvas.width !== img.width) canvas.width = img.width;
@@ -216,14 +245,16 @@ export default {
       }
       const chip = dbg.memory(0, CHIP, "chip");
       const px = decodePlanes(chip, d.bplpt, [d.bpl1mod, d.bpl2mod], Math.min(planes, 6), w, h);
-      const pal = colourTable(d.colors), img = imageOf(w, h), out = img.data;
+      // HAM: the colour register a pixel names (its control bits dropped); EHB: the 64 colours
+      const mask = d.bplcon0.ham ? 15 : 63, pal = planePalette(d.colors), img = imageOf(w, h), out = img.data;
       for (let i = 0; i < w * h; i++) {
-        const c = (px[i] & 31) * 3, o = i * 4;
+        const c = (px[i] & mask) * 3, o = i * 4;
         out[o] = pal[c]; out[o + 1] = pal[c + 1]; out[o + 2] = pal[c + 2]; out[o + 3] = 255;
       }
       show(img, null, (x, y) => {
         const c = px[y * w + x];
-        return `(${x},${y}) colour ${c}${c < 32 ? ` $${d.colors[c]}` : ""}`;
+        const what = c < 32 ? ` $${d.colors[c]}` : d.bplcon0.ham ? " (HAM)" : ` half-brite COLOR${c - 32} $${hex(ehb(d.colors[c - 32]), 3)}`;
+        return `(${x},${y}) colour ${c}${what}`;
       });
     }
     function planesText(s) {
@@ -233,7 +264,9 @@ export default {
         `BPLCON0 $${c.value}: ${c.planes} planes${flags.length ? ", " + flags.join(", ") : ", low-res"} · BPLCON1 $${d.bplcon1.value} · BPLCON2 $${d.bplcon2.value}`,
         `DDF $${d.ddf.strt}-$${d.ddf.stop}: ${planeWidth(d)} pixels · DIW $${d.diw.strt}-$${d.diw.stop}: lines ${d.diw.vstart}-${d.diw.vstop}`,
         `BPL1MOD ${d.bpl1mod} · BPL2MOD ${d.bpl2mod} · pointers ${d.bplpt.slice(0, Math.max(1, Number(c.planes))).join(" ")}`,
-        `drawn from the pointers as they are now${c.ham ? "; HAM shown as colour indices" : ""}`,
+        `drawn from the pointers as they are now${c.ham ? "; HAM pixels shown as the colour register they name, not the colour they modify"
+          : c.dual ? "; dual playfield shown as the planes' combined colour index, not split into its two playfields"
+          : Number(c.planes) === 6 ? "; six planes: indices 32-63 are extra half-brite" : ""}`,
       ]);
     }
 
@@ -248,7 +281,11 @@ export default {
         out[o] = out[o + 1] = out[o + 2] = dark; out[o + 3] = 255;
       }
       data.forEach(({ addr, rows: r }, n) => {
-        const px = spritePixels(dbg.memory(addr, r * 4, "chip"), 0, r);
+        // Debugger.memory gives 0 past chip RAM's end; Agnus wraps to its start (CHIP_MASK)
+        const k = Math.min(r * 4, CHIP - addr), bytes = new Uint8Array(r * 4);
+        bytes.set(dbg.memory(addr, k, "chip"));
+        if (k < r * 4) bytes.set(dbg.memory(0, r * 4 - k, "chip"), k);
+        const px = spritePixels(bytes, 0, r);
         shown.push(px);
         for (let y = 0; y < r; y++) {
           for (let x = 0; x < 16; x++) {
@@ -329,10 +366,11 @@ export default {
       resized: () => { const s = S()?.state; if (pic && s) paint(s); },
       state: () => ({ tab }),
       unmount() {
-        if (raf) win.cancelAnimationFrame(raf);
-        if (held && buttons) { buttons = 0; sendButtons(); }
-        held = false;
-        release();
+        if (raf) { win.cancelAnimationFrame(raf); raf = 0; }
+        dx = dy = 0;
+        if ((held || captured) && buttons) { buttons = 0; sendButtons(); }
+        held = captured = false;
+        if (locked()) doc.exitPointerLock();
       },
     };
   },

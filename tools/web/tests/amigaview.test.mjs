@@ -6,7 +6,7 @@ import { m68kSections } from "../../../web/m68k-view.js";
 import {
   AMIGA, KINDS, SAMPLE_RATE, SAMPLE_CYCLES, slotName, slotColour, copperList, minterm, decodePlanes, frameToRgba,
   paulaHeader, channelRows, systemLines, displayHover, slotsHover, planeWidth, beamPixel, spriteData, spritePixels,
-  blitterLines, copperStatus, colourTable,
+  blitterLines, copperStatus, colourTable, planePalette, ehb,
 } from "../../../web/amiga-view.js";
 import { PANELS } from "../../../web/panels/index.js";
 import * as docks from "../../../web/desk/docks.js";
@@ -263,4 +263,58 @@ test("amiga chipset panel: only the Display takes the pointer", () => {
   assertEqual(mounted.state(), { tab: "dma" }, "the tab kept");
   ac.abort();
   mounted.unmount();
+});
+
+test("amiga view: extra half-brite halves each component", () => {
+  assertEqual(ehb("F80"), 0x740, "$F80");
+  const pal = planePalette(["FFF", "F80"]);
+  assertEqual(pal.length, 64 * 3, "64 colours");
+  assertEqual([...pal.slice(96, 102)].join(), [7 * 17, 7 * 17, 7 * 17, 7 * 17, 4 * 17, 0].join(), "COLOR32 and 33: COLOR00 and 01 halved");
+});
+
+test("amiga chipset panel: where the page may not lock the pointer, the picture captures it", async () => {
+  const page = lockPage(), calls = [], ac = new AbortController();
+  const session = { dbg: {}, state: null, mouse: (...a) => calls.push(a) };
+  const mounted = PANELS["amiga-chipset"].mount(page.root, { state: {}, signal: ac.signal, session: () => session, on() {} });
+  const canvas = page.canvas();
+  canvas.requestPointerLock = () => Promise.reject(new Error("WrongDocumentError"));
+  canvas.fire("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assertEqual(canvas.style.cursor, "none", "captured: the cursor hidden");
+  canvas.fire("mousedown", { button: 0 });
+  canvas.fire("mousemove", { movementX: 3, movementY: 4 });
+  page.frames.shift()();
+  assertEqual(calls, [[0, 0, 1], [3, 4, 1]], "the button at once, the moves once a frame");
+  canvas.fire("mouseleave");
+  assertEqual(calls.at(-1), [0, 0, 0], "leaving the picture lets go of the button");
+  assertEqual(canvas.style.cursor, "crosshair", "the cursor back");
+  canvas.fire("mousemove", { movementX: 9, movementY: 9 });
+  assertEqual(page.frames.length, 0, "not captured: moves are not the Amiga's");
+  // again, then Escape
+  canvas.fire("click");
+  await new Promise((r) => setTimeout(r, 0));
+  canvas.fire("mousedown", { button: 2 });
+  page.doc.fire("keydown", { key: "Escape" });
+  assertEqual(calls.slice(-2), [[0, 0, 2], [0, 0, 0]], "Escape lets go of the right button");
+  assertEqual(canvas.style.cursor, "crosshair", "released");
+  // no requestPointerLock at all: captured at once
+  delete canvas.requestPointerLock;
+  canvas.fire("click");
+  assertEqual(canvas.style.cursor, "none", "captured without asking");
+  ac.abort();
+  mounted.unmount();
+});
+
+test("amiga chipset panel: a click on the Display does nothing with no debugger running", () => {
+  const page = lockPage(), calls = [], ac = new AbortController();
+  for (const session of [null, { dbg: null, state: null, mouse: (...a) => calls.push(a) }]) {
+    const mounted = PANELS["amiga-chipset"].mount(page.root, { state: {}, signal: ac.signal, session: () => session, on() {} });
+    let asked = false;
+    page.canvas().requestPointerLock = () => { asked = true; };
+    page.canvas().fire("click");
+    page.canvas().fire("mousedown", { button: 0 });
+    assertEqual([asked, page.canvas().style.cursor, calls.length], [false, "crosshair", 0], session ? "no debugger" : "no session");
+    mounted.unmount();
+  }
+  ac.abort();
 });
