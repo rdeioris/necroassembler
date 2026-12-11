@@ -210,7 +210,9 @@ impl Io {
         }
         let (was, is) = (self.seen[2], now[2]);
         let first = if opts.model == Model::Gg { "Start" } else { "Pause" };
-        for (bit, name) in [(1, first), (2, "Reset")] {
+        // only the first Master System has a Reset button: on the others bit 1 does nothing
+        let reset = if opts.model == Model::Sms1 { 2 } else { 0 };
+        for (bit, name) in [(1, first), (reset, "Reset")] {
             if (was ^ is) & bit != 0 {
                 texts.push(format!("{name} {}", if is & bit != 0 { "pressed" } else { "released" }));
             }
@@ -406,6 +408,20 @@ mod tests {
         assert_eq!(io.changes(&SMS1), (vec!["Pause released".to_string(), "Reset released".into()], false));
         io.input(2, 1);
         assert_eq!(io.changes(&opts(Model::Gg, Region::Export)), (vec!["Start pressed".to_string()], false));
+    }
+
+    #[test]
+    fn reset_is_told_only_on_the_first_master_system() {
+        for (model, first) in [(Model::Sms2, "Pause"), (Model::Gg, "Start")] {
+            let o = opts(model, Region::Export);
+            let mut io = Io::new();
+            io.input(2, 2);
+            assert_eq!(io.changes(&o), (vec![], false), "{model:?} has no Reset");
+            io.input(2, 3);
+            assert_eq!(io.changes(&o), (vec![format!("{first} pressed")], model != Model::Gg), "{model:?}");
+            io.input(2, 0);
+            assert_eq!(io.changes(&o), (vec![format!("{first} released")], false), "{model:?}");
+        }
     }
 
     #[test]

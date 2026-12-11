@@ -147,6 +147,15 @@ fn sms_refuses_what_the_game_gear_cannot_be_and_dumps_the_opll_patches() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("the Game Gear has no FM sound unit"));
     let out = sms(&[rom, "--model", "sms3"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("unknown model 'sms3'"));
+    // a Japanese Master System's header (code 3, FM on) runs on the Game Gear without FM when
+    // only the model is given, and is still refused with --fm
+    let japan = dir.join("fm.sms");
+    std::fs::write(&japan, common::assemble_for("sms", "examples/sms/fm.s")).unwrap();
+    let japan = japan.to_str().unwrap();
+    let out = sms(&[japan, "--model", "gg", "--frames", "1"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = sms(&[japan, "--model", "gg", "--fm", "--frames", "1"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("the Game Gear has no FM sound unit"));
     let patches = dir.join("ym2413_instruments.bin");
     let out = sms(&["--dump-opll-patches", patches.to_str().unwrap()]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));

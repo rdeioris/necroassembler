@@ -273,7 +273,7 @@ counters and slot under it; the Z80 window (the Mega Drive's, shared) shows wher
 from (the ROM bank, or RAM); the Sound window shows port $F2, the PSG and the YM2413's channels and
 user instrument and plays and saves at the run's rate (49,716 Hz, 49,262 on PAL). A source line's
 breakpoint stops only when its own bank runs it. Pad 1 is on the arrows, Z X (1, 2), Enter (Pause,
-or the Game Gear's Start) and Backspace (Reset), pad 2 on I J K L and N M. The timeline's lanes are
+or the Game Gear's Start) and, on the first Master System, Backspace (Reset), pad 2 on I J K L and N M. The timeline's lanes are
 the Z80, the bus, interrupts, the VDP, its slots, the line, the mapper, the PSG, the FM chip, the
 audio and the pads. [The Master System reference](docs/reference/sms.md) describes what is
 emulated, the options, every breakpoint, the timings still estimated, and the comparison with MAME

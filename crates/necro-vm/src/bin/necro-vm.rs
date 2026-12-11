@@ -55,7 +55,8 @@
 //!
 //! Runs the Master System or the Game Gear from power on for N frames (default 2; 228 x 262 or
 //! 313 T-states) with the options given, the others from the ROM's header (as the debugger's
-//! load; --fm or --no-fm for the FM unit), and writes "cycle pc" for every Z80 instruction that finishes, as for the Mega
+//! load; --fm or --no-fm for the FM unit; --model gg alone is NTSC without FM, whatever the
+//! header), and writes "cycle pc" for every Z80 instruction that finishes, as for the Mega
 //! Drive (the first starts at cycle 0), then RAM, cartridge RAM, VRAM, CRAM and the frame buffer
 //! to DIR as ram.bin, cartram.bin, vram.bin, cram.bin and frame.bin (342x313 little-endian words:
 //! bits 11-0 BBBBGGGGRRRR, bits 13-12 blank, border or active). With --wav, the mix (one sample
@@ -163,20 +164,12 @@ fn genesis(args: &[String]) {
     }
 }
 
-/// The Master System's options: the header's, then the command line's.
+/// The Master System's options: the command line's over the header's (`Options::with_overrides`).
 fn sms_options(rom: &[u8], opt: &std::collections::HashMap<String, String>, fm: Option<bool>) -> SmsOptions {
-    let mut o = SmsOptions::from_header(rom);
-    if let Some(m) = opt.get("model") {
-        o.model = Model::parse(m).unwrap_or_else(|e| fail(&e));
-    }
-    if let Some(v) = opt.get("video") {
-        o.video = Video::parse(v).unwrap_or_else(|e| fail(&e));
-    }
-    if let Some(r) = opt.get("region") {
-        o.region = Region::parse(r).unwrap_or_else(|e| fail(&e));
-    }
-    o.fm = fm.unwrap_or(o.fm);
-    o
+    let model = opt.get("model").map(|m| Model::parse(m).unwrap_or_else(|e| fail(&e)));
+    let video = opt.get("video").map(|v| Video::parse(v).unwrap_or_else(|e| fail(&e)));
+    let region = opt.get("region").map(|r| Region::parse(r).unwrap_or_else(|e| fail(&e)));
+    SmsOptions::from_header(rom).with_overrides(model, video, region, fm)
 }
 
 /// --input's list: "F:N:BITS" items, comma-separated, BITS in binary with a 0b prefix or decimal.

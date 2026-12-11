@@ -1092,12 +1092,18 @@ test("engine (Master System): the launch's model, video, region and FM reach the
   const gg = smsEngine();
   await gg.launch({ model: "gg" });
   assertEqual(gg.s.snapshot({}).state.options, { model: "gg", video: "ntsc", region: "export", fm: false }, "the rest from the header");
+  // a Japanese Master System's header (region code 3, FM on): the Game Gear alone takes no FM
+  const japan = engine();
+  const program = join(here, "..", "..", "examples", "sms", "fm.s");
+  await japan.s.launch({ program, target: "sms", stopOnEntry: true, model: "gg" });
+  assertEqual(japan.s.snapshot({}).state.options, { model: "gg", video: "ntsc", region: "japan", fm: false }, "no FM, the header's region");
 });
 
 test("engine (Master System): an option the machine can't have is a clear launch error", async () => {
   const cases = [
     [{ model: "gg", video: "pal" }, "launch: the Game Gear has no PAL model: its timing is NTSC's everywhere (video: ntsc)"],
     [{ model: "gg", fm: true }, "launch: the Game Gear has no FM sound unit (fm: false)"],
+    [{ model: "gg", fm: true, program: join(here, "..", "..", "examples", "sms", "fm.s"), target: "sms" }, "launch: the Game Gear has no FM sound unit (fm: false)"],
     [{ model: "sms3" }, "launch: unknown model 'sms3': sms1, sms2 or gg"],
     [{ fm: "yes" }, 'launch: "fm" must be true or false, not "yes"'],
     [{ video: 50 }, 'launch: "video" must be a string, not 50'],

@@ -18,7 +18,7 @@
 //! JSON.parse(md.z80_dasm(0x38, 4)); // [{ pc: "0038", bytes: "F3", text: "DI" }, ...]
 //!
 //! JSON.parse(Debugger.sms_defaults(rom.bytes)); // { model: "sms2", video: "ntsc", ... }
-//! const sms = Debugger.load("sms", rom.bytes, rom.listing, { model: "gg" }); // the rest from the header
+//! const sms = Debugger.load("sms", rom.bytes, rom.listing, { model: "gg" }); // the region from the header
 //! JSON.parse(sms.z80_dasm(0, 4));  // from its "cpu" space
 //! Debugger.load("nes", rom.bytes, rom.listing, {});       // an iNES cartridge
 //! Debugger.load("atari2600", rom.bytes, rom.listing, {}); // a 2K or 4K cartridge
@@ -94,25 +94,17 @@ fn description<M: Debuggable>() -> Option<&'static str> {
 }
 
 /// The Master System's options: `options`' `model`, `video`, `region` and `fm`, each missing one
-/// from `rom`'s header (`Options::from_header`).
+/// from `rom`'s header (`Options::from_header`, `Options::with_overrides`: a Game Gear chosen
+/// alone takes NTSC and no FM).
 fn sms_options(rom: &[u8], options: &JsValue) -> Result<SmsOptions, String> {
-    let mut o = SmsOptions::from_header(rom);
+    let o = SmsOptions::from_header(rom);
     if !options.is_object() {
         return Ok(o);
     }
-    if let Some(m) = get(options, "model").as_string() {
-        o.model = Model::parse(&m)?;
-    }
-    if let Some(v) = get(options, "video").as_string() {
-        o.video = Video::parse(&v)?;
-    }
-    if let Some(r) = get(options, "region").as_string() {
-        o.region = Region::parse(&r)?;
-    }
-    if let Some(f) = get(options, "fm").as_bool() {
-        o.fm = f;
-    }
-    Ok(o)
+    let model = get(options, "model").as_string().map(|m| Model::parse(&m)).transpose()?;
+    let video = get(options, "video").as_string().map(|v| Video::parse(&v)).transpose()?;
+    let region = get(options, "region").as_string().map(|r| Region::parse(&r)).transpose()?;
+    Ok(o.with_overrides(model, video, region, get(options, "fm").as_bool()))
 }
 
 /// What the bindings need from a session, whatever the machine.
@@ -194,8 +186,9 @@ impl Debugger {
     /// - "apple2": `rom` (Apple's 12 KB for $D000-$FFFF) and `charrom` (512 or 2,048 bytes);
     /// - "c64": `kernal` and `basic` (8 KB each) and `chargen` (4 KB);
     /// - "sms": `{ model: "sms1" | "sms2" | "gg", video: "ntsc" | "pal", region: "export" | "japan",
-    ///   fm: bool }`, each missing one from the ROM's header (`sms_defaults`); one the model can't
-    ///   have (PAL or FM on the Game Gear) is an error saying so.
+    ///   fm: bool }`, each missing one from the ROM's header (`sms_defaults`), but NTSC and no FM
+    ///   for a Game Gear when they are missing; one the model can't have (PAL or FM chosen on the
+    ///   Game Gear) is an error saying so.
     pub fn load(target: &str, exe: &[u8], listing: JsValue, options: JsValue) -> Result<Debugger, JsValue> {
         install_panic_hook();
         let lines: Vec<Line> = if Array::is_array(&listing) {

@@ -79,12 +79,16 @@ As for the Mega Drive:
 | `region` | `export`, `japan` | from the header, else `export` |
 | `fm` | `false`, `true` (`gg`: `false` only) | from the header, else `false` |
 
-Each option left out is taken from the header on its own, whatever the others given are (as built:
-`model: "gg"` alone on a code 3 header keeps `fm` true and is refused; `fm: false` has to be given
-too). The defaults come from the "TMR SEGA" header's region code (the high nibble of $7FFF, which
-necroassembler's `.cartridge_region` writes): 3 (SMS Japan) is `sms1` `japan` with FM, as the
+Each option left out is taken from the header on its own, whatever the others given are, except
+that a Game Gear takes `ntsc` and no FM when `video` or `fm` is left out (as built,
+`Options::with_overrides`, shared by `Debugger.load`, `necro-vm` and so the VS Code launch:
+`model: "gg"` alone on a code 3 header runs without the FM unit; `fm: true` or `video: "pal"`
+given with it is still refused). The defaults come from the "TMR SEGA" header's region code (the
+high nibble of the header's last byte, $7FFF where necroassembler's `.cartridge_region` writes
+it; as built, a header at $3FF0 or $1FF0, where SMS Power's ROM header page says a small ROM may
+have it, is read too, $7FF0 first): 3 (SMS Japan) is `sms1` `japan` with FM, as the
 Japanese Master System; 4 (SMS export) `sms2` `export`; 5 (GG Japan) `gg` `japan`; 6 and 7 (GG
-export, international) `gg` `export`. A ROM without a header (under 32 KB) is `sms2` `export`. An
+export, international) `gg` `export`. A ROM without a header is `sms2` `export`. An
 option the model can't have (PAL or FM on the Game Gear) is a load error saying so. The options
 are in the state JSON and in every snapshot, and the playground's Debug menu offers them.
 
@@ -157,10 +161,14 @@ with its own tests, and the 1,604,000 vectors and zexdoc/zexall keep passing.
   (`z80` on the Mega Drive, `cpu` here) and which memory space to disassemble from (`z80`, `cpu`);
   the Mega Drive's window looks and works as now.
 - **The PSG** moves to `chips/sn76489.rs` with its tests; the Mega Drive's state, lanes, audio and
-  snapshots stay bit-identical (its tests and examples' hashes pin that).
+  frames stay identical (its tests and examples' hashes pin that). As built, its snapshots don't:
+  the PSG's save also writes the Game Gear's `stereo` register and the left and right sums, so a
+  Mega Drive snapshot's bytes and `state_hash` differ from before the move while what it runs,
+  plays and draws doesn't.
 - **The pad** table in `web/pad.js` gains the Master System's (Up, Down, Left, Right, 1, 2, Pause,
   Reset) and the Game Gear's (the same with Start for Pause, no Reset), with pad 2 on the
-  keyboard's second mapping and a second gamepad.
+  keyboard's second mapping and a second gamepad. As built, Reset is the first Master System's
+  only: `sms2` has a table of its own without it, and the `pad` lane tells Reset on `sms1` only.
 
 ## The Z80 on the console's bus
 

@@ -14,7 +14,7 @@ import {
 } from "../../../web/sms-view.js";
 import { MD } from "../../../web/md-view.js";
 import { createSession } from "../../../web/debugger.js";
-import { bit, PADS, portsOf, heldOf, padInput, padHtml, gamepadButtons } from "../../../web/pad.js";
+import { bit, PADS, portsOf, heldOf, padInput, padHtml, gamepadButtons, smsPadKind } from "../../../web/pad.js";
 import { z80Window } from "../../../web/panels/z80.js";
 import mdZ80 from "../../../web/panels/z80.js";
 import vdpPanel from "../../../web/panels/sms-vdp.js";
@@ -48,9 +48,14 @@ test("sms wasm: the options default from the header; one the model can't have is
   assertEqual(load(headed(6), {}), { model: "gg", video: "ntsc", region: "export", fm: false }, "from the header");
   assertEqual(load(headed(6), { model: "sms1", fm: true }), { model: "sms1", video: "ntsc", region: "export", fm: true }, "the menu's over it");
   assertEqual(load(headed(4), { video: "pal" }).video, "pal", "PAL");
-  for (const [o, want] of [[{ model: "gg", video: "pal" }, "no PAL"], [{ model: "gg", fm: true }, "no FM"], [{ model: "sms3" }, "unknown model"]]) {
+  assertEqual(load(headed(3), { model: "gg" }), { model: "gg", video: "ntsc", region: "japan", fm: false }, "a Game Gear alone has no FM, whatever the header");
+  const small = new Uint8Array(0x2000);
+  small.set([..."TMR SEGA"].map((c) => c.charCodeAt(0)), 0x1FF0);
+  small[0x1FFF] = 0x6C;
+  assertEqual(JSON.parse(D.sms_defaults(small)).model, "gg", "an 8 KB ROM's header at $1FF0");
+  for (const [o, want, code] of [[{ model: "gg", video: "pal" }, "no PAL", 4], [{ model: "gg", fm: true }, "no FM", 4], [{ model: "gg", fm: true }, "no FM", 3], [{ model: "sms3" }, "unknown model", 4]]) {
     let err = "";
-    try { D.load("sms", headed(4), [], o); } catch (e) { err = String(e); }
+    try { D.load("sms", headed(code), [], o); } catch (e) { err = String(e); }
     assert(err.includes(want), `${JSON.stringify(o)}: ${err}`);
   }
 });
@@ -89,6 +94,14 @@ test("sms pad: the pad and the console buttons on their ports, pad 2 on its keys
   assertEqual((padHtml("sms", 2).match(/data-button=/g) || []).length, 6, "pad 2");
   assertEqual((padHtml("gg").match(/data-button=/g) || []).length, 7, "the Game Gear: Start, no Reset");
   assert(!PADS.gg.pad2, "the Game Gear has one pad");
+  // only the first Master System has Reset
+  assertEqual(["sms1", "sms2", "gg", undefined].map(smsPadKind), ["sms", "sms2", "gg", "sms2"], "the table for each model");
+  assertEqual([SMS.padKind({ options: { model: "sms1" } }), SMS.padKind({ options: { model: "sms2" } })], ["sms", "sms2"], "the view's");
+  assertEqual((padHtml("sms2").match(/data-button=/g) || []).length, 7, "the Master System II: Pause, no Reset");
+  assert(!padHtml("sms2").includes("Reset") && padHtml("sms2", 2) === padHtml("sms", 2), "its pad 2 is the Master System's");
+  assertEqual(portsOf(bit("1", "sms2") | bit("Pause", "sms2"), bit("Left", "sms2"), "sms2"), [[0, 0x10], [2, 1], [1, 4]], "Pause on port 2 bit 0");
+  assertEqual(gamepadButtons(gp([9, 8]), "sms2"), bit("Pause", "sms2"), "Select is nothing");
+  assertEqual(heldOf({ pads: [0x11, 0], pause: true, reset: true }, "sms2"), 0x51, "a Reset in the state isn't shown");
   const st = { pads: [0x11, 0x04], held: [], pause: true, reset: false, start: false };
   assertEqual([heldOf(st, "sms"), heldOf(st, "sms", 2), heldOf({ ...st, pause: false, start: true }, "gg"), heldOf(5, "genesis")], [0x51, 4, 0x51, 5], "from the state");
 });
@@ -192,7 +205,7 @@ test("sms view: the VDP's lines, the sound, the stops, the menus, the search", (
   assertEqual(SMS.stopWindow({ text: "step: $0039 retired" }), "sms-z80", "Step Z80");
   assertEqual(SMS.stopWindow({ text: "vdplost" }), "sms-vdp", "a lost access");
   assertEqual(SMS.stopWindow({ text: "fmkey:BD" }), "sms-sound", "a key on");
-  assertEqual(SMS.stopWindow({ text: "rom:000123" }), null, "a source line's");
+  assertEqual(SMS.stopWindow({ text: "rom:000123" }), "sms-z80", "a source line in the cartridge (the gutter)");
   assertEqual(SMS.alwaysBreak, ["unmapped", "vdplost"], "on by default");
   for (const k of ["instr", "lost", "mapper", "key", "rhythm", "buttons"]) assert(KINDS.some(([kind]) => kind === k), "the search finds " + k);
   assertEqual(menuOptions({ model: "sms2", video: "ntsc", region: "export", fm: false }, { video: "pal" }).options.video, "pal", "chosen over the header");
@@ -447,7 +460,9 @@ test("sms session: a pad press made paused is replayed; pad 2 and Pause on their
   assert(ev.points.some((p) => /pad 1 buttons held: 1|Pause pressed/.test(p.text)), "on the pad lane: " + ev.points.map((p) => p.text).join(" / "));
   // the pad window draws both pads
   const { root } = mount(padPanel, h.s);
-  assert(root.innerHTML.includes('data-pad="2"') && root.innerHTML.includes("Reset"), "pad 1, the console buttons and pad 2");
+  assert(root.innerHTML.includes('data-pad="2"') && root.innerHTML.includes("Pause"), "pad 1, the console buttons and pad 2");
+  assertEqual(h.s.padKind, "sms2", "the Master System II's table");
+  assert(!root.innerHTML.includes("Reset"), "the Master System II has no Reset");
   h.s.close();
 });
 
@@ -459,6 +474,22 @@ test("sms session: the Game Gear's Start, and its pad table", () => {
   h.s.refresh();
   assertEqual(h.s.state.pad.start, true, "port 2 bit 0 is Start");
   h.s.close();
+});
+
+test("sms session: Reset on the first Master System only, its pad table and pad lane", () => {
+  for (const [model, kind, reset] of [["sms1", "sms", true], ["sms2", "sms2", false]]) {
+    const h = session("examples/sms/input.s", { model });
+    assertEqual(h.s.padKind, kind, model + "'s table");
+    const at = h.s.state.cycle;
+    h.s.dbg.input(2, 2); // port 2's bit 1, Reset's
+    h.s.dbg.run(at + FRAME);
+    h.s.refresh();
+    const ev = JSON.parse(h.s.dbg.events(0, at + FRAME, ["pad"], 1000));
+    assertEqual(ev.points.some((p) => /Reset pressed/.test(p.text)), reset, model + " on the pad lane: " + ev.points.map((p) => p.text).join(" / "));
+    const { root } = mount(padPanel, h.s);
+    assertEqual(root.innerHTML.includes("Reset"), reset, model + "'s pad window");
+    h.s.close();
+  }
 });
 
 test("sms session: the Z80 window's pc: and step on the machine", () => {

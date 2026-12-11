@@ -6,6 +6,13 @@
 // table's `ports`; one with a second pad (`pad2`) has it on the keyboard's second mapping and the
 // second gamepad, pad 1 then taking the first gamepad only.
 
+// the Master System's pad 2, on port 1: the same six buttons as pad 1
+const SMS_PAD2 = {
+  port: 1, mask: 0x3F,
+  keys: { KeyI: "Up", KeyK: "Down", KeyJ: "Left", KeyL: "Right", KeyN: "1", KeyM: "2" },
+  layout: [["Up", "↑", "I"], ["Left", "←", "J"], ["Down", "↓", "K"], ["Right", "→", "L"], ["1", "1", "N"], ["2", "2", "M"]],
+};
+
 export const PADS = {
   // the PlayStation's digital pad: 16 bits in the order the pad sends them
   psx: {
@@ -78,8 +85,8 @@ export const PADS = {
     never: [],
     layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"], ["Fire", "FIRE", "Ctrl"]],
   },
-  // the Master System's pad (bits 0-5 of port 0 as crates/necro-vm/src/sms/io.rs takes them) and
-  // the console's Pause and Reset buttons (port 2's bits 0 and 1), as one mask
+  // the first Master System's pad (bits 0-5 of port 0 as crates/necro-vm/src/sms/io.rs takes them)
+  // and the console's Pause and Reset buttons (port 2's bits 0 and 1), as one mask
   sms: {
     buttons: ["Up", "Down", "Left", "Right", "1", "2", "Pause", "Reset"],
     keys: { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
@@ -91,12 +98,20 @@ export const PADS = {
       ["1", "1", "Z"], ["2", "2", "X"], ["Pause", "Pause", "Enter"], ["Reset", "Reset", "⌫"]],
     // [port, the mask's bits it takes, shifted down by]
     ports: [[0, 0x3F, 0], [2, 0xC0, 6]],
-    // pad 2, on port 1: the same six buttons
-    pad2: {
-      port: 1, mask: 0x3F,
-      keys: { KeyI: "Up", KeyK: "Down", KeyJ: "Left", KeyL: "Right", KeyN: "1", KeyM: "2" },
-      layout: [["Up", "↑", "I"], ["Left", "←", "J"], ["Down", "↓", "K"], ["Right", "→", "L"], ["1", "1", "N"], ["2", "2", "M"]],
-    },
+    pad2: SMS_PAD2,
+  },
+  // the Master System II: the same pads and Pause, no Reset button (port 2's bit 1 does nothing)
+  sms2: {
+    buttons: ["Up", "Down", "Left", "Right", "1", "2", "Pause"],
+    keys: { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
+      KeyZ: "1", KeyX: "2", Enter: "Pause" },
+    gamepad: ["1", "2", null, null, null, null, null, null, null, "Pause", null, null,
+      "Up", "Down", "Left", "Right"],
+    never: [],
+    layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"],
+      ["1", "1", "Z"], ["2", "2", "X"], ["Pause", "Pause", "Enter"]],
+    ports: [[0, 0x3F, 0], [2, 0x40, 6]],
+    pad2: SMS_PAD2,
   },
   // the Game Gear: the same pad, Start for Pause (port 2's bit 0), no Reset and no second pad
   gg: {
@@ -114,6 +129,10 @@ export const PADS = {
 
 /** The bit of switch `label` of a machine's console switches (`PADS[kind].switches`). */
 export const switchBit = (label, kind) => PADS[kind]?.switches?.list.find(([l]) => l === label)?.[1] ?? 0;
+
+/** The table for a Master System or Game Gear model (Debugger's `model` option): only the first
+ *  Master System has Reset. */
+export const smsPadKind = (model) => (model === "gg" ? "gg" : model === "sms1" ? "sms" : "sms2");
 
 /** What pad 1's mask `held` (and pad 2's `held2`, for a machine that has one) send to the
  *  machine: [[port, value]], one for each of its input ports (port 0 and the whole mask on a
@@ -133,7 +152,7 @@ export function heldOf(statePad, kind = "psx", which = 1) {
   let m = Number(statePad.pads?.[0]) || 0;
   if (kind === "gg") return m | (statePad.start ? bit("Start", kind) : 0);
   if (statePad.pause) m |= bit("Pause", kind);
-  if (statePad.reset) m |= bit("Reset", kind);
+  if (statePad.reset && PADS[kind].buttons.includes("Reset")) m |= bit("Reset", kind);
   return m;
 }
 

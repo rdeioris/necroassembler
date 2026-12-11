@@ -521,7 +521,7 @@
                   "The Master System II (VDP 315-5246)",
                   "The Game Gear (VDP 315-5378): NTSC timing only, no FM unit"
                 ],
-                "description": "sms: the console. Left out: from the ROM header's region code (.cartridge_region): 3 is sms1, 4 sms2, 5 to 7 gg; sms2 without a header. Each option left out is the header's, whatever the others."
+                "description": "sms: the console. Left out: from the ROM header's region code (.cartridge_region): 3 is sms1, 4 sms2, 5 to 7 gg; sms2 without a header. Each option left out is the header's, whatever the others, except that gg takes ntsc and no FM unit."
               },
               "video": {
                 "type": "string",
@@ -541,7 +541,7 @@
               },
               "fm": {
                 "type": "boolean",
-                "description": "sms: whether the YM2413 FM sound unit is fitted (ports $F0-$F2). The Game Gear has none. Left out: from the ROM header, true for a Japanese Master System's (region code 3), else false."
+                "description": "sms: whether the YM2413 FM sound unit is fitted (ports $F0-$F2). The Game Gear has none. Left out: from the ROM header, true for a Japanese Master System's (region code 3), else false; false on the gg."
               },
               "bios": {
                 "type": "string",

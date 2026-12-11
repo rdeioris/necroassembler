@@ -158,16 +158,16 @@ second while the program runs:
   go of it from the cursor on. What the pad does is recorded on the timeline. The keys are the
   playground's: the arrows, Z X A S (Cross, Circle, Square, Triangle), Q W E R (L1, R1, L2, R2),
   Enter (Start) and Backspace (Select); on the Mega Drive the arrows, Z X C (A, B, C) and Enter
-  (Start); on the Master System the arrows, Z X (1, 2), Enter (Pause) and Backspace (Reset), with
-  **Pad 2** on I J K L and N M and the second gamepad; on the Game Gear Enter is Start; on the NES
-  the arrows, Z X (A, B), Enter (Start) and Shift (Select); the 2600's joystick is the arrows and
-  Space (fire), the C64's in port 2 the arrows and Ctrl (fire). The 2600's console switches are
-  under it: a click flips one, and RESET and SELECT, while running, are pressed only as long as the
-  click. Ctrl+key stays VS Code's, except on a machine that uses Ctrl while it runs: the C64's fire
-  with a joystick key, the Apple II's Ctrl+A to Z typed in its box. A key goes back up where it went
-  down (the pad or the keyboard), wherever the focus has moved; the keys still held are let go when
-  the run stops or the panel loses the focus, and Shift doesn't press the pad while the pointer is
-  over the timeline.
+  (Start); on the Master System the arrows, Z X (1, 2), Enter (Pause) and, on the first one
+  (sms1), Backspace (Reset), with **Pad 2** on I J K L and N M and the second gamepad; on the Game
+  Gear Enter is Start; on the NES the arrows, Z X (A, B), Enter (Start) and Shift (Select); the
+  2600's joystick is the arrows and Space (fire), the C64's in port 2 the arrows and Ctrl (fire).
+  The 2600's console switches are under it: a click flips one, and RESET and SELECT, while running,
+  are pressed only as long as the click. Ctrl+key stays VS Code's, except on a machine that uses
+  Ctrl while it runs: the C64's fire with a joystick key, the Apple II's Ctrl+A to Z typed in its
+  box. A key goes back up where it went down (the pad or the keyboard), wherever the focus has
+  moved; the keys still held are let go when the run stops or the panel loses the focus, and Shift
+  doesn't press the pad while the pointer is over the timeline.
 
 The breakpoints the panel's views set last as long as the panel: closing it takes them away.
 

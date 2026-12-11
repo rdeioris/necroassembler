@@ -284,7 +284,7 @@ The playground's Debug button and the VS Code debugger run the `sms` target on a
 - **Input.** Two 2-button pads on $DC and $DD, Pause on the NMI (once per press), Reset on the first Master System, the Game Gear's Start on port $00.
 - **No BIOS.** The cartridge starts at $0000 in the state tests/emulator/support/sms_bios.s, a stand-in BIOS written for this project (MAME runs it in the comparison), leaves: PC $0000, SP $DFF0, AF $AB44, the other registers 0, R 4, interrupt mode 0, interrupts disabled; RAM 0 but for the BIOS's trampoline at $DFF0 and the mapper's registers at $DFFC (00 00 01 02); port $3E $AB (cartridge, RAM and I/O chip on), port $3F $FF; VDP registers 0-10 $04 $80 $FF $FF $FF $FF $FB $00 $00 $00 $FF (mode 4, display off). Sega's BIOS isn't used: a program sets up what it needs, as Starting up says.
 
-**Options.** `Debugger.load("sms", rom, listing, { model, video, region, fm })`, the VS Code launch configuration's `model`, `video`, `region` and `fm`, the playground's Debug bar and `necro-vm --target sms ROM --model sms1|sms2|gg --video ntsc|pal --region export|japan --fm|--no-fm` choose the machine. Each option left out is the header's, on its own, from the region code `.cartridge_region` writes:
+**Options.** `Debugger.load("sms", rom, listing, { model, video, region, fm })`, the VS Code launch configuration's `model`, `video`, `region` and `fm`, the playground's Debug bar and `necro-vm --target sms ROM --model sms1|sms2|gg --video ntsc|pal --region export|japan --fm|--no-fm` choose the machine. Each option left out is the header's, on its own, from the region code `.cartridge_region` writes (the "TMR SEGA" header at $7FF0, or for a small ROM at $3FF0 or $1FF0, looked for in that order):
 
 | Region code | model | region | fm |
 |---|---|---|---|
@@ -292,9 +292,9 @@ The playground's Debug button and the VS Code debugger run the `sms` target on a
 | 4 (SMS export) | `sms2` | `export` | `false` |
 | 5 (GG Japan) | `gg` | `japan` | `false` |
 | 6, 7 (GG export, international) | `gg` | `export` | `false` |
-| none (under 32 KB) or another | `sms2` | `export` | `false` |
+| none or another | `sms2` | `export` | `false` |
 
-`video` is always `ntsc` unless given. A Game Gear with PAL or the FM unit is refused with the reason: a cartridge whose header asks for the FM unit (code 3) runs as `gg` only with `fm: false` given too.
+`video` is always `ntsc` unless given. A Game Gear takes `ntsc` and no FM unit when `video` or `fm` is left out, whatever the header (a cartridge whose header asks for the FM unit, code 3, runs as `gg` without it); a Game Gear with PAL or the FM unit given is refused with the reason.
 
 ### Estimates
 
@@ -333,7 +333,7 @@ In the playground, the Debug bar offers the model, video, region and FM unit, fr
 - **VDP.** Display (the frame with its borders and blanking, or cropped to the active display; the Game Gear's window outlined; the beam marked), Name table (the scroll window outlined), Sprites (in table order, the line's eight marked), the 512 tiles in a chosen palette and CRAM; in a TMS9918 mode that mode's tables instead. Hovering says where a pixel comes from (tile, palette, priority, sprite); under the picture, the registers decoded, the latch, the counters, the line counter and the slot in progress. "break on" adds `vdpint` and `vdpreg`.
 - **Z80.** The registers with the alternate set, I, R, IM, the interrupt enables and lines, where the code runs from (the ROM bank and offset, or RAM) and the disassembly around the PC; a click on a line sets or clears a `pc:` breakpoint, **Step Z80** runs one instruction, and "break on" adds `int`, `nmi` and `mapper`.
 - **Sound.** Port $F2, the PSG's tones and noise (period, Hz, volume, the Game Gear's pan) and, with the FM unit, the YM2413's nine channels (or six and the drums), their instrument, note and Hz, volume, key and sustain, each operator's envelope and level, and the user instrument decoded; silent channels dimmed. ▶, ▶|, loop, ■ and WAV play and save at the run's rate (49,716 Hz, 49,262 Hz on PAL) as on the other machines. "break on" adds `fmkey` (a channel, a drum or any).
-- **Pads.** Pad 1 on the arrows and Z X (1, 2), Enter Pause and Backspace Reset; pad 2 on I J K L and N M and the second gamepad. On the Game Gear Enter is Start and there is no pad 2. Presses are recorded and replayed as on the other machines.
+- **Pads.** Pad 1 on the arrows and Z X (1, 2), Enter Pause and Backspace Reset (the first Master System only: the Master System II and the Game Gear have no Reset, and the pad lane doesn't tell port 2's bit 1 there); pad 2 on I J K L and N M and the second gamepad. On the Game Gear Enter is Start and there is no pad 2. Presses are recorded and replayed as on the other machines.
 - **Memory** windows read the spaces `cpu` (the Z80's 64 KB as it sees them now, without side effects), `rom` (by offset), `ram`, `cartram`, `vram`, `cram` and `frame` (the frame buffer: 342 x 313 little-endian words, bits 11-0 the colour BBBBGGGGRRRR, bits 13-12 blank, border or active).
 
 The timeline's lanes: Z80 (each instruction with the bank it came from), bus (each machine cycle with its device), IRQ, VDP (port accesses and register writes decoded), slots (each stretch of slots, every access served or lost), line, mapper, PSG, FM (writes decoded, writes that came too soon, key ons and offs, drum hits), Audio and pad.

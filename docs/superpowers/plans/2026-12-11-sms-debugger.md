@@ -414,7 +414,9 @@ Where the build parted from the tasks above (the spec carries the same notes):
 - **Instrument names (Task 16).** The application manual's numbering: 1 violin, 2 guitar, 3 piano,
   4 flute, ... 15 electric guitar (the spec's example said 4 was the guitar).
 - **Option defaults (Task 5, 23, 25).** Each option left out comes from the header on its own,
-  `fm` included: a code 3 header asked for `model: "gg"` keeps `fm` true and is refused.
+  except that a Game Gear takes NTSC and no FM when they are left out (`Options::with_overrides`):
+  a code 3 header asked for `model: "gg"` runs without the FM unit; `fm: true` with it is refused.
+  The header is looked for at $7FF0, then $3FF0 and $1FF0 (small ROMs).
 - **$F2 without the unit (Task 19, 263f531).** Never `unmapped`: an export console reads %10 in
   bits 1-0, a Japanese one port A ($FF with the I/O chip disabled), so the detection finds nothing
   and doesn't stop.

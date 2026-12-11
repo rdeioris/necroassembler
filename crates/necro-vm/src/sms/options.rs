@@ -1,7 +1,8 @@
 //! Which machine runs: the model, the video standard, the region and the FM sound unit.
 //!
-//! The defaults come from the cartridge's "TMR SEGA" header at $7FF0 (a ROM of 32 KB or more),
-//! whose last byte's high nibble is the region code that necroassembler's `.cartridge_region`
+//! The defaults come from the cartridge's "TMR SEGA" header, at $7FF0, $3FF0 or $1FF0 (SMS
+//! Power's ROM header page: the last two for small ROMs, $7FF0 the only one known software uses;
+//! the first one found in that order is taken), whose last byte's high nibble is the region code that necroassembler's `.cartridge_region`
 //! writes (SMS Power's ROM header notes):
 //!
 //! | Code | Model | Region | FM |
@@ -55,8 +56,13 @@ impl Default for Options {
     }
 }
 
-/// Where the "TMR SEGA" header is.
+/// Where the "TMR SEGA" header is: necroassembler's `.cartridge` writes it here (a ROM of 32 KB or
+/// more).
 pub const HEADER: usize = 0x7FF0;
+
+/// Where a "TMR SEGA" header may be, in the order they are looked at: $7FF0, then the 16 KB and
+/// 8 KB ROMs' $3FF0 and $1FF0.
+pub const HEADERS: [usize; 3] = [HEADER, 0x3FF0, 0x1FF0];
 
 impl Model {
     pub const ALL: [Model; 3] = [Model::Sms1, Model::Sms2, Model::Gg];
@@ -111,10 +117,9 @@ impl Region {
 impl Options {
     /// The defaults for `rom`, from its header's region code (see the module doc).
     pub fn from_header(rom: &[u8]) -> Options {
-        let code = match rom.get(HEADER..HEADER + 16) {
-            Some(h) if &h[..8] == b"TMR SEGA" => h[15] >> 4,
-            _ => return Options::default(),
-        };
+        let header = HEADERS.iter().find_map(|&at| rom.get(at..at + 16).filter(|h| &h[..8] == b"TMR SEGA"));
+        let Some(h) = header else { return Options::default() };
+        let code = h[15] >> 4;
         let (model, region) = match code {
             3 => (Model::Sms1, Region::Japan),
             5 => (Model::Gg, Region::Japan),
@@ -122,6 +127,28 @@ impl Options {
             _ => (Model::Sms2, Region::Export),
         };
         Options { model, video: Video::Ntsc, region, fm: code == 3 }
+    }
+
+    /// These options (the header's, as `from_header` gives them) with the ones the user chose over
+    /// them; each one left out (`None`) stays the header's, except that a Game Gear takes NTSC and
+    /// no FM unit when the video or the FM is left out, whatever the header says (a Japanese
+    /// Master System header asks for the FM unit). A Game Gear with PAL or FM chosen is still
+    /// refused by `check`.
+    pub fn with_overrides(
+        self,
+        model: Option<Model>,
+        video: Option<Video>,
+        region: Option<Region>,
+        fm: Option<bool>,
+    ) -> Options {
+        let model = model.unwrap_or(self.model);
+        let gg = model == Model::Gg;
+        Options {
+            model,
+            video: video.unwrap_or(if gg { Video::Ntsc } else { self.video }),
+            region: region.unwrap_or(self.region),
+            fm: fm.unwrap_or(!gg && self.fm),
+        }
     }
 
     /// An error saying why the model can't have these options, if it can't.
@@ -172,6 +199,29 @@ mod tests {
     }
 
     #[test]
+    fn a_small_roms_header_is_at_3ff0_or_1ff0() {
+        for (size, at) in [(0x4000, 0x3FF0), (0x2000, 0x1FF0), (0x8000, 0x3FF0), (0x8000, 0x1FF0)] {
+            let mut rom = vec![0u8; size];
+            rom[at..at + 8].copy_from_slice(b"TMR SEGA");
+            rom[at + 15] = 6 << 4 | 0xA;
+            let o = Options::from_header(&rom);
+            assert_eq!((o.model, o.region), (Model::Gg, Region::Export), "{size:#x} at {at:#x}");
+        }
+        // $7FF0 first, then $3FF0, then $1FF0
+        let mut rom = rom_with_region(5);
+        rom[0x3FF0..0x3FF8].copy_from_slice(b"TMR SEGA");
+        rom[0x3FFF] = 3 << 4;
+        assert_eq!(Options::from_header(&rom).model, Model::Gg, "$7FF0 over $3FF0");
+        rom[HEADER] = b'X';
+        assert_eq!(Options::from_header(&rom).model, Model::Sms1, "$3FF0 without $7FF0");
+        rom[0x1FF0..0x1FF8].copy_from_slice(b"TMR SEGA");
+        rom[0x1FFF] = 7 << 4;
+        assert_eq!(Options::from_header(&rom).model, Model::Sms1, "$3FF0 over $1FF0");
+        rom[0x3FF0] = b'X';
+        assert_eq!(Options::from_header(&rom).model, Model::Gg, "$1FF0 last");
+    }
+
+    #[test]
     fn necroassemblers_cartridge_region_is_read_back() {
         use necroassembler::{assemble_str, source::NoFs};
         let rom = |region: Option<u8>| {
@@ -198,6 +248,26 @@ mod tests {
         for model in [Model::Sms1, Model::Sms2] {
             assert_eq!(Options { model, video: Video::Pal, region: Region::Japan, fm: true }.check(), Ok(()));
         }
+    }
+
+    #[test]
+    fn each_option_left_out_is_the_headers_but_a_game_gear_has_ntsc_and_no_fm() {
+        let japan = Options::from_header(&rom_with_region(3));
+        assert_eq!(japan.with_overrides(None, None, None, None), japan, "nothing chosen");
+        let gg = japan.with_overrides(Some(Model::Gg), None, None, None);
+        assert_eq!(gg, Options { model: Model::Gg, video: Video::Ntsc, region: Region::Japan, fm: false });
+        assert_eq!(gg.check(), Ok(()), "a Japanese Master System's header runs on the Game Gear");
+        let pal = Options { video: Video::Pal, ..japan };
+        assert_eq!(pal.with_overrides(Some(Model::Gg), None, None, None).video, Video::Ntsc);
+        assert!(japan.with_overrides(Some(Model::Gg), None, None, Some(true)).check().is_err(), "FM chosen");
+        assert!(japan.with_overrides(Some(Model::Gg), Some(Video::Pal), None, None).check().is_err(), "PAL chosen");
+        let sms2 = japan.with_overrides(Some(Model::Sms2), Some(Video::Pal), Some(Region::Export), None);
+        assert_eq!(
+            sms2,
+            Options { model: Model::Sms2, video: Video::Pal, region: Region::Export, fm: true },
+            "the header's FM"
+        );
+        assert!(!japan.with_overrides(None, None, None, Some(false)).fm);
     }
 
     #[test]

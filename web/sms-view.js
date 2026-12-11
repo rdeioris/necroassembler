@@ -7,7 +7,7 @@
 // Sound window is web/panels/sms-sound.js. The machine's options (model, video, region, FM) come
 // from the Debug menu (web/app.js), each one not given taken from the ROM's header by the machine.
 
-import { heldNames } from "./pad.js";
+import { heldNames, smsPadKind } from "./pad.js";
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 export const hex = (v, n) => (v >>> 0).toString(16).toUpperCase().padStart(n, "0");
@@ -437,8 +437,9 @@ export const SMS = {
    *  left out is the ROM header's. */
   options: (o = {}) => Object.fromEntries(["model", "video", "region", "fm"].filter((k) => o[k] !== undefined && o[k] !== "").map((k) => [k, o[k]])),
   startMessage: () => "",
-  /** web/pad.js's table: the Game Gear's or the Master System's. */
-  padKind: (s) => (s?.options?.model === "gg" ? "gg" : "sms"),
+  /** web/pad.js's table: the Game Gear's, the first Master System's (with Reset) or the Master
+   *  System II's. */
+  padKind: (s) => smsPadKind(s?.options?.model),
   /** The CPU window: the Z80's instruction, its registers, the system. */
   cpuSections(s, p) {
     const c = s.cpu, q = p?.cpu, where = (x) => (x?.file ? `${x.file}:${x.line}` : "");
@@ -451,8 +452,9 @@ export const SMS = {
       row("flags", c.flags),
     ];
     const regs = Z80_REGS.map(([name, k]) => changedCell(name, c[k], q?.[k]));
-    const kind = (s.options.model === "gg" ? "gg" : "sms");
-    const buttons = s.options.model === "gg" ? `Start ${s.pad.start ? "held" : "-"}` : `Pause ${s.pad.pause ? "held" : "-"} · Reset ${s.pad.reset ? "held" : "-"}`;
+    const kind = smsPadKind(s.options.model);
+    const buttons = s.options.model === "gg" ? `Start ${s.pad.start ? "held" : "-"}`
+      : `Pause ${s.pad.pause ? "held" : "-"}${s.options.model === "sms1" ? ` · Reset ${s.pad.reset ? "held" : "-"}` : ""}`;
     const o = s.options;
     const system = [
       `${o.model} · ${o.video} · ${o.region}${o.fm ? " · FM unit" : ""} · audio ${s.audiorate} Hz`,
@@ -479,8 +481,8 @@ export const SMS = {
   focusLine: (s) => main(s.cpu.instr) ?? main(s.cpu.next),
   position: (s) => `frame ${s.frame} · line ${s.scanline}`,
   hereSkip: ["bus"],
-  /** The window a stop is about: the Z80's for its breakpoints, the VDP's, the Sound window's. */
-  stopWindow: (stop) => (/^(pc:|step|int$|nmi$|mapper|returned)/.test(stop.text) ? "sms-z80"
+  /** The window a stop is about: the Z80's for its breakpoints and the source's lines (rom: or pc:), the VDP's, the Sound window's. */
+  stopWindow: (stop) => (/^(pc:|rom:|step|int$|nmi$|mapper|returned)/.test(stop.text) ? "sms-z80"
     : /^(vdp|unmapped: in \$(BE|BF))/.test(stop.text) ? "sms-vdp" : /^fmkey/.test(stop.text) ? "sms-sound" : null),
 };
 
