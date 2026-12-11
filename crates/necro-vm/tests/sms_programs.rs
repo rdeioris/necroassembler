@@ -302,15 +302,23 @@ fn vdp_render() {
             }
             assert_eq!(v.fb(FB_ACTIVE_X + 8, y) >> 14, FROM_BACKGROUND >> 14, "{opts:?}");
         }
+        assert_eq!(m.sys.ram.read8(2) & 0x60, 0x60, "{opts:?}: overflow and collision in the status");
         let hash = necro_vm::fnv64(necro_vm::FNV_START, &active_area(&m));
-        // the Game Gear reads the same CRAM bytes as 12-bit colours
-        let want = if opts.model == Model::Gg { RENDER_HASH_GG } else { RENDER_HASH };
+        // the first Master System zooms four sprites a line; the Game Gear reads the same CRAM
+        // bytes as 12-bit colours
+        let want = match opts.model {
+            Model::Sms1 => RENDER_HASH_SMS1,
+            Model::Sms2 => RENDER_HASH,
+            Model::Gg => RENDER_HASH_GG,
+        };
         assert_eq!(hash, want, "{opts:?}: {hash:016X}");
     }
 }
 
-/// vdp_render.s's active display on the Master Systems, as this renderer draws it; Task 26
+/// vdp_render.s's active display on the Master System II, as this renderer draws it; Task 26
 /// compares MAME's picture.
-const RENDER_HASH: u64 = 0x05BC_AA0A_4C48_3589;
+const RENDER_HASH: u64 = 0xBBF1_6457_1550_13AA;
+/// The same on the first Master System.
+const RENDER_HASH_SMS1: u64 = 0xDF50_0A20_A618_F043;
 /// The same on the Game Gear, its whole 256 x 192 (its 160 x 144 window comes with Task 15).
-const RENDER_HASH_GG: u64 = 0xC0D3_AD55_2A2B_183D;
+const RENDER_HASH_GG: u64 = 0xA256_0A7F_C42C_949C;

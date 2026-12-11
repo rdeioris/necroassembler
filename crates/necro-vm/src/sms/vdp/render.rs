@@ -30,12 +30,34 @@
 //! palette (CRAM 16-31). Each column's name and pattern row come from their slots, so VRAM written
 //! during the line shows where the fetches meet it; CRAM is read as each pixel is drawn.
 //!
+//! **Mode 4's sprites** (msvdp.txt section 10; the slots from the capture `timing.rs` cites). The
+//! Y slots of a fetch line read all 64 Ys, two a slot, and pick the sprites of the line after it:
+//! sprite `i` is on line `L` if `L - Y - 1` (8 bits) is under its height, 8 or 16 (register 1
+//! bit 1), doubled when zoomed (register 1 bit 0). In 192 lines a Y of $D0 ends the search (the
+//! capture: the Ys are still read). The first 8 found are kept in order; a ninth sets the overflow
+//! flag (status bit 6) in its slot and ends the search, whatever its X or pattern. Lines past the
+//! active display aren't searched (ESTIMATE: msvdp.txt says the search is for the line "displayed"
+//! next). The sprite slots then fetch each kept sprite's X and pattern number and its pattern row:
+//! register 6 bit 2 adds 256 to the pattern; 8x16 sprites ignore the number's bit 0 (rows 8-15 are
+//! the next pattern's); the 315-5124 takes the X and number from the SAT's first 128 bytes when
+//! register 5 bit 0 is clear, and ANDs the pattern address's bits 12 and 11 (the number's bits 7
+//! and 6) with register 6 bits 1 and 0 (msvdp.txt section 7 says "bits 8 and 6 of the tile index";
+//! the mechanism it gives in section 15, the register ANDed over the address it would form, lands
+//! on 7 and 6: ESTIMATE). After the last sprite slot (`SPRITES_FETCHED_PIXEL`) the line's sprite
+//! pixels are laid out for the next line: each sprite from its X (less 8 with register 0 bit 3),
+//! 8 pixels wide or 16 zoomed (the 315-5124 zooms only the first four of a line horizontally),
+//! not wrapping at either edge; the first opaque pixel in buffer order wins, and a second opaque
+//! one marks the pixel a collision, which sets status bit 5 when the pixel is drawn (ESTIMATE:
+//! under the left column blank too). Register 0 bit 3, the zoom and the size are taken then
+//! (ESTIMATE). A sprite pixel shows over the background unless the tile has priority and its
+//! pixel isn't colour 0; it takes the sprite palette.
+//!
 //! The legacy modes (Task 14) draw the backdrop until they have their own; the Game Gear's window
 //! (Task 15) is not cut out yet.
 
 use super::super::options::Model;
 use super::counters::{line_kind, segment, LineKind};
-use super::slots::FIRST_NAME_PIXEL;
+use super::slots::{next_line, FIRST_NAME_PIXEL};
 use super::Vdp;
 use crate::{Reader, Writer};
 
@@ -62,6 +84,8 @@ pub const H_SCROLL_LATCH: u16 = FIRST_NAME_PIXEL;
 /// `Picture::bg`'s bits: the colour (0-15), the palette, the priority.
 const BG_PALETTE: u8 = 0x10;
 const BG_PRIORITY: u8 = 0x20;
+/// `Picture::spr`'s bit: two sprites' opaque pixels meet here.
+pub const SPRITE_COLLISION: u8 = 0x10;
 
 /// What the drawing keeps between pixels: the scroll latches, the line's background pixels as
 /// their fetches decoded them, the fetch latches.
@@ -76,11 +100,35 @@ pub struct Picture {
     pub name: u16,
     pub row: u8,
     pub pat: [u8; 4],
+    /// The sprite search of the fetch line: the sprites found (number, row in the sprite), how
+    /// many, and whether it ended.
+    pub found: [(u8, u8); 8],
+    pub found_n: u8,
+    pub search_done: bool,
+    /// The found sprites' X, pattern number and pattern row as their slots fetched them, and how
+    /// many have their whole row.
+    pub sprites: [(u8, u8, [u8; 4]); 8],
+    pub fetched: u8,
+    /// The line's sprite pixels: bits 3-0 the colour (0 none), `SPRITE_COLLISION`.
+    pub spr: [u8; 256],
 }
 
 impl Default for Picture {
     fn default() -> Picture {
-        Picture { hscroll: 0, vscroll: 0, bg: [0; 256], name: 0, row: 0, pat: [0; 4] }
+        Picture {
+            hscroll: 0,
+            vscroll: 0,
+            bg: [0; 256],
+            name: 0,
+            row: 0,
+            pat: [0; 4],
+            found: [(0, 0); 8],
+            found_n: 0,
+            search_done: false,
+            sprites: [(0, 0, [0; 4]); 8],
+            fetched: 0,
+            spr: [0; 256],
+        }
     }
 }
 
@@ -92,6 +140,19 @@ impl Picture {
         w.u16(self.name);
         w.u8(self.row);
         w.bytes(&self.pat);
+        for (n, row) in self.found {
+            w.u8(n);
+            w.u8(row);
+        }
+        w.u8(self.found_n);
+        w.bool(self.search_done);
+        for (x, n, pat) in self.sprites {
+            w.u8(x);
+            w.u8(n);
+            w.bytes(&pat);
+        }
+        w.u8(self.fetched);
+        w.bytes(&self.spr);
     }
 
     pub fn restore(&mut self, r: &mut Reader) {
@@ -101,6 +162,18 @@ impl Picture {
         self.name = r.u16();
         self.row = r.u8();
         self.pat.copy_from_slice(r.bytes());
+        for f in &mut self.found {
+            *f = (r.u8(), r.u8());
+        }
+        self.found_n = r.u8();
+        self.search_done = r.bool();
+        for s in &mut self.sprites {
+            s.0 = r.u8();
+            s.1 = r.u8();
+            s.2.copy_from_slice(r.bytes());
+        }
+        self.fetched = r.u8();
+        self.spr.copy_from_slice(r.bytes());
     }
 }
 
@@ -209,14 +282,136 @@ impl Vdp {
             // the display off, or a legacy mode (Task 14)
             return backdrop;
         }
+        let s = self.pic.spr[p];
+        if s & SPRITE_COLLISION != 0 {
+            self.status |= 0x20;
+        }
         if p < 8 && self.regs[0] & 0x20 != 0 {
             return backdrop;
         }
-        if p < (self.pic.hscroll & 7) as usize {
-            return backdrop;
+        let bg = if p < (self.pic.hscroll & 7) as usize { None } else { Some(self.pic.bg[p]) };
+        let covered = bg.is_some_and(|b| b & BG_PRIORITY != 0 && b & 0x0F != 0);
+        if s & 0x0F != 0 && !covered {
+            return FROM_SPRITE | self.colour(16 | s & 0x0F);
         }
-        let b = self.pic.bg[p];
-        FROM_BACKGROUND | self.colour(b & 0x0F | if b & BG_PALETTE != 0 { 16 } else { 0 })
+        match bg {
+            Some(b) => FROM_BACKGROUND | self.colour(b & 0x0F | if b & BG_PALETTE != 0 { 16 } else { 0 }),
+            None => backdrop,
+        }
+    }
+
+    /// The sprite attribute table's address.
+    fn sat(&self) -> usize {
+        (self.regs[5] as usize & 0x7E) << 7
+    }
+
+    /// The sprites' height on screen: 8 or 16, doubled when zoomed.
+    fn sprite_height(&self) -> u8 {
+        (if self.regs[1] & 0x02 != 0 { 16 } else { 8 }) << (self.regs[1] & 1)
+    }
+
+    /// A fetch line starts: its sprite search starts, for the line after it if that is active.
+    pub(super) fn start_search(&mut self) {
+        self.pic.found_n = 0;
+        self.pic.search_done = next_line(self.fetch_line(), self.opts.video) >= self.height();
+    }
+
+    /// A sprite Y slot: sprites 2N and 2N + 1 checked against the line after the fetch line.
+    pub(super) fn search_sprites(&mut self, pair: u8) {
+        if !self.mode4() {
+            return;
+        }
+        let target = next_line(self.fetch_line(), self.opts.video) as u8;
+        let h = self.sprite_height();
+        let zoom = self.regs[1] & 1;
+        for i in [pair * 2, pair * 2 + 1] {
+            if self.pic.search_done {
+                return;
+            }
+            let y = self.vram.read8(self.sat() + i as usize);
+            if y == 0xD0 && self.height() == 192 {
+                self.pic.search_done = true;
+                return;
+            }
+            let row = target.wrapping_sub(y).wrapping_sub(1);
+            if row >= h {
+                continue;
+            }
+            if self.pic.found_n == 8 {
+                self.status |= 0x40;
+                self.pic.search_done = true;
+                return;
+            }
+            self.pic.found[self.pic.found_n as usize] = (i, row >> zoom);
+            self.pic.found_n += 1;
+        }
+    }
+
+    /// A sprite X slot: the line's sprite `j`'s X and pattern number.
+    pub(super) fn fetch_sprite_x(&mut self, j: u8) {
+        if !self.mode4() || j >= self.pic.found_n {
+            return;
+        }
+        let mut a = self.sat() | 0x80 | (self.pic.found[j as usize].0 as usize * 2);
+        if self.opts.model == Model::Sms1 && self.regs[5] & 1 == 0 {
+            a &= !0x80;
+        }
+        let s = &mut self.pic.sprites[j as usize];
+        s.0 = self.vram.read8(a);
+        s.1 = self.vram.read8(a + 1);
+    }
+
+    /// A sprite pattern slot: half `h` of the line's sprite `j`'s pattern row.
+    pub(super) fn fetch_sprite_pattern(&mut self, j: u8, h: u8) {
+        if !self.mode4() || j >= self.pic.found_n {
+            return;
+        }
+        let n = if self.regs[1] & 0x02 != 0 {
+            self.pic.sprites[j as usize].1 & 0xFE
+        } else {
+            self.pic.sprites[j as usize].1
+        };
+        let mut a = (self.regs[6] as usize & 0x04) << 11 | (n as usize) << 5;
+        if self.opts.model == Model::Sms1 {
+            a &= !(((!self.regs[6] as usize) & 0x03) << 11);
+        }
+        let a = a + self.pic.found[j as usize].1 as usize * 4 + h as usize * 2;
+        let pat = &mut self.pic.sprites[j as usize].2;
+        pat[h as usize * 2] = self.vram.read8(a);
+        pat[h as usize * 2 + 1] = self.vram.read8(a + 1);
+        if h == 1 {
+            self.pic.fetched = j + 1;
+        }
+    }
+
+    /// After the sprite slots: the next line's sprite pixels laid out from what they fetched.
+    pub(super) fn lay_out_sprites(&mut self) {
+        let pic = &mut self.pic;
+        pic.spr = [0; 256];
+        let shift = if self.regs[0] & 0x08 != 0 { 8 } else { 0 };
+        for j in 0..pic.fetched as usize {
+            let (x, _, p) = pic.sprites[j];
+            let zoom = self.regs[1] & 1 != 0 && (self.opts.model != Model::Sms1 || j < 4);
+            let z = zoom as usize;
+            for dx in 0..8usize << z {
+                let at = x as isize - shift + dx as isize;
+                if !(0..256).contains(&at) {
+                    continue;
+                }
+                let bit = 7 - (dx >> z);
+                let c = (p[0] >> bit & 1) | (p[1] >> bit & 1) << 1 | (p[2] >> bit & 1) << 2 | (p[3] >> bit & 1) << 3;
+                if c == 0 {
+                    continue;
+                }
+                let s = &mut pic.spr[at as usize];
+                if *s & 0x0F == 0 {
+                    *s |= c;
+                } else {
+                    *s |= SPRITE_COLLISION;
+                }
+            }
+        }
+        pic.fetched = 0;
     }
 
     /// The frame buffer's pixel at row `y`, column `x`.
@@ -562,5 +757,312 @@ mod tests {
             c += 1;
         }
         assert_eq!(a.frame.bytes(), b.frame.bytes());
+    }
+
+    /// Sprite `i` at (x, Y) with pattern number `n` (SAT at $3F00).
+    fn sprite(v: &mut Vdp, i: usize, x: u8, y: u8, n: u8) {
+        v.vram.write8(0x3F00 + i, y);
+        v.vram.write8(0x3F80 + 2 * i, x);
+        v.vram.write8(0x3F81 + 2 * i, n);
+    }
+
+    /// Sprites `from`-63 off: Y $E0, below the active display.
+    fn off(v: &mut Vdp, from: usize) {
+        for i in from..64 {
+            v.vram.write8(0x3F00 + i, 0xE0);
+        }
+    }
+
+    /// A pattern of one colour `c` (0 transparent).
+    fn solid(c: u8) -> [[u8; 8]; 8] {
+        [[c; 8]; 8]
+    }
+
+    fn sprc(v: &Vdp, i: u8) -> u16 {
+        FROM_SPRITE | v.colour(16 + i)
+    }
+
+    /// The colours of the active display's row `y`, pixels `xs`, as CRAM entries found by their
+    /// 12-bit RGB among the palette (`palette` makes them distinct): a background's entry, 100 + a
+    /// sprite's colour, 99 for none.
+    fn row(v: &Vdp, y: usize, xs: std::ops::Range<usize>) -> Vec<u8> {
+        xs.map(|x| {
+            let w = px(v, x, y);
+            let src = w & 0xC000;
+            match (0..32).find(|&i| v.colour(i) == w & 0xFFF) {
+                Some(i) if src == FROM_SPRITE => 100 + i - 16,
+                Some(i) => i,
+                None => 99,
+            }
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_sprite_sits_a_line_below_its_y_in_the_sprite_palette() {
+        let mut v = vdp(Model::Sms2);
+        palette(&mut v);
+        pattern(&mut v, 2, ramp());
+        sprite(&mut v, 0, 40, 9, 2);
+        off(&mut v, 1);
+        frame(&mut v);
+        let c = |x: usize, y: usize| ((x + y) % 15 + 1) as u8;
+        for y in 0..8 {
+            for x in 0..8 {
+                assert_eq!(px(&v, 40 + x, 10 + y), sprc(&v, c(x, y)), "({x}, {y})");
+            }
+        }
+        assert_eq!(px(&v, 40, 9), bgc(&v, 0), "Y 9 starts on line 10");
+        assert_eq!(px(&v, 40, 18), bgc(&v, 0));
+        assert_eq!(px(&v, 48, 10), bgc(&v, 0));
+        assert_eq!(v.status & 0x60, 0, "no overflow, no collision");
+        // Y $FC: lines 0-4 show its rows 3-7
+        sprite(&mut v, 0, 40, 0xFC, 2);
+        frame(&mut v);
+        assert_eq!(px(&v, 40, 0), sprc(&v, c(0, 3)));
+        assert_eq!(px(&v, 40, 4), sprc(&v, c(0, 7)));
+        assert_eq!(px(&v, 40, 5), bgc(&v, 0));
+    }
+
+    #[test]
+    fn eight_a_line_and_the_ninth_overflows() {
+        let mut v = vdp(Model::Sms2);
+        palette(&mut v);
+        pattern(&mut v, 1, solid(1));
+        for i in 0..9 {
+            sprite(&mut v, i, 10 * i as u8, 50, 1);
+        }
+        off(&mut v, 9);
+        frame(&mut v);
+        assert_eq!(v.status & 0x40, 0x40, "overflow");
+        assert_eq!(v.status & 0x20, 0, "no collision");
+        assert_eq!(px(&v, 70, 51), sprc(&v, 1), "the eighth drawn");
+        assert_eq!(px(&v, 80, 51), bgc(&v, 0), "the ninth not");
+        // eight: no overflow; transparent sprites count too
+        v.status = 0;
+        off(&mut v, 8);
+        frame(&mut v);
+        assert_eq!(v.status & 0x40, 0);
+        pattern(&mut v, 3, solid(0));
+        sprite(&mut v, 8, 0, 50, 3);
+        v.status = 0;
+        frame(&mut v);
+        assert_eq!(v.status & 0x40, 0x40, "a transparent ninth overflows");
+    }
+
+    #[test]
+    fn d0_ends_the_list_in_192_lines_only() {
+        let mut v = vdp(Model::Sms2);
+        palette(&mut v);
+        pattern(&mut v, 1, solid(1));
+        sprite(&mut v, 0, 0, 20, 1);
+        sprite(&mut v, 1, 0xD0, 0xD0, 1);
+        sprite(&mut v, 2, 100, 20, 1);
+        off(&mut v, 3);
+        frame(&mut v);
+        assert_eq!(px(&v, 0, 21), sprc(&v, 1));
+        assert_eq!(px(&v, 100, 21), bgc(&v, 0), "after the $D0: not drawn");
+        // 224 lines: $D0 is a Y like any other
+        v.regs[0] = 0x06;
+        v.regs[1] = 0x50;
+        frame(&mut v);
+        assert_eq!(px(&v, 100, 21), sprc(&v, 1));
+        assert_eq!(px(&v, 0xD0, 0xD1), sprc(&v, 1), "sprite 1 on line 209");
+        // the first Master System has 192 lines only: always the terminator
+        let mut s = vdp(Model::Sms1);
+        s.vram.write_slice(0, v.vram.bytes());
+        s.cram.write_slice(0, v.cram.bytes());
+        s.regs = v.regs;
+        frame(&mut s);
+        assert_eq!(px(&s, 100, 21), bgc(&s, 0));
+    }
+
+    #[test]
+    fn tall_sprites_and_the_high_pattern_half() {
+        let mut v = vdp(Model::Sms2);
+        palette(&mut v);
+        pattern(&mut v, 4, solid(4));
+        pattern(&mut v, 5, solid(5));
+        pattern(&mut v, 256 + 7, solid(7));
+        sprite(&mut v, 0, 0, 30, 5); // 8x16: bit 0 ignored, patterns 4 and 5
+        off(&mut v, 1);
+        v.regs[1] = 0x42;
+        frame(&mut v);
+        assert_eq!((px(&v, 0, 31), px(&v, 0, 38)), (sprc(&v, 4), sprc(&v, 4)));
+        assert_eq!((px(&v, 0, 39), px(&v, 0, 46)), (sprc(&v, 5), sprc(&v, 5)));
+        assert_eq!(px(&v, 0, 47), bgc(&v, 0));
+        // register 6 bit 2: the patterns from 256
+        v.regs[1] = 0x40;
+        v.regs[6] = 0xFF;
+        sprite(&mut v, 0, 0, 30, 7);
+        frame(&mut v);
+        assert_eq!(px(&v, 0, 31), sprc(&v, 7));
+    }
+
+    #[test]
+    fn zoomed_sprites_and_the_315_5124s_first_four() {
+        for model in [Model::Sms1, Model::Sms2, Model::Gg] {
+            let mut v = vdp(model);
+            palette(&mut v);
+            pattern(&mut v, 1, ramp());
+            for i in 0..6 {
+                sprite(&mut v, i, 40 * i as u8, 60, 1);
+            }
+            off(&mut v, 6);
+            v.regs[1] = 0x41;
+            frame(&mut v);
+            let c = |x: usize, y: usize| ((x + y) % 15 + 1) as u8;
+            for i in 0..6 {
+                let x0 = 40 * i;
+                // every sprite is zoomed vertically: 16 lines, each row twice
+                assert_eq!(px(&v, x0, 61 + 2 * 3 + 1), sprc(&v, c(0, 3)), "{model:?} sprite {i}");
+                assert_eq!(px(&v, x0, 76), sprc(&v, c(0, 7)));
+                assert_eq!(px(&v, x0, 77), bgc(&v, 0));
+                let wide = model != Model::Sms1 || i < 4;
+                if wide {
+                    assert_eq!(px(&v, x0 + 3, 61), sprc(&v, c(1, 0)), "{model:?} sprite {i}: pixels doubled");
+                    assert_eq!(px(&v, x0 + 15, 61), sprc(&v, c(7, 0)));
+                } else {
+                    assert_eq!(px(&v, x0 + 3, 61), sprc(&v, c(3, 0)), "{model:?} sprite {i}: 8 wide");
+                    assert_eq!(px(&v, x0 + 8, 61), bgc(&v, 0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_early_clock_and_the_edges() {
+        let mut v = vdp(Model::Sms2);
+        palette(&mut v);
+        pattern(&mut v, 1, ramp());
+        sprite(&mut v, 0, 4, 100, 1);
+        sprite(&mut v, 1, 252, 100, 1);
+        off(&mut v, 2);
+        v.regs[0] = 0x0C;
+        frame(&mut v);
+        // shifted 8 left: X 4 shows its pixels 4-7 at 0-3
+        assert_eq!(row(&v, 101, 0..5), [100 + 5, 100 + 6, 100 + 7, 100 + 8, 0]);
+        // X 252 - 8 = 244: whole; without the shift it would be cut at 255, not wrapped
+        assert_eq!(px(&v, 251, 101), sprc(&v, 8));
+        v.regs[0] = 0x04;
+        frame(&mut v);
+        assert_eq!(row(&v, 101, 252..256), [101, 102, 103, 104]);
+        assert_eq!(px(&v, 4, 101), sprc(&v, 1));
+        assert_eq!(px(&v, 0, 101), bgc(&v, 0), "not wrapped to the left");
+    }
+
+    #[test]
+    fn collision_and_the_first_sprite_wins() {
+        let mut v = vdp(Model::Sms2);
+        palette(&mut v);
+        pattern(&mut v, 1, solid(1));
+        pattern(&mut v, 2, solid(2));
+        let mut half = [[0; 8]; 8];
+        for r in &mut half {
+            r[4..].fill(3);
+        }
+        pattern(&mut v, 3, half);
+        // sprite 0 opaque on its right half only, over sprite 1: they meet on 104-107
+        sprite(&mut v, 0, 100, 10, 3);
+        sprite(&mut v, 1, 102, 10, 2);
+        off(&mut v, 2);
+        frame(&mut v);
+        assert_eq!(v.status & 0x20, 0x20, "collision");
+        assert_eq!(row(&v, 11, 100..112), [0, 0, 102, 102, 103, 103, 103, 103, 102, 102, 0, 0], "sprite 0 in front");
+        // apart: none
+        v.status = 0;
+        sprite(&mut v, 1, 120, 10, 2);
+        frame(&mut v);
+        assert_eq!(v.status & 0x20, 0);
+        // transparent over opaque: none
+        sprite(&mut v, 1, 100, 10, 2);
+        let mut left = [[0; 8]; 8];
+        for r in &mut left {
+            r[..4].fill(1);
+        }
+        pattern(&mut v, 2, left);
+        frame(&mut v);
+        assert_eq!(v.status & 0x20, 0);
+    }
+
+    #[test]
+    fn priority_against_the_background() {
+        let mut v = vdp(Model::Sms2);
+        palette(&mut v);
+        pattern(&mut v, 1, solid(1));
+        let mut half = [[0; 8]; 8];
+        for r in &mut half {
+            r[4..].fill(6);
+        }
+        pattern(&mut v, 2, half);
+        name(&mut v, 2, 2, 0x1002); // priority, left half colour 0
+        name(&mut v, 2, 3, 0x0002); // no priority
+        sprite(&mut v, 0, 16, 16, 1);
+        sprite(&mut v, 1, 24, 16, 1);
+        off(&mut v, 2);
+        frame(&mut v);
+        assert_eq!(row(&v, 17, 16..32), [101, 101, 101, 101, 6, 6, 6, 6, 101, 101, 101, 101, 101, 101, 101, 101]);
+    }
+
+    #[test]
+    fn the_315_5124s_sat_and_pattern_masks() {
+        let mut v = vdp(Model::Sms1);
+        palette(&mut v);
+        pattern(&mut v, 1, solid(1));
+        pattern(&mut v, 0x41, solid(4));
+        // register 5 bit 0 clear: X and pattern from $3F00 + 2i, over the Ys
+        v.regs[5] = 0xFE;
+        v.vram.write8(0x3F00, 30); // sprite 0's Y, and its X
+        v.vram.write8(0x3F01, 0x41); // sprite 1's Y, and sprite 0's pattern
+        off(&mut v, 2);
+        frame(&mut v);
+        assert_eq!(px(&v, 30, 31), sprc(&v, 4));
+        // register 6 bit 0 clear: the pattern's bit 6 forced 0
+        v.regs[6] = 0xFA;
+        frame(&mut v);
+        assert_eq!(px(&v, 30, 31), sprc(&v, 1));
+        // the 315-5246 ignores both
+        let mut s = vdp(Model::Sms2);
+        s.vram.write_slice(0, v.vram.bytes());
+        s.cram.write_slice(0, v.cram.bytes());
+        s.regs = v.regs;
+        s.vram.write8(0x3F80, 50);
+        s.vram.write8(0x3F81, 0x41);
+        frame(&mut s);
+        assert_eq!(px(&s, 50, 31), sprc(&s, 4));
+    }
+
+    #[test]
+    fn sprites_replay_mid_search_and_mid_fetch() {
+        for at in [60, 140, 330] {
+            let mut a = vdp(Model::Sms1);
+            palette(&mut a);
+            pattern(&mut a, 1, ramp());
+            for i in 0..12 {
+                sprite(&mut a, i, 20 * i as u8, 40 + (i as u8 & 1), 1);
+            }
+            off(&mut a, 12);
+            a.regs[1] = 0x41;
+            let mut t = Trace::default();
+            let mut c = 0;
+            while !(a.line == 44 && a.pixel >= at && a.pixel < at + 2) {
+                a.tick(&mut t, c);
+                c += 1;
+            }
+            let mut w = Writer::new();
+            crate::Component::save(&a, &mut w);
+            let mut b = vdp(Model::Sms1);
+            crate::Component::restore(&mut b, &mut Reader::new(&w.buf));
+            b.vram.write_slice(0, a.vram.bytes());
+            b.cram.write_slice(0, a.cram.bytes());
+            b.frame.write_slice(0, a.frame.bytes());
+            for _ in 0..4 * 228 {
+                a.tick(&mut t, c);
+                b.tick(&mut t, c);
+                c += 1;
+            }
+            assert_eq!(a.frame.bytes(), b.frame.bytes(), "{at}");
+            assert_eq!(a.status, b.status);
+        }
     }
 }

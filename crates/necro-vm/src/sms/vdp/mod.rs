@@ -52,7 +52,7 @@ pub mod slots;
 
 use self::counters::{h_counter, height, line_kind, segment, v_counter, LineKind};
 use self::render::{Picture, FB_SIZE, H_SCROLL_LATCH};
-use self::slots::{Access, Pending};
+use self::slots::{Access, Pending, PHASE_START_PIXEL, SPRITES_FETCHED_PIXEL};
 use super::options::{Model, Options};
 use super::timing::{
     lines, FRAME_INT_LINES_AFTER, FRAME_INT_PIXEL, H_LATCH_START, LINE_COUNTER_PIXEL, LINE_START_PIXEL, MCLK_PER_PIXEL,
@@ -237,8 +237,11 @@ impl Vdp {
             }
         }
         self.pending_pixel();
-        if self.pixel == H_SCROLL_LATCH {
-            self.latch_scroll();
+        match self.pixel {
+            H_SCROLL_LATCH => self.latch_scroll(),
+            SPRITES_FETCHED_PIXEL => self.lay_out_sprites(),
+            PHASE_START_PIXEL => self.start_search(),
+            _ => {}
         }
         if self.pixel & 1 == 0 {
             self.slot(trace, cycle);

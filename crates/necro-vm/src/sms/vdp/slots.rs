@@ -206,7 +206,10 @@ impl Vdp {
             }
             Slot::Name(k) => self.fetch_name(k),
             Slot::Pattern(k, h) => self.fetch_pattern(k, h),
-            Slot::Refresh | Slot::SpriteY(_) | Slot::SpriteX(_) | Slot::SpritePattern(..) => {}
+            Slot::SpriteY(pair) => self.search_sprites(pair),
+            Slot::SpriteX(j) => self.fetch_sprite_x(j),
+            Slot::SpritePattern(j, h) => self.fetch_sprite_pattern(j, h),
+            Slot::Refresh => {}
         }
     }
 
