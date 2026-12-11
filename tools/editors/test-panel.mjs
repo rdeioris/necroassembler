@@ -417,7 +417,7 @@ test("panel: the Mega Drive's VDP, Z80 and Sound windows render from an engine's
   let snap = null;
   const posted = [];
   const session = viewSession({
-    snapshot: () => snap, description: () => description, running: () => false,
+    snapshot: () => snap, description: () => description, audio: () => description.audio, running: () => false,
     post: (m) => posted.push(m), play: () => true, stop() {}, playing: () => false,
   });
   const signal = new AbortController().signal;

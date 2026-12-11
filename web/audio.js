@@ -4,7 +4,17 @@
 // cursor), and the sound as a WAV file. What differs between machines is the description's
 // `audio` entry, `{ cycles, rate }`: the CPU cycles per stereo sample of the audio log and its
 // sample rate (the PlayStation's SPU 768 and 44,100 Hz, the Mega Drive's YM2612 144 and
-// 53,267 Hz). Shared by the playground (web/debugger.js, web/panels/) and the VS Code Machine panel.
+// 53,267 Hz). A machine whose rate depends on the run (the Master System's, NTSC or PAL) also
+// gives it in its state as `audiorate`, which wins: `audioOf` is the audio a run plays at.
+// Shared by the playground (web/debugger.js, web/panels/) and the VS Code Machine panel.
+
+/** The audio log of a run, `{ cycles, rate }`: the description's `audio` entry, at the state's
+ *  `audiorate` when the machine's state has one; null without an `audio` entry. */
+export function audioOf(audio, state) {
+  if (!audio) return null;
+  const rate = state?.audiorate;
+  return rate ? { ...audio, rate } : audio;
+}
 
 /** The waveform: min..max per pixel, left in green above right in amber. */
 export function drawPeaks(g, peaks, x0, y, w, hgt) {
@@ -92,8 +102,8 @@ export function playheadAt(range, seconds, audio) {
   return Math.min(range[1], range[0] + Math.round(seconds * audio.rate * audio.cycles));
 }
 
-/** Plays `samples`, the audio log over `range`, as `playSamples` does at the description's
- *  `audio.rate`; returns the playback `{ p, from, to, cycle() }` the timeline follows, `p` being
+/** Plays `samples`, the audio log over `range`, as `playSamples` does at `audio.rate` (the
+ *  run's, `audioOf`); returns the playback `{ p, from, to, cycle() }` the timeline follows, `p` being
  *  playSamples' result and cycle() the playhead (null once it has ended). */
 export function playRange(samples, range, audio, out, { loop = false, onended = () => {} } = {}) {
   const p = playSamples(samples, audio.rate, out, { loop, onended });

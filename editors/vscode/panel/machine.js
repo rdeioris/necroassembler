@@ -6,7 +6,8 @@
 // ("want"), and asks the extension to seek, press the pad's buttons, flip a switch, type keys,
 // set a view's breakpoints and play the audio. See protocol.mjs for the messages.
 //
-// The sound plays at the rate of the description's `audio` entry, through web/audio.js.
+// The sound plays at the rate of the description's `audio` entry, or the state's `audiorate` when
+// the machine gives one (audioOf), through web/audio.js.
 //
 // The build copies this file, protocol.mjs (as protocol.js), the views from web/ (md-view.js,
 // nes-view.js and the others) and the playground's windows from web/panels/ (into
@@ -14,7 +15,7 @@
 
 import { mountGpuView } from "./gpu-view.js";
 import { mountSpuView } from "./spu-view.js";
-import { playSamples, playheadAt } from "./audio.js";
+import { playSamples, playheadAt, audioOf } from "./audio.js";
 import { html as gpuHtml } from "./panels/psx-gpu.js";
 import { html as spuHtml } from "./panels/psx-spu.js";
 import mdVdp from "./panels/md-vdp.js";
@@ -66,11 +67,14 @@ let view = [0, 20_000], hits = [], drag = null, playing = null, audioCtx = null,
 // the timeline's selection [from, to] (what ▶ plays), and the range asked to play (its playhead)
 let selection = null, asked = null, headFrame = 0;
 let gpuView = null, spuView = null, mounted = null;
+// the audio log of the sound asked for (`{ cycles, rate }`): the rate it plays at, its playhead
+let played = null;
 // the playground's windows mounted (by view), and the session they see: the panel's snapshots
 let webPanels = {}, playLoop = false;
 const webSession = viewSession({
   snapshot: () => snap,
   description: () => description,
+  audio: () => runAudio(),
   running: () => running,
   post: (m) => post(m),
   play: (which, loop) => play(which, loop),
@@ -82,6 +86,8 @@ const webSession = viewSession({
 const padOf = (s) => machine?.padOf?.(s) ?? Number(s.pad);
 
 const post = (m) => { if (!ended) vscode.postMessage(m); };
+/** The run's audio log, `{ cycles, rate }`, or null: the description's, at the state's rate. */
+const runAudio = () => audioOf(description?.audio, snap?.state);
 const has = (v) => !!description?.views?.includes(v);
 const eventsWidth = () => Math.max(1, Math.round(canvas.clientWidth - LABEL_W));
 
@@ -235,7 +241,7 @@ function drawTl() {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   const tl = snap.timeline;
   const peaks = tl.from === view[0] && tl.to === view[1] ? tl.peaks : null;
-  const playhead = playing && description?.audio ? playheadAt(asked, playing.position(), description.audio) : null;
+  const playhead = playing && played ? playheadAt(asked, playing.position(), played) : null;
   // the widest range of events the machine replays, where its description says (the 6502 machines')
   const eventsMax = description?.eventsMax ? { eventsMax: description.eventsMax } : {};
   hits = drawTimeline(g, W, H, { view, lanes, state: snap.state, events: tl.events, peaks, selection, playhead, ...eventsMax });
@@ -263,7 +269,7 @@ function followPlayhead() {
  *  cursor on), to play once or `loop`ing; false when there is nothing recorded there. */
 function play(which, loop = spuView?.loop() ?? false) {
   stopPlaying();
-  if (!snap || !description?.audio) return false;
+  if (!snap || !runAudio()) return false;
   const s = snap.state;
   const [a, b] = which === "view" ? selection ?? view : [s.cycle, s.frontier];
   if (Math.min(b, s.frontier) <= a) return false;
@@ -271,7 +277,8 @@ function play(which, loop = spuView?.loop() ?? false) {
   playLoop = loop;
   // the samples come back later, outside this click: open the output now, while it is a user
   // gesture, or the webview's autoplay policy keeps it silent
-  audioCtx = new AudioContext({ sampleRate: description.audio.rate });
+  played = runAudio();
+  audioCtx = new AudioContext({ sampleRate: played.rate });
   post({ type: "play", from: a, to: Math.min(b, s.frontier) });
   return true;
 }
@@ -296,7 +303,7 @@ window.addEventListener("message", (e) => {
     const ctx = audioCtx;
     audioCtx = null;
     if (ctx && msg.samples.length) {
-      playing = playSamples(msg.samples, description.audio.rate, ctx, { loop: playLoop, onended: () => drawTl() });
+      playing = playSamples(msg.samples, played.rate, ctx, { loop: playLoop, onended: () => drawTl() });
       followPlayhead();
     }
   } else if (msg.type === "ended") end();

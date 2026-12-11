@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { necro, check, test, assert, assertEqual } from "../harness.mjs";
-import { wavOf, playSamples, playRange, playheadAt, rangeOf, selectionOf } from "../../../web/audio.js";
+import { wavOf, playSamples, playRange, playheadAt, rangeOf, selectionOf, audioOf } from "../../../web/audio.js";
 import { createSession } from "../../../web/debugger.js";
 import { PSX } from "../../../web/psx-view.js";
 import { MD } from "../../../web/md-view.js";
@@ -112,10 +112,39 @@ test("audio: the range to play and the selection", () => {
   assertEqual([selectionOf(400, 200), selectionOf(5, 5)], [[200, 400], null], "either way round; empty is none");
 });
 
-function session(target, path, desc) {
+test("audio: a run's rate is the state's audiorate when it has one, else the description's", () => {
+  assertEqual(audioOf(MD_AUDIO, { cycle: 0 }), MD_AUDIO, "no audiorate: the description's");
+  assertEqual(audioOf(MD_AUDIO, null), MD_AUDIO, "no state yet");
+  assertEqual(audioOf(MD_AUDIO, { audiorate: 49262 }), { cycles: 144, rate: 49262 }, "the state's rate, the description's cycles");
+  assertEqual(audioOf(null, { audiorate: 49262 }), null, "no audio log");
+  const ctx = fakeAudio(), pb = playRange(new Int16Array(2000), [0, 1e9], audioOf(MD_AUDIO, { audiorate: 49262 }), ctx);
+  assertEqual(ctx.rates, [49262], "played at the state's rate");
+  ctx.currentTime = 10 + 100 / 49262;
+  assertEqual(pb.cycle(), 100 * 144, "the playhead at it");
+  pb.p.stop();
+});
+
+/** necro.Debugger, its machines' states given `audiorate` (as a machine whose rate depends on the
+ *  run gives it). */
+function withAudiorate(rate) {
+  const D = Object.create(necro.Debugger);
+  D.load = (...args) => {
+    const d = necro.Debugger.load(...args);
+    return new Proxy(d, {
+      get(t, k) {
+        if (k === "state") return () => JSON.stringify({ ...JSON.parse(t.state()), audiorate: rate });
+        const v = t[k];
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+  };
+  return D;
+}
+
+function session(target, path, desc, Debugger = necro.Debugger) {
   const r = check(target, readFileSync(join(root, path), "utf8"));
   const frames = [], events = [];
-  const s = createSession({ Debugger: necro.Debugger, target, exe: r.bytes, listing: r.listing, desc,
+  const s = createSession({ Debugger, target, exe: r.bytes, listing: r.listing, desc,
     emit: (ev, arg) => events.push([ev, arg]), frame: (f) => frames.push(f) });
   s.restart();
   s.run();
@@ -161,5 +190,18 @@ test("audio: the session plays the PlayStation's at 44,100 Hz, 768 cycles a samp
   assert(again && s.playback === again, "plays again");
   s.restart();
   assertEqual(s.playback, null, "a restart stops it");
+  s.close();
+});
+
+test("audio: the session plays, saves and draws the playhead at the state's audiorate when it has one", () => {
+  const { s } = session("genesis", "examples/genesis/fm.s", MD, withAudiorate(49716));
+  assertEqual(s.sampling, { cycles: 144, rate: 49716 }, "the run's audio: the state's rate");
+  s.selection = [144 * 10, 144 * 1010];
+  const win = fakeWindow(), pb = s.play("view", win);
+  const ctx = win.contexts[0];
+  assertEqual([ctx.sampleRate, ctx.rates[0], ctx.source.buffer.n], [49716, 49716, 1000], "rate and samples");
+  ctx.currentTime = 10 + 250 / 49716;
+  assertEqual(pb.cycle(), 144 * 260, "the playhead, 250 samples in at 49,716 Hz");
+  s.playback = null;
   s.close();
 });

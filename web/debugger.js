@@ -10,7 +10,7 @@
 // replays it.
 
 import { padInput, heldNames, bit } from "./pad.js";
-import { rangeOf, playRange } from "./audio.js";
+import { rangeOf, playRange, audioOf } from "./audio.js";
 import { EVENTS_MAX } from "./timeline-view.js";
 
 export { EVENTS_MAX, colourOf } from "./timeline-view.js";
@@ -116,7 +116,8 @@ export function describedAudio(Debugger, target) {
  *   "selection"   [from, to] or null  the timeline's selection, what ▶ plays
  *   "playback"    { from, to, cycle() } or null  the sound playing, cycle() its playhead
  * The audio is played as the VM's description of the machine says (`Debugger.describe`'s
- * `audio`: cycles per sample and rate), through web/audio.js.
+ * `audio`: cycles per sample and rate), at the state's `audiorate` when it has one, through
+ * web/audio.js.
  * `desc` is the machine's description (PSX in psx-view.js, MD in md-view.js, NES in nes-view.js;
  * `desc.padOf(s)`, when it has one, reads port 1's buttons from a state whose `pad` isn't them;
  * `desc.runChunk`, when it has one, is the cycles a frame while running, RUN_CHUNK otherwise;
@@ -130,8 +131,10 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   const lineBreak = lineBreakpoints(listing, described(Debugger, target).lineBreak);
   const breakpoints = new Map(); // line -> address
   const lanes = Debugger.lanes(target);
-  /** `{ cycles, rate }`: the audio log's cycles per stereo sample and its rate; null without one. */
-  const sampling = describedAudio(Debugger, target);
+  /** `{ cycles, rate }`: the description's audio log, cycles per stereo sample and rate; null
+   *  without one. The run's (`sampling`) takes the state's `audiorate` over this rate. */
+  const descAudio = describedAudio(Debugger, target);
+  const sampling = () => audioOf(descAudio, prev);
   const eventsMax = describedEventsMax(Debugger, target);
   const pad = padInput(target);
   // port 1's buttons in a state: its `pad`, or where the description says they are
@@ -459,10 +462,11 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
    * there. It is the session's `playback` until it ends or another starts; ■ sets that to null. */
   function play(which, out, { loop = false } = {}) {
     const r = audioRange(which);
-    if (!r || !sampling) return null;
+    const run = sampling();
+    if (!r || !run) return null;
     const samples = dbg.audio(r[0], r[1]);
     if (!samples.length) return null;
-    const pb = playRange(samples, r, sampling, out, { loop, onended: () => { if (playback === pb) setPlayback(null); } });
+    const pb = playRange(samples, r, run, out, { loop, onended: () => { if (playback === pb) setPlayback(null); } });
     setPlayback(pb);
     return pb;
   }
@@ -480,7 +484,9 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   }
 
   const api = {
-    target, desc, lanes, pad, sampling, eventsMax,
+    target, desc, lanes, pad, eventsMax,
+    /** `{ cycles, rate }`: the audio log of this run (web/audio.js's audioOf), null without one. */
+    get sampling() { return sampling(); },
     /** True while the timeline is being dragged: the keys pressed then (Shift, to select) don't
      *  reach the pad or the keyboard (web/app.js). */
     dragging: false,

@@ -81,12 +81,12 @@ export function blockDasm(lines) {
 }
 
 /** What the playground's windows call their session (web/debugger.js's), over the panel's
- *  snapshots: `h` gives { snapshot(), description(), running(), post(message), play(which, loop)
- *  (true when it asked), stop(), playing() } and, optionally, desc() (the playground's own
- *  description of the machine, web/nes-view.js's NES and the others: the Keyboard window's
- *  lines). The memories are the snapshot's, the Z80's disassembly its block, a view's
- *  breakpoints a "breakpoints" message, and the sound plays through the panel. There is no
- *  running from here (Step Z80): VS Code runs the program. */
+ *  snapshots: `h` gives { snapshot(), description(), audio() (the run's audio log, web/audio.js's
+ *  audioOf), running(), post(message), play(which, loop) (true when it asked), stop(), playing() }
+ *  and, optionally, desc() (the playground's own description of the machine, web/nes-view.js's NES
+ *  and the others: the Keyboard window's lines). The memories are the snapshot's, the Z80's
+ *  disassembly its block, a view's breakpoints a "breakpoints" message, and the sound plays
+ *  through the panel. There is no running from here (Step Z80): VS Code runs the program. */
 export function viewSession(h) {
   let token = null;
   return {
@@ -100,10 +100,10 @@ export function viewSession(h) {
     },
     get state() { return h.snapshot()?.state ?? null; },
     get running() { return h.running(); },
-    get sampling() { return h.description()?.audio ?? null; },
+    get sampling() { return h.audio(); },
     setExtraBreakpoints(list, owner = "") { h.post({ type: "breakpoints", owner, list: [...list] }); },
     run() {},
-    audioRange(which) { return h.snapshot() && h.description()?.audio ? which : null; },
+    audioRange(which) { return h.snapshot() && h.audio() ? which : null; },
     play(which, _out, { loop = false } = {}) {
       token = h.play(which, loop) ? { p: { stop: () => h.stop() } } : null;
       return token;
