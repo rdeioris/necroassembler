@@ -180,8 +180,8 @@ fn rdy_holds_reads_and_lets_writes_through() {
     c.tick(&mut bus);
     bus.rdy = false;
     let before = bus.log.len();
-    assert_eq!(c.tick(&mut bus), Tick::Stalled);
-    assert_eq!(c.tick(&mut bus), Tick::Stalled);
+    assert_eq!(c.tick(&mut bus), Tick::Stalled { addr: 0x0202 });
+    assert_eq!(c.tick(&mut bus), Tick::Stalled { addr: 0x0202 });
     assert_eq!(bus.log.len(), before);
     bus.rdy = true;
     assert_eq!(c.tick(&mut bus), Tick::Busy);
@@ -195,7 +195,7 @@ fn rdy_holds_reads_and_lets_writes_through() {
     assert_eq!(c.tick(&mut bus), Tick::Retired { pc: 0x0203 });
     assert_eq!(bus.log.last(), Some(&(0x3000, 0x00, Rw::Write)));
     // and the next fetch waits
-    assert_eq!(c.tick(&mut bus), Tick::Stalled);
+    assert_eq!(c.tick(&mut bus), Tick::Stalled { addr: 0x0206 });
 }
 
 #[test]
@@ -216,6 +216,18 @@ fn nmi_edges_are_latched() {
     bus.nmi = true;
     c.tick(&mut bus);
     assert!(c.nmi_pending);
+    // the edge came during the fetch, before NOP's poll (at the end of that cycle): polled
+    assert!(c.nmi_polled);
+}
+
+#[test]
+fn an_nmi_edge_after_the_poll_waits_for_the_next_instruction() {
+    let (mut c, mut bus) = at(0x0200, &[0xEA, 0xEA]);
+    c.tick(&mut bus);
+    bus.nmi = true;
+    c.tick(&mut bus);
+    assert!(c.nmi_pending);
+    assert!(!c.nmi_polled, "the edge came on the last cycle, after the poll");
 }
 
 /// The state a save records.

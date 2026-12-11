@@ -13,17 +13,20 @@
 //! before. The core's state is therefore the program, the step index and a few latches (`opcode`,
 //! `addr`, `base`, `data`), and a snapshot can be taken between any two cycles.
 //!
-//! **RDY.** When the bus holds RDY low, a read cycle doesn't happen: `tick` answers `Stalled` and
-//! tries the same cycle on the next tick, with the same address. Write cycles ignore RDY (the
+//! **RDY.** When the bus holds RDY low, a read cycle doesn't happen: `tick` answers `Stalled` with
+//! the address it holds and tries the same cycle on the next tick, with the same address. Write cycles ignore RDY (the
 //! NMOS 6502 finishes them), so a run of writes goes on until the next read.
 //!
 //! **RESET** is a program of 7 cycles: two reads at PC, three dummy stack reads that take S down
 //! by 3, and the vector's two bytes at $FFFC and $FFFD, I set. `new` and `reset` start it.
 //!
-//! **Interrupts.** NMI is edge-triggered: its asserting edge is latched every cycle. Each opcode's
-//! program polls IRQ (masked by I) and NMI on the cycle before its last (`Step::Poll`). Taking the
-//! interrupt when the instruction ends comes in a later step of the work; the latches are already
-//! here and saved.
+//! **Interrupts.** NMI is edge-triggered: its asserting edge is latched every cycle into
+//! `nmi_pending`, which stays live (the vector hijack of BRK and IRQ reads it as it is). Each
+//! opcode's program polls on the cycle before its last (`Step::Poll`): `irq_pending` takes IRQ
+//! masked by I, `nmi_polled` takes the NMI latch. When an instruction ends, an interrupt is taken
+//! only from those polled flags, never from the live latch, so an NMI edge after the poll waits for
+//! the next instruction. Taking it comes in a later step of the work; the flags are already here
+//! and saved.
 //!
 //! **Variants.** `Nmos` is the 6502/6507/6510; `Ricoh2A03` is the NES's CPU, which has no decimal
 //! mode (D is kept but ADC and SBC ignore it). An opcode without a program jams the core:
@@ -54,13 +57,14 @@ pub enum Variant {
 /// What the last tick did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
+    /// A cycle of an instruction or a sequence that goes on.
     Busy,
     /// An instruction ended; its address.
     Retired { pc: u16 },
     /// An interrupt's (or RESET's) sequence ended; the address the handler starts at.
     Interrupt { vector: u16 },
-    /// RDY held a read cycle: nothing happened on the bus, the same cycle comes again.
-    Stalled,
+    /// RDY held a read cycle at `addr`: nothing happened on the bus, the same cycle comes again.
+    Stalled { addr: u16 },
     /// The core is jammed (see `Mos6502::jammed`).
     Jammed,
 }
@@ -75,12 +79,14 @@ pub enum BusKind {
     Read,
     /// A read whose byte is dropped.
     Dummy,
+    /// A write the instruction means.
     Write,
     /// The write of the unmodified byte in a read-modify-write instruction.
     DummyWrite,
 }
 
 impl BusKind {
+    /// The access is a write (a dummy write included).
     pub fn is_write(self) -> bool {
         matches!(self, BusKind::Write | BusKind::DummyWrite)
     }
@@ -90,7 +96,14 @@ impl BusKind {
     }
 
     fn from_index(i: u8) -> BusKind {
-        [BusKind::Fetch, BusKind::Read, BusKind::Dummy, BusKind::Write, BusKind::DummyWrite][i as usize % 5]
+        match i {
+            0 => BusKind::Fetch,
+            1 => BusKind::Read,
+            2 => BusKind::Dummy,
+            3 => BusKind::Write,
+            4 => BusKind::DummyWrite,
+            _ => unreachable!("bus kind {i} in a snapshot"),
+        }
     }
 }
 
@@ -128,7 +141,8 @@ impl Program {
         match i {
             0..=255 => Program::Op(i as u8),
             256 => Program::Next,
-            _ => Program::Reset,
+            257 => Program::Reset,
+            _ => unreachable!("program {i} in a snapshot"),
         }
     }
 }
@@ -145,12 +159,17 @@ fn program(p: Program) -> Option<&'static [Step]> {
 /// The 6502: its registers, the program it is stepping through and where in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mos6502 {
+    /// The accumulator.
     pub a: u8,
+    /// The X index register.
     pub x: u8,
+    /// The Y index register.
     pub y: u8,
+    /// The stack pointer: the stack is $0100 + S.
     pub s: u8,
     /// N V - B D I Z C (see `alu`).
     pub p: u8,
+    /// The program counter.
     pub pc: u16,
     pub variant: Variant,
     /// The constant ANE ($8B) ORs into A (it varies by chip and temperature).
@@ -174,12 +193,15 @@ pub struct Mos6502 {
     step: u8,
     /// The address of the instruction running.
     instr_pc: u16,
-    /// The NMI line as last seen, and an asserting edge latched since.
+    /// The NMI line as last seen, and an asserting edge latched since (live, not gated by a poll).
     nmi_prev: bool,
     nmi_pending: bool,
+    /// The last poll saw the NMI latch set: the instruction's end takes an NMI.
+    nmi_polled: bool,
     /// The last poll saw IRQ asserted with I clear.
     irq_pending: bool,
-    /// The next poll is skipped (the taken branch without a page cross); set by a later step.
+    /// The next poll is skipped (the taken branch without a page cross); set by a later step. It
+    /// may be dropped if the branch programs' own `Poll` placement covers that quirk.
     poll_delay: bool,
 }
 
@@ -208,6 +230,7 @@ impl Mos6502 {
             instr_pc: 0,
             nmi_prev: false,
             nmi_pending: false,
+            nmi_polled: false,
             irq_pending: false,
             poll_delay: false,
         };
@@ -220,6 +243,7 @@ impl Mos6502 {
     pub fn reset(&mut self) {
         self.jammed = None;
         self.nmi_pending = false;
+        self.nmi_polled = false;
         self.irq_pending = false;
         self.poll_delay = false;
         self.start(Program::Reset);
@@ -259,7 +283,11 @@ impl Mos6502 {
         self.run_free(bus);
         let step = self.steps()[self.step as usize];
         if step.is_read() && !bus.rdy() {
-            return Tick::Stalled;
+            let addr = match step {
+                Step::Read(at, _) => self.address(at),
+                _ => self.pc,
+            };
+            return Tick::Stalled { addr };
         }
         self.bus_cycle(step, bus);
         self.step += 1;
@@ -315,9 +343,10 @@ impl Mos6502 {
     }
 
     /// The interrupt poll, on the cycle before an instruction's last: IRQ counts if I is clear
-    /// now. NMI's edge is latched every cycle in `tick`.
+    /// now, NMI if its edge (latched every cycle in `tick`) came by now.
     fn poll(&mut self, bus: &impl Mos6502Bus) {
         self.irq_pending = bus.irq() && self.p & alu::I == 0;
+        self.nmi_polled = self.nmi_pending;
     }
 
     /// The address of a bus step, before the step moves PC or S.
@@ -376,7 +405,8 @@ impl Mos6502 {
     }
 
     /// The program ended: an instruction retires, RESET reports its vector; the next instruction
-    /// starts. (Taking a polled interrupt here instead comes with the interrupt sequences.)
+    /// starts. (Taking a polled interrupt here instead comes with the interrupt sequences: only
+    /// `irq_pending` and `nmi_polled` decide it.)
     fn finish(&mut self) -> Tick {
         let tick = match self.prog {
             Program::Op(_) => Tick::Retired { pc: self.instr_pc },
@@ -409,7 +439,7 @@ impl Component for Mos6502 {
         w.u16(self.prog.index() as u16);
         w.u8(self.step);
         w.u16(self.instr_pc);
-        for b in [self.nmi_prev, self.nmi_pending, self.irq_pending, self.poll_delay] {
+        for b in [self.nmi_prev, self.nmi_pending, self.nmi_polled, self.irq_pending, self.poll_delay] {
             w.bool(b);
         }
     }
@@ -433,7 +463,13 @@ impl Component for Mos6502 {
         self.prog = Program::from_index(r.u16());
         self.step = r.u8();
         self.instr_pc = r.u16();
-        for b in [&mut self.nmi_prev, &mut self.nmi_pending, &mut self.irq_pending, &mut self.poll_delay] {
+        for b in [
+            &mut self.nmi_prev,
+            &mut self.nmi_pending,
+            &mut self.nmi_polled,
+            &mut self.irq_pending,
+            &mut self.poll_delay,
+        ] {
             *b = r.bool();
         }
     }

@@ -181,10 +181,16 @@ fn write(mode: Mode, f: fn(&mut Mos6502)) -> Vec<Step> {
     steps
 }
 
-/// Puts a `Poll` before the last bus step, unless the program has its own.
+/// Puts a `Poll` before the last bus step, unless the program has its own. `SkipIf` counts are
+/// relative, so a program whose skip covers that step must place its own `Poll` (as branches do).
 fn seal(mut steps: Vec<Step>) -> Vec<Step> {
     if !steps.iter().any(|s| matches!(s, Step::Poll)) {
         let last = steps.iter().rposition(|s| s.is_bus()).expect("an opcode has a bus cycle after its fetch");
+        let covers = |(i, s): (usize, &Step)| matches!(*s, Step::SkipIf(_, n) if i < last && last <= i + n as usize);
+        debug_assert!(
+            !steps.iter().enumerate().any(covers),
+            "a SkipIf covers the step the Poll would go before: place the Poll in the program"
+        );
         steps.insert(last, Step::Poll);
     }
     steps
