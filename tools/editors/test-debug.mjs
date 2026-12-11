@@ -209,6 +209,13 @@ test("engine: with lineBreak rom a gutter breakpoint is rom: and the line's offs
   }
 });
 
+test("engine: with lineBreakRomBelow a line assembled at or above it is pc: its address", async () => {
+  const { s } = wrapped((d) => d, (d) => ({ ...d, lineBreak: "rom", lineBreakRomBelow: 0xc000 }));
+  await s.launch({ program: FIXTURE, stopOnEntry: true });
+  assertEqual(s._lineBp({ address: 0xbfff, offset: 0x1bfff }), "rom:01BFFF", "ROM code by offset");
+  assertEqual(s._lineBp({ address: 0xc000, offset: 0x200 }), "pc:0000C000", "RAM code by address");
+});
+
 test("engine: a run that throws after launch is reported, not left unhandled", async () => {
   const { s, events } = wrapped((d) => new Proxy(d, { get: (t, k) => (k === "run" ? () => { throw new Error("boom"); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) }));
   await s.launch({ program: FIXTURE, stopOnEntry: false });

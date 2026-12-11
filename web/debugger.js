@@ -34,14 +34,23 @@ export function lineAddresses(listing, file = "main.s") {
 /** line -> the VM breakpoint on the first code on it, for one source file of assemble()'s listing:
  * `pc:` and its address, or, when the machine's description says `"lineBreak": "rom"` (banked
  * code: one address, different code per bank), `rom:` and its offset in the output, in at least
- * 6 hex digits (a 16 MiB cartridge's). */
-export function lineBreakpoints(listing, lineBreak, file = "main.s") {
+ * 6 hex digits (a 16 MiB cartridge's) — but for code assembled to run at or above the
+ * description's `lineBreakRomBelow` (the Master System's RAM, $C000), which is `pc:` again.
+ * `desc` is the description, or just its `lineBreak`. */
+export function lineBreakpoints(listing, desc, file = "main.s") {
   const m = new Map();
   for (const e of listing || []) {
     if (e.file !== file || !(e.length > 0) || m.has(e.line)) continue;
-    m.set(e.line, lineBreak === "rom" ? "rom:" + hex6(e.offset) : "pc:" + hex8(e.address));
+    m.set(e.line, lineBreakOf(e, desc));
   }
   return m;
+}
+
+/** A listing entry's (`{ address, offset }`) line breakpoint, as `lineBreakpoints` says. */
+export function lineBreakOf({ address, offset }, desc) {
+  const d = desc && typeof desc === "object" ? desc : { lineBreak: desc };
+  const rom = d.lineBreak === "rom" && !(d.lineBreakRomBelow !== undefined && address >>> 0 >= d.lineBreakRomBelow);
+  return rom ? "rom:" + hex6(offset) : "pc:" + hex8(address);
 }
 
 /** The cycle range [a, b] zoomed by `factor` around cycle `at`, within [0, max]. */
@@ -128,7 +137,7 @@ export function describedAudio(Debugger, target) {
 export function createSession({ Debugger, target, exe, listing, desc, emit, frame, gamepads = () => [], options = {} }) {
   const lineAddr = lineAddresses(listing);
   // a line's breakpoint: `pc:` its address, or `rom:` its offset for banked code (`lineBreak`)
-  const lineBreak = lineBreakpoints(listing, described(Debugger, target).lineBreak);
+  const lineBreak = lineBreakpoints(listing, described(Debugger, target));
   const breakpoints = new Map(); // line -> address
   const lanes = Debugger.lanes(target);
   /** `{ cycles, rate }`: the description's audio log, cycles per stereo sample and rate; null

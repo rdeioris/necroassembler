@@ -142,6 +142,9 @@ test("debugger view: helpers", () => {
   ];
   assertEqual([...lineBreakpoints(banked)], [[3, "pc:00008000"], [7, "pc:00008000"]], "pc: and the address by default");
   assertEqual([...lineBreakpoints(banked, "rom")], [[3, "rom:008000"], [7, "rom:01C000"]], "rom: and the offset for banked code");
+  const sms = { lineBreak: "rom", lineBreakRomBelow: 0xc000 };
+  const ram = [...banked, { file: "main.s", line: 9, address: 0xc010, offset: 0x200, length: 2 }];
+  assertEqual([...lineBreakpoints(ram, sms)], [[3, "rom:008000"], [7, "rom:01C000"], [9, "pc:0000C010"]], "code run from RAM is pc: its address");
   assertEqual(zoom([0, 1000], 500, 0.5, 10_000), [250, 750], "zoom in around the mouse");
   assertEqual(zoom([0, 1000], 0, 2, 1500), [0, 2000], "zoom out, clamped at 0");
   assertEqual(dumpLines(0x80010000, new Uint8Array([0x41, 0x42, 0, 0xff])), ["80010000  41 42 00 ff  AB.."], "dump");

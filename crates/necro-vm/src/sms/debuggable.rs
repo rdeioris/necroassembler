@@ -42,7 +42,8 @@ impl Debuggable for Sms {
     /// As the Mega Drive's (see there), for the Z80 that returns through the stack. `frames`: the
     /// instruction that retired (where a breakpoint or a step stops) and the one running.
     /// `lineBreak: "rom"`: a source line's breakpoint is `rom:` and its offset in the cartridge
-    /// (one address holds code of several banks). `step`: a call (`CALL`, `RST`) runs to
+    /// (one address holds code of several banks), but `pc:` and its address for code assembled to
+    /// run from RAM, at `lineBreakRomBelow` ($C000) or above (keyed by address). `step`: a call (`CALL`, `RST`) runs to
     /// `returnAt`, the address after it; Step Out runs to a `return:SP` breakpoint with SP from
     /// `returnStack`, or, stopped on a return, steps once. `memory` is the Z80's 64 KB, read
     /// little-endian; `chunk` is an NTSC frame. The VDP view draws from VRAM, CRAM (64 bytes on
@@ -66,7 +67,7 @@ impl Debuggable for Sms {
         r#"{"id":"write","label":"Memory write","condition":"Z80 addresses, A-B (hex)"},"#,
         r#"{"id":"in","label":"Port read","condition":"Ports, P or P-P (hex)"},"#,
         r#"{"id":"out","label":"Port write","condition":"Ports, P or P-P (hex)"}],"#,
-        r#""lineBreak":"rom","#,
+        r#""lineBreak":"rom","lineBreakRomBelow":49152,"#,
         r#""step":{"call":"^(CALL|RST)","returnAt":"cpu.retired.after","return":"^(RET|RETI|RETN)","returnStack":"cpu.sp"},"#,
         r#""memory":"cpu","endian":"little","chunk":59736,"#,
         r#""views":["vdp","z80","sound","pad","timeline"],"#,
@@ -201,7 +202,7 @@ mod tests {
         for scope in ["Z80", "Mapper", "VDP", "PSG", "YM2413", "Pad", "Status"] {
             assert!(d.contains(&format!(r#"{{"name":"{scope}","keys":["#)), "the {scope} scope");
         }
-        assert!(d.contains(r#""lineBreak":"rom""#), "{d}");
+        assert!(d.contains(r#""lineBreak":"rom","lineBreakRomBelow":49152,"#), "{d}");
         assert!(d.contains(r#""views":["vdp","z80","sound","pad","timeline"]"#), "{d}");
         assert!(d.contains(r#""step":{"call":"^(CALL|RST)","returnAt":"cpu.retired.after""#), "{d}");
         assert!(d.contains(r#""returnStack":"cpu.sp""#), "{d}");

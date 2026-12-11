@@ -143,9 +143,12 @@ export class Session {
 
   /** The VM breakpoint on a line's first code (`{ address, offset }`): `pc:` and its address, or,
    *  when the description says `"lineBreak": "rom"` (banked code: one address, different code per
-   *  bank), `rom:` and its offset in the output, in at least 6 hex digits (a 16 MiB cartridge's). */
+   *  bank), `rom:` and its offset in the output, in at least 6 hex digits (a 16 MiB cartridge's),
+   *  unless the code runs at or above `lineBreakRomBelow` (the Master System's RAM): `pc:` there. */
   _lineBp({ address, offset }) {
-    return this.desc.lineBreak === "rom" ? "rom:" + hex6(offset) : "pc:" + hex8(address);
+    const { lineBreak, lineBreakRomBelow: below } = this.desc;
+    const rom = lineBreak === "rom" && !(below !== undefined && address >>> 0 >= below);
+    return rom ? "rom:" + hex6(offset) : "pc:" + hex8(address);
   }
 
   setFilters({ filters, conditions = {} }) {
