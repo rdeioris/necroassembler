@@ -175,6 +175,7 @@ Assembler target: `6502`.
 - In the examples, `imm`, `zp`, `abs` and `label` stand for any expression: the assembler picks zero page addressing when the value is known to fit in a byte.
 - `a:expr` forces absolute addressing for a zero page value; `<expr` and `>expr` take the low and high byte.
 - The accumulator form of a shift can be written with or without `A` (`ASL A` or `ASL`).
+- The NMOS chip's undocumented opcodes are assembled under the names of *NMOS 6510 Unintended Opcodes*. SHA, SHX, SHY and TAS store a value ANDed with the high byte of the address plus 1, and ANE and LXA depend on the chip: only use them knowingly. Their duplicate encodings ($EB for SBC #imm, $2B for ANC #imm, the one-byte NOPs, the other JAMs) are not assembled.
 
 ### Timing
 
@@ -387,6 +388,81 @@ Relative branches reach -128..+127 bytes from the next instruction.
 | Instruction | Syntax | Bytes | Cycles | Flags (N V D I Z C) | Description |
 |---|---|---|---|---|---|
 | **NOP** | `NOP` | 1 | 2 | `-` | No operation |
+|  | `NOP #imm` | 2 | 2 |  | undocumented |
+|  | `NOP zp` | 2 | 3 |  | undocumented: reads zp |
+|  | `NOP zp,X` | 2 | 4 |  | undocumented |
+|  | `NOP abs` | 3 | 4 |  | undocumented: reads abs |
+|  | `NOP abs,X` | 3 | 4+p |  | undocumented |
+
+#### Undocumented (NMOS)
+
+| Instruction | Syntax | Bytes | Cycles | Flags (N V D I Z C) | Description |
+|---|---|---|---|---|---|
+| **SLO** | `SLO zp` | 2 | 5 | `N Z C` | ASL memory, then ORA it into A |
+|  | `SLO zp,X` | 2 | 6 |  |  |
+|  | `SLO abs` | 3 | 6 |  |  |
+|  | `SLO abs,X` | 3 | 7 |  |  |
+|  | `SLO abs,Y` | 3 | 7 |  |  |
+|  | `SLO (zp,X)` | 2 | 8 |  |  |
+|  | `SLO (zp),Y` | 2 | 8 |  |  |
+| **RLA** | `RLA zp` | 2 | 5 | `N Z C` | ROL memory, then AND it into A |
+|  | `RLA zp,X` | 2 | 6 |  |  |
+|  | `RLA abs` | 3 | 6 |  |  |
+|  | `RLA abs,X` | 3 | 7 |  |  |
+|  | `RLA abs,Y` | 3 | 7 |  |  |
+|  | `RLA (zp,X)` | 2 | 8 |  |  |
+|  | `RLA (zp),Y` | 2 | 8 |  |  |
+| **SRE** | `SRE zp` | 2 | 5 | `N Z C` | LSR memory, then EOR it into A |
+|  | `SRE zp,X` | 2 | 6 |  |  |
+|  | `SRE abs` | 3 | 6 |  |  |
+|  | `SRE abs,X` | 3 | 7 |  |  |
+|  | `SRE abs,Y` | 3 | 7 |  |  |
+|  | `SRE (zp,X)` | 2 | 8 |  |  |
+|  | `SRE (zp),Y` | 2 | 8 |  |  |
+| **RRA** | `RRA zp` | 2 | 5 | `N V Z C` | ROR memory, then ADC it to A |
+|  | `RRA zp,X` | 2 | 6 |  |  |
+|  | `RRA abs` | 3 | 6 |  |  |
+|  | `RRA abs,X` | 3 | 7 |  |  |
+|  | `RRA abs,Y` | 3 | 7 |  |  |
+|  | `RRA (zp,X)` | 2 | 8 |  |  |
+|  | `RRA (zp),Y` | 2 | 8 |  |  |
+| **DCP** | `DCP zp` | 2 | 5 | `N Z C` | DEC memory, then CMP A with it |
+|  | `DCP zp,X` | 2 | 6 |  |  |
+|  | `DCP abs` | 3 | 6 |  |  |
+|  | `DCP abs,X` | 3 | 7 |  |  |
+|  | `DCP abs,Y` | 3 | 7 |  |  |
+|  | `DCP (zp,X)` | 2 | 8 |  |  |
+|  | `DCP (zp),Y` | 2 | 8 |  |  |
+| **ISC** | `ISC zp` | 2 | 5 | `N V Z C` | INC memory, then SBC it from A |
+|  | `ISC zp,X` | 2 | 6 |  |  |
+|  | `ISC abs` | 3 | 6 |  |  |
+|  | `ISC abs,X` | 3 | 7 |  |  |
+|  | `ISC abs,Y` | 3 | 7 |  |  |
+|  | `ISC (zp,X)` | 2 | 8 |  |  |
+|  | `ISC (zp),Y` | 2 | 8 |  |  |
+| **SAX** | `SAX zp` | 2 | 3 | `-` | Store A AND X |
+|  | `SAX zp,Y` | 2 | 4 |  |  |
+|  | `SAX abs` | 3 | 4 |  |  |
+|  | `SAX (zp,X)` | 2 | 6 |  |  |
+| **LAX** | `LAX zp` | 2 | 3 | `N Z` | Load A and X with the same value |
+|  | `LAX zp,Y` | 2 | 4 |  |  |
+|  | `LAX abs` | 3 | 4 |  |  |
+|  | `LAX abs,Y` | 3 | 4+p |  |  |
+|  | `LAX (zp,X)` | 2 | 6 |  |  |
+|  | `LAX (zp),Y` | 2 | 5+p |  |  |
+| **ANC** | `ANC #imm` | 2 | 2 | `N Z C` | A = A AND imm, then C = N |
+| **ALR** | `ALR #imm` | 2 | 2 | `N Z C` | A = A AND imm, then LSR A |
+| **ARR** | `ARR #imm` | 2 | 2 | `N V Z C` | A = A AND imm, then ROR A; C = bit 6, V = bit 6 XOR bit 5 |
+| **SBX** | `SBX #imm` | 2 | 2 | `N Z C` | X = (A AND X) - imm, without borrow; C as for CMP |
+| **ANE** | `ANE #imm` | 2 | 2 | `N Z` | A = (A OR magic) AND X AND imm (unstable: the magic constant varies by chip) |
+| **LXA** | `LXA #imm` | 2 | 2 | `N Z` | A = X = (A OR magic) AND imm (unstable: the magic constant varies by chip) |
+| **LAS** | `LAS abs,Y` | 3 | 4+p | `N Z` | A = X = S = memory AND S |
+| **TAS** | `TAS abs,Y` | 3 | 5 | `-` | S = A AND X, then store S AND (high byte of the address + 1) |
+| **SHA** | `SHA abs,Y` | 3 | 5 | `-` | Store A AND X AND (high byte of the address + 1) |
+|  | `SHA (zp),Y` | 2 | 6 |  |  |
+| **SHX** | `SHX abs,Y` | 3 | 5 | `-` | Store X AND (high byte of the address + 1) |
+| **SHY** | `SHY abs,X` | 3 | 5 | `-` | Store Y AND (high byte of the address + 1) |
+| **JAM** | `JAM` | 1 |  | `-` | Halt the CPU until RESET (also called KIL or HLT) |
 
 ## Sources
 
@@ -395,3 +471,4 @@ Relative branches reach -128..+127 bytes from the next instruction.
 - MOS Technology, *MCS6500 Microcomputer Family Programming Manual* (1976), appendix of instruction timing
 - 6502.org, *6502 Instruction Set* reference: http://www.6502.org/tutorials/6502opcodes.html
 - NESdev wiki, *CPU* and *Cycle reference chart*: https://www.nesdev.org/wiki/CPU
+- groepaz, *NMOS 6510 Unintended Opcodes* ("No More Secrets"): https://csdb.dk/release/?id=198357

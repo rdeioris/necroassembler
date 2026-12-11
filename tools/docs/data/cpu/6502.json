@@ -77,7 +77,8 @@
  "syntaxNotes": [
   "In the examples, `imm`, `zp`, `abs` and `label` stand for any expression: the assembler picks zero page addressing when the value is known to fit in a byte.",
   "`a:expr` forces absolute addressing for a zero page value; `<expr` and `>expr` take the low and high byte.",
-  "The accumulator form of a shift can be written with or without `A` (`ASL A` or `ASL`)."
+  "The accumulator form of a shift can be written with or without `A` (`ASL A` or `ASL`).",
+  "The NMOS chip's undocumented opcodes are assembled under the names of *NMOS 6510 Unintended Opcodes*. SHA, SHX, SHY and TAS store a value ANDed with the high byte of the address plus 1, and ANE and LXA depend on the chip: only use them knowingly. Their duplicate encodings ($EB for SBC #imm, $2B for ANC #imm, the one-byte NOPs, the other JAMs) are not assembled."
  ],
  "timing": [
   "One cycle is one CPU clock; every cycle is a memory read or write.",
@@ -1129,6 +1130,435 @@
       {
        "syntax": "NOP",
        "cycles": "2"
+      },
+      {
+       "syntax": "NOP #imm",
+       "cycles": "2",
+       "notes": "undocumented"
+      },
+      {
+       "syntax": "NOP zp",
+       "cycles": "3",
+       "notes": "undocumented: reads zp"
+      },
+      {
+       "syntax": "NOP zp,X",
+       "cycles": "4",
+       "notes": "undocumented"
+      },
+      {
+       "syntax": "NOP abs",
+       "cycles": "4",
+       "notes": "undocumented: reads abs"
+      },
+      {
+       "syntax": "NOP abs,X",
+       "cycles": "4+p",
+       "notes": "undocumented"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Undocumented (NMOS)",
+   "instructions": [
+    {
+     "mnemonic": "SLO",
+     "description": "ASL memory, then ORA it into A",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "SLO zp",
+       "cycles": "5"
+      },
+      {
+       "syntax": "SLO zp,X",
+       "cycles": "6"
+      },
+      {
+       "syntax": "SLO abs",
+       "cycles": "6"
+      },
+      {
+       "syntax": "SLO abs,X",
+       "cycles": "7"
+      },
+      {
+       "syntax": "SLO abs,Y",
+       "cycles": "7"
+      },
+      {
+       "syntax": "SLO (zp,X)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "SLO (zp),Y",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RLA",
+     "description": "ROL memory, then AND it into A",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "RLA zp",
+       "cycles": "5"
+      },
+      {
+       "syntax": "RLA zp,X",
+       "cycles": "6"
+      },
+      {
+       "syntax": "RLA abs",
+       "cycles": "6"
+      },
+      {
+       "syntax": "RLA abs,X",
+       "cycles": "7"
+      },
+      {
+       "syntax": "RLA abs,Y",
+       "cycles": "7"
+      },
+      {
+       "syntax": "RLA (zp,X)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "RLA (zp),Y",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SRE",
+     "description": "LSR memory, then EOR it into A",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "SRE zp",
+       "cycles": "5"
+      },
+      {
+       "syntax": "SRE zp,X",
+       "cycles": "6"
+      },
+      {
+       "syntax": "SRE abs",
+       "cycles": "6"
+      },
+      {
+       "syntax": "SRE abs,X",
+       "cycles": "7"
+      },
+      {
+       "syntax": "SRE abs,Y",
+       "cycles": "7"
+      },
+      {
+       "syntax": "SRE (zp,X)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "SRE (zp),Y",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "RRA",
+     "description": "ROR memory, then ADC it to A",
+     "flags": "N V Z C",
+     "forms": [
+      {
+       "syntax": "RRA zp",
+       "cycles": "5"
+      },
+      {
+       "syntax": "RRA zp,X",
+       "cycles": "6"
+      },
+      {
+       "syntax": "RRA abs",
+       "cycles": "6"
+      },
+      {
+       "syntax": "RRA abs,X",
+       "cycles": "7"
+      },
+      {
+       "syntax": "RRA abs,Y",
+       "cycles": "7"
+      },
+      {
+       "syntax": "RRA (zp,X)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "RRA (zp),Y",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "DCP",
+     "description": "DEC memory, then CMP A with it",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "DCP zp",
+       "cycles": "5"
+      },
+      {
+       "syntax": "DCP zp,X",
+       "cycles": "6"
+      },
+      {
+       "syntax": "DCP abs",
+       "cycles": "6"
+      },
+      {
+       "syntax": "DCP abs,X",
+       "cycles": "7"
+      },
+      {
+       "syntax": "DCP abs,Y",
+       "cycles": "7"
+      },
+      {
+       "syntax": "DCP (zp,X)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "DCP (zp),Y",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ISC",
+     "description": "INC memory, then SBC it from A",
+     "flags": "N V Z C",
+     "forms": [
+      {
+       "syntax": "ISC zp",
+       "cycles": "5"
+      },
+      {
+       "syntax": "ISC zp,X",
+       "cycles": "6"
+      },
+      {
+       "syntax": "ISC abs",
+       "cycles": "6"
+      },
+      {
+       "syntax": "ISC abs,X",
+       "cycles": "7"
+      },
+      {
+       "syntax": "ISC abs,Y",
+       "cycles": "7"
+      },
+      {
+       "syntax": "ISC (zp,X)",
+       "cycles": "8"
+      },
+      {
+       "syntax": "ISC (zp),Y",
+       "cycles": "8"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SAX",
+     "description": "Store A AND X",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "SAX zp",
+       "cycles": "3"
+      },
+      {
+       "syntax": "SAX zp,Y",
+       "cycles": "4"
+      },
+      {
+       "syntax": "SAX abs",
+       "cycles": "4"
+      },
+      {
+       "syntax": "SAX (zp,X)",
+       "cycles": "6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LAX",
+     "description": "Load A and X with the same value",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "LAX zp",
+       "cycles": "3"
+      },
+      {
+       "syntax": "LAX zp,Y",
+       "cycles": "4"
+      },
+      {
+       "syntax": "LAX abs",
+       "cycles": "4"
+      },
+      {
+       "syntax": "LAX abs,Y",
+       "cycles": "4+p"
+      },
+      {
+       "syntax": "LAX (zp,X)",
+       "cycles": "6"
+      },
+      {
+       "syntax": "LAX (zp),Y",
+       "cycles": "5+p"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ANC",
+     "description": "A = A AND imm, then C = N",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "ANC #imm",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ALR",
+     "description": "A = A AND imm, then LSR A",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "ALR #imm",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ARR",
+     "description": "A = A AND imm, then ROR A; C = bit 6, V = bit 6 XOR bit 5",
+     "flags": "N V Z C",
+     "forms": [
+      {
+       "syntax": "ARR #imm",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SBX",
+     "description": "X = (A AND X) - imm, without borrow; C as for CMP",
+     "flags": "N Z C",
+     "forms": [
+      {
+       "syntax": "SBX #imm",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "ANE",
+     "description": "A = (A OR magic) AND X AND imm (unstable: the magic constant varies by chip)",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "ANE #imm",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LXA",
+     "description": "A = X = (A OR magic) AND imm (unstable: the magic constant varies by chip)",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "LXA #imm",
+       "cycles": "2"
+      }
+     ]
+    },
+    {
+     "mnemonic": "LAS",
+     "description": "A = X = S = memory AND S",
+     "flags": "N Z",
+     "forms": [
+      {
+       "syntax": "LAS abs,Y",
+       "cycles": "4+p"
+      }
+     ]
+    },
+    {
+     "mnemonic": "TAS",
+     "description": "S = A AND X, then store S AND (high byte of the address + 1)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "TAS abs,Y",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SHA",
+     "description": "Store A AND X AND (high byte of the address + 1)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "SHA abs,Y",
+       "cycles": "5"
+      },
+      {
+       "syntax": "SHA (zp),Y",
+       "cycles": "6"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SHX",
+     "description": "Store X AND (high byte of the address + 1)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "SHX abs,Y",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "SHY",
+     "description": "Store Y AND (high byte of the address + 1)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "SHY abs,X",
+       "cycles": "5"
+      }
+     ]
+    },
+    {
+     "mnemonic": "JAM",
+     "description": "Halt the CPU until RESET (also called KIL or HLT)",
+     "flags": "-",
+     "forms": [
+      {
+       "syntax": "JAM"
       }
      ]
     }
@@ -1138,6 +1568,7 @@
  "sources": [
   "MOS Technology, *MCS6500 Microcomputer Family Programming Manual* (1976), appendix of instruction timing",
   "6502.org, *6502 Instruction Set* reference: http://www.6502.org/tutorials/6502opcodes.html",
-  "NESdev wiki, *CPU* and *Cycle reference chart*: https://www.nesdev.org/wiki/CPU"
+  "NESdev wiki, *CPU* and *Cycle reference chart*: https://www.nesdev.org/wiki/CPU",
+  "groepaz, *NMOS 6510 Unintended Opcodes* (\"No More Secrets\"): https://csdb.dk/release/?id=198357"
  ]
 }
