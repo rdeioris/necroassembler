@@ -181,8 +181,9 @@ cartridge RAM is 32 KB, present when the program uses it (it is always there; it
 memory window and saved in snapshots once written). A ROM of 48 KB or less has no mapper: the
 registers are ignored and $0000-$BFFF is the ROM as it is.
 
-Port $3E (memory control) is decoded: bit 3 disables the cartridge, bit 4 the RAM, bit 2 the I/O
-chip (the pads read $FF). The Game Gear ignores port $3E. Reading a disabled device gives $FF and
+Port $3E (memory control) is decoded, every bit active low (SMS Power's Port3E page): bit 7 the
+expansion slot, 6 the cartridge, 5 the card slot, 4 the RAM, 3 the BIOS, 2 the I/O chip (the pads
+read $FF when it is off). The Game Gear ignores port $3E. Reading a disabled device gives $FF and
 is an `unmapped` access. The start value is the one a BIOS leaves when it starts the cartridge.
 
 ### I/O ports
