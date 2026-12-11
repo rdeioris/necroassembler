@@ -35,8 +35,9 @@
 //! by C-Sync into the 315-5297 (Charles MacDonald, as the page cites him). SMS Power's FM Chip
 //! Detection routine disables the I/O chip (port $3E bit 2), writes 0 and 1 to $F2 alternately
 //! seven times and checks that each read, masked to bits 2-0, gives back what was written: so the
-//! register answers with the I/O chip disabled, and without the FM unit the read is the pads' port
-//! $DD, $FF while the I/O chip is disabled, and the check fails.
+//! register answers with the I/O chip disabled. Without the FM unit an export console reads %10 in
+//! bits 1-0 (the Audio Control Port page) and a Japanese one port A ($FF with the I/O chip
+//! disabled), so the check fails, and the read is no `unmapped` access (`bus.rs`).
 //!
 //! ESTIMATE (`timing::CSYNC_PULSE_TICKS`): the C-Sync counter counts one pulse a line from 0 at
 //! power on (`cycle / 228`).

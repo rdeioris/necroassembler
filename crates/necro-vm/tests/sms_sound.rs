@@ -91,12 +91,15 @@ fn f2_reads_back_with_the_fm_unit_only() {
         let mut m = Sms::new(&rom(&f2_roundtrip(0x01, memctl)), smsj()).unwrap();
         ticks(&mut m, &mut Trace::default(), 200);
         assert_eq!(m.sys.ram.read8(0) & 7, 1, "$3E = {memctl:02X}");
+        // without the unit an export console reads %10 in bits 1-0, and the read is no `unmapped`
         let mut m = Sms::new(&rom(&f2_roundtrip(0x01, memctl)), sms2()).unwrap();
-        // without the unit, nothing answers the detection's reads: unmapped, on purpose
-        m.breakpoints.clear();
         ticks(&mut m, &mut Trace::default(), 200);
-        let expect = if memctl == 0xAF { 0xFF } else { m.sys.ram.read8(0) };
-        assert_eq!(m.sys.ram.read8(0), expect, "no FM unit: $DD");
+        assert_eq!(m.take_stop(), None, "$3E = {memctl:02X}");
+        assert_eq!(m.sys.ram.read8(0) & 3, 2, "no FM unit: %10");
+        let japan = Options { fm: false, ..smsj() };
+        let mut m = Sms::new(&rom(&f2_roundtrip(0x01, memctl)), japan).unwrap();
+        ticks(&mut m, &mut Trace::default(), 200);
+        assert_eq!(m.take_stop(), None, "$3E = {memctl:02X}");
         assert_ne!(m.sys.ram.read8(0) & 7, 1, "no FM unit: not read back");
     }
 }
@@ -145,16 +148,15 @@ fn fmkey_breakpoints_stop_on_the_key_on() {
 
 /// fm.s to its end on `opts`'s machine; the machine and the FM lane's texts of the whole run.
 fn fm_s(opts: Options) -> (Sms, Vec<String>, Vec<(i16, i16)>) {
+    // with the breakpoints the machine starts with: the detection is no `unmapped` access
     let mut m = Sms::new(&assemble_for("sms", "tests/vm/sms/fm.s"), opts).unwrap();
-    // the FM detection reads $F2 with the I/O chip disabled: without the unit nothing answers
-    // (`unmapped`), on purpose
-    m.breakpoints.clear();
     let mut fm = vec![];
     let mut samples = vec![];
     for _ in 0..3 {
         let mut t = Trace::on();
         let n = m.frame_ticks();
         samples.extend(ticks(&mut m, &mut t, n).into_iter().map(|(_, s)| s));
+        assert_eq!(m.take_stop(), None, "{opts:?}");
         fm.extend(t.points.iter().filter(|p| p.lane == necro_vm::Lane::Fm).map(|p| p.text.clone()));
     }
     (m, fm, samples)

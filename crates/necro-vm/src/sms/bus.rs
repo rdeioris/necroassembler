@@ -29,6 +29,12 @@
 //! written and read back, also with the I/O chip disabled, as SMS Power's FM detection needs); the
 //! Game Gear's $06 is the PSG's stereo. A port that is write-only or has nothing behind it reads
 //! $FF and is an `unmapped` access:
+//! Port $F2 on a Master System without the FM unit is read by every FM detection, so it is never
+//! `unmapped`: an export console reads %10 in bits 1-0 (SMS Power's Audio Control Port page: "It
+//! always returns %10 in the lowermost two bits on a non-japanese SMS"), the other bits the pads'
+//! $DC, or $FF with the I/O chip disabled (ESTIMATE: the page doesn't say); a Japanese one (a Mark
+//! III without the unit) reads port A (the same page), $FF with the I/O chip disabled. Either way the
+//! detection finds no unit: bits 2-0 never read back the 0 or 1 written.
 //! $00-$3F (SMS Power's IOPortMap: $FF on the Master System II, open bus on the first Master
 //! System, $FF here too), the Game Gear's $07-$3F, and on the Game Gear $C0-$FF but for $C0/$DC
 //! and $C1/$DD (SMS Power's PeripheralPorts: in Game Gear mode $DC and $DD mirror only at $C0 and
@@ -44,7 +50,7 @@
 
 use super::io::Io;
 use super::mapper::{Mapper, Source, CART_RAM_SIZE};
-use super::options::{Model, Options};
+use super::options::{Model, Options, Region};
 use super::sound::Sound;
 use super::vdp::Vdp;
 use crate::z80::{Access, Program, Table, Z80Bus};
@@ -299,6 +305,14 @@ impl System {
     /// control register are `Side::io_read`'s.
     pub fn port_read(&mut self, port: u8, p: Port) -> u8 {
         let nothing = |why: &str| Some(format!("in ${port:02X}: nothing: {why}"));
+        if port == 0xF2 && self.opts.model != Model::Gg {
+            // without the FM unit (else $F2 is the audio control register): what the detection reads
+            let pads = if self.io_on() { self.io.read_a(&self.opts) } else { 0xFF };
+            return match self.opts.region {
+                Region::Export => pads & !0x03 | 0x02,
+                Region::Japan => pads,
+            };
+        }
         let (v, unmapped) = match p {
             Port::MemCtl | Port::IoCtl => (0xFF, nothing("ports $00-$3F are written only")),
             Port::None => (0xFF, nothing("the Game Gear decodes $C0, $C1, $DC and $DD only")),
@@ -457,7 +471,8 @@ impl Z80Bus for Side<'_> {
             _ => self.sys.port_read(port, p),
         };
         self.note("in", || format!("in ${port:02X} = {v:02X} ({})", p.name()));
-        if self.sys.io_on() {
+        let absent_f2 = port == 0xF2 && !self.sys.opts.fm;
+        if self.sys.io_on() && !absent_f2 {
             match p {
                 Port::IoA | Port::FmAddr => self.trace.point(Lane::Pad, self.cycle, "read", || {
                     format!("read $DC = {v:02X}: {}", Io::read_text(false, v))
@@ -804,9 +819,19 @@ mod tests {
         s.memctl = 0xAF;
         assert_eq!(read_port(&mut s, 0xF2), (0x03, None), "with the I/O chip disabled too");
         assert_eq!(read_port(&mut s, 0xF1).0, 0xFF, "the pads' $DD not");
-        let mut n = System::new(&[], opts(Model::Sms1, false));
+        let mut n = System::new(&[], Options { region: Region::Japan, ..opts(Model::Sms1, false) });
         n.memctl = 0xAF;
-        assert_eq!(read_port(&mut n, 0xF2).0, 0xFF, "no FM unit: $DD, the I/O chip disabled");
+        assert_eq!(read_port(&mut n, 0xF2), (0xFF, None), "a Japanese console without the unit: no stop");
+        n.memctl = 0xAB;
+        n.io.input(0, 1);
+        assert_eq!(read_port(&mut n, 0xF2), (0xFE, None), "port A, as a Mark III");
+        let mut e = System::new(&[], opts(Model::Sms2, false));
+        e.memctl = 0xAF;
+        assert_eq!(read_port(&mut e, 0xF2), (0xFE, None), "an export console: %10 in bits 1-0, no stop");
+        e.memctl = 0xAB;
+        e.io.input(0, 0x3F);
+        assert_eq!(read_port(&mut e, 0xF2), (0xC2, None), "bits 1-0 %10 over the pads");
+        assert_eq!(read_port(&mut e, 0xF3).1, None, "$DD as ever");
     }
 
     #[test]
