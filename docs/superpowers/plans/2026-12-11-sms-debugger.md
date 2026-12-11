@@ -398,3 +398,38 @@ help text.
 - `node tools/docs/build.mjs`; what the debugger emulates, the options, the estimates left in
   `timing.rs`, the windows and breakpoints.
 - **Done:** the spec's "Done" line holds on the build box.
+
+---
+
+## As built
+
+Where the build parted from the tasks above (the spec carries the same notes):
+
+- **Line keys (Task 2, 21).** `Debuggable::line_key(key)` stays static. The Master System computes
+  each instruction's key in `state_json` (the ROM offset it was fetched from, or
+  `RAM_KEY | address` for code in RAM) and passes it to the line lookup; `listing_key` keys a
+  listing line by its offset below $C000 and by `RAM_KEY | address` at or above. The description
+  gains `"lineBreakRomBelow":49152`, so a gutter line assembled at $C000 or above is a `pc:`
+  breakpoint, a cartridge line `rom:` and its offset.
+- **Instrument names (Task 16).** The application manual's numbering: 1 violin, 2 guitar, 3 piano,
+  4 flute, ... 15 electric guitar (the spec's example said 4 was the guitar).
+- **Option defaults (Task 5, 23, 25).** Each option left out comes from the header on its own,
+  `fm` included: a code 3 header asked for `model: "gg"` keeps `fm` true and is refused.
+- **$F2 without the unit (Task 19, 263f531).** Never `unmapped`: an export console reads %10 in
+  bits 1-0, a Japanese one port A ($FF with the I/O chip disabled), so the detection finds nothing
+  and doesn't stop.
+- **Breakpoints (Task 20).** `mapper:ctl` (the control register) joins `mapper:N`.
+- **Examples (Task 22, 27).** Each runs 60 frames, not 3, on its header's machine and as long on
+  every other model and on PAL; a Game Gear cartridge runs only on `gg`, and `fm.s` only on the
+  Master Systems.
+- **The line interrupt (Task 10, 26).** `LINE_COUNTER_PIXEL` is the line's start, settled by MAME
+  and BlastEm agreeing (459c6a1); the other estimates stay in `timing.rs` with what each reference
+  has.
+- **The comparison (Task 26).** `python3 tools/vm/compare.py --target sms --necro
+  target/release/necro --vm target/release/necro-vm [--model sms1|sms2|gg] [--video ntsc|pal]
+  [--region export|japan] [--fm|--no-fm] [--frames N] [--picture] [--wav] [--keep DIR]
+  [--no-blastem] PROGRAM.s`, in the tools image. MAME's `smsj` gets necro-vm's own instrument table
+  (`necro-vm --dump-opll-patches`): the table's CRC (CD808AE9) differs from MAME's file's
+  (6F582D01), so the instruments stay unverified. BlastEm runs NTSC only, for the trace and RAM,
+  with no inputs.
+- **Docs (Task 28).** `docs/reference/sms.md`'s Programming notes hold the debugger's sections.

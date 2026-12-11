@@ -77,9 +77,11 @@ As for the Mega Drive:
 | `model` | `sms1`, `sms2`, `gg` | from the header, else `sms2` |
 | `video` | `ntsc`, `pal` (`gg`: `ntsc` only) | `ntsc` |
 | `region` | `export`, `japan` | from the header, else `export` |
-| `fm` | `false`, `true` (`gg`: `false` only) | `true` for `japan` on `sms1`, else `false` |
+| `fm` | `false`, `true` (`gg`: `false` only) | from the header, else `false` |
 
-The defaults come from the "TMR SEGA" header's region code (the high nibble of $7FFF, which
+Each option left out is taken from the header on its own, whatever the others given are (as built:
+`model: "gg"` alone on a code 3 header keeps `fm` true and is refused; `fm: false` has to be given
+too). The defaults come from the "TMR SEGA" header's region code (the high nibble of $7FFF, which
 necroassembler's `.cartridge_region` writes): 3 (SMS Japan) is `sms1` `japan` with FM, as the
 Japanese Master System; 4 (SMS export) `sms2` `export`; 5 (GG Japan) `gg` `japan`; 6 and 7 (GG
 export, international) `gg` `export`. A ROM without a header (under 32 KB) is `sms2` `export`. An
@@ -138,11 +140,14 @@ with its own tests, and the 1,604,000 vectors and zexdoc/zexall keep passing.
 - **The line table follows the mapper.** One Z80 address holds different code in different banks,
   so the Master System keys its line table by where the bytes come from: a ROM offset for
   cartridge code (the listing's `offset`, which necroassembler already records), $C000-$DFFF for
-  RAM code. The `Line` a session gets gains `offset`; `Debuggable::line_key(addr)` becomes
-  `line_key(&self, addr)` so the machine can translate a PC through its mapper at the cursor, and
-  the listing side has `listing_key(line)`, the address on the PlayStation and the Mega Drive (their
-  behaviour doesn't change) and the ROM offset here. The gutter's breakpoints become `rom:OFFSET`
-  for cartridge lines (see "Breakpoints").
+  RAM code. The `Line` a session gets gains `offset`, and the listing side has
+  `listing_key(line, k)`, the address on the PlayStation and the Mega Drive (their behaviour
+  doesn't change) and the ROM offset here. As built, `Debuggable::line_key(key)` stays static: the
+  Master System computes each instruction's key itself in its state JSON (the ROM offset it was
+  fetched from, or `RAM_KEY | address` for code in RAM) and passes it to the line lookup, and
+  `listing_key` keys a listing line by its offset below $C000 and by `RAM_KEY | address` at or
+  above. The gutter's breakpoints become `rom:OFFSET` for cartridge lines and `pc:ADDR` for lines
+  assembled at $C000 or above (the description's `lineBreakRomBelow`, 49152; see "Breakpoints").
 - **The audio rate may differ per run.** The audio log takes a sample every 72 T-states (one
   YM2413 sample, the PSG mixed in), so its rate is the Z80's clock / 72: 49,716 Hz NTSC, 49,262 Hz
   PAL. The description gives the NTSC rate; the state gains `audiorate`, and the shared
@@ -205,7 +210,10 @@ With the FM unit on, ports $F0 (address) and $F1 (data) are the YM2413's (write 
 the audio control register: bits 1-0 choose the PSG, the FM or both, and a read returns them
 (the detection programs use) — on the Japanese Master System these three take priority over the
 $C0-$FF decoding, and $F2's read-back is exactly what the detection relies on, so the tests pin it
-against MAME's `smsj`.
+against MAME's `smsj`. $F2 answers with the I/O chip disabled (the detection disables it). Without
+the unit (as built) $F2 is never an `unmapped` read: an export console reads %10 in bits 1-0 (SMS
+Power's Audio Control Port page) over the pads' $DC, a Japanese one port A ($DC), and either gives
+$FF with the I/O chip disabled, so the detection finds no unit without stopping.
 
 The Game Gear adds, below $40 (where it decodes fully): $00 (Start, inverted, in bit 7; the region
 in bit 6; NTSC in bit 5), $01-$05 (the serial port's registers, read back, nothing connected) and
@@ -268,7 +276,9 @@ in MAME with our start.
 - **Interrupts.** The line counter: loaded from register 10 on every line outside the active
   display, decremented on each active line and the one after, raising the line interrupt when it
   underflows. The frame interrupt: at the line after the active display. Both raised at their
-  documented pixel, ESTIMATE where the documentation doesn't say.
+  documented pixel, ESTIMATE where the documentation doesn't say. As built, the line counter counts
+  as the line starts, with the V counter's step (`LINE_COUNTER_PIXEL`), settled by MAME and BlastEm
+  agreeing (Task 26); the frame interrupt's pixel stays an ESTIMATE, as they disagree.
 - **Drawing.** A pixel at a time, from the VDP's state when the pixel is drawn and the data its
   slots fetched: mid-line CRAM writes show where they land, a scroll register written mid-line
   takes effect where the hardware latches it.
@@ -326,7 +336,7 @@ scaled by the relative levels MAME and BlastEm use where they agree (an ESTIMATE
 | `line` | active display, borders, blanking, with the line number and the line counter |
 | `mapper` | bank register writes, decoded ("slot 2 = bank 5", "cartridge RAM bank 0 at $8000") |
 | `PSG` | writes, decoded, as on the Mega Drive |
-| `FM` | YM2413 writes decoded ("ch3 instrument 4 (guitar) volume 2"), key on and off points, rhythm hits |
+| `FM` | YM2413 writes decoded ("ch3 instrument 4 (flute) volume 2", the application manual's numbering), key on and off points, rhythm hits |
 | `Audio` | the waveform from the audio log |
 | `pad` | buttons changing, Pause, Reset, Start, port $3F changes, reads |
 
@@ -336,10 +346,12 @@ scaled by the relative levels MAME and BlastEm use where they agree (an ESTIMATE
 
 Strings, as on the other machines:
 
-- `pc:0038` (any bank), `rom:01A2C0` (the instruction at that ROM offset; the gutter's breakpoints),
-  `read:C000-C0FF`, `write:C000-C0FF`, `in:BE` / `in:7E-7F`, `out:BF`.
+- `pc:0038` (any bank), `rom:01A2C0` (the instruction at that ROM offset; the gutter's breakpoints
+  for cartridge lines, `pc:` for lines at $C000 and above), `read:C000-C0FF`, `write:C000-C0FF`,
+  `in:BE` / `in:7E-7F`, `out:BF`.
 - `int` (the Z80 takes INT), `nmi`, `vdpint:frame`, `vdpint:line` (raised).
-- `vdpreg:01`, `vdplost` (offered, on by default), `mapper` / `mapper:2` (a slot's bank written).
+- `vdpreg:01`, `vdplost` (offered, on by default), `mapper` / `mapper:2` (a slot's bank written) /
+  `mapper:ctl` (the control register, as built).
 - `fmkey` / `fmkey:N` (channel 1-9, or `fmkey:BD` and the other rhythm sounds).
 - `unmapped` (on by default): an `unmapped` access as defined above.
 - `return:SP` (Step Out) and `step` (one-shot, for stepping), in the Mega Drive's forms.
@@ -425,9 +437,18 @@ configuration takes the options above. The Machine panel mounts the same windows
    buffer's active area), and `--wav` (MAME's `-wavwrite` correlated with the audio log, as a
    report). `KNOWN_MAME_DIFFERENCES` and one for BlastEm excuse known emulator errors, with the
    reference that decides each. Where they disagree on VDP timing, BlastEm is trusted and the
-   disagreement is recorded. The stand-in BIOS's start state is compared with ours.
-5. **Examples.** Every `examples/sms/*.s` runs 3 frames with no error, its frame buffer's and audio
-   log's hashes pinned; new `examples/sms/fm.s` (a tune on the YM2413 with rhythm) and
+   disagreement is recorded. The stand-in BIOS's start state is compared with ours. As built:
+   `python3 tools/vm/compare.py --target sms --necro target/release/necro --vm
+   target/release/necro-vm [--model sms1|sms2|gg] [--video ntsc|pal] [--region export|japan]
+   [--fm|--no-fm] [--frames N] [--picture] [--wav] [--keep DIR] [--no-blastem] PROGRAM.s` in the
+   tools image, the options left out from the ROM's header; MAME's `smsj` gets necro-vm's own
+   instrument table (`necro-vm --dump-opll-patches`), as the real file isn't available; BlastEm
+   runs NTSC only, for the trace and RAM, with no inputs; `necro-vm --input F:N:BITS` presses the
+   buttons MAME's script presses.
+5. **Examples.** Every `examples/sms/*.s` runs 60 frames (3 in the plan) with no stop, on the
+   machine its header names and as long on every other model and on PAL, its frame buffer's and
+   audio log's hashes pinned (as built); a Game Gear cartridge runs only on `gg`, and `fm.s`, whose
+   detection reads $F2, only on the Master Systems; new `examples/sms/fm.s` (a tune on the YM2413 with rhythm) and
    `examples/sms/gamegear.s` (the window, 12-bit colours, stereo). Each is compared with MAME.
 6. **Snapshots.** `tests/sms_snapshots.rs` with the generic harness: a seek equals a forward run,
    stepping back over a frame matches the forward run, and a sound example replays to the same
@@ -443,6 +464,10 @@ tools/web/run_tests.mjs`, the VS Code adapter's tests, and `compare.py --target 
 program and example on the build box pass, with differences only where the known lists say why.
 
 ## Documentation
+
+As built, these are in `docs/reference/sms.md` ("The machine in the debugger", "Estimates",
+"Checking against MAME and BlastEm", "The debugger's windows and breakpoints"). The YM2413's
+instrument table is unverified there: its CRC (CD808AE9) differs from MAME's file's (6F582D01).
 
 - `docs/reference/sms.md` (through `tools/docs/data` and `node tools/docs/build.mjs`): the YM2413's
   registers and instruments, port $F2, the Game Gear's ports, the VDP's counters and timing, what
