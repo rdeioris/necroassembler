@@ -1,0 +1,440 @@
+//! A MOS 6502, cycle by cycle, standalone: it reaches its machine only through `Mos6502Bus`, so
+//! the NES (a Ricoh 2A03), the Atari 2600 (a 6507: the same core on a 13-bit bus), the Apple II and
+//! the C64 (a 6510: the same core, its I/O port in the machine) share it unchanged.
+//!
+//! **One tick is one cycle, and every cycle is exactly one bus access**, a read or a write, as on
+//! the chip: the 6502 has no idle cycle, and the cycles an instruction doesn't need are dummy
+//! reads (or, in a read-modify-write, the dummy write of the unmodified byte). `last` records each
+//! cycle's access, the way the bus lane and the test vectors see it.
+//!
+//! **The sequencer.** An instruction is the `Next` program (the opcode fetch, then `Decode`) and
+//! the opcode's program, a list of steps from `ops.rs`. Bus steps take a tick each; the steps
+//! between them (computations, skips, the interrupt poll) run at once, at the end of the tick
+//! before. The core's state is therefore the program, the step index and a few latches (`opcode`,
+//! `addr`, `base`, `data`), and a snapshot can be taken between any two cycles.
+//!
+//! **RDY.** When the bus holds RDY low, a read cycle doesn't happen: `tick` answers `Stalled` and
+//! tries the same cycle on the next tick, with the same address. Write cycles ignore RDY (the
+//! NMOS 6502 finishes them), so a run of writes goes on until the next read.
+//!
+//! **RESET** is a program of 7 cycles: two reads at PC, three dummy stack reads that take S down
+//! by 3, and the vector's two bytes at $FFFC and $FFFD, I set. `new` and `reset` start it.
+//!
+//! **Interrupts.** NMI is edge-triggered: its asserting edge is latched every cycle. Each opcode's
+//! program polls IRQ (masked by I) and NMI on the cycle before its last (`Step::Poll`). Taking the
+//! interrupt when the instruction ends comes in a later step of the work; the latches are already
+//! here and saved.
+//!
+//! **Variants.** `Nmos` is the 6502/6507/6510; `Ricoh2A03` is the NES's CPU, which has no decimal
+//! mode (D is kept but ADC and SBC ignore it). An opcode without a program jams the core:
+//! `jammed` names it and `tick` answers `Jammed` until a reset.
+
+pub mod alu;
+pub mod bus;
+pub mod ops;
+#[cfg(test)]
+mod tests;
+
+pub use self::bus::Mos6502Bus;
+pub use self::ops::{At, Step, To};
+
+use crate::{Component, Reader, Writer};
+use std::sync::OnceLock;
+
+/// The chip.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Variant {
+    /// The NMOS 6502 (and the 6507, 6510), with its decimal mode.
+    #[default]
+    Nmos,
+    /// The NES's Ricoh 2A03: no decimal mode.
+    Ricoh2A03,
+}
+
+/// What the last tick did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tick {
+    Busy,
+    /// An instruction ended; its address.
+    Retired { pc: u16 },
+    /// An interrupt's (or RESET's) sequence ended; the address the handler starts at.
+    Interrupt { vector: u16 },
+    /// RDY held a read cycle: nothing happened on the bus, the same cycle comes again.
+    Stalled,
+    /// The core is jammed (see `Mos6502::jammed`).
+    Jammed,
+}
+
+/// The kind of a bus access.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BusKind {
+    /// An opcode fetch.
+    Fetch,
+    /// A read whose byte the instruction uses.
+    #[default]
+    Read,
+    /// A read whose byte is dropped.
+    Dummy,
+    Write,
+    /// The write of the unmodified byte in a read-modify-write instruction.
+    DummyWrite,
+}
+
+impl BusKind {
+    pub fn is_write(self) -> bool {
+        matches!(self, BusKind::Write | BusKind::DummyWrite)
+    }
+
+    fn index(self) -> u8 {
+        self as u8
+    }
+
+    fn from_index(i: u8) -> BusKind {
+        [BusKind::Fetch, BusKind::Read, BusKind::Dummy, BusKind::Write, BusKind::DummyWrite][i as usize % 5]
+    }
+}
+
+/// A cycle's bus access: its kind, its address and the byte read or written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BusOp {
+    pub kind: BusKind,
+    pub addr: u16,
+    pub value: u8,
+}
+
+/// What a program is, so its steps can be found again after a restore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Program {
+    /// The next instruction's opcode fetch.
+    Next,
+    /// An opcode's cycles after its fetch.
+    Op(u8),
+    /// RESET's sequence.
+    Reset,
+}
+
+impl Program {
+    const COUNT: usize = 258;
+
+    fn index(self) -> usize {
+        match self {
+            Program::Op(op) => op as usize,
+            Program::Next => 256,
+            Program::Reset => 257,
+        }
+    }
+
+    fn from_index(i: u16) -> Program {
+        match i {
+            0..=255 => Program::Op(i as u8),
+            256 => Program::Next,
+            _ => Program::Reset,
+        }
+    }
+}
+
+/// A program's steps, or None for an opcode not emulated. All are built once, on first use.
+fn program(p: Program) -> Option<&'static [Step]> {
+    static ALL: OnceLock<Vec<Option<Box<[Step]>>>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        (0..Program::COUNT as u16).map(|i| ops::build(Program::from_index(i)).map(Vec::into_boxed_slice)).collect()
+    })[p.index()]
+    .as_deref()
+}
+
+/// The 6502: its registers, the program it is stepping through and where in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mos6502 {
+    pub a: u8,
+    pub x: u8,
+    pub y: u8,
+    pub s: u8,
+    /// N V - B D I Z C (see `alu`).
+    pub p: u8,
+    pub pc: u16,
+    pub variant: Variant,
+    /// The constant ANE ($8B) ORs into A (it varies by chip and temperature).
+    pub ane_magic: u8,
+    /// The constant LXA ($AB) ORs into A.
+    pub lxa_magic: u8,
+    /// The opcode the last fetch read.
+    pub opcode: u8,
+    /// The address latch the addressing modes build.
+    pub addr: u16,
+    /// A second address: the correct one while `addr` has an unfixed high byte, or a pointer.
+    pub base: u16,
+    /// The byte reads fill and writes take.
+    pub data: u8,
+    /// The opcode the core jammed on, until a reset.
+    pub jammed: Option<u8>,
+    /// The last cycle's bus access (unchanged by a stalled cycle).
+    pub last: BusOp,
+    /// The program running and the step it is on.
+    prog: Program,
+    step: u8,
+    /// The address of the instruction running.
+    instr_pc: u16,
+    /// The NMI line as last seen, and an asserting edge latched since.
+    nmi_prev: bool,
+    nmi_pending: bool,
+    /// The last poll saw IRQ asserted with I clear.
+    irq_pending: bool,
+    /// The next poll is skipped (the taken branch without a page cross); set by a later step.
+    poll_delay: bool,
+}
+
+impl Mos6502 {
+    /// A 6502 at power-on, its RESET sequence about to run. A, X, Y and S are 0 and P is $34
+    /// (I set); RESET takes S to $FD.
+    pub fn new(variant: Variant) -> Mos6502 {
+        let mut c = Mos6502 {
+            a: 0,
+            x: 0,
+            y: 0,
+            s: 0,
+            p: alu::U | alu::B | alu::I,
+            pc: 0,
+            variant,
+            ane_magic: 0xEE,
+            lxa_magic: 0xEE,
+            opcode: 0,
+            addr: 0,
+            base: 0,
+            data: 0,
+            jammed: None,
+            last: BusOp::default(),
+            prog: Program::Reset,
+            step: 0,
+            instr_pc: 0,
+            nmi_prev: false,
+            nmi_pending: false,
+            irq_pending: false,
+            poll_delay: false,
+        };
+        c.reset();
+        c
+    }
+
+    /// RESET: whatever ran is dropped and the 7-cycle RESET sequence starts on the next tick. The
+    /// registers stay; the sequence takes S down by 3, sets I and loads PC from $FFFC.
+    pub fn reset(&mut self) {
+        self.jammed = None;
+        self.nmi_pending = false;
+        self.irq_pending = false;
+        self.poll_delay = false;
+        self.start(Program::Reset);
+    }
+
+    /// Starts the next instruction at `pc`, dropping whatever was running: what a debugger's
+    /// "set PC" and a test runner need.
+    pub fn set_pc(&mut self, pc: u16) {
+        self.pc = pc;
+        self.jammed = None;
+        self.start(Program::Next);
+    }
+
+    /// The address of the instruction running (or about to be fetched).
+    pub fn instr_pc(&self) -> u16 {
+        self.instr_pc
+    }
+
+    /// The program running, for the panels.
+    pub fn program(&self) -> Program {
+        self.prog
+    }
+
+    /// One cycle.
+    pub fn tick(&mut self, bus: &mut impl Mos6502Bus) -> Tick {
+        let nmi = bus.nmi();
+        if nmi && !self.nmi_prev {
+            self.nmi_pending = true;
+        }
+        self.nmi_prev = nmi;
+        if self.jammed.is_some() {
+            // ESTIMATE: a jammed NMOS 6502 keeps the address bus at $FFFF; the later work on the
+            // undocumented opcodes follows what the test vectors show.
+            self.read(bus, 0xFFFF, BusKind::Dummy);
+            return Tick::Jammed;
+        }
+        self.run_free(bus);
+        let step = self.steps()[self.step as usize];
+        if step.is_read() && !bus.rdy() {
+            return Tick::Stalled;
+        }
+        self.bus_cycle(step, bus);
+        self.step += 1;
+        self.run_free(bus);
+        if self.jammed.is_some() {
+            return Tick::Jammed;
+        }
+        if (self.step as usize) < self.steps().len() {
+            return Tick::Busy;
+        }
+        self.finish()
+    }
+
+    fn steps(&self) -> &'static [Step] {
+        program(self.prog).expect("a running program exists")
+    }
+
+    /// Starts program `p` as a new instruction (or sequence).
+    fn start(&mut self, p: Program) {
+        self.instr_pc = self.pc;
+        self.enter(p);
+    }
+
+    fn enter(&mut self, p: Program) {
+        self.prog = p;
+        self.step = 0;
+    }
+
+    /// Runs the steps that take no cycle, up to the next bus step or the program's end.
+    fn run_free(&mut self, bus: &impl Mos6502Bus) {
+        while let Some(&step) = self.steps().get(self.step as usize) {
+            match step {
+                Step::Exec(f) => {
+                    self.step += 1;
+                    f(self);
+                }
+                Step::SkipIf(cond, n) => self.step += if cond(self) { 1 + n } else { 1 },
+                Step::Poll => {
+                    self.step += 1;
+                    self.poll(bus);
+                }
+                Step::Decode => {
+                    let op = Program::Op(self.opcode);
+                    if program(op).is_none() {
+                        self.jammed = Some(self.opcode);
+                        return;
+                    }
+                    self.enter(op);
+                }
+                _ => return,
+            }
+        }
+    }
+
+    /// The interrupt poll, on the cycle before an instruction's last: IRQ counts if I is clear
+    /// now. NMI's edge is latched every cycle in `tick`.
+    fn poll(&mut self, bus: &impl Mos6502Bus) {
+        self.irq_pending = bus.irq() && self.p & alu::I == 0;
+    }
+
+    /// The address of a bus step, before the step moves PC or S.
+    fn address(&self, at: At) -> u16 {
+        match at {
+            At::Pc | At::PcStay => self.pc,
+            At::Addr => self.addr,
+            At::Base => self.base,
+            At::BaseNext => (self.base & 0xFF00) | (self.base.wrapping_add(1) & 0x00FF),
+            At::Stack | At::Push | At::Pull => 0x0100 | self.s as u16,
+        }
+    }
+
+    /// What moves after a bus step's access.
+    fn advance(&mut self, at: At) {
+        match at {
+            At::Pc => self.pc = self.pc.wrapping_add(1),
+            At::Push => self.s = self.s.wrapping_sub(1),
+            At::Pull => self.s = self.s.wrapping_add(1),
+            _ => {}
+        }
+    }
+
+    fn read(&mut self, bus: &mut impl Mos6502Bus, addr: u16, kind: BusKind) -> u8 {
+        let value = bus.read(addr);
+        self.last = BusOp { kind, addr, value };
+        value
+    }
+
+    fn bus_cycle(&mut self, step: Step, bus: &mut impl Mos6502Bus) {
+        match step {
+            Step::FetchOp => {
+                self.opcode = self.read(bus, self.pc, BusKind::Fetch);
+                self.pc = self.pc.wrapping_add(1);
+            }
+            Step::Read(at, to) => {
+                let kind = if to == To::Drop { BusKind::Dummy } else { BusKind::Read };
+                let v = self.read(bus, self.address(at), kind);
+                self.advance(at);
+                match to {
+                    To::Data => self.data = v,
+                    To::Lo => self.addr = v as u16,
+                    To::Hi => self.addr = (self.addr & 0x00FF) | (v as u16) << 8,
+                    To::Drop => {}
+                }
+            }
+            Step::Write(at) | Step::DummyWrite(at) => {
+                let kind = if matches!(step, Step::Write(_)) { BusKind::Write } else { BusKind::DummyWrite };
+                let addr = self.address(at);
+                bus.write(addr, self.data);
+                self.last = BusOp { kind, addr, value: self.data };
+                self.advance(at);
+            }
+            _ => unreachable!("not a bus step"),
+        }
+    }
+
+    /// The program ended: an instruction retires, RESET reports its vector; the next instruction
+    /// starts. (Taking a polled interrupt here instead comes with the interrupt sequences.)
+    fn finish(&mut self) -> Tick {
+        let tick = match self.prog {
+            Program::Op(_) => Tick::Retired { pc: self.instr_pc },
+            Program::Reset => Tick::Interrupt { vector: self.pc },
+            Program::Next => Tick::Busy,
+        };
+        self.start(Program::Next);
+        tick
+    }
+}
+
+impl Component for Mos6502 {
+    fn save(&self, w: &mut Writer) {
+        for v in [self.a, self.x, self.y, self.s, self.p] {
+            w.u8(v);
+        }
+        w.u16(self.pc);
+        w.u8(self.variant as u8);
+        w.u8(self.ane_magic);
+        w.u8(self.lxa_magic);
+        w.u8(self.opcode);
+        w.u16(self.addr);
+        w.u16(self.base);
+        w.u8(self.data);
+        w.bool(self.jammed.is_some());
+        w.u8(self.jammed.unwrap_or(0));
+        w.u8(self.last.kind.index());
+        w.u16(self.last.addr);
+        w.u8(self.last.value);
+        w.u16(self.prog.index() as u16);
+        w.u8(self.step);
+        w.u16(self.instr_pc);
+        for b in [self.nmi_prev, self.nmi_pending, self.irq_pending, self.poll_delay] {
+            w.bool(b);
+        }
+    }
+
+    fn restore(&mut self, r: &mut Reader) {
+        for v in [&mut self.a, &mut self.x, &mut self.y, &mut self.s, &mut self.p] {
+            *v = r.u8();
+        }
+        self.pc = r.u16();
+        self.variant = if r.u8() == Variant::Ricoh2A03 as u8 { Variant::Ricoh2A03 } else { Variant::Nmos };
+        self.ane_magic = r.u8();
+        self.lxa_magic = r.u8();
+        self.opcode = r.u8();
+        self.addr = r.u16();
+        self.base = r.u16();
+        self.data = r.u8();
+        let jammed = r.bool();
+        let op = r.u8();
+        self.jammed = jammed.then_some(op);
+        self.last = BusOp { kind: BusKind::from_index(r.u8()), addr: r.u16(), value: r.u8() };
+        self.prog = Program::from_index(r.u16());
+        self.step = r.u8();
+        self.instr_pc = r.u16();
+        for b in [&mut self.nmi_prev, &mut self.nmi_pending, &mut self.irq_pending, &mut self.poll_delay] {
+            *b = r.bool();
+        }
+    }
+}

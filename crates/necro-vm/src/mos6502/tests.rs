@@ -1,0 +1,261 @@
+//! The core's tests: RESET, the first opcodes' bus cycles, RDY, jamming and save/restore at every
+//! cycle, on a bus of 64 KB of RAM.
+
+use super::alu::{I, N, Z};
+use super::*;
+use crate::{Component, Reader, Writer};
+
+/// A read or a write the test bus saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rw {
+    Read,
+    Write,
+}
+
+/// 64 KB of RAM, the lines, and a log of every access `(addr, value, Read|Write)`.
+#[derive(Clone)]
+struct TestBus {
+    mem: Vec<u8>,
+    irq: bool,
+    nmi: bool,
+    rdy: bool,
+    log: Vec<(u16, u8, Rw)>,
+}
+
+impl TestBus {
+    /// RAM with `code` at `at` and the RESET vector pointing at it.
+    fn new(at: u16, code: &[u8]) -> TestBus {
+        let mut mem = vec![0; 0x10000];
+        mem[at as usize..at as usize + code.len()].copy_from_slice(code);
+        mem[0xFFFC] = at as u8;
+        mem[0xFFFD] = (at >> 8) as u8;
+        TestBus { mem, irq: false, nmi: false, rdy: true, log: vec![] }
+    }
+}
+
+impl Mos6502Bus for TestBus {
+    fn read(&mut self, addr: u16) -> u8 {
+        let v = self.mem[addr as usize];
+        self.log.push((addr, v, Rw::Read));
+        v
+    }
+    fn write(&mut self, addr: u16, v: u8) {
+        self.mem[addr as usize] = v;
+        self.log.push((addr, v, Rw::Write));
+    }
+    fn rdy(&self) -> bool {
+        self.rdy
+    }
+    fn irq(&self) -> bool {
+        self.irq
+    }
+    fn nmi(&self) -> bool {
+        self.nmi
+    }
+    fn peek(&self, addr: u16) -> u8 {
+        self.mem[addr as usize]
+    }
+}
+
+/// A core about to fetch at `pc`, with the bus's code there.
+fn at(pc: u16, code: &[u8]) -> (Mos6502, TestBus) {
+    let mut c = Mos6502::new(Variant::Nmos);
+    c.set_pc(pc);
+    (c, TestBus::new(pc, code))
+}
+
+/// Ticks until an instruction retires: its cycles and its address.
+fn step(c: &mut Mos6502, bus: &mut TestBus) -> (u32, u16) {
+    for n in 1..=100 {
+        if let Tick::Retired { pc } = c.tick(bus) {
+            return (n, pc);
+        }
+    }
+    panic!("no instruction retired in 100 cycles");
+}
+
+#[test]
+fn reset_reads_the_vector_after_five_dummy_cycles() {
+    let mut c = Mos6502::new(Variant::Nmos);
+    c.pc = 0x1234;
+    c.s = 0x00;
+    c.p = 0;
+    let mut bus = TestBus::new(0x8000, &[0xEA]);
+    let mut ticks = vec![];
+    for _ in 0..7 {
+        ticks.push(c.tick(&mut bus));
+    }
+    assert_eq!(&ticks[..6], &[Tick::Busy; 6]);
+    assert_eq!(ticks[6], Tick::Interrupt { vector: 0x8000 });
+    let r = Rw::Read;
+    assert_eq!(
+        bus.log,
+        vec![
+            (0x1234, 0, r),
+            (0x1234, 0, r),
+            (0x0100, 0, r),
+            (0x01FF, 0, r),
+            (0x01FE, 0, r),
+            (0xFFFC, 0x00, r),
+            (0xFFFD, 0x80, r),
+        ]
+    );
+    assert_eq!((c.pc, c.s), (0x8000, 0xFD));
+    assert_eq!(c.p & I, I);
+    // and the program at the vector runs
+    assert_eq!(step(&mut c, &mut bus), (2, 0x8000));
+}
+
+#[test]
+fn power_on_resets_to_s_fd() {
+    let mut c = Mos6502::new(Variant::Ricoh2A03);
+    let mut bus = TestBus::new(0xC000, &[]);
+    for _ in 0..7 {
+        c.tick(&mut bus);
+    }
+    assert_eq!((c.pc, c.s, c.p & I), (0xC000, 0xFD, I));
+}
+
+#[test]
+fn lda_abs_takes_four_cycles() {
+    let (mut c, mut bus) = at(0x0200, &[0xAD, 0x34, 0x12]);
+    bus.mem[0x1234] = 0x80;
+    assert_eq!(step(&mut c, &mut bus), (4, 0x0200));
+    let r = Rw::Read;
+    assert_eq!(bus.log, vec![(0x0200, 0xAD, r), (0x0201, 0x34, r), (0x0202, 0x12, r), (0x1234, 0x80, r)]);
+    assert_eq!((c.a, c.p & (N | Z), c.pc), (0x80, N, 0x0203));
+    assert_eq!(c.last, BusOp { kind: BusKind::Read, addr: 0x1234, value: 0x80 });
+}
+
+#[test]
+fn lda_imm_and_zp_set_the_flags() {
+    let (mut c, mut bus) = at(0x0300, &[0xA9, 0x00, 0xA5, 0x10]);
+    bus.mem[0x10] = 0x7F;
+    assert_eq!(step(&mut c, &mut bus), (2, 0x0300));
+    assert_eq!((c.a, c.p & (N | Z)), (0, Z));
+    assert_eq!(step(&mut c, &mut bus), (3, 0x0302));
+    assert_eq!((c.a, c.p & (N | Z)), (0x7F, 0));
+    assert_eq!(bus.log.last(), Some(&(0x0010, 0x7F, Rw::Read)));
+}
+
+#[test]
+fn nop_reads_the_next_byte_and_drops_it() {
+    let (mut c, mut bus) = at(0x0400, &[0xEA, 0x55]);
+    let kinds: Vec<BusKind> = (0..2)
+        .map(|_| {
+            c.tick(&mut bus);
+            c.last.kind
+        })
+        .collect();
+    assert_eq!(kinds, vec![BusKind::Fetch, BusKind::Dummy]);
+    assert_eq!(bus.log, vec![(0x0400, 0xEA, Rw::Read), (0x0401, 0x55, Rw::Read)]);
+    assert_eq!(c.pc, 0x0401);
+}
+
+#[test]
+fn stores_write_a() {
+    let (mut c, mut bus) = at(0x0500, &[0xA9, 0x42, 0x85, 0x20, 0x8D, 0x00, 0x30]);
+    step(&mut c, &mut bus);
+    bus.log.clear();
+    assert_eq!(step(&mut c, &mut bus), (3, 0x0502));
+    assert_eq!(bus.log.last(), Some(&(0x0020, 0x42, Rw::Write)));
+    assert_eq!(step(&mut c, &mut bus), (4, 0x0504));
+    assert_eq!(bus.log.last(), Some(&(0x3000, 0x42, Rw::Write)));
+    assert_eq!(c.last.kind, BusKind::Write);
+    assert_eq!((bus.mem[0x20], bus.mem[0x3000]), (0x42, 0x42));
+}
+
+#[test]
+fn jmp_abs_takes_three_cycles() {
+    let (mut c, mut bus) = at(0x0600, &[0x4C, 0x00, 0x07]);
+    assert_eq!(step(&mut c, &mut bus), (3, 0x0600));
+    assert_eq!(c.pc, 0x0700);
+    assert_eq!(c.instr_pc(), 0x0700);
+}
+
+#[test]
+fn rdy_holds_reads_and_lets_writes_through() {
+    let (mut c, mut bus) = at(0x0200, &[0xAD, 0x34, 0x12, 0x8D, 0x00, 0x30]);
+    c.tick(&mut bus);
+    c.tick(&mut bus);
+    bus.rdy = false;
+    let before = bus.log.len();
+    assert_eq!(c.tick(&mut bus), Tick::Stalled);
+    assert_eq!(c.tick(&mut bus), Tick::Stalled);
+    assert_eq!(bus.log.len(), before);
+    bus.rdy = true;
+    assert_eq!(c.tick(&mut bus), Tick::Busy);
+    assert_eq!(bus.log.last(), Some(&(0x0202, 0x12, Rw::Read)));
+    assert_eq!(c.tick(&mut bus), Tick::Retired { pc: 0x0200 });
+    // STA abs: three reads, then the write goes on with RDY low
+    for _ in 0..3 {
+        c.tick(&mut bus);
+    }
+    bus.rdy = false;
+    assert_eq!(c.tick(&mut bus), Tick::Retired { pc: 0x0203 });
+    assert_eq!(bus.log.last(), Some(&(0x3000, 0x00, Rw::Write)));
+    // and the next fetch waits
+    assert_eq!(c.tick(&mut bus), Tick::Stalled);
+}
+
+#[test]
+fn an_opcode_without_a_program_jams() {
+    let (mut c, mut bus) = at(0x0200, &[0x02]);
+    assert_eq!(c.tick(&mut bus), Tick::Jammed);
+    assert_eq!(c.jammed, Some(0x02));
+    assert_eq!(c.tick(&mut bus), Tick::Jammed);
+    assert_eq!(bus.log.len(), 2, "a jammed cycle is still a bus cycle");
+    c.reset();
+    assert_eq!(c.jammed, None);
+    assert_eq!(c.tick(&mut bus), Tick::Busy);
+}
+
+#[test]
+fn nmi_edges_are_latched() {
+    let (mut c, mut bus) = at(0x0200, &[0xEA]);
+    bus.nmi = true;
+    c.tick(&mut bus);
+    assert!(c.nmi_pending);
+}
+
+/// The state a save records.
+fn saved(c: &Mos6502) -> Vec<u8> {
+    let mut w = Writer::new();
+    c.save(&mut w);
+    w.buf
+}
+
+#[test]
+fn a_save_at_every_cycle_restores_exactly() {
+    let code = [0xAD, 0x34, 0x12, 0x8D, 0x00, 0x30, 0x4C, 0x00, 0x02];
+    let mut bus0 = TestBus::new(0x0200, &code);
+    bus0.mem[0x1234] = 0x99;
+    // the reference run: RESET, then LDA abs, STA abs, JMP abs
+    let total = 7 + 4 + 4 + 3;
+    let mut reference = Mos6502::new(Variant::Nmos);
+    let mut ref_bus = bus0.clone();
+    let mut ref_ticks = vec![];
+    for _ in 0..total {
+        ref_ticks.push(reference.tick(&mut ref_bus));
+    }
+    for cut in 0..=total {
+        let mut c = Mos6502::new(Variant::Nmos);
+        let mut bus = bus0.clone();
+        let mut ticks = vec![];
+        for _ in 0..cut {
+            ticks.push(c.tick(&mut bus));
+        }
+        let buf = saved(&c);
+        let mut fresh = Mos6502::new(Variant::Ricoh2A03);
+        let mut r = Reader::new(&buf);
+        fresh.restore(&mut r);
+        assert!(r.done());
+        assert_eq!(fresh, c, "cut at cycle {cut}");
+        for _ in cut..total {
+            ticks.push(fresh.tick(&mut bus));
+        }
+        assert_eq!(ticks, ref_ticks, "cut at cycle {cut}");
+        assert_eq!(bus.log, ref_bus.log, "cut at cycle {cut}");
+        assert_eq!(saved(&fresh), saved(&reference), "cut at cycle {cut}");
+    }
+}
