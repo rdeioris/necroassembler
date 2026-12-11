@@ -4,10 +4,10 @@
 //!
 //! **A tick.** The CPU makes its cycle's bus access first (`Mos6502::tick` through `Bus`), then the
 //! chips do their share of the cycle (`Bus::after_cpu`): the PPU's three dots, the APU's cycle.
-//! On a cycle the CPU is halted (RDY low), the OAM DMA does its cycle in the CPU's place
-//! (`Bus::dma_cycle`). What the chips drive in cycle N (the PPU's NMI, the APU's IRQ) is what the
-//! CPU samples at the top of cycle N + 1, as the core's timing model wants (see `mos6502`'s
-//! module doc).
+//! On a cycle the CPU is halted (RDY low), the OAM and DMC DMAs do their cycle in the CPU's place
+//! (`Bus::dma_cycle`); the stall lane names which. What the chips drive in cycle N (the PPU's NMI,
+//! the APU's IRQ) is what the CPU samples at the top of cycle N + 1, as the core's timing model
+//! wants (see `mos6502`'s module doc).
 //!
 //! **Power-on.** The CPU runs its RESET sequence (seven cycles, then the vector at $FFFC); the
 //! PPU starts at a fixed dot (`timing::POWER_ON_DOT`), so every run is the same.
@@ -72,13 +72,14 @@ impl Machine for Nes {
         }
         let cycle = self.bus.cycle;
         let tick = self.cpu.tick(&mut self.bus);
+        let mut cause = "DMA";
         if let Tick::Stalled { addr } = tick {
-            self.bus.dma_cycle(addr);
+            cause = self.bus.dma_cycle(addr).cause();
         }
         self.last_tick = tick;
         self.bus.after_cpu();
         let bus = &self.bus;
-        trace_cycle(trace, cycle, &self.cpu, tick, "OAM DMA", &|a| {
+        trace_cycle(trace, cycle, &self.cpu, tick, cause, &|a| {
             use crate::mos6502::Mos6502Bus;
             bus.peek(a)
         });
@@ -138,6 +139,15 @@ impl Machine for Nes {
         m.extend(self.bus.cart.memories_mut());
         m.extend(self.bus.ppu.memories_mut());
         m
+    }
+
+    /// The APU's sample, every `timing::SAMPLE_CYCLES` cycles.
+    fn take_sample(&mut self) -> Option<(i16, i16)> {
+        self.bus.apu.sample.take()
+    }
+
+    fn samples_before(&self, cycle: u64) -> usize {
+        (cycle / timing::SAMPLE_CYCLES) as usize
     }
 
     /// Ports 0 and 1 are pads 1 and 2: their buttons, 1 = pressed, bit 0 A, 1 B, 2 Select, 3 Start,
@@ -288,6 +298,82 @@ mod tests {
                 assert_eq!(n.bus.ppu.oam.read8(i), 255 - i as u8);
             }
         }
+    }
+
+    /// Runs `prefix`, then a DMC sample of `len` bytes (`$4013` = len / 16) at rate 15 (54 cycles a
+    /// bit) started by a $4015 write, then a JMP to itself, for `cycles`: the lengths of the runs of halted
+    /// cycles, and the stall lane's texts.
+    fn dmc_dma(prefix: &[u8], len16: u8, cycles: u64) -> (Vec<u64>, Vec<String>) {
+        let mut code = prefix.to_vec();
+        // LDA #$0F; STA $4010; LDA #0; STA $4012; LDA #len16; STA $4013; LDA #$10; STA $4015
+        code.extend([0xA9, 0x0F, 0x8D, 0x10, 0x40, 0xA9, 0x00, 0x8D, 0x12, 0x40]);
+        code.extend([0xA9, len16, 0x8D, 0x13, 0x40, 0xA9, 0x10, 0x8D, 0x15, 0x40]);
+        // JMP *: reads only, so no write delays a halt
+        let at = 0xC000 + code.len() as u16;
+        code.extend([0x4C, at as u8, (at >> 8) as u8]);
+        let mut n = Nes::new(&rom(&code)).unwrap();
+        let mut t = Trace::on();
+        let (mut runs, mut run) = (vec![], 0);
+        for _ in 0..cycles {
+            n.tick(&mut t);
+            if matches!(n.last_tick, Tick::Stalled { .. }) {
+                run += 1;
+            } else if run > 0 {
+                runs.push(run);
+                run = 0;
+            }
+        }
+        let texts = t.runs.iter().filter(|r| r.lane == crate::Lane::Stall).map(|r| r.text.clone()).collect();
+        (runs, texts)
+    }
+
+    #[test]
+    fn a_dmc_load_dma_stalls_3_cycles_and_a_reload_4() {
+        // 17 bytes: the load fills the buffer, then each byte the output unit takes is reloaded
+        let (runs, texts) = dmc_dma(&[], 1, 54 * 8 * 20);
+        assert_eq!(runs.len(), 17, "{runs:?}");
+        assert_eq!(runs[0], 3, "the load");
+        assert!(runs[1..].iter().all(|&r| r == 4), "the reloads: {runs:?}");
+        assert!(texts.iter().all(|t| t.starts_with("DMC DMA")), "{texts:?}");
+        // a load is the same with the write on the other parity
+        let (runs, _) = dmc_dma(&[0xA5, 0x00], 0, 100);
+        assert_eq!(runs, [3]);
+    }
+
+    #[test]
+    fn a_dmc_fetch_during_oam_dma_costs_2_cycles() {
+        // the sample plays from the start; OAM DMA in a loop: LDA #2; STA $4014; JMP back
+        let mut stalls = vec![];
+        for nops in 0..4u8 {
+            let mut code = vec![0xEA; nops as usize];
+            code.extend([0xA9, 0x0F, 0x8D, 0x10, 0x40, 0xA9, 0x00, 0x8D, 0x12, 0x40, 0xA9, 0xFF, 0x8D, 0x13, 0x40]);
+            code.extend([0xA9, 0x10, 0x8D, 0x15, 0x40]);
+            let at = 0xC000 + code.len() as u16;
+            code.extend([0xA9, 0x02, 0x8D, 0x14, 0x40, 0x4C, at as u8, (at >> 8) as u8]);
+            let mut n = Nes::new(&rom(&code)).unwrap();
+            let mut t = Trace::on();
+            let (mut run, mut runs) = (0u64, vec![]);
+            for _ in 0..20_000 {
+                n.tick(&mut t);
+                if matches!(n.last_tick, Tick::Stalled { .. }) {
+                    run += 1;
+                } else if run > 0 {
+                    runs.push(run);
+                    run = 0;
+                }
+            }
+            stalls.extend(runs);
+            let both =
+                t.runs.iter().filter(|r| r.lane == crate::Lane::Stall).any(|r| r.text.contains("DMC DMA and OAM"));
+            assert!(both, "a cycle both DMAs worked on");
+        }
+        // each OAM DMA is 513 or 514 cycles, plus usually 2 for a DMC fetch inside it (1 or 3 near
+        // its end); a fetch every 432 cycles lands in most of the 522-cycle loops
+        let oam: Vec<u64> = stalls.iter().copied().filter(|&r| r > 500).collect();
+        assert!(oam.iter().all(|&r| (513..=517).contains(&r)), "{oam:?}");
+        let count = |n| oam.iter().filter(|&&r| r == n).count();
+        assert!(count(515) > oam.len() / 2, "{oam:?}");
+        assert!(count(517) > 0, "a fetch at the end: 514 + 3");
     }
 
     #[test]

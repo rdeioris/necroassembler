@@ -39,11 +39,42 @@ pub const POWER_ON_DOT: u32 = 31;
 /// when the PPU is warm"; this takes the cold PPU's 30 ms of CPU cycles, for every bit.
 pub const PPU_OPEN_BUS_DECAY: u64 = CPU_HZ * 3 / 100;
 
-/// OAM DMA's get (read) cycles are the CPU cycles with this parity, counted from power-on; its put
-/// (write) cycles the others. ESTIMATE: the NESdev wiki's "DMA" puts gets on the first half of an
-/// APU cycle and puts on the second, and says the CPU and the APU power up in either of the two
+/// The APU's "get" cycles (the first half of an APU cycle, two CPU cycles) are the CPU cycles with
+/// this parity, counted from power-on; the "put" cycles (the second half) the others. DMA reads on
+/// get cycles and writes on put cycles; the pulses' timers count on get cycles.
+/// ESTIMATE: the NESdev wiki's "DMA" says the CPU and the APU power up in either of the two
 /// alignments at random; this picks the one with gets on even cycles.
-pub const OAM_DMA_GET_PARITY: u64 = 0;
+pub const GET_PARITY: u64 = 0;
+
+/// A $4017 write takes effect this many CPU cycles after the write's cycle: 3 when written on a get
+/// cycle, 4 on a put cycle. ESTIMATE: the wiki's "APU Frame Counter" says 3 if the write is
+/// "during an APU cycle" and 4 if it is between two; which of get and put that is, it doesn't say.
+pub const FRAME_WRITE_DELAY: [u64; 2] = [3, 4];
+
+/// The frame counter's steps in CPU cycles after it is reset (the wiki's "APU Frame Counter": APU
+/// cycles 3728.5, 7456.5, 11185.5, 14914, 14914.5, 14915 and 18640.5, 18641). The 4-step sequence:
+/// a quarter frame, a quarter and a half, a quarter, then the IRQ flag on three cycles in a row, the
+/// second with a quarter and a half; it restarts on the third. The 5-step sequence has no IRQ, its
+/// last quarter and half at 37,281, and restarts at 37,282.
+pub const FRAME_STEPS_4: [u32; 4] = [7457, 14913, 22371, 29829];
+/// The 4-step sequence's cycles that set the frame IRQ flag.
+pub const FRAME_IRQ_4: [u32; 3] = [29828, 29829, 29830];
+/// The 4-step sequence restarts (its cycle 0) on this cycle.
+pub const FRAME_PERIOD_4: u32 = 29830;
+/// The 5-step sequence's quarter frames; the second and the fourth are half frames too.
+pub const FRAME_STEPS_5: [u32; 4] = [7457, 14913, 22371, 37281];
+/// The 5-step sequence restarts on this cycle.
+pub const FRAME_PERIOD_5: u32 = 37282;
+
+/// The noise channel's periods in CPU cycles (NTSC; the wiki's "APU Noise").
+pub const NOISE_PERIODS: [u16; 16] = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068];
+/// The DMC's periods in CPU cycles (NTSC; the wiki's "APU DMC").
+pub const DMC_RATES: [u16; 16] = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54];
+
+/// CPU cycles per audio sample: 1,789,773 / 40 = 44,744 Hz.
+pub const SAMPLE_CYCLES: u64 = 40;
+/// The audio sample rate.
+pub const SAMPLE_RATE: u32 = 44_744;
 
 /// The pre-render line's dot whose rendering state decides an odd frame's skipped dot: with
 /// rendering on at this dot of an odd frame, the line ends after dot 339 (the wiki's "PPU frame

@@ -16,10 +16,11 @@
 //! RAM, VRAM, CRAM, VSRAM and the frame buffer to DIR as ram.bin, vram.bin, cram.bin, vsram.bin
 //! and frame.bin (320x240 big-endian words: bits 8-0 BBBGGGRRR, bits 10-9 the shade).
 //!
-//!     necro-vm nes ROM.NES [--frames N] [--dump-frame OUT.PPM] [--ram FILE]
+//!     necro-vm nes ROM.NES [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--wav FILE]
 //!
 //! Runs the NES from power-on until the PPU has begun N frames (default 2), then writes the frame
-//! buffer as a PPM (the 2C02's colours from `nes::palette`) and the 2 KB of RAM.
+//! buffer as a PPM (the 2C02's colours from `nes::palette`), the 2 KB of RAM, and the APU's samples
+//! (one every 40 CPU cycles) as a 16-bit stereo 44 744 Hz WAV.
 
 use necro_vm::genesis::timing::{LINES, MCLK_PER_CPU, MCLK_PER_LINE};
 use necro_vm::genesis::Genesis;
@@ -102,7 +103,7 @@ fn genesis(args: &[String]) {
 }
 
 fn nes(args: &[String]) {
-    const USAGE: &str = "usage: necro-vm nes ROM.NES [--frames N] [--dump-frame OUT.PPM] [--ram FILE]";
+    const USAGE: &str = "usage: necro-vm nes ROM.NES [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--wav FILE]";
     let Some(rom) = args.first() else { fail(USAGE) };
     let opt = options(&args[1..]);
     let rom = std::fs::read(rom).unwrap_or_else(|e| fail(&format!("{rom}: {e}")));
@@ -110,8 +111,12 @@ fn nes(args: &[String]) {
         opt.get("frames").map(|c| c.parse().unwrap_or_else(|_| fail("--frames: not a number"))).unwrap_or(2);
     let mut nes = Nes::new(&rom).unwrap_or_else(|e| fail(&e));
     let mut trace = Trace::default();
+    let mut audio = vec![];
     while nes.bus.ppu.frame_count < frames {
         nes.tick(&mut trace);
+        if let Some((l, r)) = nes.take_sample() {
+            audio.extend([l, r]);
+        }
         if let Some(why) = nes.halted() {
             eprintln!("necro-vm: stopped at cycle {}: {why}", nes.cycle());
             break;
@@ -122,6 +127,10 @@ fn nes(args: &[String]) {
     }
     if let Some(p) = opt.get("ram") {
         std::fs::write(p, nes.bus.ram.bytes()).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("wav") {
+        let w = wav(&audio, necro_vm::nes::timing::SAMPLE_RATE);
+        std::fs::write(p, w).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
     }
 }
 
@@ -194,12 +203,12 @@ fn main() {
         std::fs::write(p, psx.sys.ram.bytes()).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
     }
     if let Some(p) = opt.get("wav") {
-        std::fs::write(p, wav(&audio)).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+        std::fs::write(p, wav(&audio, 44_100)).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
     }
 }
 
 /// A 16-bit stereo 44 100 Hz WAV file of interleaved left, right samples.
-fn wav(samples: &[i16]) -> Vec<u8> {
+fn wav(samples: &[i16], rate: u32) -> Vec<u8> {
     let data = samples.len() as u32 * 2;
     let mut w = Vec::with_capacity(44 + data as usize);
     w.extend(b"RIFF");
@@ -208,8 +217,8 @@ fn wav(samples: &[i16]) -> Vec<u8> {
     w.extend(16u32.to_le_bytes());
     w.extend(1u16.to_le_bytes()); // PCM
     w.extend(2u16.to_le_bytes()); // channels
-    w.extend(44_100u32.to_le_bytes());
-    w.extend((44_100u32 * 4).to_le_bytes()); // bytes a second
+    w.extend(rate.to_le_bytes());
+    w.extend((rate * 4).to_le_bytes()); // bytes a second
     w.extend(4u16.to_le_bytes()); // bytes a frame
     w.extend(16u16.to_le_bytes()); // bits a sample
     w.extend(b"data");
@@ -230,7 +239,7 @@ mod tests {
 
     #[test]
     fn a_wav_header_and_the_samples_after_it() {
-        let w = wav(&[1, -1, 0x1234, 0]);
+        let w = wav(&[1, -1, 0x1234, 0], 44_100);
         assert_eq!(&w[..4], b"RIFF");
         assert_eq!(u32::from_le_bytes(w[4..8].try_into().unwrap()), 36 + 8);
         assert_eq!(&w[8..16], b"WAVEfmt ");

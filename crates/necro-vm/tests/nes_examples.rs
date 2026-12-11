@@ -65,3 +65,28 @@ fn sprites_draws_its_ghosts() {
 fn split_scrolls_below_the_sprite_0_hit() {
     assert_eq!(frame_hash("split.s", 10), 16967428554985999376);
 }
+
+/// audio.s's first second: listened to by its waveform, 2026-12-11 (`necro-vm nes audio.nes --frames
+/// 300 --wav audio.wav`): every row of the song's pulse and triangle notes is at its period's
+/// frequency (1,789,773 / 16 / (t + 1) for the pulses, / 32 for the triangle), decaying with its
+/// envelope, the drums between. The hash is of the samples, left and right.
+#[test]
+fn audio_plays_its_song() {
+    let rom = assemble_for("nes", "examples/nes/audio.s");
+    let mut nes = Nes::new(&rom).unwrap();
+    let mut t = Trace::default();
+    let mut samples = vec![];
+    while nes.cycle() < timing::CPU_HZ {
+        nes.tick(&mut t);
+        if let Some((l, r)) = nes.take_sample() {
+            assert_eq!(l, r);
+            samples.extend([l, r]);
+        }
+    }
+    assert_eq!(samples.len() as u64, 2 * timing::CPU_HZ / timing::SAMPLE_CYCLES);
+    assert_eq!(nes.samples_before(nes.cycle()) * 2, samples.len());
+    let (lo, hi) = (samples.iter().min().unwrap(), samples.iter().max().unwrap());
+    assert!(hi - lo > 10_000, "not silent: {lo}..{hi}");
+    let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    assert_eq!(necro_vm::fnv64(necro_vm::FNV_START, &bytes), 10163516661481339085);
+}

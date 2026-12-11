@@ -63,7 +63,10 @@ pub fn trace_cycle(trace: &mut Trace, cycle: u64, cpu: &Mos6502, tick: Tick, sta
         p => trace.span(Lane::Mos6502, cycle, "interrupt", start, || sequence(p).unwrap_or("").to_uppercase()),
     }
     if let Tick::Stalled { addr } = tick {
-        trace.span(Lane::Stall, cycle, "stall", addr as u64, || format!("{stall}: read at {addr:04X} held"));
+        // a change of cause starts a new run
+        let cause = stall.bytes().fold(0u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01B3));
+        let key = (cause << 16) | addr as u64;
+        trace.span(Lane::Stall, cycle, "stall", key, || format!("{stall}: read at {addr:04X} held"));
     } else {
         let b = cpu.last;
         let (kind, text) = bus_kind(b.kind);
