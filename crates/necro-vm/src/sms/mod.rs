@@ -35,6 +35,7 @@
 
 pub mod breakpoint;
 pub mod bus;
+pub mod io;
 pub mod lanes;
 pub mod mapper;
 pub mod options;
@@ -102,7 +103,7 @@ impl Sms {
         let mut sys = System::new(rom, opts);
         sys.vdp_regs = VDP_START;
         sys.memctl = MEMCTL_START;
-        sys.ioctl = IOCTL_START;
+        sys.io.ctl = IOCTL_START;
         sys.mapper.regs = MAPPER_START;
         sys.ram.write_slice(START_SP as usize & 0x1FFF, &TRAMPOLINE);
         sys.ram.write_slice(0x1FFC, &MAPPER_START);
@@ -202,6 +203,13 @@ impl Machine for Sms {
         self.sys.happened = Happened::default();
         self.retired = None;
         self.retired_source = None;
+        let (changes, pause) = self.sys.io.changes(&self.opts);
+        for text in changes {
+            trace.point(Lane::Pad, self.cycle, "buttons", || text);
+        }
+        if pause {
+            trace.point(Lane::Irq, self.cycle, "nmi", || "NMI pulled: Pause pressed".into());
+        }
         // the VDP, then the sound chips (their tasks), then the Z80
         self.z80_tick(trace);
         self.cycle += 1;
@@ -220,6 +228,13 @@ impl Machine for Sms {
 
     fn halted(&self) -> Option<String> {
         self.halted.clone()
+    }
+
+    /// Port 0 pad 1, port 1 pad 2 (bits 0 Up, 1 Down, 2 Left, 3 Right, 4 button 1, 5 button 2),
+    /// port 2 the console (bit 0 Pause, Start on the Game Gear; bit 1 Reset); 1 = pressed. Pause
+    /// pulls NMI while held: the Z80 takes it once per press.
+    fn input(&mut self, port: u32, value: u32) {
+        self.sys.io.input(port, value);
     }
 
     fn take_sample(&mut self) -> Option<(i16, i16)> {
@@ -296,7 +311,7 @@ mod tests {
         assert_eq!(m.sys.ram.bytes()[0x1FFC..], MAPPER_START);
         assert_eq!(m.sys.ram.bytes().iter().filter(|&&b| b != 0).count(), 5, "the rest is 0");
         assert_eq!(
-            (m.sys.memctl, m.sys.ioctl, m.sys.mapper.regs, m.sys.vdp_regs),
+            (m.sys.memctl, m.sys.io.ctl, m.sys.mapper.regs, m.sys.vdp_regs),
             (0xAB, 0xFF, [0, 0, 1, 2], VDP_START)
         );
     }
@@ -412,6 +427,39 @@ mod tests {
         assert_eq!(m.cpu.a(), 0xBB, "LD A,(nn) still in progress");
     }
 
+    #[test]
+    fn pause_is_taken_once_per_press() {
+        // LD HL,$C000; JR $; at $0066: INC (HL); RETN
+        let mut code = vec![0u8; 0x70];
+        code[..5].copy_from_slice(&[0x21, 0x00, 0xC0, 0x18, 0xFE]);
+        code[0x66..0x69].copy_from_slice(&[0x34, 0xED, 0x45]);
+        let mut m = Sms::new(&rom(&code), Options::default()).unwrap();
+        let mut t = Trace::on();
+        let run = |m: &mut Sms, t: &mut Trace, n| {
+            for _ in 0..n {
+                m.tick(t);
+            }
+        };
+        run(&mut m, &mut t, 100);
+        m.input(2, 1);
+        run(&mut m, &mut t, 1000);
+        assert_eq!(m.sys.ram.read8(0), 1, "held: once");
+        m.input(2, 0);
+        run(&mut m, &mut t, 100);
+        m.input(2, 1);
+        run(&mut m, &mut t, 100);
+        assert_eq!(m.sys.ram.read8(0), 2);
+        let irq: Vec<&str> = t.points.iter().filter(|p| p.lane == Lane::Irq).map(|p| p.text.as_str()).collect();
+        assert_eq!(irq, ["NMI pulled: Pause pressed"; 2]);
+        let pad: Vec<&str> = t.points.iter().filter(|p| p.lane == Lane::Pad).map(|p| p.text.as_str()).collect();
+        assert_eq!(pad, ["Pause pressed", "Pause released", "Pause pressed"]);
+        let gg = Options { model: Model::Gg, ..Options::default() };
+        let mut g = Sms::new(&rom(&code), gg).unwrap();
+        g.input(2, 1);
+        run(&mut g, &mut t, 1000);
+        assert_eq!(g.sys.ram.read8(0), 0, "the Game Gear has no NMI");
+    }
+
     /// `a` and a machine restored from its snapshot run on alike.
     fn replay(a: &mut Sms, rom: &[u8]) {
         let mut w = Writer::new();
@@ -494,7 +542,7 @@ mod tests {
         let mut m = Sms::new(&bios, Options::default()).unwrap();
         m.cpu = Z80::new();
         m.sys.ram.write_slice(0, &(0..0x2000u32).map(|k| (k * 7 + 5) as u8).collect::<Vec<_>>());
-        (m.sys.memctl, m.sys.ioctl, m.sys.mapper.regs) = (0, 0, [9, 9, 9, 9]);
+        (m.sys.memctl, m.sys.io.ctl, m.sys.mapper.regs) = (0, 0, [9, 9, 9, 9]);
         let mut t = Trace::default();
         while m.retired() != Some(0xDFF2) {
             m.tick(&mut t);
@@ -512,8 +560,8 @@ mod tests {
         assert_eq!((c.iff1, c.iff2, c.halted, c.program()), (false, false, false, Program::Next));
         assert_eq!(m.sys.ram.bytes(), want.sys.ram.bytes());
         assert_eq!(
-            (m.sys.memctl, m.sys.ioctl, &m.sys.mapper.regs),
-            (want.sys.memctl, want.sys.ioctl, &want.sys.mapper.regs)
+            (m.sys.memctl, m.sys.io.ctl, &m.sys.mapper.regs),
+            (want.sys.memctl, want.sys.io.ctl, &want.sys.mapper.regs)
         );
         // the VDP's registers: its eleven writes, value then CMD_REG | n, are the start values
         let table = bios.windows(2).position(|p| p == [VDP_START[0], 0x80]).expect("the register table");

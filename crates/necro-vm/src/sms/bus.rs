@@ -21,15 +21,24 @@
 //! The source of each instruction's opcode fetch (`Source`: the ROM offset, so the bank, the RAM or
 //! the cartridge RAM) is kept for the `Z80` lane and the line key (`System::instr_source`).
 //!
-//! The I/O ports are decoded by `decode_port`, as the spec's table says per model; for now every
-//! read gives $FF and the only writes kept are port $3E's and $3F's values (the VDP, the PSG, the
-//! pads and the FM unit fill the rest in with their tasks). There are no wait states: every access
-//! answers `Ready`. BUSREQ is never asserted; the INT and NMI lines are low for now; an interrupt
-//! acknowledge reads $FF (the bus is pulled up).
+//! The I/O ports are decoded by `decode_port`, as the spec's table says per model. Port $3E is
+//! kept (above), the I/O chip's ports $3F, $DC and $DD and the Game Gear's $00-$06 are `io.rs`'s.
+//! The VDP's ports, the counters, the PSG and the FM unit read $FF and ignore writes until their
+//! tasks. A port that is write-only or has nothing behind it reads $FF and is an `unmapped` access:
+//! $00-$3F (SMS Power's IOPortMap: $FF on the Master System II, open bus on the first Master
+//! System, $FF here too), the Game Gear's $07-$3F, and on the Game Gear $C0-$FF but for $C0/$DC
+//! and $C1/$DD (SMS Power's PeripheralPorts: in Game Gear mode $DC and $DD mirror only at $C0 and
+//! $C1). With the FM unit, a read of $F0 or $F1 is the pads' $DC or $DD (SMS Power's IOPortMap:
+//! the YM2413's ports are write only).
+//!
+//! There are no wait states: every access answers `Ready`. BUSREQ is never asserted; the INT line
+//! is low for now; NMI is the Pause button (`io.rs`); an interrupt acknowledge reads $FF (the bus is
+//! pulled up).
 //!
 //! Each access is a one-tick run on the `bus` lane, at the T-state the Z80 makes it: what it was
 //! (fetch, read, write, in, out), the address or port, the value and the device.
 
+use super::io::Io;
 use super::mapper::{Mapper, Source, CART_RAM_SIZE};
 use super::options::{Model, Options};
 use crate::z80::{Access, Program, Table, Z80Bus};
@@ -67,6 +76,8 @@ pub enum Port {
     /// The Game Gear's ports $00-$06: Start and the region, the serial port's registers, the PSG's
     /// stereo.
     Gg(u8),
+    /// Nothing: the Game Gear's $C0-$FF other than $C0, $C1, $DC and $DD.
+    None,
 }
 
 impl Port {
@@ -87,6 +98,7 @@ impl Port {
             Port::Gg(0) => "GG Start/region".into(),
             Port::Gg(6) => "GG stereo".into(),
             Port::Gg(n) => format!("GG serial ${n:02X}"),
+            Port::None => "nothing".into(),
         }
     }
 }
@@ -95,8 +107,14 @@ impl Port {
 /// The Master System decodes A7, A6 and A0 only; with the FM unit $F0-$F2 come first; the Game
 /// Gear decodes $00-$06 fully.
 pub fn decode_port(opts: &Options, port: u8) -> Port {
-    if opts.model == Model::Gg && port <= 6 {
-        return Port::Gg(port);
+    if opts.model == Model::Gg {
+        match port {
+            0..=6 => return Port::Gg(port),
+            0xC0 | 0xDC => return Port::IoA,
+            0xC1 | 0xDD => return Port::IoB,
+            0xC2..=0xFF => return Port::None,
+            _ => {}
+        }
     }
     if opts.fm {
         match port {
@@ -146,8 +164,8 @@ pub struct System {
     pub vdp_regs: [u8; VDP_REGS],
     /// Port $3E, memory control, as last written.
     pub memctl: u8,
-    /// Port $3F, I/O control, as last written.
-    pub ioctl: u8,
+    /// The pads, the console's buttons, port $3F, the Game Gear's $00-$06.
+    pub io: Io,
     /// Where the opcode of the instruction in progress was fetched from.
     pub instr_source: Source,
     /// The cycle the instruction on the `Z80` lane began on: the key of its run.
@@ -165,7 +183,7 @@ impl System {
             mapper: Mapper::new(rom.len()),
             vdp_regs: [0; VDP_REGS],
             memctl: 0,
-            ioctl: 0,
+            io: Io::new(),
             instr_source: Source::None,
             run_start: 0,
             happened: Happened::default(),
@@ -242,21 +260,56 @@ impl System {
         (addr >= 0xFFFC).then(|| self.mapper.write(addr as usize - 0xFFFC, v))
     }
 
-    /// A read of I/O port `p`. Nothing answers yet: $FF (the VDP, the counters, the pads and the
-    /// FM unit's control register come with their tasks).
-    pub fn port_read(&mut self, p: Port) -> u8 {
-        let _ = p;
-        0xFF
+    /// The I/O chip is enabled (port $3E bit 2 clear; always on the Game Gear).
+    pub fn io_on(&self) -> bool {
+        self.opts.model == Model::Gg || self.memctl & 0x04 == 0
     }
 
-    /// A write of `v` to I/O port `p`. Only $3E and $3F are kept (the Game Gear has no $3E);
-    /// the rest come with their tasks.
-    pub fn port_write(&mut self, p: Port, v: u8) {
+    /// A read of I/O port `port`, decoded as `p`. The VDP, the counters and the FM unit's control
+    /// register read $FF until their tasks.
+    pub fn port_read(&mut self, port: u8, p: Port) -> u8 {
+        let nothing = |why: &str| Some(format!("in ${port:02X}: nothing: {why}"));
+        let (v, unmapped) = match p {
+            Port::MemCtl | Port::IoCtl => (0xFF, nothing("ports $00-$3F are written only")),
+            Port::None => (0xFF, nothing("the Game Gear decodes $C0, $C1, $DC and $DD only")),
+            Port::IoA | Port::IoB | Port::FmAddr | Port::FmData if !self.io_on() => {
+                (0xFF, nothing("the I/O chip is disabled (port $3E)"))
+            }
+            Port::IoA | Port::FmAddr => (self.io.read_a(&self.opts), None),
+            Port::IoB | Port::FmData => (self.io.read_b(&self.opts), None),
+            Port::Gg(0) => (self.io.read_gg_start(&self.opts), None),
+            Port::Gg(6) => (self.io.stereo, None),
+            Port::Gg(n) => (self.io.serial[n as usize - 1], None),
+            Port::VCounter | Port::HCounter | Port::VdpData | Port::VdpCtrl | Port::FmCtrl => (0xFF, None),
+        };
+        if unmapped.is_some() {
+            self.happened.unmapped = unmapped;
+        }
+        v
+    }
+
+    /// A write of `v` to I/O port `p`: $3E (not on the Game Gear), $3F and the Game Gear's $01-$06
+    /// are kept (the VDP, the PSG and the FM unit come with their tasks). Returns whether TH rose.
+    pub fn port_write(&mut self, p: Port, v: u8) -> bool {
         match p {
             Port::MemCtl if self.opts.model != Model::Gg => self.memctl = v,
-            Port::IoCtl => self.ioctl = v,
+            Port::IoCtl => {
+                if self.io.write_ctl(v, &self.opts) {
+                    self.latch_h();
+                    return true;
+                }
+            }
+            Port::Gg(6) => self.io.stereo = v,
+            Port::Gg(n @ 1..=5) => self.io.serial[n as usize - 1] = v,
             _ => {}
         }
+        false
+    }
+
+    /// TH rose: the VDP latches its H counter. A stub until the VDP's counters (Task 9): the latch
+    /// is only noted (`Io::h_latched`).
+    pub fn latch_h(&mut self) {
+        self.io.h_latched = true;
     }
 }
 
@@ -266,7 +319,7 @@ impl Component for System {
     fn save(&self, w: &mut Writer) {
         w.bytes(&self.vdp_regs);
         w.u8(self.memctl);
-        w.u8(self.ioctl);
+        self.io.save(w);
         self.mapper.save(w);
         self.instr_source.save(w);
         w.u64(self.run_start);
@@ -275,7 +328,7 @@ impl Component for System {
     fn restore(&mut self, r: &mut Reader) {
         self.vdp_regs.copy_from_slice(r.bytes());
         self.memctl = r.u8();
-        self.ioctl = r.u8();
+        self.io.restore(r);
         self.mapper.restore(r);
         self.instr_source = Source::restore(r);
         self.run_start = r.u64();
@@ -349,16 +402,38 @@ impl Z80Bus for Side<'_> {
     }
 
     fn io_read(&mut self, port: u16) -> Access {
-        let p = decode_port(&self.sys.opts, port as u8);
-        let v = self.sys.port_read(p);
-        self.note("in", || format!("in ${:02X} = {v:02X} ({})", port as u8, p.name()));
+        let port = port as u8;
+        let p = decode_port(&self.sys.opts, port);
+        let v = self.sys.port_read(port, p);
+        self.note("in", || format!("in ${port:02X} = {v:02X} ({})", p.name()));
+        if self.sys.io_on() {
+            match p {
+                Port::IoA | Port::FmAddr => self.trace.point(Lane::Pad, self.cycle, "read", || {
+                    format!("read $DC = {v:02X}: {}", Io::read_text(false, v))
+                }),
+                Port::IoB | Port::FmData => self
+                    .trace
+                    .point(Lane::Pad, self.cycle, "read", || format!("read $DD = {v:02X}: {}", Io::read_text(true, v))),
+                Port::Gg(0) => self.trace.point(Lane::Pad, self.cycle, "read", || {
+                    format!("read $00 = {v:02X}: Start {}", if v & 0x80 == 0 { "pressed" } else { "up" })
+                }),
+                _ => {}
+            }
+        }
         Access::Ready(v)
     }
 
     fn io_write(&mut self, port: u16, v: u8) -> Access {
-        let p = decode_port(&self.sys.opts, port as u8);
-        self.sys.port_write(p, v);
-        self.note("out", || format!("out ${:02X} = {v:02X} ({})", port as u8, p.name()));
+        let port = port as u8;
+        let p = decode_port(&self.sys.opts, port);
+        let rose = self.sys.port_write(p, v);
+        self.note("out", || format!("out ${port:02X} = {v:02X} ({})", p.name()));
+        if p == Port::IoCtl {
+            self.trace.point(Lane::Pad, self.cycle, "ioctl", || {
+                let latch = if rose { "; TH rose: the H counter latched" } else { "" };
+                format!("$3F = {v:02X}: {}{latch}", Io::ctl_text(v))
+            });
+        }
         Access::Ready(0)
     }
 
@@ -367,7 +442,7 @@ impl Z80Bus for Side<'_> {
     }
 
     fn nmi(&self) -> bool {
-        false
+        self.sys.io.nmi(&self.sys.opts)
     }
 
     fn busreq(&self) -> bool {
@@ -583,9 +658,119 @@ mod tests {
         assert_eq!(side.io_read(0x12BE), Access::Ready(0xFF));
         side.io_write(0x003E, 0xAB);
         side.io_write(0x003F, 0xF5);
-        assert_eq!((s.memctl, s.ioctl), (0xAB, 0xF5));
+        assert_eq!((s.memctl, s.io.ctl), (0xAB, 0xF5));
         let texts: Vec<&str> = t.runs.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(texts, ["in $BE = FF (VDP data)", "out $3E = AB (memory control)", "out $3F = F5 (I/O control)"]);
+    }
+
+    /// `port` read on `opts`'s machine: the value and the `unmapped` happening.
+    fn read_port(s: &mut System, port: u8) -> (u8, Option<String>) {
+        s.happened = Happened::default();
+        let mut t = Trace::default();
+        let v = match (Side { sys: s, trace: &mut t, cycle: 0, program: Program::Next }).io_read(port as u16) {
+            Access::Ready(v) => v,
+            a => panic!("{a:?}"),
+        };
+        (v, s.happened.unmapped.take())
+    }
+
+    #[test]
+    fn unused_ports_read_ff_and_are_unmapped() {
+        let mut s = System::new(&[], opts(Model::Sms1, false));
+        for port in [0x00, 0x3E, 0x3F, 0x21] {
+            let (v, u) = read_port(&mut s, port);
+            assert_eq!((v, u.unwrap()), (0xFF, format!("in ${port:02X}: nothing: ports $00-$3F are written only")));
+        }
+        assert_eq!(read_port(&mut s, 0xDC), (0xFF, None), "the pads");
+        assert_eq!(read_port(&mut s, 0xBE), (0xFF, None), "the VDP, not unmapped");
+        let mut g = System::new(&[], opts(Model::Gg, false));
+        assert_eq!(read_port(&mut g, 0x07).1.unwrap(), "in $07: nothing: ports $00-$3F are written only");
+        assert_eq!(
+            read_port(&mut g, 0xC2).1.unwrap(),
+            "in $C2: nothing: the Game Gear decodes $C0, $C1, $DC and $DD only"
+        );
+        assert_eq!(read_port(&mut g, 0xDE).0, 0xFF);
+        for port in [0xC0, 0xC1, 0xDC, 0xDD] {
+            assert_eq!(read_port(&mut g, port), (0xFF, None), "${port:02X}");
+        }
+    }
+
+    #[test]
+    fn port_3e_bit_2_disables_the_pads() {
+        let mut s = System::new(&[], opts(Model::Sms2, false));
+        s.io.input(0, 0x3F);
+        s.memctl = 0xAB;
+        assert_eq!(read_port(&mut s, 0xDC), (0xC0, None));
+        s.memctl = 0xAF;
+        assert_eq!(
+            read_port(&mut s, 0xDC),
+            (0xFF, Some("in $DC: nothing: the I/O chip is disabled (port $3E)".into()))
+        );
+        assert_eq!(read_port(&mut s, 0xDD).0, 0xFF);
+        let mut g = System::new(&[], opts(Model::Gg, false));
+        g.io.input(0, 0x3F);
+        g.memctl = 0xAF;
+        assert_eq!(read_port(&mut g, 0xDC), (0xC0, None), "the Game Gear ignores $3E");
+    }
+
+    #[test]
+    fn the_fm_units_ports_read_as_the_pads() {
+        let mut s = System::new(&[], opts(Model::Sms1, true));
+        s.io.input(0, 1);
+        s.io.input(1, 4);
+        assert_eq!((read_port(&mut s, 0xF0).0, read_port(&mut s, 0xF1).0), (0xFE, 0xFE));
+        assert_eq!(read_port(&mut s, 0xF2), (0xFF, None), "the audio control register: Task 19");
+    }
+
+    #[test]
+    fn the_game_gears_registers() {
+        let mut g = System::new(&[], Options { region: Region::Japan, ..opts(Model::Gg, false) });
+        assert_eq!(read_port(&mut g, 0x00).0, 0x80, "Japan, NTSC, Start up");
+        g.io.input(2, 1);
+        assert_eq!(read_port(&mut g, 0x00).0, 0x00);
+        assert_eq!((1..=6).map(|p| read_port(&mut g, p).0).collect::<Vec<_>>(), [0x7F, 0xFF, 0x00, 0xFF, 0x00, 0xFF]);
+        let mut t = Trace::default();
+        let mut side = Side { sys: &mut g, trace: &mut t, cycle: 0, program: Program::Next };
+        for p in 0..=6 {
+            side.io_write(p, 0x10 + p as u8);
+        }
+        assert_eq!((g.io.serial, g.io.stereo), ([0x11, 0x12, 0x13, 0x14, 0x15], 0x16));
+        assert_eq!(read_port(&mut g, 0x00).0, 0x00, "$00 not written");
+        assert_eq!(read_port(&mut g, 0x03).0, 0x13);
+    }
+
+    #[test]
+    fn port_3f_th_latches_and_the_pad_lane() {
+        let mut s = System::new(&[], opts(Model::Sms2, false));
+        s.io.input(0, 0x01);
+        let mut t = Trace::on();
+        let mut side = Side { sys: &mut s, trace: &mut t, cycle: 5, program: Program::Next };
+        side.io_write(0x3F, 0x55);
+        side.io_write(0x3F, 0xF5);
+        side.io_read(0xDD);
+        side.io_read(0xDC);
+        assert!(s.io.h_latched);
+        let pad: Vec<&str> = t.points.iter().filter(|p| p.lane == Lane::Pad).map(|p| p.text.as_str()).collect();
+        assert_eq!(
+            pad,
+            [
+                "$3F = 55: port A: TR in, TH out low; port B: TR in, TH out low",
+                "$3F = F5: port A: TR in, TH out high; port B: TR in, TH out high; TH rose: the H counter latched",
+                "read $DD = FF: pad 2: none; TH A high, TH B high",
+                "read $DC = FE: pad 1: Up; pad 2: none",
+            ]
+        );
+    }
+
+    #[test]
+    fn pause_is_nmi_on_the_master_system() {
+        let mut s = System::new(&[], opts(Model::Sms2, false));
+        let mut t = Trace::default();
+        s.io.input(2, 1);
+        assert!(Side { sys: &mut s, trace: &mut t, cycle: 0, program: Program::Next }.nmi());
+        let mut g = System::new(&[], opts(Model::Gg, false));
+        g.io.input(2, 1);
+        assert!(!Side { sys: &mut g, trace: &mut t, cycle: 0, program: Program::Next }.nmi());
     }
 
     #[test]
@@ -607,7 +792,7 @@ mod tests {
     fn save_and_restore() {
         let mut a = System::new(&[], Options::default());
         a.vdp_regs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-        (a.memctl, a.ioctl, a.mapper.regs, a.run_start) = (0xAB, 0xFF, [0, 1, 2, 3], 99);
+        (a.memctl, a.io.ctl, a.mapper.regs, a.run_start) = (0xAB, 0xFF, [0, 1, 2, 3], 99);
         a.instr_source = Source::Rom(0x1234);
         let mut w = Writer::new();
         a.save(&mut w);
@@ -616,7 +801,7 @@ mod tests {
         b.restore(&mut r);
         assert!(r.done());
         assert_eq!(
-            (b.vdp_regs, b.memctl, b.ioctl, b.mapper.regs, b.run_start),
+            (b.vdp_regs, b.memctl, b.io.ctl, b.mapper.regs, b.run_start),
             (a.vdp_regs, 0xAB, 0xFF, [0, 1, 2, 3], 99)
         );
         assert_eq!(b.instr_source, Source::Rom(0x1234));

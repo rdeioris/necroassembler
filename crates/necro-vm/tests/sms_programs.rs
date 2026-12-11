@@ -10,13 +10,21 @@ use necro_vm::{Machine, Trace};
 
 /// Runs `path` on `opts`'s machine for `frames` frames, panicking on any stop, and returns it.
 fn run(path: &str, opts: Options, frames: u64) -> Sms {
+    run_with(path, opts, frames, |_, _| {})
+}
+
+/// `run`, calling `each` with the machine and the frame number before each frame.
+fn run_with(path: &str, opts: Options, frames: u64, mut each: impl FnMut(&mut Sms, u64)) -> Sms {
     let mut m = Sms::new(&assemble_for("sms", path), opts).unwrap_or_else(|e| panic!("{path}: {e}"));
     let mut t = Trace::default();
-    let cycles = frames * m.frame_ticks();
-    while m.cycle() < cycles {
-        m.tick(&mut t);
-        if let Some(s) = m.take_stop() {
-            panic!("{path} on {opts:?} stopped: {s:?}");
+    for frame in 0..frames {
+        each(&mut m, frame);
+        let end = (frame + 1) * m.frame_ticks();
+        while m.cycle() < end {
+            m.tick(&mut t);
+            if let Some(s) = m.take_stop() {
+                panic!("{path} on {opts:?} stopped: {s:?}");
+            }
         }
     }
     m
@@ -50,5 +58,85 @@ fn mapper() {
             (0x11, 0x22, 0x33)
         );
         assert_eq!(m.sys.mapper.regs, [0, 0, 1, 2]);
+    }
+}
+
+/// Every model and region (the Japanese Master System with its FM unit too).
+fn models_and_regions() -> Vec<Options> {
+    let mut v = vec![];
+    for model in Model::ALL {
+        for region in [Region::Export, Region::Japan] {
+            v.push(Options { model, video: Video::Ntsc, region, fm: false });
+        }
+    }
+    v.push(Options { model: Model::Sms1, video: Video::Ntsc, region: Region::Japan, fm: true });
+    v.push(Options { model: Model::Sms2, video: Video::Pal, region: Region::Export, fm: false });
+    v
+}
+
+#[test]
+fn ports() {
+    for opts in models_and_regions() {
+        // pad 1's Up held from the start
+        let m = run_with("tests/vm/sms/ports.s", opts, 2, |m, f| {
+            if f == 0 {
+                m.input(0, 0x01)
+            }
+        });
+        assert_eq!(result(&m), PASS, "{opts:?}: check {} failed", m.sys.ram.read8(0));
+        let got = |k: usize| m.sys.ram.read8(k);
+        let (gg, japan) = (opts.model == Model::Gg, opts.region == Region::Japan);
+        assert_eq!([got(2), got(3), got(4)], [if japan { 0x00 } else { 0xC0 }, 0x00, 0xFF], "{opts:?}: TH");
+        assert_eq!(got(5), japan as u8, "{opts:?}: the nationalisation check");
+        assert_eq!(got(6), 0xFF, "{opts:?}: in $3E");
+        let port0 = match (gg, japan) {
+            (false, _) => 0xFF,
+            (true, false) => 0xC0,
+            (true, true) => 0x80,
+        };
+        assert_eq!(got(7), port0, "{opts:?}: in $00");
+        assert_eq!([got(8), got(9)], [if gg { 0xFE } else { 0xFF }, 0xFE], "{opts:?}: $3E's I/O bit");
+        let regs: Vec<u8> = (0x0A..0x10).map(got).collect();
+        let want = if gg { vec![0x7F, 0xFF, 0x00, 0xFF, 0x00, 0xFF] } else { vec![0xFF; 6] };
+        assert_eq!(regs, want, "{opts:?}: in $01-$06");
+        assert_eq!(m.sys.io.h_latched, !japan, "{opts:?}: TH rose on an export console only");
+    }
+}
+
+#[test]
+fn pad() {
+    for opts in models() {
+        // pad 1 Up and button 1, pad 2 Down, Right and button 2, Reset, before the first tick
+        let m = run_with("tests/vm/sms/pad.s", opts, 1, |m, _| {
+            m.input(0, 0b01_0001);
+            m.input(1, 0b10_1010);
+            m.input(2, 0b10);
+        });
+        assert_eq!(result(&m), PASS, "{opts:?}: check {} failed", m.sys.ram.read8(0));
+        let want = match opts.model {
+            Model::Sms1 => [0x6E, 0xE5],
+            Model::Sms2 => [0x6E, 0xF5],
+            Model::Gg => [0xEE, 0xFF],
+        };
+        assert_eq!([m.sys.ram.read8(2), m.sys.ram.read8(3)], want, "{opts:?}");
+    }
+}
+
+#[test]
+fn pause() {
+    for opts in models() {
+        // pressed for frames 2-4 and 7-9: two presses, each held over many instructions
+        let m = run_with("tests/vm/sms/pause.s", opts, 12, |m, f| match f {
+            2 | 7 => m.input(2, 1),
+            5 | 10 => m.input(2, 0),
+            _ => {}
+        });
+        let count = m.sys.ram.read8(2);
+        if opts.model == Model::Gg {
+            assert_eq!((count, result(&m)), (0, 0), "the Game Gear has no NMI");
+        } else {
+            assert_eq!(result(&m), PASS, "{opts:?}: check {} failed", m.sys.ram.read8(0));
+            assert_eq!(count, 2, "{opts:?}: once per press");
+        }
     }
 }
