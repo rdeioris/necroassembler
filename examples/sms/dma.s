@@ -111,6 +111,8 @@ main:
 
         XOR A
         LD (ticks),A
+        IN A,(VDPCTRL)          ; clear the frame interrupt flagged while the display was off:
+                                ; with it pending, the interrupt would come at once, mid-picture
         LD A,$E0
         OUT (VDPCTRL),A
         LD A,CMD_REG|1

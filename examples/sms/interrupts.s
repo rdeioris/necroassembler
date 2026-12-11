@@ -192,6 +192,8 @@ main:
         INC HL
         DJNZ .zero
 
+        IN A,(VDPCTRL)          ; clear the interrupts flagged while they were off: with
+                                ; one pending, it would come at once, mid-picture
         ; both interrupts on: register 0 bit 4 (line), register 1 bit 5 (frame)
         LD A,$14
         OUT (VDPCTRL),A
