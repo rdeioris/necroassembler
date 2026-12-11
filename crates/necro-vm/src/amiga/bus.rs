@@ -132,6 +132,8 @@ pub struct Happened {
     pub dma_write: Option<(u32, u16)>,
     /// BLTSIZE was written, by the 68000 or the copper: a blit starts with this size.
     pub blit: Option<u16>,
+    /// The level on the 68000's IPL lines changed to this.
+    pub ipl: Option<u8>,
 }
 
 /// Everything outside the 68000.
@@ -260,7 +262,7 @@ impl System {
         let a = &self.agnus;
         self.denise.tick(a.v, a.h, self.cycle % TICKS_PER_CCK != 0, a.lof);
         let (c, a) = (self.cycle, &self.agnus);
-        trace.span(Lane::Line, c, Agnus::line_kind(a.v), a.v as u64, || format!("line {}", a.v));
+        trace.span(Lane::Line, c, a.line_kind(), a.v as u64, || format!("line {}", a.v));
         if trace.enabled && a.copper.state == CopState::Waiting {
             let (at, ir1, ir2) = (a.copper.pc.wrapping_sub(4) & CHIP_MASK, a.copper.ir1, a.copper.ir2);
             trace.span(Lane::Copper, c, "waiting", at as u64, || copper_text(ir1, ir2));
@@ -269,7 +271,11 @@ impl System {
             self.cia_events(trace);
         }
         self.cia_a.pins_a = self.input.fire_bits();
+        let ipl = self.paula.ipl();
         self.paula.tick(self.cia_a.irq(), self.cia_b.irq());
+        if self.paula.ipl() != ipl {
+            self.happened.ipl = Some(self.paula.ipl());
+        }
         self.int_changed(before);
     }
 
@@ -920,6 +926,14 @@ mod tests {
         let texts = |lane| t.runs.iter().filter(|r| r.lane == lane).map(|r| r.text.clone()).collect::<Vec<_>>();
         assert_eq!(texts(Lane::Line), vec!["line 0", "line 1", "line 2"]);
         assert_eq!(t.runs.iter().find(|r| r.lane == Lane::Line).unwrap().kind, "vblank");
+        // inside DIWSTRT..DIWSTOP vertically the line lane's runs are "window" lines
+        (sys.agnus.bpl.diwstrt, sys.agnus.bpl.diwstop) = (0x2C81, 0x2CC1);
+        let kind = |sys: &mut System, v| {
+            sys.agnus.v = v;
+            sys.agnus.line_kind()
+        };
+        let kinds = [10, 43, 44, 299, 300].map(|v| kind(&mut sys, v));
+        assert_eq!(kinds, ["vblank", "line", "window", "window", "line"], "a standard PAL window: lines 44-299");
         let slots = texts(Lane::Slots);
         assert_eq!(
             &slots[..4],

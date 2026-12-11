@@ -442,10 +442,13 @@ impl Agnus {
         self.h = v & 0xFF;
     }
 
-    /// The kind of the line lane's run for line `v`.
-    pub fn line_kind(v: u16) -> &'static str {
-        if v < VBLANK_LINES {
+    /// The kind of the line lane's run for the beam's line: "vblank", "window" inside the
+    /// display window's vertical span (DIWSTRT to DIWSTOP), else "line".
+    pub fn line_kind(&self) -> &'static str {
+        if self.v < VBLANK_LINES {
             "vblank"
+        } else if self.bpl.in_window(self.v) {
+            "window"
         } else {
             "line"
         }

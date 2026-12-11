@@ -35,9 +35,9 @@ test("amiga view: the copper list reads MOVE, WAIT and SKIP", () => {
   assertEqual(l.map((x) => x.text).join("|"), "MOVE COLOR00,$0F00|WAIT $2C,$06|WAIT $FF,$FE (end)", "texts");
   assertEqual(l.map((x) => x.addr).join(), [0x1000, 0x1004, 0x1008].join(), "addresses");
   assertEqual(l.map((x) => x.here).join(), "false,true,false", "here");
-  assertEqual(copperList(new Uint8Array([0x40, 0x01, 0xFF, 0x01]), 0, 0)[0].text, "SKIP $40,$00 mask $7F,$00", "skip, horizontal position not compared");
+  assertEqual(copperList(new Uint8Array([0x40, 0x01, 0xFF, 0x01]), 0, 0)[0].text, "SKIP $40,$00 mask $FF,$00", "skip, horizontal position not compared");
   assertEqual(copperList(new Uint8Array([0x40, 0x01, 0xFF, 0xFF]), 0, 0)[0].text, "SKIP $40,$00", "skip, every bit compared");
-  assertEqual(copperList(new Uint8Array([0x40, 0x01, 0x80, 0x00]), 0, 0)[0].text, "WAIT $40,$00 mask $00,$00", "no bit compared");
+  assertEqual(copperList(new Uint8Array([0x40, 0x01, 0x80, 0x00]), 0, 0)[0].text, "WAIT $40,$00 mask $80,$00", "no bit compared");
 });
 
 test("amiga view: minterms as expressions", () => {
@@ -103,7 +103,7 @@ test("amiga view: the CPU tab's System section", () => {
   assertEqual(AMIGA.cpuSections(AMIGA_STATE, null).map((x) => x.title).join(), "68000,Registers,System", "sections");
   const lines = systemLines(AMIGA_STATE);
   assertEqual(lines[0], "INTENA INTEN TBE VERTB · INTREQ VERTB · IPL 3", "interrupts");
-  assertEqual(lines[1], "CIA-A TA 1234/FFFF running · TB stopped · ICR TA · mask TA FLG · TOD 000123", "CIA-A");
+  assertEqual(lines[1], "CIA-A TA $1234/$FFFF running · TB stopped · ICR TA · mask TA FLG · TOD 000123", "CIA-A");
   assertEqual(lines[2], "CIA-B TA stopped · TB stopped · ICR - · mask - · TOD 000000", "CIA-B");
   assertEqual(lines[3], "overlay off · LED on", "overlay and LED");
   assertEqual(lines[4], "joystick: Up Fire · mouse 12,250 · left", "controllers");
@@ -137,7 +137,7 @@ test("amiga view: the search's event kinds", () => {
   assertEqual(kinds[0], "", "any event first");
   const want = [
     // the core's
-    "instr", "exception", "fetch", "read", "write", "tas", "iack", "wait", "int", "line", "vblank", "input",
+    "instr", "exception", "fetch", "read", "write", "tas", "iack", "wait", "int", "ipl", "line", "vblank", "window", "input",
     // Task 18b's
     "MOVE", "WAIT", "SKIP", "waiting", "blit", "custom", "block", "on", "off", "dat", "underflow", "alarm", "icr",
     "port", "reg", "dma", "cpu",
@@ -393,7 +393,8 @@ test("amiga paula panel: break on the audio interrupts, a channel's strip, playi
     open: (...a) => opened.push(a), app: { toast() {} } };
   const mounted = PANELS["amiga-paula"].mount(page.root, ctx);
   assertEqual(page.id("dbgpaulahead").textContent, paulaHeader(PAULA), "the header");
-  assertEqual(reads, [[0x257C4, 32, "chip"]], "the playing channel's block: LEN words from LC");
+  assertEqual(reads[0], [0x257C4, 32, "chip"], "the playing channel's block: LEN words from LC");
+  assertEqual(reads.slice(1), [[0, 0x20000, "chip"], [0, 0x20000, "chip"], [0, 0x20000, "chip"]], "LEN 0 is 65,536 words");
   assert(page.chans[0].row.innerHTML.includes("LC 0257C4"), "channel 0's row");
   page.boxes[0].checked = page.boxes[2].checked = true;
   page.boxes[2].fire("change");

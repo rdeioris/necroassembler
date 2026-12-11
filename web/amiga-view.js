@@ -19,15 +19,15 @@ const num = (v) => (typeof v === "string" ? parseInt(v, 16) : v);
  *  lanes: copper, blitter, custom registers, Paula, the CIAs, the slot map, the beam, the pad. */
 export const KINDS = [
   ["", "any event"], ["instr", "instruction"], ["exception", "exception"], ["int", "interrupt requested"],
-  ["iack", "interrupt acknowledged"], ["fetch", "bus fetch"], ["read", "bus read"], ["write", "bus write"],
-  ["tas", "TAS"], ["wait", "68000 waiting"],
+  ["iack", "interrupt acknowledged"], ["ipl", "68000 IPL level"], ["fetch", "bus fetch"], ["read", "bus read"],
+  ["write", "bus write"], ["tas", "TAS"], ["wait", "68000 waiting"],
   ["MOVE", "copper MOVE"], ["WAIT", "copper WAIT"], ["SKIP", "copper SKIP"], ["waiting", "copper waiting"],
   ["blit", "blit"], ["custom", "custom register write"],
   ["block", "audio block started"], ["on", "audio DMA on"], ["off", "audio DMA off"], ["dat", "audio direct word"],
   ["underflow", "CIA timer underflow"], ["alarm", "CIA TOD alarm"], ["icr", "CIA ICR read"],
   ["port", "CIA port write"], ["reg", "CIA register write"],
   ["dma", "DMA slot"], ["cpu", "CPU and free slots"],
-  ["line", "line"], ["vblank", "vblank line"], ["input", "joystick or mouse"],
+  ["line", "line"], ["vblank", "vblank line"], ["window", "display window line"], ["input", "joystick or mouse"],
 ];
 
 /** Paula's output rate and the machine's ticks per sample (amiga/timing.rs's SAMPLE_TICKS). */
@@ -66,9 +66,10 @@ function copperText(ir1, ir2) {
   if (!(ir1 & 1)) return `MOVE ${regName(ir1)},$${hex(ir2, 4)}`;
   const op = ir2 & 1 ? "SKIP" : "WAIT";
   let text = `${op} $${hex(ir1 >> 8, 2)},$${hex(ir1 & 0xFE, 2)}`;
-  // the compare masks (IR2 bits 14-8 vertical, 7-1 horizontal), only when some bit isn't compared
-  const vm = (ir2 >> 8) & 0x7F, hm = ir2 & 0xFE;
-  if (vm !== 0x7F || hm !== 0xFE) text += ` mask $${hex(vm, 2)},$${hex(hm, 2)}`;
+  // the compare masks (IR2 bits 14-8 vertical, 7-1 horizontal; the vertical position's bit 7 is
+  // always compared, so its mask has bit 7 set), only when some bit isn't compared
+  const vm = 0x80 | ((ir2 >> 8) & 0x7F), hm = ir2 & 0xFE;
+  if (vm !== 0xFF || hm !== 0xFE) text += ` mask $${hex(vm, 2)},$${hex(hm, 2)}`;
   if (!(ir2 & 0x8000)) text += " blitter"; // BFD clear: it also waits for the blitter
   if (ir1 === 0xFFFF && ir2 === 0xFFFE) text += " (end)";
   return text;
@@ -265,7 +266,7 @@ export function blockStrip(bytes, width) {
   return out;
 }
 
-const timer = (name, t) => (t.running ? `${name} ${t.count}/${t.latch} running${t.oneshot ? " one-shot" : ""}` : `${name} stopped`);
+const timer = (name, t) => (t.running ? `${name} $${t.count}/$${t.latch} running${t.oneshot ? " one-shot" : ""}` : `${name} stopped`);
 const ciaLine = (name, c) =>
   `${name} ${timer("TA", c.ta)} · ${timer("TB", c.tb)} · ICR ${c.icr.join(" ") || "-"} · mask ${c.mask.join(" ") || "-"} · TOD ${c.tod}`;
 

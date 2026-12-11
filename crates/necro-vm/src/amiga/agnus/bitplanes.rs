@@ -57,7 +57,7 @@ impl Bitplanes {
     }
 
     /// Line `v` is inside the display window's vertical span.
-    fn line_fetches(&self, v: u16) -> bool {
+    pub(super) fn in_window(&self, v: u16) -> bool {
         let start = self.diwstrt >> 8;
         let stop7 = self.diwstop >> 8;
         let stop = stop7 | (!stop7 >> 7 & 1) << 8;
@@ -74,7 +74,7 @@ impl Bitplanes {
     /// The plane (1-6) fetched at CCK h on line v, if any.
     pub fn fetch_at(&self, v: u16, h: u16) -> Option<u8> {
         let (start, end) = self.window();
-        if self.planes() == 0 || !(start..end).contains(&h) || !self.line_fetches(v) {
+        if self.planes() == 0 || !(start..end).contains(&h) || !self.in_window(v) {
             return None;
         }
         let at = (h - start) as usize;

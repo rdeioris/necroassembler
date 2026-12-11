@@ -76,11 +76,15 @@ impl Amiga {
         })
     }
 
-    /// A point on the IRQ lane for each Paula source requested or cleared on this tick.
+    /// A point on the IRQ lane for each Paula source requested or cleared on this tick, and one
+    /// when the level on the 68000's IPL lines changes.
     fn int_points(&self, trace: &mut Trace, cycle: u64) {
         let h = &self.sys.happened;
-        if !trace.enabled || h.int_set | h.int_cleared == 0 {
+        if !trace.enabled || h.int_set | h.int_cleared == 0 && h.ipl.is_none() {
             return;
+        }
+        if let Some(level) = h.ipl {
+            trace.point(Lane::Irq, cycle, "ipl", || format!("IPL {level}"));
         }
         for (bits, what) in [(h.int_set, "requested"), (h.int_cleared, "cleared")] {
             for name in NAMES.iter().enumerate().filter(|(i, _)| bits >> i & 1 != 0).map(|(_, n)| n) {
@@ -455,5 +459,10 @@ reset:  move.b  #3,$BFE201              ; OVL and LED are outputs
         );
         assert!(text(Lane::Irq).iter().any(|s| s == "PORTS requested"));
         assert!(text(Lane::Irq).iter().any(|s| s == "PORTS cleared"));
+        // the level on IPL rises to 2 after the request, and falls once the handler clears it
+        let ipl: Vec<_> = t.points.iter().filter(|p| p.kind == "ipl").map(|p| (p.cycle, p.text.as_str())).collect();
+        assert_eq!(ipl.iter().map(|p| p.1).collect::<Vec<_>>(), ["IPL 2", "IPL 0"], "{ipl:?}");
+        let requested = t.points.iter().find(|p| p.text == "PORTS requested").unwrap().cycle;
+        assert!(ipl[0].0 > requested, "{requested} -> {ipl:?}");
     }
 }

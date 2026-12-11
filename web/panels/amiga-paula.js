@@ -105,7 +105,7 @@ export default {
       rows.forEach((r, n) => {
         chans[n].row.innerHTML = rowHtml(r);
         chans[n].row.parentElement.classList.toggle("off", !r.dma);
-        drawStrip(chans[n].canvas, r.len ? block(dbg, num(r.lc), r.len) : new Uint8Array(0), r);
+        drawStrip(chans[n].canvas, block(dbg, num(r.lc), r.len || 0x10000), r); // LEN 0 is 65,536 words
       });
     };
     ctx.on("refresh", ({ s }) => draw(s));

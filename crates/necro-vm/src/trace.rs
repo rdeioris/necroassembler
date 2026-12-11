@@ -171,10 +171,7 @@ impl Trace {
     pub fn keep_open(&mut self) {
         let mut runs = Vec::with_capacity(self.open.len());
         for i in self.open.values_mut() {
-            runs.push(std::mem::replace(
-                &mut self.runs[*i],
-                Run { lane: Lane::If, from: 0, to: 0, kind: "", text: String::new(), key: 0 },
-            ));
+            runs.push(std::mem::replace(&mut self.runs[*i], Run { lane: Lane::If, from: 0, to: 0, kind: "", text: String::new(), key: 0 }));
             *i = runs.len() - 1;
         }
         self.runs = runs;
