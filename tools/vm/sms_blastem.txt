@@ -1,0 +1,63 @@
+# tools/vm/compare.py --target sms: BlastEm 1.0's half, a script for its debugger, as
+# tools/vm/genesis_blastem.txt is for the Mega Drive (read that file for the commands and the
+# sections): compare.py drops these comment lines, fills in the {placeholders} and feeds the rest
+# to `blastem -m sms|gg -r U|E|J -t -d ROM` on standard input, under xvfb-run.
+#
+# In Master System and Game Gear mode the debugger is the Z80's, with the same commands, but `pc`
+# reads 0 inside a breakpoint's commands: each breakpoint prints its own address instead,
+# `printf "T {pc} %d\n" cycle`, with the master clocks so far (15 a T-state); and
+# `[0xC000]` is the Z80's address space. Its `vdp:vram` and `vdp:cram` are the Mega Drive VDP's:
+# with the sms1, sms2 and gg models (systems.cfg's `vdp sms1`, `sms2`, `gamegear`) they save
+# nothing, so only RAM is compared with BlastEm.
+#
+# BlastEm has no BIOS for these machines: the cartridge's first instruction runs from its own
+# reset (SP $FFFF, the other registers 0). @clear, run there, sets what the stand-in BIOS
+# (tests/emulator/support/sms_bios.s) leaves, as necro-vm starts: SP $DFF0, AF $AB44, R 4, and
+# the trampoline and the mapper's copy at the top of RAM. The VDP's registers can't be set from the
+# debugger: BlastEm's stay its reset's until the program writes them.
+#
+# The debugger takes over before the cartridge's first instruction runs, so both runs start
+# there: @start (the traced run) and @memory note the time, run @clear and, for the trace, print
+# the first instruction's line, which no breakpoint would (continuing from a breakpoint's own PC
+# doesn't stop there). The traced run: as the Mega Drive's, a breakpoint on every instruction of
+# the ROM and every PC necro-vm's trace reached, its end at {limit} master clocks from the
+# cartridge's first instruction; @entry is empty. The memory run: {run}, which compare.py replaces
+# by `frames N`, then the saves. The Z80's debugger doesn't know `bindown` (the help lists it), so
+# the program's buttons (compare.py's SMS_INPUTS) can't be pressed in BlastEm.
+@start
+variable start 0
+set start cycle
+{clear}
+printf "T 0 %d\n" cycle
+@each
+breakpoint 0x{pc}
+commands {n}
+printf "T {pc} %d\n" cycle
+@entry
+@stop
+if (cycle - start) >= {limit}
+@save
+quit
+@next
+end
+continue
+end
+@end
+continue
+@clear
+set sp 0xDFF0
+set af 0xAB44
+set r 4
+set [0xDFF0] 0xD3
+set [0xDFF1] 0x3E
+set [0xDFF2] 0xC9
+set [0xDFFC] 0
+set [0xDFFD] 0
+set [0xDFFE] 1
+set [0xDFFF] 2
+@memory
+{clear}
+{run}
+print/x pc sp af bc de hl ix iy
+save "{out}/ram.bin" [0xC000] 8192
+quit

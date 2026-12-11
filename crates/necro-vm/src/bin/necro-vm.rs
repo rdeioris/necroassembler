@@ -51,7 +51,7 @@
 //!
 //!     necro-vm --target sms ROM.SMS [--model sms1|sms2|gg] [--video ntsc|pal] [--region export|japan]
 //!                                   [--fm|--no-fm] [--frames N] [--trace FILE] [--dump DIR] [--wav FILE]
-//!                                   [--dump-opll-patches FILE]
+//!                                   [--dump-opll-patches FILE] [--input F:N:BITS,...]
 //!
 //! Runs the Master System or the Game Gear from power on for N frames (default 2; 228 x 262 or
 //! 313 T-states) with the options given, the others from the ROM's header (as the debugger's
@@ -62,7 +62,8 @@
 //! every 72 T-states) goes to a WAV file at the run's rate, 49 716 Hz NTSC or 49 262 Hz PAL.
 //! --dump-opll-patches writes the YM2413's patch table in MAME's 144-byte instrument ROM layout
 //! (the 15 instruments then the 3 rhythm patches, 8 bytes each) and runs nothing more if no ROM
-//! is given.
+//! is given. --input presses buttons: at the start of frame F (0 the first), input N (0 pad 1, 1
+//! pad 2, 2 the console's buttons) becomes BITS, a bit a button as `Sms::input` takes them.
 //!
 //! `--target nes` (or `atari2600`, `apple2`, `c64`) is the same as the machine's subcommand, as
 //! `--target genesis` and `--target psx` are for theirs.
@@ -178,10 +179,32 @@ fn sms_options(rom: &[u8], opt: &std::collections::HashMap<String, String>, fm: 
     o
 }
 
+/// --input's list: "F:N:BITS" items, comma-separated, BITS in binary with a 0b prefix or decimal.
+fn sms_inputs(s: &str) -> Vec<(u64, u32, u32)> {
+    let num = |v: &str| match v.strip_prefix("0b") {
+        Some(b) => u32::from_str_radix(b, 2).ok(),
+        None => v.parse().ok(),
+    };
+    s.split(',')
+        .map(|item| {
+            let f: Vec<&str> = item.split(':').collect();
+            match f[..] {
+                [frame, port, bits] => (frame.parse().ok(), port.parse().ok().filter(|p| *p <= 2), num(bits)),
+                _ => (None, None, None),
+            }
+        })
+        .map(|t| match t {
+            (Some(f), Some(p), Some(b)) => (f, p, b),
+            _ => fail(&format!("--input: expected F:N:BITS items, got '{s}'")),
+        })
+        .collect()
+}
+
 fn sms(args: &[String]) {
     const USAGE: &str = concat!(
         "usage: necro-vm --target sms ROM.SMS [--model sms1|sms2|gg] [--video ntsc|pal] [--region export|japan] ",
-        "[--fm|--no-fm] [--frames N] [--trace FILE] [--dump DIR] [--wav FILE] [--dump-opll-patches FILE]"
+        "[--fm|--no-fm] [--frames N] [--trace FILE] [--dump DIR] [--wav FILE] [--dump-opll-patches FILE] ",
+        "[--input F:N:BITS,...]"
     );
     // --fm and --no-fm take no value
     let fm = args.iter().rev().find_map(|a| match a.as_str() {
@@ -208,6 +231,7 @@ fn sms(args: &[String]) {
     let rom = std::fs::read(&rom).unwrap_or_else(|e| fail(&format!("{rom}: {e}")));
     let frames: u64 =
         opt.get("frames").map(|c| c.parse().unwrap_or_else(|_| fail("--frames: not a number"))).unwrap_or(2);
+    let inputs = opt.get("input").map(|s| sms_inputs(s)).unwrap_or_default();
     let opts = sms_options(&rom, &opt, fm);
     let mut m = Sms::new(&rom, opts).unwrap_or_else(|e| fail(&e));
     m.breakpoints.clear();
@@ -219,6 +243,12 @@ fn sms(args: &[String]) {
     let cycles = frames * m.frame_ticks();
     let mut audio = Vec::new();
     while m.cycle() < cycles {
+        if m.cycle() % m.frame_ticks() == 0 {
+            let frame = m.cycle() / m.frame_ticks();
+            for &(_, port, bits) in inputs.iter().filter(|i| i.0 == frame) {
+                m.input(port, bits);
+            }
+        }
         m.tick(&mut trace);
         if let Some((l, r)) = m.take_sample() {
             audio.extend([l, r]);

@@ -4,6 +4,7 @@ import contextlib
 import io
 import math
 import os
+import re
 import sys
 import unittest
 
@@ -264,6 +265,10 @@ class GenesisVerdicts(unittest.TestCase):
         self.assertEqual(compare.parse_args(base + ["--target", "genesis"]).frames, 8)
         self.assertEqual(compare.parse_args(base + ["--target", "genesis", "--frames", "3"]).frames, 3)
         self.assertEqual(compare.parse_args(base + ["--target", "nes"]).frames, compare.NES_FRAMES)
+        self.assertEqual(compare.parse_args(base + ["--target", "sms"]).frames, 8)
+        sms = ["--necro", "n", "--vm", "v", "--target", "sms", "tests/vm/sms/vdp_int.s"]
+        self.assertEqual(compare.parse_args(sms).frames, 30)
+        self.assertEqual(compare.parse_args(sms + ["--frames", "3"]).frames, 3)
 
     def test_every_known_trace_difference_has_an_index_and_a_pc(self):
         for (name, program), (at, pc, why) in compare.KNOWN_GENESIS_TRACE_DIFFERENCES.items():
@@ -391,6 +396,161 @@ class Nes(unittest.TestCase):
     def test_the_mesen_command_runs_the_test_runner_with_a_timeout(self):
         cmd = compare.mesen_command("/w/s.lua", "/w/p.nes", 1200)
         self.assertEqual(cmd, ["mesen", "--testRunner", "--timeout=160", "/w/s.lua", "/w/p.nes"])
+
+
+class Sms(unittest.TestCase):
+    def quiet(self, f, *a):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return f(*a)
+
+    @staticmethod
+    def rom(code):
+        rom = bytearray(0x8000)
+        rom[0x7FF0:0x7FF8] = b"TMR SEGA"
+        rom[0x7FFF] = code << 4 | 0xC
+        return bytes(rom)
+
+    def test_the_header_gives_the_model_region_and_fm_as_necro_vm_reads_it(self):
+        self.assertEqual(compare.sms_header_options(self.rom(3)), ("sms1", "japan", True))
+        self.assertEqual(compare.sms_header_options(self.rom(4)), ("sms2", "export", False))
+        self.assertEqual(compare.sms_header_options(self.rom(5)), ("gg", "japan", False))
+        self.assertEqual(compare.sms_header_options(self.rom(7)), ("gg", "export", False))
+        self.assertEqual(compare.sms_header_options(bytes(0x8000)), ("sms2", "export", False))
+
+    def test_the_driver_for_each_machine(self):
+        d = lambda *o: compare.sms_driver(*o)[0]
+        self.assertEqual(d("sms1", "ntsc", "export", False), "sms1")
+        self.assertEqual(d("sms1", "pal", "export", False), "sms1pal")
+        self.assertEqual(d("sms2", "ntsc", "export", False), "sms")
+        self.assertEqual(d("sms2", "pal", "export", False), "smspal")
+        self.assertEqual(d("sms1", "ntsc", "japan", True), "smsj")
+        self.assertEqual(d("gg", "ntsc", "export", False), "gamegear")
+        self.assertEqual(d("gg", "ntsc", "japan", False), "gamegeaj")
+        for driver in ("sms1", "sms1pal", "sms", "smspal", "smsj", "gamegear", "gamegeaj"):
+            self.assertIn(driver, compare.SMS_BIOS)
+
+    def test_machines_mame_lacks_get_the_nearest_and_a_note(self):
+        self.assertEqual(compare.sms_driver("sms1", "ntsc", "japan", True)[1], [])
+        driver, notes = compare.sms_driver("sms2", "ntsc", "japan", False)
+        self.assertEqual(driver, "sms")
+        self.assertIn("no Japanese Master System II", notes[0])
+        driver, notes = compare.sms_driver("sms1", "ntsc", "japan", False)
+        self.assertEqual(driver, "smsj")
+        self.assertIn("always has its YM2413", notes[0])
+        driver, notes = compare.sms_driver("sms2", "pal", "export", True)
+        self.assertEqual(driver, "smspal")
+        self.assertIn("no FM unit", notes[0])
+
+    def test_known_entries_pick_runs_by_their_words(self):
+        words = compare.sms_case_words("sms1", "pal", "export", False)
+        self.assertEqual(words, {"sms1", "pal", "export", "nofm"})
+        self.assertTrue(compare.sms_entry_applies("vdp_int.s", "vdp_int.s", words))
+        self.assertTrue(compare.sms_entry_applies("vdp_int.s pal sms1", "vdp_int.s", words))
+        self.assertFalse(compare.sms_entry_applies("vdp_int.s gg", "vdp_int.s", words))
+        self.assertFalse(compare.sms_entry_applies("vdp_int.s", "ports.s", words))
+        entries = [("ports.s japan", "ram", [(0xC000, 0xC002)], 1, "why"), ("ports.s", "vram", [(0, 2)], 1, "why")]
+        self.assertEqual(compare.sms_known_memory(entries, "ports.s", words), [("vram", [(0, 2)], 1, "why")])
+
+    def test_every_known_entry_names_a_program_its_bytes_and_why(self):
+        mems = [m for m, _ in compare.SMS_MEMORIES]
+        for known in (compare.SMS_KNOWN_MAME_DIFFERENCES, compare.SMS_KNOWN_BLASTEM_DIFFERENCES):
+            for spec, mem, ranges, count, why in known:
+                program, *words = spec.split()
+                self.assertTrue(os.path.exists(os.path.join(compare.ROOT, "tests", "vm", "sms", program)) or
+                                os.path.exists(os.path.join(compare.ROOT, "examples", "sms", program)), program)
+                self.assertTrue(set(words) <= {"sms1", "sms2", "gg", "ntsc", "pal", "export", "japan", "fm", "nofm"})
+                self.assertIn(mem, mems)
+                self.assertTrue(ranges and all(s < e for s, e in ranges) and why, spec)
+                self.assertTrue(0 < count <= sum(e - s for s, e in ranges), spec)
+        for (name, spec), (at, pc, why) in compare.SMS_KNOWN_TRACE_DIFFERENCES.items():
+            self.assertIn(name, ("MAME", "BlastEm"))
+            self.assertTrue(spec.split()[0].endswith(".s") and at >= 0 and 0 <= pc < 1 << 16 and why)
+
+    def test_mame_trace_with_four_digit_pcs(self):
+        lines = ["172885 0000: ld   ($C002),sp", "172905", "0004: ld   ($C00A),hl", "junk"]
+        self.assertEqual(compare.parse_sms_mame_trace(lines), [(172885, 0), (172905, 4)])
+
+    def test_blastem_trace_in_t_states(self):
+        lines = ["> T 0 1920", "T 4 2220", "T 7 2460"]
+        self.assertEqual(compare.parse_blastem_trace(lines, 15), [(148, 0), (164, 4)])
+
+    def test_the_start_state_against_mames(self):
+        mame = compare.parse_start(["PC=0", "SP=DFF0", "junk"] + [f"{k}={v:X}" for k, v in compare.SMS_START.items()])
+        self.assertEqual(compare.start_differences(mame), [])
+        mame["R"], mame["VDP1"] = 0, 0xA0
+        del mame["IM"]
+        self.assertEqual(compare.start_differences(mame), ["R 4/0", "IM 0/missing", "VDP1 80/A0"])
+
+    def test_the_start_is_the_stand_in_bioses_end(self):
+        bios = open(os.path.join(compare.ROOT, "tests", "emulator", "support", "sms_bios.s")).read()
+        self.assertIn("SP $DFF0, AF $AB44", bios)
+        self.assertIn("R 4", bios)
+        regs = [int(v, 16) for v in re.findall(r"\.db \$([0-9A-F]{2}),CMD_REG", bios)]
+        self.assertEqual(regs, [compare.SMS_START[f"VDP{k}"] for k in range(11)])
+
+    def test_inputs_for_necro_vm_and_mame(self):
+        self.assertEqual(compare.sms_vm_inputs("pause.s"), "2:2:1,5:2:0,7:2:1,10:2:0")
+        self.assertIsNone(compare.sms_vm_inputs("start.s"))
+        lua = compare.sms_lua_inputs("pad.s", "sms1")
+        self.assertIn('{0, ":ctrl1:mspad:JOYPAD", "P1 Up", 1}', lua)
+        self.assertIn('{0, ":ctrl1:mspad:JOYPAD", "P1 Button 1", 1}', lua)
+        self.assertIn('{0, ":ctrl2:mspad:JOYPAD", "P2 Right", 1}', lua)
+        self.assertIn('{0, ":RESET", "Reset Button", 1}', lua)
+        self.assertIn('{0, ":PAUSE", "Pause", 0}', lua)
+        gg = compare.sms_lua_inputs("pause.s", "gg")
+        self.assertIn('{2, ":START", "Start", 1}', gg)
+        self.assertNotIn("RESET", gg)
+        self.assertNotIn("ctrl2", compare.sms_lua_inputs("pad.s", "gg"))
+        self.assertEqual(compare.sms_lua_inputs("start.s", "sms2"), "{}")
+        self.assertEqual(compare.sms_vm_inputs("ports.s"), "0:0:1")
+
+    def test_a_software_list_with_the_program_on_segas_mapper(self):
+        import xml.etree.ElementTree as ET
+        xml = compare.sms_softlist(b"\x01\x02", "gamegear", "gamegear_cart")
+        root = ET.fromstring(xml.split("\n", 2)[2])
+        self.assertEqual(root.get("name"), "gamegear")
+        part = root.find("software/part")
+        self.assertEqual((root.find("software").get("name"), part.get("interface")), ("necro", "gamegear_cart"))
+        self.assertEqual(part.find("feature").get("value"), "rom")
+        rom = part.find("dataarea/rom")
+        self.assertEqual((rom.get("size"), rom.get("crc")), ("2", "b6cc4292"))
+        self.assertEqual(part.findall("dataarea")[1].get("size"), "32768")
+
+    def test_frame_rows_and_the_active_height(self):
+        fb = bytearray(342 * 313 * 2)
+        def put(x, y, p):
+            fb[(y * 342 + x) * 2:(y * 342 + x) * 2 + 2] = p.to_bytes(2, "little")
+        for y in range(192):
+            put(13, y, 2 << 12)
+        put(14, 1, 2 << 12 | 0xF0A)           # B 15, G 0, R 10
+        self.assertEqual(compare.sms_active_lines(bytes(fb)), 192)
+        self.assertEqual(compare.sms_frame_rows(bytes(fb), 13, 1, 2, 1), [[(0, 0, 0), (170, 0, 255)]])
+
+    def test_the_picture_windows(self):
+        self.assertEqual(compare.sms_picture_window("gg", 160, 144, 192), (61, 24, 0, 0, 160, 144))
+        self.assertEqual(compare.sms_picture_window("sms1", 268, 224, 192), (13, 0, 2, 16, 256, 192))
+        self.assertEqual(compare.sms_picture_window("sms2", 268, 224, 224), (13, 0, 2, 0, 256, 224))
+        self.assertEqual(compare.sms_picture_window("sms2", 268, 224, 240), (13, 0, 2, 0, 256, 224))
+
+    def test_the_blastem_config(self):
+        cfg = "sms {\n\tsystem {\n\t\tmodel md1va3\n\t}\n}\n\tformat f32\n\tlowpass_cutoff 3390\n"
+        out = compare.sms_blastem_config(cfg, "sms1")
+        self.assertIn("\t\tmodel sms1\n", out)
+        self.assertIn("format s16", out)
+        self.assertIn("model md1va3", compare.sms_blastem_config(cfg, "gg"))
+
+    def test_the_blastem_template_has_every_section(self):
+        template = open(os.path.join(compare.HERE, "sms_blastem.txt")).read()
+        sec = compare.blastem_sections(template)
+        for name in ("start", "each", "entry", "stop", "save", "next", "end", "clear", "memory"):
+            self.assertIn(name, sec)
+        script = compare.blastem_script(template, [0, 4], 0, 2, 0, "/o", compare.SMS_FRAME_MCLK["ntsc"])
+        self.assertIn('printf "T 4 %d\\n" cycle', script)
+        self.assertIn(f">= {2 * 228 * 262 * 15}", script)
+        self.assertIn("set sp 0xDFF0", script.split("breakpoint")[0])
+        self.assertIn("{run}", sec["memory"])
+        self.assertNotIn("bindown", "\n".join(sum(sec.values(), [])))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,16 @@ fn traces_from_the_entry_and_dumps_ram() {
     std::fs::write(&exe, common::assemble("tests/vm/psx/cpu.s")).unwrap();
     let (trace, ram) = (dir.join("trace.txt"), dir.join("ram.bin"));
     let out = Command::new(env!("CARGO_BIN_EXE_necro-vm"))
-        .args(["trace", exe.to_str().unwrap(), "--cycles", "300000", "--out", trace.to_str().unwrap(), "--ram", ram.to_str().unwrap()])
+        .args([
+            "trace",
+            exe.to_str().unwrap(),
+            "--cycles",
+            "300000",
+            "--out",
+            trace.to_str().unwrap(),
+            "--ram",
+            ram.to_str().unwrap(),
+        ])
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -144,5 +153,25 @@ fn sms_refuses_what_the_game_gear_cannot_be_and_dumps_the_opll_patches() {
     let table = std::fs::read(&patches).unwrap();
     assert_eq!(table, necro_vm::chips::ym2413::patches::rom_image(), "the 15 instruments and 3 rhythm patches");
     assert_eq!(table.len(), 144);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn sms_presses_the_buttons_input_lists_on_their_frames() {
+    let dir = std::env::temp_dir().join(format!("necro-vm-cli-sms-input-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rom = dir.join("pause.sms");
+    std::fs::write(&rom, common::assemble_for("sms", "tests/vm/sms/pause.s")).unwrap();
+    let (rom, dump) = (rom.to_str().unwrap().to_string(), dir.join("dump"));
+    // as sms_programs.rs's pause test: Pause held over frames 2-4 and 7-9, an NMI each press
+    let args = ["--model", "sms2", "--frames", "12", "--input", "2:2:1,5:2:0,7:2:0b1,10:2:0", "--dump"];
+    let out = sms(&[&[rom.as_str()][..], &args, &[dump.to_str().unwrap()]].concat());
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let ram = std::fs::read(dump.join("ram.bin")).unwrap();
+    assert_eq!((ram[0], ram[1], ram[2]), (0x0D, 0x60, 2), "passed, two NMIs");
+    for bad in ["2:3:1", "2:2", "x:2:1", "2:2:0b2"] {
+        let out = sms(&[rom.as_str(), "--input", bad]);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--input: expected F:N:BITS"), "{bad}");
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
