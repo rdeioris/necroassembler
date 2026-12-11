@@ -205,6 +205,7 @@ impl Sms {
         h.frame_int = vdp.raised & vdp::RAISED_FRAME != 0;
         h.line_int = vdp.raised & vdp::RAISED_LINE != 0;
         h.vdp_reg = vdp.last_reg.take();
+        h.vdp_lost = vdp.lost;
         let now = vdp.int();
         if now != vdp.int_line {
             vdp.int_line = now;
@@ -629,6 +630,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The display on (reg 1 = $C0), then data port writes 11 T-states apart: OUT ($BE),A twice
+    /// and JR back.
+    fn crowding() -> Vec<u8> {
+        rom(&[0x3E, 0xC0, 0xD3, 0xBF, 0x3E, 0x81, 0xD3, 0xBF, 0xD3, 0xBE, 0xD3, 0xBE, 0x18, 0xFA])
+    }
+
+    #[test]
+    fn a_vdplost_breakpoint_stops_on_a_lost_write() {
+        let mut m = Sms::new(&crowding(), Options::default()).unwrap();
+        m.breakpoints.push(Breakpoint::VdpLost);
+        let mut t = Trace::default();
+        let stop = loop {
+            m.tick(&mut t);
+            if let Some(s) = m.take_stop() {
+                break s;
+            }
+            assert!(m.cycle() < 60_000);
+        };
+        assert_eq!(stop, Stop::Breakpoint("vdplost".into()));
+        assert!(m.sys.happened.vdp_lost && m.sys.vdp.pending.is_some());
+        assert!(m.sys.vdp.renders(m.sys.vdp.fetch_line()), "lost where the picture takes the slots");
+    }
+
+    #[test]
+    fn an_access_waiting_for_its_slot_replays() {
+        let rom = crowding();
+        let mut a = Sms::new(&rom, Options::default()).unwrap();
+        let mut t = Trace::default();
+        while !(a.cycle() > 5_000 && a.sys.vdp.pending.is_some_and(|p| p.wait > 0)) {
+            a.tick(&mut t);
+        }
+        replay(&mut a, &rom);
     }
 
     #[test]

@@ -108,6 +108,48 @@ pub const H_LATCH_START: u8 = 0;
 /// 26 to check against MAME.
 pub const STATUS_LOW_START: u8 = 0x1F;
 
+// ---------------------------------------------------------------- access slots
+//
+// A line has 171 slots, one every two pixels: slot `s` starts at pixel 2s (`pixel` counts from the
+// active display's first). What each slot does in mode 4 comes from the one published slot-level
+// capture, Mask of Destiny's (BlastEm's author) logic analyser trace of mode 4 on a Mega Drive's
+// VDP (SMS Power forums, "Genesis Mode 4 VRAM Timing", topic 16485, 2017), which lists a line as:
+// two sprite blocks (X and pattern number, then the pattern row, of the next line's sprites 0-3),
+// 2 CPU slots, HSYNC falling, 3 CPU slots, two sprite blocks (sprites 4-7; HSYNC rises before
+// sprite 7's pattern), 2 CPU slots, 8 slots reading the Y of sprites 0-15 two at a time, 8
+// background blocks of 16 slots (four columns, each a name table word and two pattern slots; the
+// second slot of each block free for the CPU, the Y of six more sprites after the second, third and
+// fourth name), and 4 CPU slots: 171 slots, 19 for the CPU, no refresh (`slots.rs` builds it). The
+// Master System's own VDPs were not captured: their CPU accesses are taken to be timed the same,
+// as the 26 T-states below agree.
+
+/// The pixel the capture's first slot (sprite 0's X) starts at. ESTIMATE: the capture places
+/// HSYNC's fall between its slots 13 and 14 and its rise 13 slots (26 pixels) later, msvdp.txt's
+/// 26-pixel sync from pixel 279 (H counter $8B); slot 14 at pixel 278, the nearest slot edge, puts
+/// the capture's first slot at pixel 250 (our slot 125). It also leaves each column's pattern row
+/// fetched 6 pixels before its first pixel is shown (unscrolled), as a shifter needs.
+pub const SLOT_CAPTURE_START: usize = 125;
+
+/// The slots of a line outside the active display, or with the display off: refresh and the CPU
+/// alternating, slot 0 a refresh, so 85 CPU slots a line. From Maxim's figure (SMS Power forums,
+/// "VDP Timing Constraints", topic 16298): outside the active display the VDP takes a byte every
+/// 2.68 T-states (228 / 85 = 2.68). ESTIMATE: which of a pair is the refresh; TmEE's inspection of
+/// a Master System II in topic 16485 (64 slots in the first 256 pixels) agrees with one in two.
+pub const BLANK_CPU_EVERY: usize = 2;
+
+/// A data port access is served by the first CPU slot that starts at least this many pixels after
+/// the access reaches the VDP (it waits in the meantime; a second arriving while it waits is
+/// lost: a write doesn't reach VRAM or CRAM, a read's refill doesn't happen, and the address
+/// doesn't step). ESTIMATE, chosen to give the documented spacing: Maxim's test on a Master System
+/// II (SMS Power forums, "VRAM access speed during display period", topic 2126) found writes 24 and
+/// 25 T-states apart in the active display corrupted and 26 or more safe, and sverx's 2014 test
+/// (topic 16298) that anything faster than 26 corrupts; the official figures are 29 (the Mark III
+/// manual) and 28 (the Game Gear's). The capture's largest gap between CPU slots is 16 slots (32
+/// pixels, 21.3 T-states); with 7 pixels of setup a second write 26 T-states (39 pixels) after the
+/// first always finds it served, and one 25 T-states after it does not in 3 of a line's 228
+/// places. `slots.rs`'s tests and `vdp_access.s` pin it.
+pub const ACCESS_SETUP_PIXELS: u8 = 7;
+
 /// Lines per frame for `video`.
 pub fn lines(video: Video) -> u32 {
     match video {

@@ -37,15 +37,19 @@
 //!   while enabled: disabled, it would mark every line), and when INT is asserted and cleared;
 //!   the machine draws those (`Sms::tick`, from `int_line`).
 //!
-//! Accesses take effect at once (the access slots come with Task 11). Port accesses and register
-//! writes are points on the `VDP` lane, decoded ("reg 1 = E2h: display on, frame int on, 8x16
+//! - **Access slots** (`slots.rs`): data port accesses wait for a CPU slot, and one that comes
+//!   while another waits is lost; the fetches of the picture have their slots.
+//!
+//! Port accesses and register writes are points on the `VDP` lane, decoded ("reg 1 = E2h: display on, frame int on, 8x16
 //! sprites"). The `line` lane has a run for each part of each line: the left border, the active
 //! display, the right border and the horizontal blanking of an active line; the border, blanking or
 //! sync lines with their blanking; each with the line number and the V counter.
 
 pub mod counters;
+pub mod slots;
 
 use self::counters::{h_counter, height, line_kind, segment, v_counter, LineKind};
+use self::slots::{Access, Pending};
 use super::options::{Model, Options};
 use super::timing::{
     lines, FRAME_INT_LINES_AFTER, FRAME_INT_PIXEL, H_LATCH_START, LINE_COUNTER_PIXEL, LINE_START_PIXEL, MCLK_PER_PIXEL,
@@ -117,6 +121,11 @@ pub struct Vdp {
     /// The register the last control port write set, for `Happened::vdp_reg`: the machine takes it
     /// at the end of the tick, so it isn't saved.
     pub last_reg: Option<u8>,
+    /// The data port access waiting for a CPU slot.
+    pub pending: Option<Pending>,
+    /// A data port access was lost in the last tick (`slots.rs`): cleared as each tick starts, so
+    /// not saved.
+    pub lost: bool,
 }
 
 impl Vdp {
@@ -142,6 +151,8 @@ impl Vdp {
             int_line: false,
             raised: 0,
             last_reg: None,
+            pending: None,
+            lost: false,
         }
     }
 
@@ -187,6 +198,7 @@ impl Vdp {
     /// One tick: 15 master clocks.
     pub fn tick(&mut self, trace: &mut Trace, cycle: u64) {
         self.raised = 0;
+        self.lost = false;
         let mut left = MCLK_PER_TICK as u8;
         while left > 0 {
             if self.mclk == MCLK_PER_PIXEL as u8 {
@@ -199,6 +211,7 @@ impl Vdp {
         }
         if trace.enabled {
             self.trace_line(trace, cycle);
+            self.trace_slots(trace, cycle);
         }
     }
 
@@ -213,6 +226,10 @@ impl Vdp {
             if self.line == lines(self.opts.video) as u16 {
                 self.line = 0;
             }
+        }
+        self.pending_pixel();
+        if self.pixel & 1 == 0 {
+            self.slot(trace, cycle);
         }
         if self.pixel == LINE_COUNTER_PIXEL {
             self.count_line(trace, cycle);
@@ -296,10 +313,10 @@ impl Vdp {
         match self.code {
             CODE_VRAM_READ => {
                 let at = self.addr;
-                self.buffer = self.vram.read8(at as usize);
-                self.step();
-                let b = self.buffer;
-                trace.point(Lane::Vdp, cycle, "ctrl", || format!("VRAM read at {at:04X}h: buffer = {b:02X}h"));
+                let what = || format!("VRAM read at {at:04X}h");
+                if self.queue(Access::Read, what, trace, cycle) {
+                    trace.point(Lane::Vdp, cycle, "ctrl", || format!("{}: buffer refill queued", what()));
+                }
             }
             CODE_REG => {
                 let n = v & 0x0F;
@@ -320,42 +337,38 @@ impl Vdp {
         }
     }
 
-    /// A write to the data port.
+    /// A write to the data port: queued for a CPU slot (`slots.rs`), or lost.
     pub fn write_data(&mut self, v: u8, trace: &mut Trace, cycle: u64) {
         self.latch = false;
-        self.buffer = v;
         let at = self.addr;
-        if self.code == CODE_CRAM {
+        let (access, what): (Access, Box<dyn Fn() -> String>) = if self.code == CODE_CRAM {
             let a = at as usize & (self.cram.len() - 1);
-            if self.gg() && a & 1 == 0 {
-                self.cram_latch = v;
-                trace.point(Lane::Vdp, cycle, "data", || format!("CRAM {a:02X}h = {v:02X}h (latched)"));
+            let what: Box<dyn Fn() -> String> = if self.gg() && a & 1 == 0 {
+                Box::new(move || format!("CRAM {a:02X}h = {v:02X}h (latched)"))
             } else if self.gg() {
-                let lo = self.cram_latch;
-                self.cram.write8(a - 1, lo);
-                self.cram.write8(a, v);
-                let c = (v as u16) << 8 | lo as u16;
-                trace.point(Lane::Vdp, cycle, "data", || format!("CRAM {:02X}h = {c:04X}h (colour {})", a - 1, a / 2));
+                let c = (v as u16) << 8 | self.cram_latch as u16;
+                Box::new(move || format!("CRAM {:02X}h = {c:04X}h (colour {})", a - 1, a / 2))
             } else {
-                self.cram.write8(a, v);
-                trace.point(Lane::Vdp, cycle, "data", || format!("CRAM {a:02X}h = {v:02X}h"));
-            }
+                Box::new(move || format!("CRAM {a:02X}h = {v:02X}h"))
+            };
+            (Access::Cram(v), what)
         } else {
-            self.vram.write8(at as usize, v);
-            trace.point(Lane::Vdp, cycle, "data", || format!("VRAM {at:04X}h = {v:02X}h"));
+            (Access::Vram(v), Box::new(move || format!("VRAM {at:04X}h = {v:02X}h")))
+        };
+        if self.queue(access, &what, trace, cycle) {
+            trace.point(Lane::Vdp, cycle, "data", || what());
         }
-        self.step();
     }
 
-    /// A read of the data port: the buffer, refilled from VRAM.
+    /// A read of the data port: the buffer, its refill queued for a CPU slot (or lost).
     pub fn read_data(&mut self, trace: &mut Trace, cycle: u64) -> u8 {
         self.latch = false;
         let v = self.buffer;
         let at = self.addr;
-        self.buffer = self.vram.read8(at as usize);
-        self.step();
-        let b = self.buffer;
-        trace.point(Lane::Vdp, cycle, "data", || format!("data read = {v:02X}h; buffer = {b:02X}h from {at:04X}h"));
+        let what = || format!("data read = {v:02X}h, refill from {at:04X}h");
+        if self.queue(Access::Read, what, trace, cycle) {
+            trace.point(Lane::Vdp, cycle, "data", || format!("{} queued", what()));
+        }
         v
     }
 
@@ -465,6 +478,17 @@ impl Component for Vdp {
         w.u8(self.line_counter);
         w.bool(self.line_pending);
         w.bool(self.int_line);
+        w.bool(self.pending.is_some());
+        let p = self.pending.unwrap_or(Pending { access: Access::Read, addr: 0, wait: 0 });
+        let (kind, v) = match p.access {
+            Access::Read => (0, 0),
+            Access::Vram(v) => (1, v),
+            Access::Cram(v) => (2, v),
+        };
+        w.u8(kind);
+        w.u8(v);
+        w.u16(p.addr);
+        w.u8(p.wait);
     }
 
     /// Takes the model from `opts`, set before: CRAM is sized for it.
@@ -488,8 +512,17 @@ impl Component for Vdp {
         self.line_counter = r.u8();
         self.line_pending = r.bool();
         self.int_line = r.bool();
+        let pending = r.bool();
+        let (kind, v, addr, wait) = (r.u8(), r.u8(), r.u16(), r.u8());
+        let access = match kind {
+            0 => Access::Read,
+            1 => Access::Vram(v),
+            _ => Access::Cram(v),
+        };
+        self.pending = pending.then_some(Pending { access, addr, wait });
         self.raised = 0;
         self.last_reg = None;
+        self.lost = false;
     }
 }
 
@@ -503,10 +536,31 @@ mod tests {
         Vdp::new(Options { model, ..Options::default() })
     }
 
-    /// Sets the address and code with two control port writes.
+    /// Sets the address and code with two control port writes, and lets a read's refill land.
     fn command(v: &mut Vdp, t: &mut Trace, addr: u16, code: u8) {
         v.write_ctrl(addr as u8, t, 0);
         v.write_ctrl((addr >> 8) as u8 & 0x3F | code << 6, t, 0);
+        settle(v, t);
+    }
+
+    /// Ticks until the access waiting has been served.
+    fn settle(v: &mut Vdp, t: &mut Trace) {
+        while v.pending.is_some() {
+            v.tick(t, 0);
+        }
+    }
+
+    /// A data port write, served.
+    fn out(v: &mut Vdp, t: &mut Trace, b: u8) {
+        v.write_data(b, t, 0);
+        settle(v, t);
+    }
+
+    /// A data port read, its refill served.
+    fn inp(v: &mut Vdp, t: &mut Trace) -> u8 {
+        let b = v.read_data(t, 0);
+        settle(v, t);
+        b
     }
 
     #[test]
@@ -515,7 +569,7 @@ mod tests {
         let mut t = Trace::default();
         command(&mut v, &mut t, 0x3FFE, CODE_VRAM_WRITE);
         for b in [1, 2, 3] {
-            v.write_data(b, &mut t, 0);
+            out(&mut v, &mut t, b);
         }
         assert_eq!((v.vram.read8(0x3FFE), v.vram.read8(0x3FFF), v.vram.read8(0)), (1, 2, 3));
         assert_eq!(v.addr, 1);
@@ -529,13 +583,13 @@ mod tests {
         v.vram.write_slice(0x1000, &[0x11, 0x22, 0x33]);
         command(&mut v, &mut t, 0x1000, CODE_VRAM_READ);
         assert_eq!((v.buffer, v.addr), (0x11, 0x1001), "filled at once, the address incremented");
-        assert_eq!(v.read_data(&mut t, 0), 0x11);
-        assert_eq!(v.read_data(&mut t, 0), 0x22);
+        assert_eq!(inp(&mut v, &mut t), 0x11);
+        assert_eq!(inp(&mut v, &mut t), 0x22);
         assert_eq!((v.buffer, v.addr), (0x33, 0x1003));
         // a write in between: the next read gives the written byte, not VRAM's
-        v.write_data(0x99, &mut t, 0);
+        out(&mut v, &mut t, 0x99);
         assert_eq!(v.vram.read8(0x1003), 0x99);
-        assert_eq!(v.read_data(&mut t, 0), 0x99);
+        assert_eq!(inp(&mut v, &mut t), 0x99);
     }
 
     #[test]
@@ -569,10 +623,10 @@ mod tests {
         let mut v = vdp(Model::Sms2);
         let mut t = Trace::default();
         v.write_ctrl(0x12, &mut t, 0);
-        v.read_data(&mut t, 0);
+        inp(&mut v, &mut t);
         assert!(!v.latch);
         v.write_ctrl(0x12, &mut t, 0);
-        v.write_data(0, &mut t, 0);
+        out(&mut v, &mut t, 0);
         assert!(!v.latch);
     }
 
@@ -585,12 +639,12 @@ mod tests {
         assert_eq!(v.regs[1], 0xE2);
         assert_eq!((v.addr, v.code, v.last_reg), (0x01E2, CODE_REG, Some(1)));
         // data writes with code 2 go to VRAM
-        v.write_data(0x5A, &mut t, 0);
+        out(&mut v, &mut t, 0x5A);
         assert_eq!(v.vram.read8(0x01E2), 0x5A);
         v.write_ctrl(0x55, &mut t, 0);
         v.write_ctrl(0x8B, &mut t, 0);
         assert_eq!(v.regs, [0, 0xE2, 0, 0, 0, 0, 0, 0, 0, 0, 0], "register 11 doesn't exist");
-        let texts: Vec<&str> = t.points.iter().map(|p| p.text.as_str()).collect();
+        let texts: Vec<&str> = t.points.iter().filter(|p| p.lane == Lane::Vdp).map(|p| p.text.as_str()).collect();
         assert_eq!(
             texts,
             [
@@ -635,8 +689,8 @@ mod tests {
         let mut v = vdp(Model::Sms2);
         let mut t = Trace::default();
         command(&mut v, &mut t, 0x001F, CODE_CRAM);
-        v.write_data(0x3F, &mut t, 0);
-        v.write_data(0x15, &mut t, 0);
+        out(&mut v, &mut t, 0x3F);
+        out(&mut v, &mut t, 0x15);
         assert_eq!((v.cram.read8(0x1F), v.cram.read8(0)), (0x3F, 0x15), "CRAM takes the address's low 5 bits");
         assert_eq!(v.addr, 0x21, "the address itself goes on");
         assert_eq!(v.cram.len(), 32);
@@ -648,18 +702,18 @@ mod tests {
         let mut t = Trace::on();
         assert_eq!(v.cram.len(), 64);
         command(&mut v, &mut t, 0x0002, CODE_CRAM);
-        v.write_data(0x34, &mut t, 0);
+        out(&mut v, &mut t, 0x34);
         assert_eq!(v.cram.read8(2), 0, "an even byte is only latched");
-        v.write_data(0x0F, &mut t, 0);
+        out(&mut v, &mut t, 0x0F);
         assert_eq!((v.cram.read8(2), v.cram.read8(3)), (0x34, 0x0F), "the odd one writes both");
         // an odd write alone commits whatever the latch holds
         command(&mut v, &mut t, 0x0007, CODE_CRAM);
-        v.write_data(0x01, &mut t, 0);
+        out(&mut v, &mut t, 0x01);
         assert_eq!((v.cram.read8(6), v.cram.read8(7)), (0x34, 0x01));
         // and the address wraps past $3F
         command(&mut v, &mut t, 0x003E, CODE_CRAM);
         for b in [0xAA, 0x0B, 0xCC, 0x0D] {
-            v.write_data(b, &mut t, 0);
+            out(&mut v, &mut t, b);
         }
         assert_eq!(v.cram.bytes()[0x3E..], [0xAA, 0x0B]);
         assert_eq!(v.cram.bytes()[..2], [0xCC, 0x0D]);
@@ -867,12 +921,14 @@ mod tests {
         let mut t = Trace::default();
         command(&mut a, &mut t, 0x0004, CODE_CRAM);
         a.write_data(0x56, &mut t, 0);
-        a.write_ctrl(0x99, &mut t, 0);
         a.regs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
         a.status = 0xA3;
         for _ in 0..1001 {
             a.tick(&mut t, 0);
         }
+        // an access waiting for its slot
+        a.write_data(0x0F, &mut t, 0);
+        a.write_ctrl(0x99, &mut t, 0);
         a.latch_h();
         (a.line_counter, a.line_pending, a.int_line) = (7, true, true);
         let mut w = Writer::new();
@@ -890,6 +946,8 @@ mod tests {
         );
         assert_eq!((b.line, b.pixel, b.mclk, b.h_latch), (a.line, a.pixel, a.mclk, a.h_latch));
         assert_eq!((b.line_counter, b.line_pending, b.int_line), (7, true, true));
+        assert_eq!(b.pending, a.pending);
+        assert_eq!(a.pending.map(|p| (p.access, p.addr)), Some((Access::Cram(0x0F), 5)));
         assert_eq!(a.mclk, 5, "mid-pixel");
     }
 }

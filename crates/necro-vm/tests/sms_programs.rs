@@ -239,3 +239,44 @@ fn vdp_int() {
         assert_eq!(records[14][2] & 0x80, 0x80, "{opts:?}: line 95 of the next frame, after line 193");
     }
 }
+
+#[test]
+fn vdp_access() {
+    // the spacings of vdp_access.s's pairs, in T-states between the two writes
+    let spacings: Vec<u64> = [11, 12].into_iter().chain(15..=32).collect();
+    for opts in models() {
+        let m = run("tests/vm/sms/vdp_access.s", opts, 40);
+        assert_eq!(result(&m), PASS, "{opts:?}: unfinished");
+        let ram = m.sys.ram.bytes();
+        assert_eq!(ram[0x100..0x380], m.sys.vdp.vram.bytes()[0x2000..0x2280], "{opts:?}: read back as written");
+        // for each spacing, the places (bits 0-7) where the second write landed
+        let landed = |at: usize| -> Vec<u8> {
+            (0..20)
+                .map(|s| {
+                    (0..8).fold(0u8, |acc, p| {
+                        let k = at + (s * 8 + p) * 2;
+                        assert_eq!(ram[k], 0xA5, "{opts:?}: a first write always lands");
+                        acc | ((ram[k + 1] == 0x5A) as u8) << p
+                    })
+                })
+                .collect()
+        };
+        let (active, border) = (landed(0x100), landed(0x240));
+        assert!(border.iter().all(|&l| l == 0xFF), "{opts:?}: outside the active display all land: {border:02X?}");
+        for (s, l) in spacings.iter().zip(&active) {
+            if *s >= 26 {
+                assert_eq!(*l, 0xFF, "{opts:?}: {s} T-states apart always land");
+            }
+        }
+        assert_eq!(active, ACCESS_PINNED, "{opts:?}");
+    }
+}
+
+/// Where vdp_access.s's second writes landed in the active display, per spacing (bit p: place p),
+/// as this VDP has it now (`sms/timing.rs`'s slots); Task 26 compares BlastEm's.
+#[rustfmt::skip]
+const ACCESS_PINNED: [u8; 20] = [
+    0x11, 0x88, // 11, 12
+    0x53, 0xCD, 0x5B, 0x5D, 0x5A, 0x7A, 0xAF, 0xFF, 0xBF, 0xFF, 0xFF, // 15-25
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // 26-32
+];

@@ -2,7 +2,8 @@
 //! retired, any bank), `unmapped` (a read of something not there: a device port $3E disabled, an
 //! unused port), `int` (the Z80 took INT: its processing ended, at the handler), `vdpint:frame` and
 //! `vdpint:line` (the VDP raised that interrupt, enabled or not) and `vdpreg:01` (VDP register 1
-//! written, the number in hex). The spec's other forms come with Task 20.
+//! written, the number in hex) and `vdplost` (a VDP data port access was lost: it came while the
+//! one before waited for its slot). The spec's other forms come with Task 20.
 
 use super::Sms;
 
@@ -14,6 +15,7 @@ pub enum Breakpoint {
     FrameInt,
     LineInt,
     VdpReg(u8),
+    VdpLost,
 }
 
 impl Breakpoint {
@@ -25,6 +27,7 @@ impl Breakpoint {
             "int" => return Ok(Breakpoint::Int),
             "vdpint:frame" => return Ok(Breakpoint::FrameInt),
             "vdpint:line" => return Ok(Breakpoint::LineInt),
+            "vdplost" => return Ok(Breakpoint::VdpLost),
             _ => {}
         }
         match s.split_once(':') {
@@ -48,6 +51,7 @@ impl Breakpoint {
             Breakpoint::LineInt => m.sys.happened.line_int.then(|| "vdpint:line".to_string()),
             Breakpoint::VdpReg(n) if m.sys.happened.vdp_reg == Some(n) => Some(format!("vdpreg:{n:02X}")),
             Breakpoint::VdpReg(_) => None,
+            Breakpoint::VdpLost => m.sys.happened.vdp_lost.then(|| "vdplost".to_string()),
         }
     }
 }
@@ -71,5 +75,6 @@ mod tests {
         assert_eq!(Breakpoint::parse("vdpreg:01"), Ok(Breakpoint::VdpReg(1)));
         assert_eq!(Breakpoint::parse("vdpreg:0a"), Ok(Breakpoint::VdpReg(10)));
         assert!(Breakpoint::parse("vdpreg:0B").unwrap_err().contains("00-0A"));
+        assert_eq!(Breakpoint::parse("vdplost"), Ok(Breakpoint::VdpLost));
     }
 }

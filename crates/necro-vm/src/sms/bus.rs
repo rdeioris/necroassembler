@@ -150,6 +150,8 @@ pub struct Happened {
     pub line_int: bool,
     /// A VDP register was written: its number.
     pub vdp_reg: Option<u8>,
+    /// A VDP data port access was lost: it came while another waited for its slot.
+    pub vdp_lost: bool,
     /// A read of something not there: a device port $3E disabled. What it was.
     pub unmapped: Option<String>,
 }
