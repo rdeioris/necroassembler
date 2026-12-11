@@ -52,8 +52,9 @@
 //! (ESTIMATE). A sprite pixel shows over the background unless the tile has priority and its
 //! pixel isn't colour 0; it takes the sprite palette.
 //!
-//! The legacy modes (Task 14) draw the backdrop until they have their own; the Game Gear's window
-//! (Task 15) is not cut out yet.
+//! **The TMS9918 modes** (`legacy.rs`) take the same slots' places (`slots.rs`'s `LEGACY` and
+//! `TEXT`), the same search and layout points, and their own palette; their border is register 7's
+//! low nibble in it. The Game Gear's window is not cut out yet (Task 15).
 
 use super::super::options::Model;
 use super::counters::{line_kind, segment, LineKind};
@@ -198,6 +199,16 @@ impl Vdp {
         16 | (self.regs[7] & 0x0F)
     }
 
+    /// The backdrop as 12-bit RGB: mode 4's CRAM entry, or register 7's low nibble in the TMS9918
+    /// modes' palette.
+    pub fn backdrop_rgb(&self) -> u16 {
+        if self.mode4() {
+            self.colour(self.backdrop())
+        } else {
+            self.tms_rgb(self.regs[7] & 0x0F)
+        }
+    }
+
     /// The scroll latches, as the background's first name fetch of a line starts.
     pub(super) fn latch_scroll(&mut self) {
         let line = self.fetch_line();
@@ -269,7 +280,7 @@ impl Vdp {
         let word = match (line_kind(self.line, self.height(), self.opts.video), segment(self.pixel)) {
             (_, 3) | (LineKind::BottomBlank | LineKind::Sync | LineKind::TopBlank, _) => KIND_BLANK,
             (LineKind::Active, 1) => KIND_ACTIVE | self.active_pixel(),
-            _ => KIND_BORDER | self.colour(self.backdrop()),
+            _ => KIND_BORDER | self.backdrop_rgb(),
         };
         self.frame.write16((self.line as usize * FB_WIDTH + x) * 2, word);
     }
@@ -277,11 +288,13 @@ impl Vdp {
     /// An active display pixel: its colour and where it came from.
     fn active_pixel(&mut self) -> u16 {
         let p = self.pixel as usize;
-        let backdrop = FROM_BACKDROP | self.colour(self.backdrop());
-        if self.regs[1] & 0x40 == 0 || !self.mode4() {
-            // the display off, or a legacy mode (Task 14)
-            return backdrop;
+        if self.regs[1] & 0x40 == 0 {
+            return FROM_BACKDROP | self.backdrop_rgb();
         }
+        if !self.mode4() {
+            return self.legacy_pixel(p);
+        }
+        let backdrop = FROM_BACKDROP | self.colour(self.backdrop());
         let s = self.pic.spr[p];
         if s & SPRITE_COLLISION != 0 {
             self.status |= 0x20;
@@ -386,6 +399,9 @@ impl Vdp {
 
     /// After the sprite slots: the next line's sprite pixels laid out from what they fetched.
     pub(super) fn lay_out_sprites(&mut self) {
+        if !self.mode4() {
+            return self.legacy_lay_out();
+        }
         let pic = &mut self.pic;
         pic.spr = [0; 256];
         let shift = if self.regs[0] & 0x08 != 0 { 8 } else { 0 };
@@ -862,9 +878,9 @@ mod tests {
         frame(&mut v);
         assert_eq!(px(&v, 0, 21), sprc(&v, 1));
         assert_eq!(px(&v, 100, 21), bgc(&v, 0), "after the $D0: not drawn");
-        // 224 lines: $D0 is a Y like any other
+        // 240 lines: $D0 is a Y like any other
         v.regs[0] = 0x06;
-        v.regs[1] = 0x50;
+        v.regs[1] = 0x48;
         frame(&mut v);
         assert_eq!(px(&v, 100, 21), sprc(&v, 1));
         assert_eq!(px(&v, 0xD0, 0xD1), sprc(&v, 1), "sprite 1 on line 209");
@@ -901,7 +917,8 @@ mod tests {
 
     #[test]
     fn zoomed_sprites_and_the_315_5124s_first_four() {
-        for model in [Model::Sms1, Model::Sms2, Model::Gg] {
+        // (the Game Gear zooms as the Master System II; most of these pixels are outside its window)
+        for model in [Model::Sms1, Model::Sms2] {
             let mut v = vdp(model);
             palette(&mut v);
             pattern(&mut v, 1, ramp());

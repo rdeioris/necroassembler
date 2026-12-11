@@ -15,8 +15,9 @@
 //!   16 KB; CRAM takes its low 5 bits (6 on the Game Gear). On the Game Gear a CRAM write to an
 //!   even address only latches the byte; the odd one writes both bytes of the colour.
 //! - **The status** ($BF read): bit 7 the frame interrupt pending, bit 6 sprite overflow, bit 5
-//!   sprite collision, bits 4-0 the fifth sprite's number in the legacy modes (`STATUS_LOW_START`
-//!   until something sets them). A read clears bits 7-5 and the line interrupt pending flag
+//!   sprite collision (bit 6 is the fifth sprite flag in the TMS9918 modes), bits 4-0 the fifth
+//!   sprite's number (`legacy.rs`: set by the TMS9918 modes' sprite search; `STATUS_LOW_START` until
+//!   one does). A read clears bits 7-5 and the line interrupt pending flag
 //!   (msvdp.txt: both stay set "until the control port is read").
 //! - Reading the status or the data port, and writing the data port, clears the command latch.
 //!
@@ -39,7 +40,8 @@
 //!
 //! - **Access slots** (`slots.rs`): data port accesses wait for a CPU slot, and one that comes
 //!   while another waits is lost; the fetches of the picture have their slots.
-//! - **Drawing** (`render.rs`): each pixel into the frame buffer as the beam enters it.
+//! - **Drawing** (`render.rs`): each pixel into the frame buffer as the beam enters it; the
+//!   TMS9918 modes' (`legacy.rs`) and the Game Gear's window there too.
 //!
 //! Port accesses and register writes are points on the `VDP` lane, decoded ("reg 1 = E2h: display on, frame int on, 8x16
 //! sprites"). The `line` lane has a run for each part of each line: the left border, the active
@@ -47,6 +49,7 @@
 //! sync lines with their blanking; each with the line number and the V counter.
 
 pub mod counters;
+pub mod legacy;
 pub mod render;
 pub mod slots;
 
@@ -301,13 +304,14 @@ impl Vdp {
         trace.span(Lane::Line, cycle, run, key, || format!("line {line} (V {v:02X}h): {what}, line counter {n}"));
     }
 
-    fn gg(&self) -> bool {
+    pub(crate) fn gg(&self) -> bool {
         self.opts.model == Model::Gg
     }
 
-    /// Mode 4 (register 0 bit 2, M4), rather than one of the TMS9918's modes.
+    /// Mode 4 (register 0 bit 2, M4, but not the invalid text mode: `legacy.rs`), rather than one
+    /// of the TMS9918's modes.
     pub fn mode4(&self) -> bool {
-        self.regs[0] & 0x04 != 0
+        self.mode() == legacy::Mode::Mode4
     }
 
     fn step(&mut self) {

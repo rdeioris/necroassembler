@@ -6,7 +6,20 @@
 //!   `SLOT_CAPTURE_START`: the next line's sprites' X, pattern number and pattern row, the Y of all
 //!   64 sprites two a slot, the 32 columns' name table words and pattern rows, and 19 CPU slots.
 //! - **Not rendering** (`BLANK`): a refresh and a CPU slot alternating, 85 CPU slots.
-//! - **The legacy modes** use `MODE4`'s timing until the TMS9918 modes' own table (Task 14).
+//! - **The TMS9918 modes, rendering** (`LEGACY`, Graphic I and II, Multicolor): no capture of the
+//!   Master System's VDPs in these modes was published, so `MODE4`'s layout is kept with the TMS9918's
+//!   fetches in its slots (ESTIMATE, to move to `timing.rs` at consolidation): the first sprite block
+//!   fetches the next line's four sprites (each its X, pattern number and colour, then its pattern
+//!   row's left and right bytes: the TMS9918A data manual's four sprites a line), the second sprite
+//!   block is free for the CPU, the Y slots check one sprite each (sprites 0-31), and each column's
+//!   two pattern slots fetch its pattern byte, then its colour byte. 31 CPU slots, the largest gap
+//!   16 slots (32 pixels, 6 µs): within the TMS9918A data manual's worst case of 8 µs between
+//!   accesses in Graphic I and II.
+//! - **Text** (`TEXT`): forty columns of six pixels, each a name and a pattern slot and a CPU slot
+//!   (column k's name at slot 3k - 2, its row ready eight pixels before its first, `8 + 6k`), the
+//!   other 51 slots refresh and CPU alternating as on a blank line: 65 CPU slots, at most 4 slots
+//!   (8 pixels, 1.5 µs) apart, within the manual's 2 µs for Text mode. ESTIMATE, as `LEGACY`. The
+//!   invalid text mode (`legacy.rs`) takes it too; Text has no sprites, so no sprite slots.
 //!
 //! A line's fetches run from its first sprite Y slot (`PHASE_START_PIXEL`, the end of the line
 //! before: the background's fetches must come before its pixels) to its last sprite pattern slot:
@@ -27,6 +40,7 @@
 //!   CPU slots), with what they fetch; a point for each access a CPU slot served and each lost.
 
 use super::super::timing::{lines, BLANK_CPU_EVERY, PIXELS_PER_LINE, SLOT_CAPTURE_START};
+use super::legacy::Mode;
 use super::Vdp;
 use crate::{Lane, Trace};
 
@@ -109,6 +123,45 @@ const fn mode4() -> [Slot; SLOTS] {
     t
 }
 
+/// `LEGACY`'s slot for the capture's slot `i`: the first sprite block holds the four sprites, the
+/// second is the CPU's, a Y slot checks one sprite.
+const fn captured_legacy(i: usize) -> Slot {
+    match i {
+        0..=11 => match i % 3 {
+            0 => Slot::SpriteX((i / 3) as u8),
+            k => Slot::SpritePattern((i / 3) as u8, (k - 1) as u8),
+        },
+        17..=28 => Slot::Cpu,
+        _ => captured(i),
+    }
+}
+
+const fn legacy() -> [Slot; SLOTS] {
+    let mut t = [Slot::Cpu; SLOTS];
+    let mut s = 0;
+    while s < SLOTS {
+        t[s] = captured_legacy((s + SLOTS - SLOT_CAPTURE_START) % SLOTS);
+        s += 1;
+    }
+    t
+}
+
+/// The first slot of Text's column 0: column k's name is at slot `TEXT_FIRST_SLOT + 3k` (mod 171).
+pub const TEXT_FIRST_SLOT: usize = SLOTS - 2;
+
+const fn text() -> [Slot; SLOTS] {
+    let mut t = blank();
+    let mut k = 0;
+    while k < 40 {
+        let s = (TEXT_FIRST_SLOT + 3 * k) % SLOTS;
+        t[s] = Slot::Name(k as u8);
+        t[(s + 1) % SLOTS] = Slot::Pattern(k as u8, 0);
+        t[(s + 2) % SLOTS] = Slot::Cpu;
+        k += 1;
+    }
+    t
+}
+
 const fn blank() -> [Slot; SLOTS] {
     let mut t = [Slot::Refresh; SLOTS];
     let mut s = 0;
@@ -125,6 +178,10 @@ const fn blank() -> [Slot; SLOTS] {
 pub const MODE4: [Slot; SLOTS] = mode4();
 /// The slots of a line that doesn't render.
 pub const BLANK: [Slot; SLOTS] = blank();
+/// Graphic I and II's and Multicolor's slots while rendering.
+pub const LEGACY: [Slot; SLOTS] = legacy();
+/// Text's (and the invalid text mode's) slots while rendering.
+pub const TEXT: [Slot; SLOTS] = text();
 
 /// The stretches of `MODE4` for the `slots` lane: the capture's first slot of each, its kind and
 /// what it does.
@@ -135,6 +192,15 @@ const MODE4_RUNS: [(usize, &str, &str); 7] = [
     (29, "cpu", "CPU slots"),
     (31, "sprite Y", "the Y of sprites 0-15 (the next line's)"),
     (39, "background", "name table words and pattern rows of columns 0-31, sprite Y 16-63, a CPU slot every 16"),
+    (167, "cpu", "CPU slots"),
+];
+
+/// The same for `LEGACY`.
+const LEGACY_RUNS: [(usize, &str, &str); 5] = [
+    (0, "sprites", "the next line's sprites 0-3: X, pattern number and colour, pattern row"),
+    (12, "cpu", "CPU slots"),
+    (31, "sprite Y", "the Y of sprites 0-7 (the next line's)"),
+    (39, "background", "names, pattern and colour bytes of columns 0-31, sprite Y 8-31, a CPU slot every 16"),
     (167, "cpu", "CPU slots"),
 ];
 
@@ -174,10 +240,13 @@ impl Vdp {
 
     /// The table the current fetch line uses.
     pub fn table(&self) -> &'static [Slot; SLOTS] {
-        if self.renders(self.fetch_line()) {
-            &MODE4
-        } else {
-            &BLANK
+        if !self.renders(self.fetch_line()) {
+            return &BLANK;
+        }
+        match self.mode() {
+            Mode::Mode4 => &MODE4,
+            Mode::Text { .. } | Mode::InvalidText => &TEXT,
+            _ => &LEGACY,
         }
     }
 
@@ -204,6 +273,14 @@ impl Vdp {
                     self.serve(p, s, trace, cycle);
                 }
             }
+            _ if self.mode() != Mode::Mode4 => match slot {
+                Slot::Name(k) => self.legacy_name(k),
+                Slot::Pattern(k, h) => self.legacy_pattern(k, h),
+                Slot::SpriteY(i) => self.legacy_search(i),
+                Slot::SpriteX(j) => self.legacy_sprite_x(j),
+                Slot::SpritePattern(j, h) => self.legacy_sprite_pattern(j, h),
+                _ => {}
+            },
             Slot::Name(k) => self.fetch_name(k),
             Slot::Pattern(k, h) => self.fetch_pattern(k, h),
             Slot::SpriteY(pair) => self.search_sprites(pair),
@@ -277,10 +354,28 @@ impl Vdp {
             });
             return;
         }
+        let runs: &[(usize, &str, &str)] = match self.mode() {
+            Mode::Mode4 => &MODE4_RUNS,
+            Mode::Text { .. } | Mode::InvalidText => {
+                // the forty columns from slot 169 to 117, then refresh and CPU alternating
+                let i = (s + SLOTS - TEXT_FIRST_SLOT) % SLOTS;
+                let (k, kind, what, first, last) = if i < 120 {
+                    (0, "background", "text: names and pattern rows of columns 0-39, a CPU slot after each", 0, 119)
+                } else {
+                    (1, "refresh", "refresh and CPU slots alternating", 120, SLOTS - 1)
+                };
+                let at = |i: usize| (i + TEXT_FIRST_SLOT) % SLOTS;
+                trace.span(Lane::Slots, cycle, kind, key + k, || {
+                    format!("line {line}, slots {}-{}: {what}", at(first), at(last))
+                });
+                return;
+            }
+            _ => &LEGACY_RUNS,
+        };
         let i = (s + SLOTS - SLOT_CAPTURE_START) % SLOTS;
-        let k = MODE4_RUNS.iter().rposition(|r| r.0 <= i).unwrap_or(0);
-        let (first, kind, what) = MODE4_RUNS[k];
-        let last = MODE4_RUNS.get(k + 1).map_or(SLOTS, |r| r.0) - 1;
+        let k = runs.iter().rposition(|r| r.0 <= i).unwrap_or(0);
+        let (first, kind, what) = runs[k];
+        let last = runs.get(k + 1).map_or(SLOTS, |r| r.0) - 1;
         let at = |i: usize| (i + SLOT_CAPTURE_START) % SLOTS;
         trace.span(Lane::Slots, cycle, kind, key + k as u64, || {
             format!("line {line}, slots {}-{}: {what}", at(first), at(last))

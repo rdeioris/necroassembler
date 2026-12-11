@@ -322,3 +322,60 @@ const RENDER_HASH: u64 = 0xBBF1_6457_1550_13AA;
 const RENDER_HASH_SMS1: u64 = 0xDF50_0A20_A618_F043;
 /// The same on the Game Gear, its whole 256 x 192 (its 160 x 144 window comes with Task 15).
 const RENDER_HASH_GG: u64 = 0xA256_0A7F_C42C_949C;
+
+/// vdp_legacy.s's modes: for each model, each mode's last frame's active display hashed, and the
+/// status read at its end.
+#[test]
+fn vdp_legacy() {
+    for opts in models() {
+        // at each frame's end: the mode set ($C002) and the active display's hash
+        let mut ends: Vec<(u8, u64)> = vec![];
+        let m = run_with("tests/vm/sms/vdp_legacy.s", opts, 40, |m, f| {
+            if f > 0 {
+                ends.push((m.sys.ram.read8(2), necro_vm::fnv64(necro_vm::FNV_START, &active_area(m))));
+            }
+        });
+        assert_eq!(result(&m), PASS, "{opts:?}: unfinished");
+        // a mode's frame is whole when the mode was already set at the frame before's end
+        let mut by_mode = [0u64; 8];
+        for w in ends.windows(2) {
+            if w[0].0 == w[1].0 {
+                by_mode[w[1].0 as usize] = w[1].1;
+            }
+        }
+        let statuses: Vec<u8> = (1..8).map(|k| m.sys.ram.read8(0x10 + k) & 0x7F).collect();
+        // the fifth sprite (number 4) on line 60 and the early clock sprite over the first; Text
+        // leaves the status's low bits as they were
+        for k in [0, 2, 3, 4, 6] {
+            assert_eq!(statuses[k] & 0x5F, 0x44, "{opts:?}: mode {}: {statuses:02X?}", k + 1);
+        }
+        assert_eq!(statuses[1] & 0x40, 0, "{opts:?}: Text has no sprites");
+        assert_eq!(statuses[1], 0x04, "{opts:?}: Text's status: the number left by mode 1");
+        // the fixed palette and the TMS9918 modes are the same on both Master Systems; the Game Gear
+        // shows CRAM's colours 16-31, in Text and the invalid text mode alike
+        let want = if opts.model == Model::Gg { LEGACY_HASHES_GG } else { LEGACY_HASHES };
+        assert_eq!(by_mode[1..], want, "{opts:?}: {:016X?}", &by_mode[1..]);
+    }
+}
+
+/// vdp_legacy.s's modes 1-7 on the Master Systems, as this renderer draws them; Task 26 compares
+/// MAME's pictures.
+const LEGACY_HASHES: [u64; 7] = [
+    0x994B_ACE9_8087_39C8,
+    0x31CD_C7D8_1C2B_3179,
+    0x8CE6_4A4A_DE35_254F,
+    0x7868_67CB_4466_303D,
+    0x068A_FBC5_ACF2_0D0E,
+    0x846A_AE94_3D74_4A85,
+    0x0017_0459_F190_B0EF,
+];
+/// The same on the Game Gear, its whole 256 x 192 (its 160 x 144 window comes with Task 15).
+const LEGACY_HASHES_GG: [u64; 7] = [
+    0xA998_8518_990F_B451,
+    0xBF98_A058_3112_89ED,
+    0x1E06_1D6D_138F_33ED,
+    0x2AA1_0E2B_CFAB_696D,
+    0x63A6_12F1_83EF_0E79,
+    0xBF98_A058_3112_89ED,
+    0x782B_EC91_13D3_E3E5,
+];
