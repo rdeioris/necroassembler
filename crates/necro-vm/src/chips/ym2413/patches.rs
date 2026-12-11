@@ -128,6 +128,15 @@ pub fn operator(p: &[u8; 8], car: bool) -> Operator {
     }
 }
 
+/// The patch table as MAME's `ym2413_instruments.bin` holds it, 144 bytes ($90): the 15
+/// instruments then the three rhythm patches, eight bytes each, as MAME's YM2413 reads it (no row
+/// for the user instrument, which lives in the registers). 144 is also 16 × 9, but sixteen rows
+/// with a zero user row leave no room for the rhythm patches; 18 × 8 is the layout that holds them
+/// all. `necro-vm --target sms --dump-opll-patches FILE` writes it, for MAME's comparison.
+pub fn rom_image() -> Vec<u8> {
+    INSTRUMENTS.iter().chain(RHYTHM.iter()).flatten().copied().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,14 +151,6 @@ mod tests {
             }
         }
         !crc
-    }
-
-    /// MAME's `ym2413_instruments.bin` is 144 bytes ($90): the 15 instruments then the three
-    /// rhythm patches, eight bytes each, as MAME's YM2413 reads it (no row for the user instrument,
-    /// which lives in the registers). 144 is also 16 × 9, but sixteen rows with a zero user row
-    /// leave no room for the rhythm patches; 18 × 8 is the layout that holds them all.
-    fn rom_image() -> Vec<u8> {
-        INSTRUMENTS.iter().chain(RHYTHM.iter()).flatten().copied().collect()
     }
 
     #[test]

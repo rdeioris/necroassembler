@@ -1,4 +1,4 @@
-//! The necro-vm command: an instruction trace from the entry point, and a RAM dump.
+//! The necro-vm command: an instruction trace from the entry point, and the memories dumped.
 
 mod common;
 
@@ -77,6 +77,72 @@ fn the_6502_machines_answer_to_target_too() {
     let out = Command::new(env!("CARGO_BIN_EXE_necro-vm")).args(["--target", "snes", "x"]).output().unwrap();
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("psx, genesis, nes, atari2600, apple2 or c64"), "{err}");
+    assert!(err.contains("psx, genesis, sms, nes, atari2600, apple2 or c64"), "{err}");
+}
+
+/// necro-vm `args` (after `--target sms`): its output.
+fn sms(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_necro-vm")).args(["--target", "sms"]).args(args).output().unwrap()
+}
+
+#[test]
+fn sms_traces_from_power_on_dumps_the_memories_and_records_the_audio() {
+    let dir = std::env::temp_dir().join(format!("necro-vm-cli-sms-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rom = dir.join("fm.sms");
+    std::fs::write(&rom, common::assemble_for("sms", "tests/vm/sms/fm.s")).unwrap();
+    let (trace, dump, wav) = (dir.join("pcs.txt"), dir.join("dump"), dir.join("fm.wav"));
+    let p = |p: &std::path::Path| p.to_str().unwrap().to_string();
+    for (opts, found, rate, frame) in [
+        (vec!["--model", "sms1", "--region", "japan", "--fm"], 1, 49_716, 59_736u64),
+        (vec!["--video", "pal"], 0, 49_262, 71_364),
+    ] {
+        let out = sms(&[&[p(&rom).as_str()][..], &opts, &["--frames", "3", "--trace", &p(&trace)]].concat());
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let out =
+            sms(&[&[p(&rom).as_str()][..], &opts, &["--frames", "3", "--dump", &p(&dump), "--wav", &p(&wav)]].concat());
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let text = std::fs::read_to_string(&trace).unwrap();
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("# first instruction starts at cycle 0"));
+        let (cycle, pc) = lines.next().unwrap().split_once(' ').unwrap();
+        assert_eq!((cycle, pc), ("3", "0000"), "DI, four T-states, from power on");
+        let last: u64 = text.lines().last().unwrap().split_once(' ').unwrap().0.parse().unwrap();
+        assert!(last < 3 * frame && last > 3 * frame - 100, "{last}: three frames of {frame}");
+        let size = |n: &str| std::fs::metadata(dump.join(n)).unwrap().len();
+        assert_eq!(
+            [size("ram.bin"), size("cartram.bin"), size("vram.bin"), size("cram.bin"), size("frame.bin")],
+            [8192, 32768, 16384, 32, 342 * 313 * 2]
+        );
+        let ram = std::fs::read(dump.join("ram.bin")).unwrap();
+        assert_eq!(u16::from_le_bytes([ram[0], ram[1]]) as u32, common::PASS, "{opts:?}");
+        assert_eq!(ram[2], found, "the FM unit found: {opts:?}");
+        let w = std::fs::read(&wav).unwrap();
+        assert_eq!(u32::from_le_bytes(w[24..28].try_into().unwrap()), rate, "{opts:?}");
+        assert_eq!(w.len() as u64 - 44, 3 * frame / 72 * 4, "a sample every 72 T-states");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn sms_refuses_what_the_game_gear_cannot_be_and_dumps_the_opll_patches() {
+    let dir = std::env::temp_dir().join(format!("necro-vm-cli-sms-opts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rom = dir.join("gg.sms");
+    std::fs::write(&rom, common::assemble_for("sms", "tests/vm/sms/gg.s")).unwrap();
+    let rom = rom.to_str().unwrap();
+    let out = sms(&[rom, "--model", "gg", "--video", "pal"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("the Game Gear has no PAL model"));
+    let out = sms(&[rom, "--model", "gg", "--fm"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("the Game Gear has no FM sound unit"));
+    let out = sms(&[rom, "--model", "sms3"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown model 'sms3'"));
+    let patches = dir.join("ym2413_instruments.bin");
+    let out = sms(&["--dump-opll-patches", patches.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let table = std::fs::read(&patches).unwrap();
+    assert_eq!(table, necro_vm::chips::ym2413::patches::rom_image(), "the 15 instruments and 3 rhythm patches");
+    assert_eq!(table.len(), 144);
     std::fs::remove_dir_all(&dir).ok();
 }

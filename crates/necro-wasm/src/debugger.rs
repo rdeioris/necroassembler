@@ -1,5 +1,5 @@
 //! The debugger behind the playground's Debug button (web/debugger.js): a session on a
-//! PlayStation, Mega Drive, NES, Atari 2600, Apple II or Commodore 64 program, cycle by cycle, with snapshots for going back. Cycles are
+//! PlayStation, Mega Drive, Master System, NES, Atari 2600, Apple II or Commodore 64 program, cycle by cycle, with snapshots for going back. Cycles are
 //! numbers; state, run results and events are JSON text (JSON.parse them). See necro_vm::session.
 //!
 //! ```js
@@ -17,6 +17,9 @@
 //! md.memory(0, 128, "cram");      // spaces: Debugger.spaces("genesis")
 //! JSON.parse(md.z80_dasm(0x38, 4)); // [{ pc: "0038", bytes: "F3", text: "DI" }, ...]
 //!
+//! JSON.parse(Debugger.sms_defaults(rom.bytes)); // { model: "sms2", video: "ntsc", ... }
+//! const sms = Debugger.load("sms", rom.bytes, rom.listing, { model: "gg" }); // the rest from the header
+//! JSON.parse(sms.z80_dasm(0, 4));  // from its "cpu" space
 //! Debugger.load("nes", rom.bytes, rom.listing, {});       // an iNES cartridge
 //! Debugger.load("atari2600", rom.bytes, rom.listing, {}); // a 2K or 4K cartridge
 //! Debugger.load("apple2", bin.bytes, bin.listing, {});    // or { rom, charrom }: Uint8Arrays
@@ -34,6 +37,7 @@ use necro_vm::Debuggable;
 use necro_vm::json::{arr, obj, str};
 use necro_vm::psx::symbols::Symbols;
 use necro_vm::psx::{Bios, Psx};
+use necro_vm::sms::{Model, Options as SmsOptions, Region, Sms, Video};
 use necro_vm::timeline::Found;
 use wasm_bindgen::prelude::*;
 
@@ -42,7 +46,7 @@ fn get(o: &JsValue, key: &str) -> JsValue {
 }
 
 /// The targets the debugger knows, for its errors.
-const TARGETS: &str = "psx, genesis, nes, atari2600, apple2 and c64";
+const TARGETS: &str = "psx, genesis, sms, nes, atari2600, apple2 and c64";
 
 /// `options[key]` as bytes when it is given (a Uint8Array or an array of numbers), else None; an
 /// error for anything else (a number would make a zero-filled ROM of that size).
@@ -67,6 +71,7 @@ macro_rules! per_machine {
         match $target {
             "psx" => Some($f::<Psx>()),
             "genesis" => Some($f::<Genesis>()),
+            "sms" => Some($f::<Sms>()),
             "nes" => Some($f::<Nes>()),
             "atari2600" => Some($f::<Atari2600>()),
             "apple2" => Some($f::<Apple2>()),
@@ -86,6 +91,28 @@ fn space_names<M: Debuggable>() -> Vec<String> {
 
 fn description<M: Debuggable>() -> Option<&'static str> {
     M::DESCRIPTION
+}
+
+/// The Master System's options: `options`' `model`, `video`, `region` and `fm`, each missing one
+/// from `rom`'s header (`Options::from_header`).
+fn sms_options(rom: &[u8], options: &JsValue) -> Result<SmsOptions, String> {
+    let mut o = SmsOptions::from_header(rom);
+    if !options.is_object() {
+        return Ok(o);
+    }
+    if let Some(m) = get(options, "model").as_string() {
+        o.model = Model::parse(&m)?;
+    }
+    if let Some(v) = get(options, "video").as_string() {
+        o.video = Video::parse(&v)?;
+    }
+    if let Some(r) = get(options, "region").as_string() {
+        o.region = Region::parse(&r)?;
+    }
+    if let Some(f) = get(options, "fm").as_bool() {
+        o.fm = f;
+    }
+    Ok(o)
 }
 
 /// What the bindings need from a session, whatever the machine.
@@ -152,19 +179,23 @@ pub struct Debugger {
     s: Box<dyn DebugSession>,
     /// Where the last search stopped short, to go on from.
     resume: Option<u64>,
-    /// The machine has a Z80 (the Mega Drive): `z80_dasm` reads its space.
-    z80: bool,
+    /// The memory space holding the machine's Z80's 64 KB (`z80` on the Mega Drive, `cpu` on the
+    /// Master System), the one `z80_dasm` reads by default; none without a Z80.
+    z80: Option<&'static str>,
 }
 
 #[wasm_bindgen]
 impl Debugger {
-    /// A session on `exe`: a PS-X EXE for "psx", a cartridge ROM for "genesis", an iNES file for
+    /// A session on `exe`: a PS-X EXE for "psx", a cartridge ROM for "genesis" and "sms", an iNES file for
     /// "nes", a 2K or 4K cartridge for "atari2600", a DOS 3.3 binary (4-byte header) for "apple2", a
     /// PRG file for "c64". `listing` is assemble()'s, for source lines. The options, each left out
     /// for the built-in stand-in:
     /// - "psx": `bios`, `{ rom: Uint8Array, symbols: string }`, boots OpenBIOS first;
     /// - "apple2": `rom` (Apple's 12 KB for $D000-$FFFF) and `charrom` (512 or 2,048 bytes);
-    /// - "c64": `kernal` and `basic` (8 KB each) and `chargen` (4 KB).
+    /// - "c64": `kernal` and `basic` (8 KB each) and `chargen` (4 KB);
+    /// - "sms": `{ model: "sms1" | "sms2" | "gg", video: "ntsc" | "pal", region: "export" | "japan",
+    ///   fm: bool }`, each missing one from the ROM's header (`sms_defaults`); one the model can't
+    ///   have (PAL or FM on the Game Gear) is an error saying so.
     pub fn load(target: &str, exe: &[u8], listing: JsValue, options: JsValue) -> Result<Debugger, JsValue> {
         install_panic_hook();
         let lines: Vec<Line> = if Array::is_array(&listing) {
@@ -194,6 +225,7 @@ impl Debugger {
                 Box::new(Session::new(Psx::new(exe, bios).map_err(err)?, &lines))
             }
             "genesis" => Box::new(Session::new(Genesis::new(exe).map_err(err)?, &lines)),
+            "sms" => Box::new(Session::new(Sms::new(exe, sms_options(exe, &options).map_err(err)?).map_err(err)?, &lines)),
             "nes" => Box::new(Session::new(Nes::new(exe).map_err(err)?, &lines)),
             "atari2600" => Box::new(Session::new(Atari2600::new(exe).map_err(err)?, &lines)),
             "apple2" => {
@@ -208,7 +240,24 @@ impl Debugger {
             }
             _ => return Err(JsValue::from_str(&format!("the debugger knows {TARGETS}, not '{target}'"))),
         };
-        Ok(Debugger { s, resume: None, z80: target == "genesis" })
+        let z80 = match target {
+            "genesis" => Some("z80"),
+            "sms" => Some("cpu"),
+            _ => None,
+        };
+        Ok(Debugger { s, resume: None, z80 })
+    }
+
+    /// The Master System options `rom`'s header asks for (what `load` takes for a missing one), as
+    /// JSON `{ model, video, region, fm }`.
+    pub fn sms_defaults(rom: &[u8]) -> String {
+        let o = SmsOptions::from_header(rom);
+        obj(&[
+            ("model", str(o.model.name())),
+            ("video", str(o.video.name())),
+            ("region", str(o.region.name())),
+            ("fm", o.fm.to_string()),
+        ])
     }
 
     /// The timeline's lane names for `target`, in display order (empty for an unknown target).
@@ -252,13 +301,15 @@ impl Debugger {
 
     /// Port 1's pad from the cursor on: its buttons, 1 = pressed, as the machine's `Machine::input`
     /// for port 0 reads them (the PlayStation: bit 0 Select ... 15 Square; the Mega Drive: bit 0
-    /// Up ... 7 Start; the NES: bit 0 A ... 7 Right). The press is recorded, so replays see it; whatever was recorded after the
+    /// Up ... 7 Start; the Master System: bit 0 Up ... 5 button 2; the NES: bit 0 A ... 7 Right). The press is recorded, so replays see it; whatever was recorded after the
     /// cursor is gone.
     pub fn set_buttons(&mut self, buttons: u32) {
         self.s.set_input(0, buttons & 0xFFFF)
     }
 
-    /// Input `value` on `port` from the cursor on (what it means depends on the machine).
+    /// Input `value` on `port` from the cursor on (what it means depends on the machine; the Master
+    /// System: 0 pad 1, 1 pad 2, 2 the console's buttons, bit 0 Pause (Start on the Game Gear),
+    /// bit 1 Reset).
     pub fn input(&mut self, port: u32, value: u32) {
         self.s.set_input(port, value)
     }
@@ -278,20 +329,21 @@ impl Debugger {
 
     /// `len` bytes at `addr` in `space`, "cpu" (the default) or one of the machine's other spaces as
     /// `Debugger.spaces(target)` lists them (the PlayStation's vram and spu, the Mega Drive's vram,
-    /// cram, vsram, z80 and frame, the NES's ppu, oam, palette and frame...).
+    /// cram, vsram, z80 and frame, the Master System's rom, ram, cartram, vram, cram and frame, the
+    /// NES's ppu, oam, palette and frame...).
     pub fn memory(&self, addr: u32, len: u32, space: Option<String>) -> Vec<u8> {
         self.s.memory(addr, len, space.as_deref().unwrap_or("cpu"))
     }
 
     /// `n` (up to 256) Z80 instructions from `addr`, one after the other, read from `space` (the
-    /// Z80's 64 KB as it sees them; `z80` when not given) and disassembled by the machine's own
-    /// disassembler: JSON `[{ pc, bytes, text }]`, `pc` 4 hex digits, `bytes` the instruction's in
-    /// hex. Mega Drive only.
+    /// Z80's 64 KB as it sees them: `z80` on the Mega Drive, `cpu` on the Master System, when not
+    /// given) and disassembled by the machine's own disassembler: JSON `[{ pc, bytes, text }]`, `pc`
+    /// 4 hex digits, `bytes` the instruction's in hex. Not on the PlayStation, which has no Z80.
     pub fn z80_dasm(&self, addr: u32, n: u32, space: Option<String>) -> Result<String, JsValue> {
-        if !self.z80 {
+        let Some(own) = self.z80 else {
             return Err(JsValue::from_str("this machine has no Z80"));
-        }
-        let space = space.as_deref().unwrap_or("z80");
+        };
+        let space = space.as_deref().unwrap_or(own);
         let peek = |a: u16| self.s.memory(a as u32, 1, space).first().copied().unwrap_or(0xFF);
         let mut pc = addr as u16;
         let mut lines = Vec::new();
@@ -305,7 +357,8 @@ impl Debugger {
         Ok(arr(lines))
     }
 
-    /// The audio made in cycles `from..to`: 44.1 kHz stereo, interleaved (an Int16Array).
+    /// The audio made in cycles `from..to`: stereo, interleaved (an Int16Array), at the
+    /// description's `audio.rate` (the PlayStation's 44.1 kHz, ...), or the state's `audiorate` when it has one.
     pub fn audio(&self, from: f64, to: f64) -> Vec<i16> {
         self.s.audio(from as u64, to as u64)
     }

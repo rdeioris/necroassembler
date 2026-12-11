@@ -49,6 +49,21 @@
 //! the 64 KB of RAM, and the SID's samples (one every 22 CPU cycles) as a 16-bit stereo 44 784 Hz
 //! WAV.
 //!
+//!     necro-vm --target sms ROM.SMS [--model sms1|sms2|gg] [--video ntsc|pal] [--region export|japan]
+//!                                   [--fm|--no-fm] [--frames N] [--trace FILE] [--dump DIR] [--wav FILE]
+//!                                   [--dump-opll-patches FILE]
+//!
+//! Runs the Master System or the Game Gear from power on for N frames (default 2; 228 x 262 or
+//! 313 T-states) with the options given, the others from the ROM's header (as the debugger's
+//! load; --fm or --no-fm for the FM unit), and writes "cycle pc" for every Z80 instruction that finishes, as for the Mega
+//! Drive (the first starts at cycle 0), then RAM, cartridge RAM, VRAM, CRAM and the frame buffer
+//! to DIR as ram.bin, cartram.bin, vram.bin, cram.bin and frame.bin (342x313 little-endian words:
+//! bits 11-0 BBBBGGGGRRRR, bits 13-12 blank, border or active). With --wav, the mix (one sample
+//! every 72 T-states) goes to a WAV file at the run's rate, 49 716 Hz NTSC or 49 262 Hz PAL.
+//! --dump-opll-patches writes the YM2413's patch table in MAME's 144-byte instrument ROM layout
+//! (the 15 instruments then the 3 rhythm patches, 8 bytes each) and runs nothing more if no ROM
+//! is given.
+//!
 //! `--target nes` (or `atari2600`, `apple2`, `c64`) is the same as the machine's subcommand, as
 //! `--target genesis` and `--target psx` are for theirs.
 
@@ -61,6 +76,8 @@ use necro_vm::genesis::Genesis;
 use necro_vm::nes::Nes;
 use necro_vm::psx::symbols::Symbols;
 use necro_vm::psx::{Bios, Psx};
+use necro_vm::sms::timing::audio_rate;
+use necro_vm::sms::{Model, Options as SmsOptions, Region, Sms, Video};
 use necro_vm::{Machine, Trace};
 use std::io::Write;
 use std::process::exit;
@@ -142,6 +159,93 @@ fn genesis(args: &[String]) {
     if let Some(p) = opt.get("wav") {
         let rate = necro_vm::genesis::sound::SAMPLE_HZ.round() as u32;
         std::fs::write(p, wav(&audio, rate)).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+}
+
+/// The Master System's options: the header's, then the command line's.
+fn sms_options(rom: &[u8], opt: &std::collections::HashMap<String, String>, fm: Option<bool>) -> SmsOptions {
+    let mut o = SmsOptions::from_header(rom);
+    if let Some(m) = opt.get("model") {
+        o.model = Model::parse(m).unwrap_or_else(|e| fail(&e));
+    }
+    if let Some(v) = opt.get("video") {
+        o.video = Video::parse(v).unwrap_or_else(|e| fail(&e));
+    }
+    if let Some(r) = opt.get("region") {
+        o.region = Region::parse(r).unwrap_or_else(|e| fail(&e));
+    }
+    o.fm = fm.unwrap_or(o.fm);
+    o
+}
+
+fn sms(args: &[String]) {
+    const USAGE: &str = concat!(
+        "usage: necro-vm --target sms ROM.SMS [--model sms1|sms2|gg] [--video ntsc|pal] [--region export|japan] ",
+        "[--fm|--no-fm] [--frames N] [--trace FILE] [--dump DIR] [--wav FILE] [--dump-opll-patches FILE]"
+    );
+    // --fm and --no-fm take no value
+    let fm = args.iter().rev().find_map(|a| match a.as_str() {
+        "--fm" => Some(true),
+        "--no-fm" => Some(false),
+        _ => None,
+    });
+    let args: Vec<String> = args.iter().filter(|a| *a != "--fm" && *a != "--no-fm").cloned().collect();
+    let (rom, rest) = match args.first() {
+        Some(a) if !a.starts_with("--") => (Some(a.clone()), &args[1..]),
+        _ => (None, &args[..]),
+    };
+    let opt = options(rest);
+    if let Some(p) = opt.get("dump-opll-patches") {
+        let table = necro_vm::chips::ym2413::patches::rom_image();
+        std::fs::write(p, table).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    let Some(rom) = rom else {
+        if opt.contains_key("dump-opll-patches") {
+            return;
+        }
+        fail(USAGE)
+    };
+    let rom = std::fs::read(&rom).unwrap_or_else(|e| fail(&format!("{rom}: {e}")));
+    let frames: u64 =
+        opt.get("frames").map(|c| c.parse().unwrap_or_else(|_| fail("--frames: not a number"))).unwrap_or(2);
+    let opts = sms_options(&rom, &opt, fm);
+    let mut m = Sms::new(&rom, opts).unwrap_or_else(|e| fail(&e));
+    m.breakpoints.clear();
+    let mut out = opt.get("trace").map(|p| create(p));
+    if let Some(out) = out.as_mut() {
+        writeln!(out, "# first instruction starts at cycle 0").unwrap();
+    }
+    let mut trace = Trace::default();
+    let cycles = frames * m.frame_ticks();
+    let mut audio = Vec::new();
+    while m.cycle() < cycles {
+        m.tick(&mut trace);
+        if let Some((l, r)) = m.take_sample() {
+            audio.extend([l, r]);
+        }
+        if let Some(why) = m.halted() {
+            eprintln!("necro-vm: stopped at cycle {}: {why}", m.cycle());
+            break;
+        }
+        if let (Some(pc), Some(out)) = (m.retired(), out.as_mut()) {
+            writeln!(out, "{} {pc:04X}", m.cycle() - 1).unwrap();
+        }
+    }
+    if let Some(out) = out.as_mut() {
+        out.flush().unwrap();
+    }
+    if let Some(dir) = opt.get("dump") {
+        std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("{dir}: {e}")));
+        let (s, v) = (&m.sys, &m.sys.vdp);
+        for (name, mem) in
+            [("ram", &s.ram), ("cartram", &s.cart_ram), ("vram", &v.vram), ("cram", &v.cram), ("frame", &v.frame)]
+        {
+            let p = std::path::Path::new(dir).join(format!("{name}.bin"));
+            std::fs::write(&p, mem.bytes()).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
+        }
+    }
+    if let Some(p) = opt.get("wav") {
+        std::fs::write(p, wav(&audio, audio_rate(opts.video))).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
     }
 }
 
@@ -340,8 +444,9 @@ fn main() {
             Some("atari2600") => return atari2600(&args[2..]),
             Some("apple2") => return apple2(&args[2..]),
             Some("c64") => return c64(&args[2..]),
+            Some("sms") => return sms(&args[2..]),
             Some("psx") => {}
-            _ => fail("--target: psx, genesis, nes, atari2600, apple2 or c64"),
+            _ => fail("--target: psx, genesis, sms, nes, atari2600, apple2 or c64"),
         }
     }
     let args: Vec<String> =
