@@ -9,7 +9,9 @@
 // snapshot, running }, { type: "audio", samples }, { type: "ended" }.
 // Messages, panel -> extension: { type: "ready" } once its script listens (and "init" can come),
 // { type: "want", views, timeline: { from, to, width, lanes } },
-// { type: "seek", cycle }, { type: "buttons", buttons }, { type: "play", from, to },
+// { type: "seek", cycle }, { type: "buttons", buttons, ports? } (pad 1's mask and, for a machine
+// whose pads reach it on several input ports, [[port, value]] for each: padMessage),
+// { type: "play", from, to },
 // { type: "breakpoints", owner, list } (a view's breakpoints, replacing those it set before),
 // { type: "input", port, value } (an input port from the cursor on: the 2600's console switches),
 // { type: "keys", list } (the inputs, [port, value] each, a key typed while running makes).
@@ -132,4 +134,14 @@ export function mountWebPanel(panel, root, { session, signal, state = {} }) {
     resized: () => m.resized?.(),
     unmount: () => m.unmount?.(),
   };
+}
+
+/** The "buttons" message for what pad 1 (`held`) and pad 2 (`held2`) hold, `kind` being web/pad.js's
+ *  table (`pad`: that module's PADS and portsOf, which the webview and the tests import from
+ *  their own places): pad 1's mask and, for a machine whose buttons reach it on several input
+ *  ports or that has a second pad (the Master System, the Game Gear), each port's value. */
+export function padMessage(pad, kind, held, held2 = 0) {
+  const table = pad.PADS[kind];
+  const ports = table && (table.ports || table.pad2) ? pad.portsOf(held, held2, kind) : null;
+  return { type: "buttons", buttons: held >>> 0, ...(ports ? { ports } : {}) };
 }

@@ -9,6 +9,10 @@
 - Debug Mega Drive programs the same way: the 68000, VDP, Z80, YM2612 and PSG in Variables, Step
   Over and Step Out through `bsr`, `jsr` and `rts`, and the VDP, Z80 and Sound views in the
   Machine panel.
+- Debug Master System and Game Gear programs: the launch's `model`, `video`, `region` and `fm`
+  (each left out from the ROM header), the Z80, mapper, VDP, PSG, YM2413 and pads in Variables,
+  breakpoints on banked code by its bank, Step Over and Step Out through `CALL`, `RST` and `RET`,
+  and the VDP, Z80 and Sound views, both pads and the console's buttons in the Machine panel.
 - Debug NES, Atari 2600, Apple II and Commodore 64 programs too: the 6502 and each machine's
   chips in Variables, Step Over and Step Out through `jsr` and `rts`, their chips' breakpoints, and
   the PPU and APU, TIA and TIA sound, Video and Speaker, VIC-II, SID and CIAs, Keyboard and console

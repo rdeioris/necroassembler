@@ -17,6 +17,21 @@ const at = (o, path) => String(path).split(".").reduce((v, k) => (v === null || 
 export const spacesOf = (m) => (!m ? [] : Array.isArray(m[0]) ? m : [m]);
 /** The most cycles the entry stop is moved forward to reach the program's first instruction. */
 const ENTRY_LIMIT = 10_000;
+/** The launch's machine options, passed to Debugger.load as they are, with the type each takes:
+ *  the Master System's model, video, region and FM unit (one left out is the ROM header's). A
+ *  machine without options ignores them; a value the machine can't have is the load's error. */
+const LOAD_OPTIONS = { model: "string", video: "string", region: "string", fm: "boolean" };
+
+/** Debugger.load's options for a launch: the BIOS, and the machine options the launch gives. */
+export function loadOptions(args, bios) {
+  const o = bios ? { bios } : {};
+  for (const [k, type] of Object.entries(LOAD_OPTIONS)) {
+    if (args[k] === undefined || args[k] === null || args[k] === "") continue;
+    if (typeof args[k] !== type) throw new Error(`launch: "${k}" must be ${type === "boolean" ? "true or false" : "a string"}, not ${JSON.stringify(args[k])}`);
+    o[k] = args[k];
+  }
+  return o;
+}
 
 /** The description of `target` (Debugger.describe), with what the adapter needs: the machine's
  *  name and its breakpoints. Any other target fails with a message the launch can report. */
@@ -35,7 +50,7 @@ export class Session {
     this.emit = emit;
     this.d = null;
     this.desc = null;
-    /** The launch's target ("psx", "genesis"): the lanes and the pad are the target's. */
+    /** The launch's target ("psx", "genesis", "sms"): the lanes and the pad are the target's. */
     this.target = null;
     this.symbols = {};
     /** normalised file -> Map(line -> { address, offset } of its first code) */
@@ -74,8 +89,14 @@ export class Session {
     const p = this.prepare(args);
     this.desc = describeTarget(this.necro, p.target);
     this.target = p.target;
-    // the BIOS (the PlayStation's), the real ROMs (the Apple II's, the C64's): stubs without them
-    this.d = this.necro.Debugger.load(p.target, p.exe, p.listing, { ...(p.roms || {}), ...(p.bios ? { bios: p.bios } : {}) });
+    // the BIOS (the PlayStation's), the real ROMs (the Apple II's, the C64's): stubs without them;
+    // the Master System's model, video, region and fm
+    try {
+      this.d = this.necro.Debugger.load(p.target, p.exe, p.listing, { ...(p.roms || {}), ...loadOptions(args, p.bios) });
+    } catch (e) {
+      // the machine's own reason (the Game Gear has no PAL model...), as the launch's error
+      throw new Error(String(e && e.message ? e.message : e).replace(/^(launch: )?/, "launch: "));
+    }
     this.symbols = p.symbols || {};
     for (const e of p.listing) {
       if (!e.length) continue;
@@ -211,8 +232,12 @@ export class Session {
     this._stopped("goto");
   }
 
-  setButtons({ buttons }) {
-    this.d.set_buttons(buttons >>> 0);
+  /** The pad's buttons from the cursor on: `buttons`, port 0's mask, or `ports`, [[port, value]]
+   *  for a machine whose pads and buttons reach it on several input ports (web/pad.js's portsOf:
+   *  the Master System's pad 1, pad 2 and console buttons). */
+  setButtons({ buttons, ports }) {
+    if (Array.isArray(ports)) for (const [port, value] of ports) this.d.input(port >>> 0, value >>> 0);
+    else this.d.set_buttons(buttons >>> 0);
   }
 
   /** Input port `port` set to `value` from the cursor on (the 2600's console switches): running,
@@ -239,7 +264,8 @@ export class Session {
 
   /** What a panel draws: the state, the memories of the views asked for (by space), the
    *  disassembly a view asks for (the description's `disassembly`: the state path of the PC to
-   *  disassemble around, with the Debugger's z80_dasm), and a timeline window. */
+   *  disassemble around, with the Debugger's z80_dasm, which reads the machine's Z80 space: the
+   *  Mega Drive's z80, the Master System's cpu), and a timeline window. */
   snapshot({ views = [], timeline = null } = {}) {
     const state = JSON.parse(this.d.state());
     const memories = {}, disassembly = {};

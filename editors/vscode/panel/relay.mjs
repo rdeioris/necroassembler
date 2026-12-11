@@ -83,7 +83,7 @@ export class MachineRelay {
       // the engine's "goto" stop comes back through the adapter (see stopped)
       this._call("seek", { cycle: msg.cycle }).catch(() => {});
     } else if (msg.type === "buttons") {
-      this._call("setButtons", { buttons: msg.buttons }).then(() => { if (!this.running) this.refresh(); }, () => {});
+      this._call("setButtons", { buttons: msg.buttons, ...(Array.isArray(msg.ports) ? { ports: msg.ports } : {}) }).then(() => { if (!this.running) this.refresh(); }, () => {});
     } else if (msg.type === "input") {
       this._call("setInput", { port: msg.port, value: msg.value }).then(() => { if (!this.running) this.refresh(); }, () => {});
     } else if (msg.type === "keys") {

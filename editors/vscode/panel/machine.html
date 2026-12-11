@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<!-- The Machine panel: the playground's views (the PlayStation's GPU and SPU, the Mega Drive's VDP,
-     Z80 and Sound windows, the 6502 machines' chips and keyboard), the pad and the timeline in a
-     VS Code webview.
+<!-- The Machine panel: the playground's views (the PlayStation's GPU and SPU, the Mega Drive's and
+     the Master System's VDP, Z80 and Sound windows, the 6502 machines' chips and keyboard), the
+     pads and the timeline in a VS Code webview.
      A template: debug.js fills in the placeholders cspSource, nonce, baseHref (the webview URI of
      the extension's lib/views/, where the build copies the scripts) and machineJs. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cspSource} data:; style-src ${cspSource} 'unsafe-inline'; script-src ${cspSource} 'nonce-${nonce}'; media-src ${cspSource}">
@@ -19,7 +19,7 @@
   body { margin:0; padding:0 12px calc(var(--tl) + 8px); box-sizing:border-box; background:var(--bg); color:var(--bone);
     font:12px/1.45 var(--vscode-editor-font-family, ui-monospace, Consolas, monospace); overflow-y:auto; }
   body.ended { opacity:.5; }
-  body.ended #timeline, body.ended #dbgpad, body.ended #tabs, body.ended button { pointer-events:none; }
+  body.ended #timeline, body.ended #dbgpad, body.ended #dbgpad2, body.ended #tabs, body.ended button { pointer-events:none; }
   button, select { font:inherit; background:var(--vscode-button-secondaryBackground, transparent); color:var(--bone);
     border:1px solid var(--line); border-radius:4px; padding:1px 8px; cursor:pointer; }
   button:focus-visible, select:focus-visible { outline:1px solid var(--glow); }
@@ -59,6 +59,11 @@
   #dbgmdsprites { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:8em; overflow:auto; }
   #dbgmdsprites[hidden], #dbgmdpal[hidden] { display:none; }
   #dbgmdvdplines { margin:4px 0 0; white-space:pre; font-size:11px; }
+  #dbgsmsview canvas { width:100%; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  #dbgsmssprites { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:8em; overflow:auto; }
+  #dbgsmssprites li.on { color:var(--glow); }
+  #dbgsmssprites[hidden], #dbgsmspal[hidden] { display:none; }
+  #dbgsmsvdplines { margin:4px 0 0; white-space:pre; font-size:11px; }
   #dbgz80 { font-size:11px; } #dbgz80 select { font-size:11px; }
   /* Step Z80 runs the program: VS Code does that here; the addresses open no memory window */
   #dbgz80step { display:none; }
@@ -115,10 +120,10 @@
   .c64-sprites[hidden] { display:none; }
   .c64-view pre, .c64-cia pre { margin:4px 0 0; white-space:pre; font-size:11px; }
   .c64-break, .c64-break select { font-size:11px; }
-  #dbgpad, #dbgswitches { display:flex; flex-wrap:wrap; gap:3px; }
+  #dbgpad, #dbgpad2, #dbgswitches { display:flex; flex-wrap:wrap; gap:3px; }
   #dbgswitches[hidden] { display:none; }
-  #dbgpad button, #dbgswitches button { min-width:2.2em; padding:2px 5px; font-size:11px; border:1px solid var(--line); border-radius:4px; background:transparent; color:var(--dim); cursor:pointer; touch-action:none; }
-  #dbgpad button.held, #dbgswitches button.held { background:var(--glow); border-color:var(--glow); color:var(--bg); }
+  #dbgpad button, #dbgpad2 button, #dbgswitches button { min-width:2.2em; padding:2px 5px; font-size:11px; border:1px solid var(--line); border-radius:4px; background:transparent; color:var(--dim); cursor:pointer; touch-action:none; }
+  #dbgpad button.held, #dbgpad2 button.held, #dbgswitches button.held { background:var(--glow); border-color:var(--glow); color:var(--bg); }
   #dbgpadhint { font-size:11px; font-weight:normal; }
   #timelinebox { position:fixed; left:0; right:0; bottom:0; height:var(--tl); overflow-y:auto; border-top:1px solid var(--line); background:#10140f; }
   #timeline { width:100%; display:block; }
@@ -155,6 +160,8 @@
 
 <h3>Pad 1 <span class="t-dim" id="dbgpadhint">keys and gamepads while running · paused, a click holds or lets go from the cursor on</span></h3>
 <div id="dbgpad"></div>
+<h3 hidden>Pad 2 <span class="t-dim">its own keys (I J K L, N M) and the second gamepad</span></h3>
+<div id="dbgpad2"></div>
 <h3 hidden>Console switches</h3>
 <div id="dbgswitches" hidden></div>
 

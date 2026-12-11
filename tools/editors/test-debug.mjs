@@ -1057,5 +1057,194 @@ test("necro-dap: --target without a description answers the launch with a DAP er
   }
 });
 
+// ---------------------------------------------------------------- the Master System
+
+const SMS_FIXTURE = join(here, "fixtures", "calls.sms.s");
+const smsLines = readFileSync(SMS_FIXTURE, "utf8").split(/\r?\n/);
+const smsAt = (marker) => smsLines.findIndex((l) => l.includes("@" + marker + " ") || l.endsWith("@" + marker)) + 1;
+
+function smsEngine() {
+  const e = engine();
+  return { ...e, launch: (args = {}) => e.s.launch({ program: SMS_FIXTURE, stopOnEntry: true, ...args }) };
+}
+
+test("engine (Master System): launch with the header's options, stopped on the first instruction", async () => {
+  const { s, stops, top, launch } = smsEngine();
+  const { description, target } = await launch();
+  assertEqual(description.machine, "sms");
+  assertEqual(target, "sms");
+  assertEqual(stops().map((x) => x.reason), ["entry"]);
+  assert(top() && top().line > 0 && top().file === SMS_FIXTURE, `on a line: ${JSON.stringify(top())}`);
+  const { state } = s.snapshot({});
+  const r = host.prepare({ program: SMS_FIXTURE });
+  assertEqual(state.options, JSON.parse(host.necro.Debugger.sms_defaults(r.exe)), "the header's defaults");
+  assertEqual(state.options, { model: "sms2", video: "ntsc", region: "export", fm: false });
+  assertEqual(state.audiorate, 49716);
+  assertEqual(s.lanes()[0], host.necro.Debugger.lanes("sms")[0], "the target's lanes");
+});
+
+test("engine (Master System): the launch's model, video, region and FM reach the machine", async () => {
+  const { s, launch } = smsEngine();
+  await launch({ model: "sms1", video: "pal", region: "japan", fm: true });
+  const { state } = s.snapshot({});
+  assertEqual(state.options, { model: "sms1", video: "pal", region: "japan", fm: true });
+  assertEqual(state.audiorate, 49262, "PAL's audio rate");
+  const gg = smsEngine();
+  await gg.launch({ model: "gg" });
+  assertEqual(gg.s.snapshot({}).state.options, { model: "gg", video: "ntsc", region: "export", fm: false }, "the rest from the header");
+});
+
+test("engine (Master System): an option the machine can't have is a clear launch error", async () => {
+  const cases = [
+    [{ model: "gg", video: "pal" }, "launch: the Game Gear has no PAL model: its timing is NTSC's everywhere (video: ntsc)"],
+    [{ model: "gg", fm: true }, "launch: the Game Gear has no FM sound unit (fm: false)"],
+    [{ model: "sms3" }, "launch: unknown model 'sms3': sms1, sms2 or gg"],
+    [{ fm: "yes" }, 'launch: "fm" must be true or false, not "yes"'],
+    [{ video: 50 }, 'launch: "video" must be a string, not 50'],
+  ];
+  for (const [opts, want] of cases) {
+    let err = "";
+    try { await smsEngine().launch(opts); } catch (e) { err = e.message; }
+    assertEqual(err, want, JSON.stringify(opts));
+  }
+});
+
+test("engine (Master System): a gutter breakpoint in banked code is rom: and stops on its bank's code only", async () => {
+  const calls = [];
+  const { s, events } = wrapped(spy(calls));
+  await s.launch({ program: SMS_FIXTURE, stopOnEntry: true });
+  const listing = host.prepare({ program: SMS_FIXTURE }).listing;
+  const entry = (line) => listing.find((e) => e.line === line && e.length > 0);
+  assertEqual([entry(smsAt("bank2")).address, entry(smsAt("bank3")).address], [0x8000, 0x8000], "both banks' code at $8000");
+  assertEqual(entry(smsAt("bank3")).offset, 0xc000);
+  assertEqual(s.setBreakpoints({ file: SMS_FIXTURE, lines: [smsAt("bank3")] }), [{ line: smsAt("bank3"), verified: true }]);
+  assert(calls.at(-1).includes("rom:00C000"), `the line's breakpoint: ${calls.at(-1)}`);
+  await s.continue();
+  const stop = events.filter((e) => e.event === "stopped").at(-1).body;
+  assertEqual(stop.reason, "breakpoint", JSON.stringify(stop));
+  const top = s.frames()[0];
+  assertEqual(top.line, smsAt("bank3"), "bank 3's line, not bank 2's at the same address");
+  assertEqual(top.file, SMS_FIXTURE);
+  const z80 = s.variables({ ref: s.scopes().find((x) => x.name === "Z80").ref });
+  assertEqual(z80.find((v) => v.name === "de").value.slice(2), "03", "bank 3's LD E,3 ran");
+});
+
+test("engine (Master System): the scopes are the description's", async () => {
+  const { s, launch } = smsEngine();
+  await launch();
+  s.setBreakpoints({ file: SMS_FIXTURE, lines: [smsAt("after")] });
+  await s.continue();
+  const scopes = s.scopes();
+  assertEqual(scopes.map((x) => x.name), ["Z80", "Mapper", "VDP", "PSG", "YM2413", "Pad", "Status"]);
+  const z80 = s.variables({ ref: scopes[0].ref });
+  assertEqual(z80.find((v) => v.name === "bc").value, "2A2A", "B = 21 doubled, copied into C");
+  assert(z80.some((v) => v.name === "sp") && z80.some((v) => v.name === "retired"), JSON.stringify(z80.map((v) => v.name)));
+  const mapper = s.variables({ ref: scopes[1].ref }).map((v) => v.name);
+  assert(mapper.includes("slots"), `the mapper's members: ${mapper}`);
+  const psg = s.variables({ ref: scopes.find((x) => x.name === "PSG").ref }).map((v) => v.name);
+  assert(psg.includes("tones") && psg.includes("noise"), `the PSG's members: ${psg}`);
+  const status = s.variables({ ref: scopes.find((x) => x.name === "Status").ref }).map((v) => v.name);
+  assert(["model", "video", "region", "fm", "frame", "scanline", "audiorate"].every((k) => status.includes(k)), `the options spread, and the beam: ${status}`);
+});
+
+test("engine (Master System): step over a CALL and an RST lands after them; step out returns to the caller", async () => {
+  const { s, top, launch } = smsEngine();
+  await launch();
+  s.setBreakpoints({ file: SMS_FIXTURE, lines: [smsAt("call")] });
+  await s.continue();
+  assertEqual(top().line, smsAt("call"), "at the CALL");
+  s.setBreakpoints({ file: SMS_FIXTURE, lines: [] });
+  await s.next();
+  assertEqual(top().line, smsAt("after"), "over the call");
+  await s.next();
+  assertEqual(top().line, smsAt("rst"), "at the RST");
+  await s.next();
+  assertEqual(top().line, smsAt("afterrst"), "over the restart");
+
+  const b = smsEngine();
+  await b.launch();
+  b.s.setBreakpoints({ file: SMS_FIXTURE, lines: [smsAt("double")] });
+  await b.s.continue();
+  assertEqual(b.top().line, smsAt("double"), "in the callee");
+  b.s.setBreakpoints({ file: SMS_FIXTURE, lines: [] });
+  await b.s.stepOut();
+  assertEqual(b.top().line, smsAt("after"), "back in the caller, after the call");
+
+  const c = smsEngine();
+  await c.launch();
+  c.s.setBreakpoints({ file: SMS_FIXTURE, lines: [smsAt("return")] });
+  await c.s.continue();
+  assertEqual(c.top().line, smsAt("return"), "the RET has run");
+  c.s.setBreakpoints({ file: SMS_FIXTURE, lines: [] });
+  await c.s.stepOut();
+  assertEqual(c.top().line, smsAt("after"), "stopped on the RET: one step");
+});
+
+test("engine (Master System): the snapshot carries the VDP's memories and the Z80's disassembly; hovers read little-endian", async () => {
+  const { s, launch } = smsEngine();
+  await launch();
+  const snap = s.snapshot({ views: ["vdp", "z80", "sound"], timeline: null });
+  assertEqual(Object.keys(snap.memories).sort(), ["cram", "frame", "vram"]);
+  assertEqual([snap.memories.vram.length, snap.memories.cram.length], [16384, 64]);
+  const lines = snap.disassembly.z80;
+  assertEqual(lines.length, 24);
+  assert(lines.some((l) => l.pc === snap.state.cpu.instr.pc), "the PC's instruction among them");
+  assertEqual(lines.find((l) => l.pc === "0000")?.text, "DI", "from the Z80's own space");
+  const r = host.prepare({ program: SMS_FIXTURE });
+  const h = s.evaluate({ expression: "double" });
+  // double: LD B,A ($47), SLA B ($CB $20), RET ($C9), as a little-endian word
+  assert(h && h.result.endsWith(": C920CB47"), JSON.stringify(h));
+  assertEqual(h.memoryReference, (r.symbols.double >>> 0).toString(16).toUpperCase().padStart(8, "0"));
+});
+
+test("engine (Master System): the pads' and the console's ports are set from the cursor on", async () => {
+  const { s, launch } = smsEngine();
+  await launch();
+  s.setButtons({ buttons: 0x11, ports: [[0, 0x11], [2, 0x01], [1, 0x02]] });
+  s.stepIn();
+  const pad = s.snapshot({}).state.pad;
+  assertEqual([pad.pads[0], pad.pads[1], pad.pause, pad.reset], [0x11, 0x02, true, false], JSON.stringify(pad));
+});
+
+test("adapter (Master System): launch with options, a banked breakpoint, scopes, a step over a CALL, and a Game Gear PAL error", async () => {
+  const { a, req, event, out } = await adapter("sms");
+  const caps = await req("initialize", { adapterID: "necro", linesStartAt1: true });
+  const ids = caps.exceptionBreakpointFilters.map((f) => f.filter);
+  for (const id of ["unmapped", "vdplost", "int", "nmi", "vdpint", "mapper", "fmkey"]) assert(ids.includes(id), `${id} in ${ids}`);
+  const launching = req("launch", { program: SMS_FIXTURE, stopOnEntry: true, model: "sms1", region: "japan" });
+  await req("setBreakpoints", { source: { path: SMS_FIXTURE }, breakpoints: [{ line: smsAt("call") }, { line: smsAt("bank3") }] });
+  await req("setExceptionBreakpoints", { filters: ["unmapped", "vdplost"] });
+  await req("configurationDone");
+  await launching;
+  assertEqual(a.target, "sms");
+  await event("stopped");
+  let n = out.length;
+  await req("continue", { threadId: 1 });
+  assertEqual((await event("stopped", n)).body.reason, "breakpoint");
+  let { stackFrames } = await req("stackTrace", { threadId: 1 });
+  assertEqual(stackFrames[0].line, smsAt("call"));
+  const { scopes } = await req("scopes", { frameId: 0 });
+  assertEqual(scopes.map((x) => x.name), ["Z80", "Mapper", "VDP", "PSG", "YM2413", "Pad", "Status"]);
+  const status = (await req("variables", { variablesReference: scopes.at(-1).variablesReference })).variables;
+  const options = Object.fromEntries(status.filter((v) => ["model", "video", "region", "fm"].includes(v.name)).map((v) => [v.name, v.value]));
+  assertEqual(options, { model: "sms1", video: "ntsc", region: "japan", fm: "false" }, "the launch's, the rest (FM too) the header's");
+  n = out.length;
+  await req("next", { threadId: 1 });
+  assertEqual((await event("stopped", n)).body.reason, "step");
+  ({ stackFrames } = await req("stackTrace", { threadId: 1 }));
+  assertEqual(stackFrames[0].line, smsAt("after"), "after the CALL");
+  n = out.length;
+  await req("continue", { threadId: 1 });
+  assertEqual((await event("stopped", n)).body.reason, "breakpoint");
+  ({ stackFrames } = await req("stackTrace", { threadId: 1 }));
+  assertEqual(stackFrames[0].line, smsAt("bank3"), "the banked line's rom: breakpoint");
+
+  const gg = await adapter("sms");
+  await gg.req("initialize", { adapterID: "necro", linesStartAt1: true });
+  let err = "";
+  try { await gg.req("launch", { program: SMS_FIXTURE, model: "gg", video: "pal" }); } catch (e) { err = e.message; }
+  assertEqual(err, "launch: launch: the Game Gear has no PAL model: its timing is NTSC's everywhere (video: ntsc)");
+});
+
 const failed = await runTests();
 process.exit(failed ? 1 : 0);

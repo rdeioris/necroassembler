@@ -48,41 +48,56 @@ in your settings, and set the target:
 
 ## Debugging
 
-Press F5 on a PlayStation, Mega Drive, NES, Atari 2600, Apple II+ or Commodore 64 source to debug
-it in the necro-vm, with VS Code's own debugger and no emulator needed. The file is built first; a
-failed build shows in Problems and doesn't start. The machine is the target's, chosen as for a
-build (a plain `.s` in the 6502 language is a NES program), or the launch configuration's
-`"target"`. The Apple II and the C64 boot through small built-in ROMs, so a program needs no
-system ROM: an Apple II binary runs from its load address, a C64 PRG through its `.basic_sys` line.
+Press F5 on a PlayStation, Mega Drive, Master System, Game Gear, NES, Atari 2600, Apple II+ or
+Commodore 64 source to debug it in the necro-vm, with VS Code's own debugger and no emulator
+needed. The file is built first; a failed build shows in Problems and doesn't start. The machine is
+the target's, chosen as for a build (`game.sms.s` is a Master System program, a plain `.s` in the
+6502 language a NES program), or the launch configuration's `"target"`. The Apple II and the C64
+boot through small built-in ROMs, so a program needs no system ROM: an Apple II binary runs from
+its load address, a C64 PRG through its `.basic_sys` line.
 
 * Gutter breakpoints work in every necro language. A breakpoint stops once its line's instruction
-  has run.
+  has run. On the Master System a line in the cartridge stops only when its own bank runs it, as
+  code of several banks may share an address; a line assembled for RAM ($C000 and up) stops at
+  its address.
 * Step Over runs a call through: on the PlayStation a `jal` and its delay slot, on the Mega Drive
-  a `bsr` or `jsr`, on the 6502 machines a `JSR`, to the instruction after it; a branch to itself
-  (`bra.s *`) is one step. Step Out runs to `$ra` on the PlayStation, and elsewhere until the
-  function's return (`rts`, `rtr`, `rte` on the Mega Drive, `RTS` or `RTI` on the 6502) has run,
-  recursion included, and the instruction after the call. Both run like Continue: Pause stops
-  them.
+  a `bsr` or `jsr`, on the Master System a `CALL` or `RST`, on the 6502 machines a `JSR`, to the
+  instruction after it; a branch to itself (`bra.s *`) is one step. Step Out runs to `$ra` on the
+  PlayStation, and elsewhere until the function's return (`rts`, `rtr`, `rte` on the Mega Drive,
+  `RET`, `RETI`, `RETN` on the Master System, `RTS` or `RTI` on the 6502) has run, recursion
+  included, and the instruction after the call. Both run like Continue: Pause stops them.
 * Step Back and Reverse Continue go backwards through the timeline.
 * The Call Stack shows the PlayStation's pipeline, WB first; on the Mega Drive the instruction
-  that has run, the one running and the one prefetched; on the 6502 machines the instruction that
-  has run, the one running and the next one (or the RESET, NMI or IRQ sequence).
+  that has run, the one running and the one prefetched; on the Master System the Z80 instruction
+  that has run and the one running; on the 6502 machines the instruction that has run, the one
+  running and the next one (or the RESET, NMI or IRQ sequence).
 * The Variables view shows the PlayStation's CPU, COP0, GTE, interrupts and DMA, timers, GPU and
   SPU; the Mega Drive's 68000, its status (the beam, the bus owner, the interrupt level, TMSS),
-  VDP, Z80, YM2612, PSG and pad. On the 6502 machines, the 6502 and the beam, then the NES's PPU,
-  APU and pads; the 2600's TIA, its audio, the RIOT and the joystick and switches; the Apple II's
-  video, speaker and keyboard; the C64's VIC-II, SID, both CIAs, the banking and the input.
+  VDP, Z80, YM2612, PSG and pad; the Master System's Z80, mapper (with port $3E), VDP, PSG, YM2413
+  (with port $F2), pads (with port $3F) and status (the options, the beam, the audio rate). On the
+  6502 machines, the 6502 and the beam, then the NES's PPU, APU and pads; the 2600's TIA, its
+  audio, the RIOT and the joystick and switches; the Apple II's video, speaker and keyboard; the
+  C64's VIC-II, SID, both CIAs, the banking and the input.
 * The Breakpoints view's checkboxes break, on the PlayStation, on unmapped accesses, SPU IRQs, key
   on, voice end, a full GPU FIFO, or an interrupt by number; on the Mega Drive on unmapped
   accesses, the VDP used while TMSS is locked, an interrupt level, a VDP register write, a VDP DMA,
-  a Z80 address, a Z80 interrupt, the Z80's bank window, a YM2612 key on or timer overflow. The
-  6502 machines have their chips' own: the NES's IRQ, NMI, vblank, sprite 0, OAM DMA, the APU's
-  frame and DMC IRQs, a mapper bank switch and the PPU and APU register accesses; the 2600's TIA
-  writes, WSYNC, VSYNC, the RIOT timer and collisions; the Apple II's soft switches and speaker;
-  the C64's IRQ, NMI, raster lines, badlines, SID gates, CIA timers, banking and the VIC-II, SID
-  and CIA register accesses.
-* Hovering a symbol shows the word at its address (big-endian on the Mega Drive); on the 6502
-  machines the byte there and the 16-bit word it starts.
+  a Z80 address, a Z80 interrupt, the Z80's bank window, a YM2612 key on or timer overflow; on the
+  Master System on unmapped accesses, a VDP access lost to the slots, an interrupt or the NMI, a VDP
+  interrupt or register write, a mapper write, a YM2413 key on, or a memory or port range read or
+  written. The 6502 machines have their chips' own: the NES's IRQ, NMI, vblank, sprite 0, OAM DMA,
+  the APU's frame and DMC IRQs, a mapper bank switch and the PPU and APU register accesses; the
+  2600's TIA writes, WSYNC, VSYNC, the RIOT timer and collisions; the Apple II's soft switches and
+  speaker; the C64's IRQ, NMI, raster lines, badlines, SID gates, CIA timers, banking and the
+  VIC-II, SID and CIA register accesses.
+* Hovering a symbol shows the word at its address (big-endian on the Mega Drive, little-endian on
+  the PlayStation and the Master System); on the 6502 machines the byte there and the 16-bit word
+  it starts.
+* On the Master System, `"model"` (`sms1`, the first Master System and the Japanese one; `sms2`,
+  the Master System II; `gg`, the Game Gear), `"video"` (`ntsc`, `pal`), `"region"` (`export`,
+  `japan`) and `"fm"` (the FM sound unit, `true` or `false`) choose the machine. One left out is
+  what the ROM header's region code (`.cartridge_region`) asks for: 3 a Japanese Master System with
+  the FM unit, 4 an export Master System II, 5 to 7 a Game Gear; without a header an export Master
+  System II, NTSC, without FM. A Game Gear with PAL or the FM unit is refused with the reason.
 * `"bios"` in a launch configuration takes the path of a BIOS ROM to boot through; the program
   stops when it is side-loaded. `"bios": "openbios"` works only in a build of the extension made
   after building OpenBIOS with `tools/bios/build-openbios.sh`; the published VSIX does not carry it.
@@ -91,8 +106,9 @@ system ROM: an Apple II binary runs from its load address, a C64 PRG through its
   for the C64) and it boots as the real machine does.
 * The status bar shows the cycle, frame, scanline and the cycles since the last stop.
 
-Other editors can run `node dap/necro-dap.mjs --target psx` (or `genesis`, `nes`, `atari2600`,
-`apple2`, `c64`) as a debug adapter. A target the debugger does not describe yet answers the launch with an error.
+Other editors can run `node dap/necro-dap.mjs --target psx` (or `genesis`, `sms`, `nes`,
+`atari2600`, `apple2`, `c64`) as a debug adapter. A target the debugger does not describe yet
+answers the launch with an error.
 
 ### The Machine panel
 
@@ -111,6 +127,16 @@ second while the program runs:
   window access.
 * **Sound** (Mega Drive): the YM2612's channels, operators, LFO, timers and DAC, and the PSG; the
   playback is the SPU's, at 53,267 Hz, and "break on" stops on a key on or a timer overflow.
+* **VDP** (Master System, Game Gear): the picture with its borders or cropped (the Game Gear's
+  window outlined), the name table with the scroll window, the sprites, the 512 tiles and CRAM, or
+  a TMS9918 mode's tables, with each pixel's source on hover and the registers decoded; "break on"
+  stops on a VDP interrupt or a register write.
+* **Z80** (Master System, Game Gear): its registers, where its code runs from (the ROM bank, RAM)
+  and a disassembly around its PC; a click on a line sets or clears a breakpoint there, and "break
+  on" stops on an interrupt, the NMI or a mapper write.
+* **Sound** (Master System, Game Gear): port $F2, the PSG (with the Game Gear's pan) and, with
+  the FM unit, the YM2413's channels and user instrument; the playback is at the run's rate
+  (49,716 Hz, 49,262 Hz on PAL), and "break on" stops on a YM2413 key on.
 * **PPU** and **APU** (NES): the picture, the pattern tables, the nametables with the scroll
   window, the palette and OAM; the APU's channels, with the playback.
 * **TIA** and **TIA sound** (Atari 2600): the picture, this line's objects, the playfield, the
@@ -132,13 +158,16 @@ second while the program runs:
   go of it from the cursor on. What the pad does is recorded on the timeline. The keys are the
   playground's: the arrows, Z X A S (Cross, Circle, Square, Triangle), Q W E R (L1, R1, L2, R2),
   Enter (Start) and Backspace (Select); on the Mega Drive the arrows, Z X C (A, B, C) and Enter
-  (Start); on the NES the arrows, Z X (A, B), Enter (Start) and Shift (Select); the 2600's
-  joystick is the arrows and Space (fire), the C64's in port 2 the arrows and Ctrl (fire). The
-  2600's console switches are under it: a click flips one, and RESET and SELECT, while running, are
-  pressed only as long as the click. Ctrl+key stays VS Code's, except on a machine that uses Ctrl
-  while it runs: the C64's fire with a joystick key, the Apple II's Ctrl+A to Z typed in its box. A key goes back up where it went down (the pad or the keyboard),
-  wherever the focus has moved; the keys still held are let go when the run stops or the panel
-  loses the focus, and Shift doesn't press the pad while the pointer is over the timeline.
+  (Start); on the Master System the arrows, Z X (1, 2), Enter (Pause) and Backspace (Reset), with
+  **Pad 2** on I J K L and N M and the second gamepad; on the Game Gear Enter is Start; on the NES
+  the arrows, Z X (A, B), Enter (Start) and Shift (Select); the 2600's joystick is the arrows and
+  Space (fire), the C64's in port 2 the arrows and Ctrl (fire). The 2600's console switches are
+  under it: a click flips one, and RESET and SELECT, while running, are pressed only as long as the
+  click. Ctrl+key stays VS Code's, except on a machine that uses Ctrl while it runs: the C64's fire
+  with a joystick key, the Apple II's Ctrl+A to Z typed in its box. A key goes back up where it went
+  down (the pad or the keyboard), wherever the focus has moved; the keys still held are let go when
+  the run stops or the panel loses the focus, and Shift doesn't press the pad while the pointer is
+  over the timeline.
 
 The breakpoints the panel's views set last as long as the panel: closing it takes them away.
 

@@ -1,7 +1,8 @@
 // Tests the pure part of the VS Code debugger's Machine panel (editors/vscode/panel/protocol.mjs):
 // what it asks the extension for, zooming and following the cursor on the timeline, the memories
-// of a snapshot as the views read them, and the playground's Mega Drive and 6502 machines' windows
-// mounted on the panel's snapshots.
+// of a snapshot as the views read them, the playground's Mega Drive, Master System and 6502
+// machines' windows mounted on the panel's snapshots, and the pads' buttons as the machines' input
+// ports take them.
 //
 //   node tools/editors/test-panel.mjs
 
@@ -11,7 +12,7 @@ import { test, assert, assertEqual, runTests } from "../web/harness.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const url = (...p) => "file://" + join(root, ...p).replace(/\\/g, "/");
-const { wantFor, zoomView, followCursor, memoryProxy, fetched, blockDasm, viewSession, mountWebPanel } = await import(url("editors", "vscode", "panel", "protocol.mjs"));
+const { wantFor, zoomView, followCursor, memoryProxy, fetched, blockDasm, viewSession, mountWebPanel, padMessage } = await import(url("editors", "vscode", "panel", "protocol.mjs"));
 const { zoom } = await import(url("web", "debugger.js"));
 
 const DESCRIPTION = {
@@ -562,6 +563,118 @@ test("relay: init carries the launch's target, for the pad", async () => {
   r.sent({ type: "response", command: "launch", success: true });
   await sleep(5);
   assertEqual(posted[0].target, "genesis");
+});
+
+// ---------------------------------------------------------------- the Master System's windows
+
+const SMS_FIXTURE = join(root, "tools", "editors", "fixtures", "calls.sms.s");
+
+/** An engine launched on the Master System's fixture, and a viewSession over its snapshots. */
+async function smsSession(options = {}) {
+  const { Session } = await import(url("editors", "vscode", "dap", "session.mjs"));
+  const host = await import(url("editors", "vscode", "dap", "node-host.mjs"));
+  const { audioOf } = await import(url("web", "audio.js"));
+  const s = new Session({ necro: host.necro, prepare: host.prepare, emit() {} });
+  const { description, target } = await s.launch({ program: SMS_FIXTURE, stopOnEntry: true, ...options });
+  const h = { snap: null, posted: [] };
+  // as machine.js: the audio is the description's at the state's rate
+  h.session = viewSession({
+    snapshot: () => h.snap, description: () => description, audio: () => audioOf(description.audio, h.snap?.state), running: () => false,
+    post: (m) => h.posted.push(m), play: () => true, stop() {}, playing: () => false,
+  });
+  return { s, description, target, h };
+}
+
+test("panel: the Master System's VDP, Z80 and Sound windows render from an engine's snapshot", async () => {
+  const { s, description, target, h } = await smsSession();
+  assertEqual(target, "sms");
+  assertEqual(description.views, ["vdp", "z80", "sound", "pad", "timeline"]);
+  const vdp = (await import(url("web", "panels", "sms-vdp.js"))).default;
+  const sound = (await import(url("web", "panels", "sms-sound.js"))).default;
+  const { z80Window } = await import(url("web", "panels", "z80.js"));
+  const { SMS } = await import(url("web", "sms-view.js"));
+  // machine.js's Master System windows
+  const z80 = z80Window({ ...SMS.z80View, breakMenu: SMS.breakMenu });
+  const signal = new AbortController().signal;
+  const roots = { vdp: fakeRoot(), z80: fakeRoot(), sound: fakeRoot() };
+  const views = {
+    vdp: mountWebPanel(vdp, roots.vdp, { session: h.session, signal }),
+    z80: mountWebPanel(z80, roots.z80, { session: h.session, signal }),
+    sound: mountWebPanel(sound, roots.sound, { session: h.session, signal }),
+  };
+  for (const v of ["vdp", "z80", "sound"]) {
+    h.snap = s.snapshot({ views: [v] });
+    assert(fetched(h.snap, description, v), `${v}: the snapshot has what the view draws from`);
+    views[v].emit("refresh", { s: h.snap.state, prev: null, light: false });
+  }
+  assert(roots.vdp.puts.length > 0, "the VDP drew its picture");
+  assert(/reg 0 = /.test(roots.vdp.querySelector("#dbgsmsvdplines").textContent), "and its registers");
+  const z80Body = roots.z80.querySelector("#dbgz80body").innerHTML;
+  assert(z80Body.includes("<h3>Disassembly</h3>") && (z80Body.match(/<tr data-pc=/g) || []).length === 24, "the Z80's disassembly, 24 lines");
+  assert(/class="cur"/.test(z80Body), "the Z80's instruction marked");
+  assert(z80Body.includes("ROM bank 0"), "where its code comes from");
+  const soundBody = roots.sound.querySelector("#dbgsndbody").innerHTML;
+  assert(soundBody.includes("<h3>PSG</h3>") && soundBody.includes("no FM sound unit"), "the PSG, no FM unit on an export Master System II");
+
+  // a click on a Z80 line sets a pc: breakpoint there, the window's
+  h.posted.length = 0;
+  const pc = /data-pc="([0-9A-F]{4})"/.exec(z80Body)[1];
+  roots.z80.querySelector("#dbgz80body").fire("click", { target: { closest: (sel) => (sel === "[data-pc]" ? { dataset: { pc } } : null) } });
+  assertEqual(JSON.stringify(h.posted.at(-1)), JSON.stringify({ type: "breakpoints", owner: "sms-z80", list: ["pc:" + pc] }));
+  s.setPanelBreakpoints(h.posted.at(-1)); // the relay's: the engine takes the machine's own form
+  views.z80.unmount();
+  assertEqual(JSON.stringify(h.posted.at(-1)), JSON.stringify({ type: "breakpoints", owner: "sms-z80", list: [] }), "closing takes them away");
+
+  // with the FM unit, the Sound window shows the YM2413
+  const fm = await smsSession({ model: "sms1", region: "japan", fm: true });
+  const root2 = fakeRoot();
+  const w = mountWebPanel(sound, root2, { session: fm.h.session, signal });
+  fm.h.snap = fm.s.snapshot({ views: ["sound"] });
+  w.emit("refresh", { s: fm.h.snap.state, prev: null, light: false });
+  assert(root2.querySelector("#dbgsndbody").innerHTML.includes("<h3>YM2413</h3>"), "the YM2413's channels");
+});
+
+test("panel: the Master System's sound plays at the state's audio rate, NTSC's or PAL's", async () => {
+  for (const [video, rate] of [["ntsc", 49716], ["pal", 49262]]) {
+    const { s, description, h } = await smsSession({ video });
+    h.snap = s.snapshot({});
+    assertEqual(description.audio.cycles, 72, "a sample every 72 cycles");
+    assertEqual(h.session.sampling.rate, rate, video);
+    assertEqual(h.snap.state.audiorate, rate);
+  }
+  // a machine without audiorate plays at its description's
+  assertEqual(viewSession({ snapshot: () => ({ state: {} }), audio: () => ({ cycles: 144, rate: 53267 }) }).sampling.rate, 53267);
+});
+
+test("panel: the pads' buttons reach every input port the machine reads them on", async () => {
+  const pad = await import(url("web", "pad.js"));
+  const { bit } = pad;
+  const sms = (n) => bit(n, "sms");
+  // pad 1's Up and 1 on port 0, Pause on port 2's bit 0, pad 2's Right on port 1
+  assertEqual(padMessage(pad, "sms", sms("Up") | sms("1") | sms("Pause"), bit("Right", "sms")),
+    { type: "buttons", buttons: sms("Up") | sms("1") | sms("Pause"), ports: [[0, 0x11], [2, 0x01], [1, 0x08]] });
+  assertEqual(padMessage(pad, "sms", sms("Reset")).ports, [[0, 0], [2, 0x02], [1, 0]], "Reset on port 2's bit 1");
+  // the Game Gear: Start on port 2's bit 0, no second pad
+  assertEqual(padMessage(pad, "gg", bit("Start", "gg") | bit("2", "gg"), 0xFF).ports, [[0, 0x20], [2, 0x01]]);
+  // the PlayStation and the Mega Drive send their mask alone, as before
+  assertEqual(padMessage(pad, "psx", 0x4000), { type: "buttons", buttons: 0x4000 });
+  assertEqual(padMessage(pad, "genesis", 0x81), { type: "buttons", buttons: 0x81 });
+
+  // the relay passes the ports on; the engine sets them; the state reads back as the panel shows it
+  const { r, calls, launch } = relay();
+  launch();
+  r.message({ type: "ready" });
+  await sleep(5);
+  const msg = padMessage(pad, "sms", sms("2") | sms("Pause"), bit("Down", "sms"));
+  r.message(msg);
+  await sleep(5);
+  assertEqual(calls.find((c) => c[0] === "setButtons")[1], { buttons: msg.buttons, ports: msg.ports });
+  const { s } = await smsSession();
+  s.setButtons(calls.find((c) => c[0] === "setButtons")[1]);
+  s.stepIn();
+  const state = s.snapshot({}).state;
+  assertEqual(pad.heldOf(state.pad, "sms", 1), sms("2") | sms("Pause"), "pad 1 and Pause, as drawn");
+  assertEqual(pad.heldOf(state.pad, "sms", 2), bit("Down", "sms"), "pad 2, as drawn");
 });
 
 const failed = await runTests();
