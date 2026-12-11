@@ -1,0 +1,494 @@
+//! The VDP: the Master System's 315-5124, the Master System II's 315-5246 and the Game Gear's
+//! 315-5378, as Charles MacDonald's msvdp.txt (SMS Power, Development/Documents) describes them.
+//!
+//! - **Memories.** 16 KB of VRAM; CRAM, 32 bytes (one `00BBGGRR` colour each) on the Master
+//!   System, 64 on the Game Gear (32 little-endian `----BBBBGGGGRRRR` colours).
+//! - **The control port** ($BF written) takes two-byte commands. The first byte sets the low 8 bits
+//!   of the address at once (msvdp.txt: "the lower 8 bits of the address register are updated");
+//!   the second sets its top 6 bits and the 2-bit code: 0 reads VRAM (the byte at the address goes
+//!   into the read buffer and the address increments), 1 writes VRAM, 2 writes the register its
+//!   low 4 bits name with the first byte (the address and code are set as for the others; numbers
+//!   11-15 do nothing), 3 writes CRAM.
+//! - **The data port** ($BE): a read returns the read buffer, then refills it from VRAM at the
+//!   address, which increments; a write goes to VRAM (codes 0-2) or CRAM (3), loads the read
+//!   buffer with the written byte (msvdp.txt) and increments the address. The address wraps at
+//!   16 KB; CRAM takes its low 5 bits (6 on the Game Gear). On the Game Gear a CRAM write to an
+//!   even address only latches the byte; the odd one writes both bytes of the colour.
+//! - **The status** ($BF read): bit 7 the frame interrupt pending, bit 6 sprite overflow, bit 5
+//!   sprite collision, bits 4-0 the fifth sprite's number in the legacy modes (`STATUS_LOW_START`
+//!   until something sets them). A read clears bits 7-5 and the line interrupt pending flag.
+//! - Reading the status or the data port, and writing the data port, clears the command latch.
+//!
+//! Accesses take effect at once (the access slots come with Task 11). Port accesses and register
+//! writes are points on the `VDP` lane, decoded ("reg 1 = E2h: display on, frame int on, 8x16
+//! sprites").
+
+use super::options::{Model, Options};
+use super::timing::STATUS_LOW_START;
+use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
+
+pub const VRAM_SIZE: usize = 16 * 1024;
+/// CRAM's size on the Master System and on the Game Gear.
+pub const CRAM_SIZE_SMS: usize = 32;
+pub const CRAM_SIZE_GG: usize = 64;
+/// The registers 0-10.
+pub const REGS: usize = 11;
+
+/// The control port's codes.
+pub const CODE_VRAM_READ: u8 = 0;
+pub const CODE_VRAM_WRITE: u8 = 1;
+pub const CODE_REG: u8 = 2;
+pub const CODE_CRAM: u8 = 3;
+
+/// CRAM's size on `model`.
+pub fn cram_size(model: Model) -> usize {
+    if model == Model::Gg {
+        CRAM_SIZE_GG
+    } else {
+        CRAM_SIZE_SMS
+    }
+}
+
+pub struct Vdp {
+    /// A copy of the machine's options: the model and the video standard.
+    pub opts: Options,
+    /// 16 KB, in address order.
+    pub vram: PagedMem,
+    /// 32 bytes (64 on the Game Gear), in address order.
+    pub cram: PagedMem,
+    pub regs: [u8; REGS],
+    /// The control port's latch: a first byte was written and waits for its second.
+    pub latch: bool,
+    /// The 14-bit address and the 2-bit code.
+    pub addr: u16,
+    pub code: u8,
+    /// The read buffer.
+    pub buffer: u8,
+    /// The Game Gear's CRAM latch: the byte written to the last even CRAM address.
+    pub cram_latch: u8,
+    /// The status: bits 7-5 the flags, bits 4-0 the fifth sprite field.
+    pub status: u8,
+    /// The register the last control port write set, for `Happened::vdp_reg`: the machine takes it
+    /// at the end of the tick, so it isn't saved.
+    pub last_reg: Option<u8>,
+}
+
+impl Vdp {
+    pub fn new(opts: Options) -> Vdp {
+        Vdp {
+            opts,
+            vram: PagedMem::new(VRAM_SIZE),
+            cram: PagedMem::new(cram_size(opts.model)),
+            regs: [0; REGS],
+            latch: false,
+            addr: 0,
+            code: 0,
+            buffer: 0,
+            cram_latch: 0,
+            status: STATUS_LOW_START,
+            last_reg: None,
+        }
+    }
+
+    fn gg(&self) -> bool {
+        self.opts.model == Model::Gg
+    }
+
+    /// Mode 4 (register 0 bit 2, M4), rather than one of the TMS9918's modes.
+    pub fn mode4(&self) -> bool {
+        self.regs[0] & 0x04 != 0
+    }
+
+    fn step(&mut self) {
+        self.addr = (self.addr + 1) & (VRAM_SIZE as u16 - 1);
+    }
+
+    /// A write to the control port.
+    pub fn write_ctrl(&mut self, v: u8, trace: &mut Trace, cycle: u64) {
+        if !self.latch {
+            self.latch = true;
+            self.addr = (self.addr & 0x3F00) | v as u16;
+            trace.point(Lane::Vdp, cycle, "ctrl", || format!("control byte 1 = {v:02X}h: address low byte"));
+            return;
+        }
+        self.latch = false;
+        let low = self.addr as u8;
+        self.addr = ((v as u16 & 0x3F) << 8) | low as u16;
+        self.code = v >> 6;
+        match self.code {
+            CODE_VRAM_READ => {
+                let at = self.addr;
+                self.buffer = self.vram.read8(at as usize);
+                self.step();
+                let b = self.buffer;
+                trace.point(Lane::Vdp, cycle, "ctrl", || format!("VRAM read at {at:04X}h: buffer = {b:02X}h"));
+            }
+            CODE_REG => {
+                let n = v & 0x0F;
+                if (n as usize) < REGS {
+                    self.regs[n as usize] = low;
+                    self.last_reg = Some(n);
+                    trace.point(Lane::Vdp, cycle, "reg", || self.reg_text(n, low));
+                } else {
+                    trace
+                        .point(Lane::Vdp, cycle, "reg", || format!("reg {n} = {low:02X}h: no such register (ignored)"));
+                }
+            }
+            code => {
+                let at = self.addr;
+                let what = if code == CODE_CRAM { "CRAM write" } else { "VRAM write" };
+                trace.point(Lane::Vdp, cycle, "ctrl", || format!("{what} at {at:04X}h"));
+            }
+        }
+    }
+
+    /// A write to the data port.
+    pub fn write_data(&mut self, v: u8, trace: &mut Trace, cycle: u64) {
+        self.latch = false;
+        self.buffer = v;
+        let at = self.addr;
+        if self.code == CODE_CRAM {
+            let a = at as usize & (self.cram.len() - 1);
+            if self.gg() && a & 1 == 0 {
+                self.cram_latch = v;
+                trace.point(Lane::Vdp, cycle, "data", || format!("CRAM {a:02X}h = {v:02X}h (latched)"));
+            } else if self.gg() {
+                let lo = self.cram_latch;
+                self.cram.write8(a - 1, lo);
+                self.cram.write8(a, v);
+                let c = (v as u16) << 8 | lo as u16;
+                trace.point(Lane::Vdp, cycle, "data", || format!("CRAM {:02X}h = {c:04X}h (colour {})", a - 1, a / 2));
+            } else {
+                self.cram.write8(a, v);
+                trace.point(Lane::Vdp, cycle, "data", || format!("CRAM {a:02X}h = {v:02X}h"));
+            }
+        } else {
+            self.vram.write8(at as usize, v);
+            trace.point(Lane::Vdp, cycle, "data", || format!("VRAM {at:04X}h = {v:02X}h"));
+        }
+        self.step();
+    }
+
+    /// A read of the data port: the buffer, refilled from VRAM.
+    pub fn read_data(&mut self, trace: &mut Trace, cycle: u64) -> u8 {
+        self.latch = false;
+        let v = self.buffer;
+        let at = self.addr;
+        self.buffer = self.vram.read8(at as usize);
+        self.step();
+        let b = self.buffer;
+        trace.point(Lane::Vdp, cycle, "data", || format!("data read = {v:02X}h; buffer = {b:02X}h from {at:04X}h"));
+        v
+    }
+
+    /// The status as a read would return it, without the read's side effects.
+    pub fn peek_status(&self) -> u8 {
+        self.status
+    }
+
+    /// A read of the status: clears the flags and the latch.
+    pub fn read_status(&mut self, trace: &mut Trace, cycle: u64) -> u8 {
+        let v = self.peek_status();
+        self.status &= 0x1F;
+        self.latch = false;
+        trace.point(Lane::Vdp, cycle, "status", || format!("status = {v:02X}h{}", status_text(v)));
+        v
+    }
+
+    /// Register `n`'s value `v`, decoded for the `VDP` lane.
+    pub fn reg_text(&self, n: u8, v: u8) -> String {
+        let bit = |b: u8| v >> b & 1 != 0;
+        let on = |b: u8| if bit(b) { "on" } else { "off" };
+        let mode4 = if n == 0 { bit(2) } else { self.mode4() };
+        let mut parts: Vec<String> = vec![];
+        match n {
+            0 => {
+                parts.push(if bit(2) { "mode 4".into() } else { "TMS9918 modes".into() });
+                if bit(1) {
+                    parts.push("M2".into());
+                }
+                parts.push(format!("line int {}", on(4)));
+                for (b, what) in [
+                    (3, "sprites shifted left 8"),
+                    (5, "left column blank"),
+                    (6, "top 2 rows don't scroll"),
+                    (7, "right 8 columns don't scroll"),
+                    (0, "no sync"),
+                ] {
+                    if bit(b) {
+                        parts.push(what.into());
+                    }
+                }
+            }
+            1 => {
+                parts.push(format!("display {}", on(6)));
+                parts.push(format!("frame int {}", on(5)));
+                if bit(4) {
+                    parts.push("M1".into());
+                }
+                if bit(3) {
+                    parts.push("M3".into());
+                }
+                parts.push(if bit(1) { "8x16 sprites".into() } else { "8x8 sprites".into() });
+                if bit(0) {
+                    parts.push("zoomed".into());
+                }
+            }
+            2 if mode4 => parts.push(format!("name table at {:04X}h", (v as u16 & 0x0E) << 10)),
+            2 => parts.push(format!("name table at {:04X}h", (v as u16 & 0x0F) << 10)),
+            3 if mode4 => parts.push("colour table (unused in mode 4)".into()),
+            3 => parts.push(format!("colour table at {:04X}h", (v as u16) << 6)),
+            4 if mode4 => parts.push("pattern table (unused in mode 4)".into()),
+            4 => parts.push(format!("pattern table at {:04X}h", (v as u16 & 0x07) << 11)),
+            5 if mode4 => parts.push(format!("sprite attribute table at {:04X}h", (v as u16 & 0x7E) << 7)),
+            5 => parts.push(format!("sprite attribute table at {:04X}h", (v as u16 & 0x7F) << 7)),
+            6 if mode4 => parts.push(format!("sprite patterns at {:04X}h", (v as u16 & 0x04) << 11)),
+            6 => parts.push(format!("sprite patterns at {:04X}h", (v as u16 & 0x07) << 11)),
+            7 if mode4 => parts.push(format!("backdrop: sprite colour {}", v & 0x0F)),
+            7 => parts.push(format!("backdrop colour {}, text colour {}", v & 0x0F, v >> 4)),
+            8 => parts.push(format!("horizontal scroll {v}")),
+            9 => parts.push(format!("vertical scroll {v}")),
+            _ => parts.push(format!("line counter reload {v}")),
+        }
+        format!("reg {n} = {v:02X}h: {}", parts.join(", "))
+    }
+}
+
+/// The status flags set in `v`, for the lanes: `: frame int, collision`, or nothing.
+pub fn status_text(v: u8) -> String {
+    let names: Vec<&str> = [(7, "frame int"), (6, "overflow"), (5, "collision")]
+        .iter()
+        .filter(|(b, _)| v >> b & 1 != 0)
+        .map(|p| p.1)
+        .collect();
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", names.join(", "))
+    }
+}
+
+impl Component for Vdp {
+    /// VRAM and CRAM are kept as pages (`Sms::memories`): not here.
+    fn save(&self, w: &mut Writer) {
+        w.bytes(&self.regs);
+        w.bool(self.latch);
+        w.u16(self.addr);
+        w.u8(self.code);
+        w.u8(self.buffer);
+        w.u8(self.cram_latch);
+        w.u8(self.status);
+    }
+
+    /// Takes the model from `opts`, set before: CRAM is sized for it.
+    fn restore(&mut self, r: &mut Reader) {
+        if self.cram.len() != cram_size(self.opts.model) {
+            self.cram = PagedMem::new(cram_size(self.opts.model));
+        }
+        self.regs.copy_from_slice(r.bytes());
+        self.latch = r.bool();
+        self.addr = r.u16();
+        self.code = r.u8();
+        self.buffer = r.u8();
+        self.cram_latch = r.u8();
+        self.status = r.u8();
+        self.last_reg = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vdp(model: Model) -> Vdp {
+        Vdp::new(Options { model, ..Options::default() })
+    }
+
+    /// Sets the address and code with two control port writes.
+    fn command(v: &mut Vdp, t: &mut Trace, addr: u16, code: u8) {
+        v.write_ctrl(addr as u8, t, 0);
+        v.write_ctrl((addr >> 8) as u8 & 0x3F | code << 6, t, 0);
+    }
+
+    #[test]
+    fn vram_writes_increment_and_wrap() {
+        let mut v = vdp(Model::Sms2);
+        let mut t = Trace::default();
+        command(&mut v, &mut t, 0x3FFE, CODE_VRAM_WRITE);
+        for b in [1, 2, 3] {
+            v.write_data(b, &mut t, 0);
+        }
+        assert_eq!((v.vram.read8(0x3FFE), v.vram.read8(0x3FFF), v.vram.read8(0)), (1, 2, 3));
+        assert_eq!(v.addr, 1);
+        assert_eq!(v.buffer, 3, "a write loads the buffer");
+    }
+
+    #[test]
+    fn code_0_prefetches_and_reads_go_through_the_buffer() {
+        let mut v = vdp(Model::Sms2);
+        let mut t = Trace::default();
+        v.vram.write_slice(0x1000, &[0x11, 0x22, 0x33]);
+        command(&mut v, &mut t, 0x1000, CODE_VRAM_READ);
+        assert_eq!((v.buffer, v.addr), (0x11, 0x1001), "filled at once, the address incremented");
+        assert_eq!(v.read_data(&mut t, 0), 0x11);
+        assert_eq!(v.read_data(&mut t, 0), 0x22);
+        assert_eq!((v.buffer, v.addr), (0x33, 0x1003));
+        // a write in between: the next read gives the written byte, not VRAM's
+        v.write_data(0x99, &mut t, 0);
+        assert_eq!(v.vram.read8(0x1003), 0x99);
+        assert_eq!(v.read_data(&mut t, 0), 0x99);
+    }
+
+    #[test]
+    fn the_first_control_byte_sets_the_low_address_at_once() {
+        let mut v = vdp(Model::Sms2);
+        let mut t = Trace::default();
+        command(&mut v, &mut t, 0x2345, CODE_VRAM_WRITE);
+        v.write_ctrl(0x77, &mut t, 0);
+        assert!(v.latch);
+        assert_eq!(v.addr, 0x2377);
+        assert_eq!(v.code, CODE_VRAM_WRITE, "the code waits for the second byte");
+    }
+
+    #[test]
+    fn the_status_read_clears_the_flags_and_the_latch() {
+        let mut v = vdp(Model::Sms2);
+        let mut t = Trace::default();
+        v.status = 0xE0 | STATUS_LOW_START;
+        v.write_ctrl(0x12, &mut t, 0);
+        assert_eq!(v.read_status(&mut t, 0), 0xE0 | STATUS_LOW_START);
+        assert_eq!(v.status, STATUS_LOW_START);
+        assert!(!v.latch);
+        // so this is a first byte again
+        v.write_ctrl(0x34, &mut t, 0);
+        assert!(v.latch);
+        assert_eq!(v.addr & 0xFF, 0x34);
+    }
+
+    #[test]
+    fn data_port_accesses_clear_the_latch() {
+        let mut v = vdp(Model::Sms2);
+        let mut t = Trace::default();
+        v.write_ctrl(0x12, &mut t, 0);
+        v.read_data(&mut t, 0);
+        assert!(!v.latch);
+        v.write_ctrl(0x12, &mut t, 0);
+        v.write_data(0, &mut t, 0);
+        assert!(!v.latch);
+    }
+
+    #[test]
+    fn register_writes_set_the_register_and_the_address() {
+        let mut v = vdp(Model::Sms2);
+        let mut t = Trace::on();
+        v.write_ctrl(0xE2, &mut t, 0);
+        v.write_ctrl(0x81, &mut t, 0);
+        assert_eq!(v.regs[1], 0xE2);
+        assert_eq!((v.addr, v.code, v.last_reg), (0x01E2, CODE_REG, Some(1)));
+        // data writes with code 2 go to VRAM
+        v.write_data(0x5A, &mut t, 0);
+        assert_eq!(v.vram.read8(0x01E2), 0x5A);
+        v.write_ctrl(0x55, &mut t, 0);
+        v.write_ctrl(0x8B, &mut t, 0);
+        assert_eq!(v.regs, [0, 0xE2, 0, 0, 0, 0, 0, 0, 0, 0, 0], "register 11 doesn't exist");
+        let texts: Vec<&str> = t.points.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "control byte 1 = E2h: address low byte",
+                "reg 1 = E2h: display on, frame int on, 8x16 sprites",
+                "VRAM 01E2h = 5Ah",
+                "control byte 1 = 55h: address low byte",
+                "reg 11 = 55h: no such register (ignored)",
+            ]
+        );
+    }
+
+    #[test]
+    fn registers_decoded() {
+        let mut v = vdp(Model::Sms2);
+        v.regs[0] = 0x06;
+        let text = |n, x| v.reg_text(n, x);
+        assert_eq!(text(0, 0x36), "reg 0 = 36h: mode 4, M2, line int on, left column blank");
+        assert_eq!(
+            text(0, 0xC0),
+            "reg 0 = C0h: TMS9918 modes, line int off, top 2 rows don't scroll, right 8 columns don't scroll"
+        );
+        assert_eq!(text(1, 0x91), "reg 1 = 91h: display off, frame int off, M1, 8x8 sprites, zoomed");
+        assert_eq!(text(2, 0xFF), "reg 2 = FFh: name table at 3800h");
+        assert_eq!(text(3, 0xFF), "reg 3 = FFh: colour table (unused in mode 4)");
+        assert_eq!(text(5, 0xFF), "reg 5 = FFh: sprite attribute table at 3F00h");
+        assert_eq!(text(6, 0xFB), "reg 6 = FBh: sprite patterns at 0000h");
+        assert_eq!(text(7, 0xF3), "reg 7 = F3h: backdrop: sprite colour 3");
+        assert_eq!(text(8, 0x10), "reg 8 = 10h: horizontal scroll 16");
+        assert_eq!(text(9, 0x20), "reg 9 = 20h: vertical scroll 32");
+        assert_eq!(text(10, 0xFF), "reg 10 = FFh: line counter reload 255");
+        v.regs[0] = 0;
+        let text = |n, x| v.reg_text(n, x);
+        assert_eq!(text(2, 0x0E), "reg 2 = 0Eh: name table at 3800h");
+        assert_eq!(text(3, 0xFF), "reg 3 = FFh: colour table at 3FC0h");
+        assert_eq!(text(4, 0x03), "reg 4 = 03h: pattern table at 1800h");
+        assert_eq!(text(7, 0xF4), "reg 7 = F4h: backdrop colour 4, text colour 15");
+    }
+
+    #[test]
+    fn cram_on_the_master_system() {
+        let mut v = vdp(Model::Sms2);
+        let mut t = Trace::default();
+        command(&mut v, &mut t, 0x001F, CODE_CRAM);
+        v.write_data(0x3F, &mut t, 0);
+        v.write_data(0x15, &mut t, 0);
+        assert_eq!((v.cram.read8(0x1F), v.cram.read8(0)), (0x3F, 0x15), "CRAM takes the address's low 5 bits");
+        assert_eq!(v.addr, 0x21, "the address itself goes on");
+        assert_eq!(v.cram.len(), 32);
+    }
+
+    #[test]
+    fn the_game_gears_cram_latch() {
+        let mut v = vdp(Model::Gg);
+        let mut t = Trace::on();
+        assert_eq!(v.cram.len(), 64);
+        command(&mut v, &mut t, 0x0002, CODE_CRAM);
+        v.write_data(0x34, &mut t, 0);
+        assert_eq!(v.cram.read8(2), 0, "an even byte is only latched");
+        v.write_data(0x0F, &mut t, 0);
+        assert_eq!((v.cram.read8(2), v.cram.read8(3)), (0x34, 0x0F), "the odd one writes both");
+        // an odd write alone commits whatever the latch holds
+        command(&mut v, &mut t, 0x0007, CODE_CRAM);
+        v.write_data(0x01, &mut t, 0);
+        assert_eq!((v.cram.read8(6), v.cram.read8(7)), (0x34, 0x01));
+        // and the address wraps past $3F
+        command(&mut v, &mut t, 0x003E, CODE_CRAM);
+        for b in [0xAA, 0x0B, 0xCC, 0x0D] {
+            v.write_data(b, &mut t, 0);
+        }
+        assert_eq!(v.cram.bytes()[0x3E..], [0xAA, 0x0B]);
+        assert_eq!(v.cram.bytes()[..2], [0xCC, 0x0D]);
+        let texts: Vec<&str> = t.points.iter().filter(|p| p.kind == "data").map(|p| p.text.as_str()).collect();
+        assert_eq!(texts[..2], ["CRAM 02h = 34h (latched)", "CRAM 02h = 0F34h (colour 1)"]);
+    }
+
+    #[test]
+    fn save_and_restore_mid_command() {
+        let mut a = vdp(Model::Gg);
+        let mut t = Trace::default();
+        command(&mut a, &mut t, 0x0004, CODE_CRAM);
+        a.write_data(0x56, &mut t, 0);
+        a.write_ctrl(0x99, &mut t, 0);
+        a.regs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        a.status = 0xA3;
+        let mut w = Writer::new();
+        a.save(&mut w);
+        // restored into a Master System's VDP set to the Game Gear: CRAM resized
+        let mut b = vdp(Model::Sms1);
+        b.opts = a.opts;
+        let mut r = Reader::new(&w.buf);
+        b.restore(&mut r);
+        assert!(r.done());
+        assert_eq!(b.cram.len(), 64);
+        assert_eq!(
+            (b.regs, b.latch, b.addr, b.code, b.buffer, b.cram_latch, b.status),
+            (a.regs, true, a.addr, CODE_CRAM, 0x56, 0x56, 0xA3)
+        );
+    }
+}

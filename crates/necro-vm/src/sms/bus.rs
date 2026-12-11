@@ -23,8 +23,8 @@
 //!
 //! The I/O ports are decoded by `decode_port`, as the spec's table says per model. Port $3E is
 //! kept (above), the I/O chip's ports $3F, $DC and $DD and the Game Gear's $00-$06 are `io.rs`'s.
-//! The VDP's ports, the counters, the PSG and the FM unit read $FF and ignore writes until their
-//! tasks. A port that is write-only or has nothing behind it reads $FF and is an `unmapped` access:
+//! The VDP's data and control ports are the VDP's (`vdp/mod.rs`); the counters, the PSG and the FM
+//! unit read $FF and ignore writes until their tasks. A port that is write-only or has nothing behind it reads $FF and is an `unmapped` access:
 //! $00-$3F (SMS Power's IOPortMap: $FF on the Master System II, open bus on the first Master
 //! System, $FF here too), the Game Gear's $07-$3F, and on the Game Gear $C0-$FF but for $C0/$DC
 //! and $C1/$DD (SMS Power's PeripheralPorts: in Game Gear mode $DC and $DD mirror only at $C0 and
@@ -41,13 +41,12 @@
 use super::io::Io;
 use super::mapper::{Mapper, Source, CART_RAM_SIZE};
 use super::options::{Model, Options};
+use super::vdp::Vdp;
 use crate::z80::{Access, Program, Table, Z80Bus};
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 /// Size of the RAM.
 pub const RAM_SIZE: usize = 8 * 1024;
-/// The VDP's registers.
-pub const VDP_REGS: usize = 11;
 
 /// What an I/O port is, as the model decodes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,8 +159,8 @@ pub struct System {
     pub cart_ram: PagedMem,
     /// The Sega mapper.
     pub mapper: Mapper,
-    /// The VDP's registers 0-10, as the BIOS left them (the VDP comes with Task 8).
-    pub vdp_regs: [u8; VDP_REGS],
+    /// The VDP, its VRAM and CRAM.
+    pub vdp: Vdp,
     /// Port $3E, memory control, as last written.
     pub memctl: u8,
     /// The pads, the console's buttons, port $3F, the Game Gear's $00-$06.
@@ -181,7 +180,7 @@ impl System {
             ram: PagedMem::new(RAM_SIZE),
             cart_ram: PagedMem::new(CART_RAM_SIZE),
             mapper: Mapper::new(rom.len()),
-            vdp_regs: [0; VDP_REGS],
+            vdp: Vdp::new(opts),
             memctl: 0,
             io: Io::new(),
             instr_source: Source::None,
@@ -265,8 +264,8 @@ impl System {
         self.opts.model == Model::Gg || self.memctl & 0x04 == 0
     }
 
-    /// A read of I/O port `port`, decoded as `p`. The VDP, the counters and the FM unit's control
-    /// register read $FF until their tasks.
+    /// A read of I/O port `port`, decoded as `p`. The VDP's ports are `Side::io_read`'s; the
+    /// counters and the FM unit's control register read $FF until their tasks.
     pub fn port_read(&mut self, port: u8, p: Port) -> u8 {
         let nothing = |why: &str| Some(format!("in ${port:02X}: nothing: {why}"));
         let (v, unmapped) = match p {
@@ -289,7 +288,8 @@ impl System {
     }
 
     /// A write of `v` to I/O port `p`: $3E (not on the Game Gear), $3F and the Game Gear's $01-$06
-    /// are kept (the VDP, the PSG and the FM unit come with their tasks). Returns whether TH rose.
+    /// are kept (the VDP's ports are `Side::io_write`'s; the PSG and the FM unit come with their
+    /// tasks). Returns whether TH rose.
     pub fn port_write(&mut self, p: Port, v: u8) -> bool {
         match p {
             Port::MemCtl if self.opts.model != Model::Gg => self.memctl = v,
@@ -314,10 +314,10 @@ impl System {
 }
 
 impl Component for System {
-    /// The RAM is kept as pages and the ROM doesn't change: neither is here. The options are the
-    /// machine's (`Sms` saves them).
+    /// The RAM, VRAM and CRAM are kept as pages and the ROM doesn't change: none is here. The
+    /// options are the machine's (`Sms` saves them, and sets them before restoring this).
     fn save(&self, w: &mut Writer) {
-        w.bytes(&self.vdp_regs);
+        self.vdp.save(w);
         w.u8(self.memctl);
         self.io.save(w);
         self.mapper.save(w);
@@ -326,7 +326,8 @@ impl Component for System {
     }
 
     fn restore(&mut self, r: &mut Reader) {
-        self.vdp_regs.copy_from_slice(r.bytes());
+        self.vdp.opts = self.opts;
+        self.vdp.restore(r);
         self.memctl = r.u8();
         self.io.restore(r);
         self.mapper.restore(r);
@@ -404,7 +405,11 @@ impl Z80Bus for Side<'_> {
     fn io_read(&mut self, port: u16) -> Access {
         let port = port as u8;
         let p = decode_port(&self.sys.opts, port);
-        let v = self.sys.port_read(port, p);
+        let v = match p {
+            Port::VdpData => self.sys.vdp.read_data(self.trace, self.cycle),
+            Port::VdpCtrl => self.sys.vdp.read_status(self.trace, self.cycle),
+            _ => self.sys.port_read(port, p),
+        };
         self.note("in", || format!("in ${port:02X} = {v:02X} ({})", p.name()));
         if self.sys.io_on() {
             match p {
@@ -426,7 +431,17 @@ impl Z80Bus for Side<'_> {
     fn io_write(&mut self, port: u16, v: u8) -> Access {
         let port = port as u8;
         let p = decode_port(&self.sys.opts, port);
-        let rose = self.sys.port_write(p, v);
+        let rose = match p {
+            Port::VdpData => {
+                self.sys.vdp.write_data(v, self.trace, self.cycle);
+                false
+            }
+            Port::VdpCtrl => {
+                self.sys.vdp.write_ctrl(v, self.trace, self.cycle);
+                false
+            }
+            _ => self.sys.port_write(p, v),
+        };
         self.note("out", || format!("out ${port:02X} = {v:02X} ({})", p.name()));
         if p == Port::IoCtl {
             self.trace.point(Lane::Pad, self.cycle, "ioctl", || {
@@ -655,12 +670,12 @@ mod tests {
         let mut s = System::new(&[], Options::default());
         let mut t = Trace::on();
         let mut side = Side { sys: &mut s, trace: &mut t, cycle: 7, program: Program::Next };
-        assert_eq!(side.io_read(0x12BE), Access::Ready(0xFF));
+        assert_eq!(side.io_read(0x12BE), Access::Ready(0x00));
         side.io_write(0x003E, 0xAB);
         side.io_write(0x003F, 0xF5);
         assert_eq!((s.memctl, s.io.ctl), (0xAB, 0xF5));
         let texts: Vec<&str> = t.runs.iter().map(|r| r.text.as_str()).collect();
-        assert_eq!(texts, ["in $BE = FF (VDP data)", "out $3E = AB (memory control)", "out $3F = F5 (I/O control)"]);
+        assert_eq!(texts, ["in $BE = 00 (VDP data)", "out $3E = AB (memory control)", "out $3F = F5 (I/O control)"]);
     }
 
     /// `port` read on `opts`'s machine: the value and the `unmapped` happening.
@@ -682,7 +697,7 @@ mod tests {
             assert_eq!((v, u.unwrap()), (0xFF, format!("in ${port:02X}: nothing: ports $00-$3F are written only")));
         }
         assert_eq!(read_port(&mut s, 0xDC), (0xFF, None), "the pads");
-        assert_eq!(read_port(&mut s, 0xBE), (0xFF, None), "the VDP, not unmapped");
+        assert_eq!(read_port(&mut s, 0xBE), (0x00, None), "the VDP, not unmapped");
         let mut g = System::new(&[], opts(Model::Gg, false));
         assert_eq!(read_port(&mut g, 0x07).1.unwrap(), "in $07: nothing: ports $00-$3F are written only");
         assert_eq!(
@@ -791,7 +806,7 @@ mod tests {
     #[test]
     fn save_and_restore() {
         let mut a = System::new(&[], Options::default());
-        a.vdp_regs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        a.vdp.regs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
         (a.memctl, a.io.ctl, a.mapper.regs, a.run_start) = (0xAB, 0xFF, [0, 1, 2, 3], 99);
         a.instr_source = Source::Rom(0x1234);
         let mut w = Writer::new();
@@ -801,8 +816,8 @@ mod tests {
         b.restore(&mut r);
         assert!(r.done());
         assert_eq!(
-            (b.vdp_regs, b.memctl, b.io.ctl, b.mapper.regs, b.run_start),
-            (a.vdp_regs, 0xAB, 0xFF, [0, 1, 2, 3], 99)
+            (b.vdp.regs, b.memctl, b.io.ctl, b.mapper.regs, b.run_start),
+            (a.vdp.regs, 0xAB, 0xFF, [0, 1, 2, 3], 99)
         );
         assert_eq!(b.instr_source, Source::Rom(0x1234));
     }

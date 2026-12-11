@@ -40,6 +40,7 @@ pub mod lanes;
 pub mod mapper;
 pub mod options;
 pub mod timing;
+pub mod vdp;
 
 pub use self::breakpoint::Breakpoint;
 pub use self::bus::System;
@@ -65,7 +66,7 @@ pub const IOCTL_START: u8 = 0xFF;
 /// The mapper's registers $FFFC-$FFFF at the start.
 pub const MAPPER_START: [u8; 4] = [0, 0, 1, 2];
 /// The VDP's registers 0-10 at the start.
-pub const VDP_START: [u8; bus::VDP_REGS] = [0x04, 0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0xFB, 0x00, 0x00, 0x00, 0xFF];
+pub const VDP_START: [u8; vdp::REGS] = [0x04, 0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0xFB, 0x00, 0x00, 0x00, 0xFF];
 /// The BIOS's trampoline (`OUT ($3E),A` `RET`), left in RAM at `START_SP`.
 pub const TRAMPOLINE: [u8; 3] = [0xD3, 0x3E, 0xC9];
 
@@ -101,7 +102,7 @@ impl Sms {
         (cpu.af2, cpu.bc2, cpu.de2, cpu.hl2) = (0, 0, 0, 0);
         (cpu.i, cpu.r, cpu.im, cpu.memptr, cpu.q) = (0, START_R, 0, 0, 0);
         let mut sys = System::new(rom, opts);
-        sys.vdp_regs = VDP_START;
+        sys.vdp.regs = VDP_START;
         sys.memctl = MEMCTL_START;
         sys.io.ctl = IOCTL_START;
         sys.mapper.regs = MAPPER_START;
@@ -272,14 +273,14 @@ impl Machine for Sms {
         self.sample = None;
     }
 
-    /// The RAM and the cartridge RAM. Later tasks add, in this order: VRAM, CRAM and the frame
-    /// buffer.
+    /// The RAM, the cartridge RAM, VRAM and CRAM. The frame buffer comes after them with Task 12.
     fn memories(&self) -> Vec<&PagedMem> {
-        vec![&self.sys.ram, &self.sys.cart_ram]
+        vec![&self.sys.ram, &self.sys.cart_ram, &self.sys.vdp.vram, &self.sys.vdp.cram]
     }
 
     fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
-        vec![&mut self.sys.ram, &mut self.sys.cart_ram]
+        let s = &mut self.sys;
+        vec![&mut s.ram, &mut s.cart_ram, &mut s.vdp.vram, &mut s.vdp.cram]
     }
 }
 
@@ -311,7 +312,7 @@ mod tests {
         assert_eq!(m.sys.ram.bytes()[0x1FFC..], MAPPER_START);
         assert_eq!(m.sys.ram.bytes().iter().filter(|&&b| b != 0).count(), 5, "the rest is 0");
         assert_eq!(
-            (m.sys.memctl, m.sys.io.ctl, m.sys.mapper.regs, m.sys.vdp_regs),
+            (m.sys.memctl, m.sys.io.ctl, m.sys.mapper.regs, m.sys.vdp.regs),
             (0xAB, 0xFF, [0, 0, 1, 2], VDP_START)
         );
     }
@@ -514,6 +515,22 @@ mod tests {
         }
         assert_eq!(a.sys.mapper.regs[3], 3);
         replay(&mut a, &rom);
+    }
+
+    #[test]
+    fn the_vdp_replays_in_the_middle_of_a_command() {
+        // LD A,0; OUT ($BF),A; LD A,$C0; OUT ($BF),A (CRAM at 0); loop: OUT ($BE),A; INC A;
+        // OUT ($BF),A (a first byte, or a second); JR loop
+        let rom = rom(&[0x3E, 0x00, 0xD3, 0xBF, 0x3E, 0xC0, 0xD3, 0xBF, 0xD3, 0xBE, 0x3C, 0xD3, 0xBF, 0x18, 0xF9]);
+        for model in Model::ALL {
+            let mut a = Sms::new(&rom, Options { model, ..Options::default() }).unwrap();
+            let mut t = Trace::default();
+            while !a.sys.vdp.latch || a.cycle() < 300 {
+                a.tick(&mut t);
+            }
+            assert!(a.sys.vdp.cram.bytes().iter().any(|&b| b != 0) || a.sys.vdp.vram.bytes().iter().any(|&b| b != 0));
+            replay(&mut a, &rom);
+        }
     }
 
     #[test]

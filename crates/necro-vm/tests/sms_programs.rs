@@ -140,3 +140,23 @@ fn pause() {
         }
     }
 }
+
+#[test]
+fn vdp_ports() {
+    for opts in models() {
+        let m = run("tests/vm/sms/vdp_ports.s", opts, 1);
+        assert_eq!(result(&m), PASS, "{opts:?}: check {} failed", m.sys.ram.read8(0));
+        let cram = m.sys.vdp.cram.bytes();
+        let at = |k: &[usize]| k.iter().map(|&k| cram[k]).collect::<Vec<u8>>();
+        let picked = [0, 1, 2, 8, 9, 10, 11, 30, 31];
+        if opts.model == Model::Gg {
+            // the even bytes wait in the latch for their odd one
+            assert_eq!(cram.len(), 64);
+            assert_eq!(at(&picked), [0x3F, 0x15, 0, 0, 0, 0x34, 0x0F, 0x2A, 0x01], "{opts:?}");
+        } else {
+            assert_eq!(cram.len(), 32);
+            assert_eq!(at(&picked), [0x3F, 0x15, 0x2A, 0x12, 0, 0x34, 0x0F, 0, 0x01], "{opts:?}");
+        }
+        assert_eq!(m.sys.vdp.regs[10], 0x34, "{opts:?}: register 10 written");
+    }
+}

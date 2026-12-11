@@ -1,6 +1,6 @@
 //! The Master System's and the Game Gear's clocks. One timeline cycle (a tick) is one Z80 T-state:
 //! the master clock / 15. Every value names its source; a value no document settles is marked
-//! ESTIMATE with the reason (none yet: the VDP's slots and the mix levels come with their tasks).
+//! ESTIMATE with the reason.
 
 use super::options::Video;
 
@@ -33,6 +33,12 @@ pub const SAMPLE_TICKS: u32 = 72;
 /// Ticks per PSG step: the SN76489 divides its clock (the Z80's) by 16 (SMS Power's SN76489
 /// notes).
 pub const PSG_DIVIDER: u32 = 16;
+
+/// The status register's bits 4-0 until a legacy mode's sprites set them (the fifth sprite's
+/// number). ESTIMATE: msvdp.txt says the Master System's VDPs leave them as garbage; $1F (the last
+/// sprite number, what a TMS9918 leaves after a line without a fifth sprite) is a choice, for Task
+/// 26 to check against MAME.
+pub const STATUS_LOW_START: u8 = 0x1F;
 
 /// Lines per frame for `video`.
 pub fn lines(video: Video) -> u32 {
