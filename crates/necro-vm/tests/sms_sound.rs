@@ -92,6 +92,8 @@ fn f2_reads_back_with_the_fm_unit_only() {
         ticks(&mut m, &mut Trace::default(), 200);
         assert_eq!(m.sys.ram.read8(0) & 7, 1, "$3E = {memctl:02X}");
         let mut m = Sms::new(&rom(&f2_roundtrip(0x01, memctl)), sms2()).unwrap();
+        // without the unit, nothing answers the detection's reads: unmapped, on purpose
+        m.breakpoints.clear();
         ticks(&mut m, &mut Trace::default(), 200);
         let expect = if memctl == 0xAF { 0xFF } else { m.sys.ram.read8(0) };
         assert_eq!(m.sys.ram.read8(0), expect, "no FM unit: $DD");
@@ -144,6 +146,9 @@ fn fmkey_breakpoints_stop_on_the_key_on() {
 /// fm.s to its end on `opts`'s machine; the machine and the FM lane's texts of the whole run.
 fn fm_s(opts: Options) -> (Sms, Vec<String>, Vec<(i16, i16)>) {
     let mut m = Sms::new(&assemble_for("sms", "tests/vm/sms/fm.s"), opts).unwrap();
+    // the FM detection reads $F2 with the I/O chip disabled: without the unit nothing answers
+    // (`unmapped`), on purpose
+    m.breakpoints.clear();
     let mut fm = vec![];
     let mut samples = vec![];
     for _ in 0..3 {

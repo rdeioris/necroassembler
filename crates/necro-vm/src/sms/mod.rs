@@ -76,7 +76,8 @@ pub struct Sms {
     pub sys: System,
     /// The machine: saved with the state, so a snapshot says what it is.
     pub opts: Options,
-    /// Settings, not machine state: neither saved nor restored.
+    /// Settings, not machine state: neither saved nor restored. `unmapped` and `vdplost` from the
+    /// start (the description offers them on by default, and the views add them to every list).
     pub breakpoints: Vec<Breakpoint>,
     cycle: u64,
     stop: Option<Stop>,
@@ -114,7 +115,7 @@ impl Sms {
             cpu,
             sys,
             opts,
-            breakpoints: vec![],
+            breakpoints: vec![Breakpoint::Unmapped, Breakpoint::VdpLost],
             cycle: 0,
             stop: None,
             halted: None,
@@ -181,6 +182,7 @@ impl Sms {
             Tick::Interrupt { vector } => {
                 self.sys.happened.int = Some(vector);
                 self.sys.happened.int_taken = program != Program::Nmi;
+                self.sys.happened.nmi_taken = program == Program::Nmi;
                 self.sys.run_start = cycle + 1;
                 let name = match program {
                     Program::Int(m) => format!("mode {m} interrupt"),
@@ -254,6 +256,10 @@ impl Machine for Sms {
         self.cycle += 1;
         if let Some(why) = self.breakpoints.iter().find_map(|b| b.hit(self)) {
             self.stop = Some(Stop::Breakpoint(why));
+            // `step` is one-shot: gone once an instruction has retired
+            if self.sys.happened.pc.is_some() {
+                self.breakpoints.retain(|b| *b != Breakpoint::Step);
+            }
         }
     }
 
@@ -459,7 +465,7 @@ mod tests {
         // LD A,$BB; OUT ($3E),A (the RAM off); LD A,($C000); JR $
         let mut m =
             Sms::new(&rom(&[0x3E, 0xBB, 0xD3, 0x3E, 0x3A, 0x00, 0xC0, 0x18, 0xFE]), Options::default()).unwrap();
-        m.breakpoints.push(Breakpoint::Unmapped);
+        m.breakpoints = vec![Breakpoint::Unmapped];
         let mut t = Trace::default();
         let stop = loop {
             m.tick(&mut t);
@@ -468,7 +474,7 @@ mod tests {
             }
             assert!(m.cycle() < 1000);
         };
-        assert_eq!(stop, Stop::Breakpoint("unmapped".into()));
+        assert_eq!(stop, Stop::Breakpoint("unmapped: read $C000: nothing: the RAM is disabled".into()));
         assert_eq!(m.sys.happened.unmapped.as_deref(), Some("read $C000: nothing: the RAM is disabled"));
         assert_eq!(m.cpu.a(), 0xBB, "LD A,(nn) still in progress");
     }

@@ -13,9 +13,16 @@ fn run(path: &str, opts: Options, frames: u64) -> Sms {
     run_with(path, opts, frames, |_, _| {})
 }
 
+/// The programs that read unmapped ports and lose VDP accesses on purpose: they run without the
+/// `unmapped` and `vdplost` breakpoints the machine starts with.
+const PROBES: [&str; 2] = ["tests/vm/sms/ports.s", "tests/vm/sms/vdp_access.s"];
+
 /// `run`, calling `each` with the machine and the frame number before each frame.
 fn run_with(path: &str, opts: Options, frames: u64, mut each: impl FnMut(&mut Sms, u64)) -> Sms {
     let mut m = Sms::new(&assemble_for("sms", path), opts).unwrap_or_else(|e| panic!("{path}: {e}"));
+    if PROBES.contains(&path) {
+        m.breakpoints.clear();
+    }
     let mut t = Trace::default();
     for frame in 0..frames {
         each(&mut m, frame);

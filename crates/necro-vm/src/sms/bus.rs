@@ -150,6 +150,17 @@ pub struct Happened {
     pub int: Option<u16>,
     /// That was INT's (not NMI's).
     pub int_taken: bool,
+    /// That was NMI's.
+    pub nmi_taken: bool,
+    /// A memory read that is not an opcode fetch (an operand, data, the stack): its address.
+    pub read: Option<u16>,
+    /// A memory write: its address.
+    pub write: Option<u16>,
+    /// An I/O read or write: the port (A7-A0).
+    pub port_in: Option<u8>,
+    pub port_out: Option<u8>,
+    /// A mapper register was written: 0 the control ($FFFC), 1-3 slots 0-2 ($FFFD-$FFFF).
+    pub mapper: Option<u8>,
     /// The VDP raised its frame interrupt, its line interrupt (enabled or not).
     pub frame_int: bool,
     pub line_int: bool,
@@ -411,7 +422,11 @@ impl Z80Bus for Side<'_> {
             self.sys.instr_source = self.sys.source(addr);
         }
         let v = self.sys.read(addr);
-        let kind = if fetches(self.program) { "fetch" } else { "read" };
+        let fetch = fetches(self.program);
+        if !fetch {
+            self.sys.happened.read = Some(addr);
+        }
+        let kind = if fetch { "fetch" } else { "read" };
         let sys = &*self.sys;
         self.trace.span(Lane::Bus, self.cycle, kind, self.cycle, || {
             format!("{kind} ${addr:04X} = {v:02X} ({})", sys.device(addr))
@@ -423,7 +438,9 @@ impl Z80Bus for Side<'_> {
         // the bus lane shows the memory as the write found it
         let sys = &*self.sys;
         self.trace.span(Lane::Bus, self.cycle, "write", self.cycle, || write_text(sys, addr, v));
+        self.sys.happened.write = Some(addr);
         if let Some(text) = self.sys.write(addr, v) {
+            self.sys.happened.mapper = Some((addr - 0xFFFC) as u8);
             self.trace.point(Lane::Mapper, self.cycle, "mapper", || text);
         }
         Access::Ready(0)
@@ -431,6 +448,7 @@ impl Z80Bus for Side<'_> {
 
     fn io_read(&mut self, port: u16) -> Access {
         let port = port as u8;
+        self.sys.happened.port_in = Some(port);
         let p = decode_port(&self.sys.opts, port);
         let v = match p {
             Port::VdpData => self.sys.vdp.read_data(self.trace, self.cycle),
@@ -458,6 +476,7 @@ impl Z80Bus for Side<'_> {
 
     fn io_write(&mut self, port: u16, v: u8) -> Access {
         let port = port as u8;
+        self.sys.happened.port_out = Some(port);
         let p = decode_port(&self.sys.opts, port);
         let rose = match p {
             Port::VdpData => {
