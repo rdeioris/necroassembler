@@ -1419,11 +1419,144 @@ SMS_MEMORIES = [("ram", 0xC000), ("vram", 0), ("cram", 0)]
 # decides it). The program is a source file name, alone (every run of it) or followed by the
 # words of the runs it applies to (sms_case_words: a model, a video standard, a region, fm or
 # nofm), e.g. "vdp_int.s pal". Listed, not a failure, but a different number of bytes is.
-SMS_KNOWN_MAME_DIFFERENCES = []
-SMS_KNOWN_BLASTEM_DIFFERENCES = []
+_RESULT = (0xC000, 0xC002)          # a tests/vm program's $600D, or its failed check's number
+_MAPPER = ("$FFFC bit 4, the cartridge RAM's first 16 KB over $C000-$FFFF (smstech.txt, Charles "
+           "MacDonald's Sega Master System technical information): neither MAME 0.276 nor BlastEm 1.0 "
+           "maps it, so check 6 fails there and the later checks don't run; the document decides")
+_ACCESS = ("the second data port write of a close pair is lost where no CPU slot comes between "
+           "(sms/timing.rs's ACCESS_SETUP_PIXELS and the slot map from a hardware capture): MAME "
+           "0.276 and BlastEm 1.0 time no Master System access slots and land every write")
+_LEGACY = ("the TMS9918 modes' status after each mode's frames: the fifth sprite's number is 4 here, "
+           "as TI's TMS9918A manual has it (the fifth sprite found on the line), where MAME 0.276 and "
+           "BlastEm 1.0 both read 8, and the collision and the low bits before a fifth sprite differ "
+           "between them too (MAME $C0/$9F/$BF, BlastEm $88/$A8); the manual decides the number, the "
+           "rest is sms/timing.rs's STATUS_LOW_START, an ESTIMATE")
+_RENDER = ("the status after the frame: necro-vm $FF (frame, overflow, collision, STATUS_LOW_START's "
+           "$1F); MAME 0.276 $BF on the Master Systems and $E4 on the Game Gear, BlastEm 1.0 $C8 (no "
+           "collision): the references disagree with each other; msvdp.txt's flags decide bits 7-5, "
+           "bits 4-0 stay an ESTIMATE")
+_COUNTERS_H = ("the H counter samples: MAME 0.276 latches no H counter (reads $00), and the odd V "
+               "sample it takes a line apart (the V counter's step against the latch, an ESTIMATE in "
+               "sms/timing.rs's LINE_START_PIXEL)")
+_COUNTERS_240 = ("the 240-line V sequence on NTSC: msvdp.txt's $00-$FF, $00-$06 table, which necro-vm "
+                 "follows, where MAME 0.276 jumps $F2 to $ED")
+_INT_MAME = ("the handlers' records: MAME 0.276 latches no H counter ($00) and has the sprite "
+             "overflow flag ($40) with the display off, which neither msvdp.txt nor BlastEm 1.0 has; "
+             "the V counters agree")
+_INT_BLASTEM = ("the handlers' records: the status's low bits are $08 in BlastEm 1.0, $1F here "
+                "(STATUS_LOW_START, an ESTIMATE; MAME reads $1F or $00), its H latch a few units off "
+                "necro-vm's after a line interrupt and about 13 later after the frame interrupt "
+                "(FRAME_INT_PIXEL, an ESTIMATE kept: MAME takes it where necro-vm does)")
+_NO_INPUT = ("BlastEm 1.0's Z80 debugger has no `bindown`, so the program's buttons are never "
+             "pressed there and its first check fails")
+_GG_PORTS = ("the Game Gear's ports: Charles MacDonald's Game Gear documentation gives $01-$06's "
+             "power-on values ($7F $FF $00 $FF $00 $FF) and port $3F's TH outputs read back as on the "
+             "export Master System")
+
+SMS_KNOWN_MAME_DIFFERENCES = [
+    ("mapper.s", "ram", [_RESULT, (0xC100, 0xC101), (0xC200, 0xC201), (0xDE00, 0xDE01)], 5, _MAPPER),
+    ("pause.s sms1", "ram", [(0xDFEE, 0xDFF0)], 1, "the NMI's return address: MAME's Pause is pressed "
+     "by tools/vm/sms_mame.lua's frame callback, an instruction away from necro-vm's frame start"),
+    ("pause.s sms2", "ram", [(0xDFEE, 0xDFF0)], 1, "the NMI's return address: MAME's Pause is pressed "
+     "by tools/vm/sms_mame.lua's frame callback, an instruction away from necro-vm's frame start"),
+    ("ports.s gg export", "ram", [(0xC003, 0xC006), (0xC00A, 0xC010)], 4, "MAME 0.276's gamegear has "
+     "no TH outputs on port $3F (TH low reads $C0, so the nationalisation check says Japanese) and "
+     "powers $01 and $04 on as $FF and $00; " + _GG_PORTS),
+    ("ports.s gg japan", "ram", [(0xC002, 0xC006), (0xC00A, 0xC010)], 4, "MAME 0.276's gamegeaj reads "
+     "TH as $C0 whatever port $3F sets (necro-vm's Japanese Game Gear reads it as the Japanese "
+     "Master System does; BlastEm 1.0 as an export one: the references disagree) and powers $01 "
+     "and $04 on as $FF and $00; " + _GG_PORTS),
+    ("ports.s sms2 japan", "ram", [(0xC002, 0xC006)], 2, "MAME has no Japanese Master System II: the "
+     "run is on its export sms; its smsj, a Japanese Master System, reads as necro-vm"),
+    ("gg.s", "ram", [(0xC004, 0xC010), (0xDFEC, 0xDFF0)], 10, "MAME 0.276's gamegear takes OUT to "
+     "$01-$06 as the memory and I/O control ports ($3E/$3F's mirrors), so the BIOS comes back in "
+     "and the program runs off; " + _GG_PORTS),
+    ("gg.s", "vram", [(0x0000, 0x4000)], 61, "the program runs off after the writes to $01-$06 (above)"),
+    ("gg.s", "cram", [(0x0000, 0x0040)], 59, "the program runs off after the writes to $01-$06 (above)"),
+    ("vdp_access.s", "ram", [(0xC100, 0xC380)], 35, _ACCESS),
+    ("vdp_access.s", "vram", [(0x2000, 0x2280)], 35, _ACCESS),
+    ("vdp_render.s", "ram", [(0xC002, 0xC003)], 1, _RENDER),
+    ("vdp_legacy.s", "ram", [(0xC010, 0xC018)], 8, _LEGACY),
+    ("vdp_counters.s sms2 ntsc", "ram", [(0xC500, 0xC639)], 19, _COUNTERS_240),
+    ("vdp_counters.s gg", "ram", [(0xC500, 0xC639)], 19, _COUNTERS_240),
+    ("vdp_counters.s sms2 ntsc", "ram", [(0xC700, 0xC720)], 17, _COUNTERS_H),
+    ("vdp_counters.s gg", "ram", [(0xC700, 0xC720)], 16, _COUNTERS_H),
+    ("vdp_counters.s sms1 ntsc", "ram", [(0xC700, 0xC720)], 17, _COUNTERS_H),
+    ("vdp_counters.s pal", "ram", [(0xC700, 0xC720)], 18, _COUNTERS_H),
+    ("vdp_int.s sms1", "ram", [(0xC100, 0xC13F)], 35, _INT_MAME),
+    ("vdp_int.s sms2", "ram", [(0xC100, 0xC13F)], 34, _INT_MAME),
+    ("vdp_int.s gg", "ram", [(0xC100, 0xC13F)], 34, _INT_MAME),
+]
+SMS_KNOWN_BLASTEM_DIFFERENCES = [
+    ("mapper.s", "ram", [_RESULT, (0xC100, 0xC101), (0xC200, 0xC201), (0xDE00, 0xDE01)], 5, _MAPPER),
+    ("pad.s", "ram", [(0xC000, 0xC004)], 4, _NO_INPUT),
+    ("pause.s sms1", "ram", [(0xC000, 0xC003), (0xDFEC, 0xDFEF)], 6, _NO_INPUT),
+    ("pause.s sms2", "ram", [(0xC000, 0xC003), (0xDFEC, 0xDFEF)], 6, _NO_INPUT),
+    ("ports.s sms1 export", "ram", [_RESULT, (0xC004, 0xC005), (0xC009, 0xC00A)], 4, "BlastEm 1.0 reads "
+     "$DD bit 5 as 0 (msvdp.txt and MAME 0.276: 1), and pad 1's Up isn't held there: " + _NO_INPUT),
+    ("ports.s sms2 export", "ram", [_RESULT, (0xC004, 0xC005), (0xC009, 0xC00A)], 4, "BlastEm 1.0 reads "
+     "$DD bit 5 as 0 (msvdp.txt and MAME 0.276: 1), and pad 1's Up isn't held there: " + _NO_INPUT),
+    ("ports.s sms1 japan", "ram", [(0xC000, 0xC006), (0xC009, 0xC00A)], 6, "BlastEm 1.0's Japanese consoles "
+     "read TH back as the export ones (MAME 0.276's smsj reads as necro-vm) and $DD bit 5 as 0, and "
+     "pad 1's Up isn't held there: " + _NO_INPUT),
+    ("ports.s sms2 japan", "ram", [(0xC000, 0xC006), (0xC009, 0xC00A)], 6, "BlastEm 1.0's Japanese consoles "
+     "read TH back as the export ones (MAME 0.276's smsj reads as necro-vm) and $DD bit 5 as 0, and "
+     "pad 1's Up isn't held there: " + _NO_INPUT),
+    ("ports.s gg export", "ram", [_RESULT, (0xC004, 0xC005), (0xC008, 0xC00F)], 8, "BlastEm 1.0 reads "
+     "$DD bit 5 as 0 and $01-$06 as $FF, and pad 1's Up isn't held there (" + _NO_INPUT + "); " + _GG_PORTS),
+    ("ports.s gg japan", "ram", [(0xC000, 0xC00F)], 11, "BlastEm 1.0's Japanese Game Gear reads TH as "
+     "an export one, $DD bit 5 as 0 and $01-$06 as $FF, and pad 1's Up isn't held there (" + _NO_INPUT +
+     "); " + _GG_PORTS),
+    ("gg.s", "ram", [(0xC004, 0xC010)], 9, "BlastEm 1.0 reads $01-$06 as $FF before and after the "
+     "writes; " + _GG_PORTS),
+    ("vdp_ports.s", "ram", [_RESULT, (0xDFEE, 0xDFF0)], 4, "check 3: a data port write loads the read "
+     "buffer with the byte written (msvdp.txt; MAME 0.276 has it), which BlastEm 1.0 doesn't"),
+    ("vdp_access.s", "ram", [(0xC100, 0xC380)], 35, _ACCESS),
+    ("vdp_render.s", "ram", [(0xC002, 0xC003)], 1, _RENDER),
+    ("vdp_legacy.s", "ram", [(0xC010, 0xC018)], 8, _LEGACY),
+    ("vdp_counters.s sms1", "ram", [(0xC700, 0xC720)], 17, "the H counter samples: BlastEm 1.0's latch "
+     "reads 11 below necro-vm's (where in the beam TH latches it, an ESTIMATE)"),
+    ("vdp_counters.s sms2", "ram", [(0xC700, 0xC720)], 17, "the H counter samples: BlastEm 1.0's latch "
+     "reads 11 below necro-vm's (where in the beam TH latches it, an ESTIMATE)"),
+    ("vdp_counters.s gg", "ram", [(0xC700, 0xC720)], 17, "the H counter samples: BlastEm 1.0's latch "
+     "reads 11 below necro-vm's (where in the beam TH latches it, an ESTIMATE)"),
+    ("vdp_counters.s sms2", "ram", [(0xC300, 0xC439), (0xC500, 0xC639)], 59, "BlastEm 1.0 has no 224- "
+     "and 240-line modes: its V counter runs the 192-line sequence there (msvdp.txt's tables decide)"),
+    ("vdp_counters.s gg", "ram", [(0xC300, 0xC439), (0xC500, 0xC639)], 59, "BlastEm 1.0 has no 224- "
+     "and 240-line modes: its V counter runs the 192-line sequence there (msvdp.txt's tables decide)"),
+    ("vdp_int.s sms1", "ram", [(0xC100, 0xC13F)], 39, _INT_BLASTEM),
+    ("vdp_int.s sms2", "ram", [(0xC100, 0xC13F)], 40, _INT_BLASTEM + "; and its 224-line frame "
+     "interrupt reads $C1 for msvdp.txt's $E1, as it has no 224-line mode"),
+    ("vdp_int.s gg", "ram", [(0xC100, 0xC13F)], 40, _INT_BLASTEM + "; and its 224-line frame "
+     "interrupt reads $C1 for msvdp.txt's $E1, as it has no 224-line mode"),
+    ("fm.s japan fm", "ram", [(0xC002, 0xC004), (0xDFED, 0xDFEF)], 4, "BlastEm 1.0 has no FM unit: $F2 "
+     "doesn't answer"),
+]
 # Traces known to part, by (reference, program as above): (where, necro-vm's PC there, why), where
 # counted after folding loops; as KNOWN_GENESIS_TRACE_DIFFERENCES.
-SMS_KNOWN_TRACE_DIFFERENCES = {}
+_WAIT = ("the wait for a line in the active display sees the V counter step an instruction apart "
+         "(where in a line it steps: sms/timing.rs's LINE_START_PIXEL, an ESTIMATE)")
+SMS_KNOWN_TRACE_DIFFERENCES = {
+    ("MAME", "mapper.s"): (1425, 0x00FE, _MAPPER),
+    ("BlastEm", "mapper.s"): (1425, 0x00FE, _MAPPER),
+    ("BlastEm", "pad.s"): (11, 0x0019, _NO_INPUT),
+    ("MAME", "pause.s sms1"): (6, 0x0066, "MAME's Pause lands an instruction away (see the RAM entry)"),
+    ("MAME", "pause.s sms2"): (6, 0x0066, "MAME's Pause lands an instruction away (see the RAM entry)"),
+    ("MAME", "ports.s gg export"): (30, 0x00F4, "MAME 0.276's gamegear has no TH outputs"),
+    ("MAME", "ports.s gg japan"): (25, 0x00FA, "MAME 0.276's gamegeaj reads TH as $C0"),
+    ("MAME", "ports.s sms2 japan"): (25, 0x00FA, "MAME has no Japanese Master System II"),
+    ("BlastEm", "ports.s export"): (65, 0x00CC, _NO_INPUT),
+    ("BlastEm", "ports.s japan"): (25, 0x00FA, "BlastEm 1.0's Japanese consoles read TH back as the "
+                                   "export ones"),
+    ("MAME", "gg.s"): (28, 0x005B, "MAME 0.276's gamegear takes OUT to $01-$06 as $3E/$3F's mirrors"),
+    ("BlastEm", "vdp_ports.s"): (61, 0x00B5, "check 3: BlastEm 1.0's data port write doesn't load the "
+                                 "read buffer"),
+    ("MAME", "vdp_access.s sms1"): (35, 0x0109, _WAIT),
+    ("MAME", "vdp_access.s sms2"): (35, 0x0109, _WAIT),
+    ("MAME", "vdp_access.s gg"): (645, 0x0109, _WAIT),
+    ("BlastEm", "vdp_access.s"): (3609, 0x00F9, _WAIT),
+    ("BlastEm", "fm.s japan fm"): (18, 0x00E0, "BlastEm 1.0 has no FM unit"),
+}
 
 
 def sms_header_options(rom):
@@ -1519,7 +1652,7 @@ def sms_lua_inputs(program, model):
             fields = [(f"P{n + 1} {f}", bits >> k & 1) for k, f in enumerate(SMS_PAD_FIELDS)]
         else:
             fields = [(":START" if gg else ":PAUSE", "Start" if gg else "Pause", bits & 1)]
-            if not gg:
+            if model == "sms1":  # the Master System II and the Game Gear have no Reset button
                 fields.append((":RESET", "Reset Button", bits >> 1 & 1))
             out += [f'{{{frame}, "{t}", "{f}", {v}}}' for t, f, v in fields]
             continue

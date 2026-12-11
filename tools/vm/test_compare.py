@@ -482,7 +482,8 @@ class Sms(unittest.TestCase):
         self.assertEqual(compare.start_differences(mame), ["R 4/0", "IM 0/missing", "VDP1 80/A0"])
 
     def test_the_start_is_the_stand_in_bioses_end(self):
-        bios = open(os.path.join(compare.ROOT, "tests", "emulator", "support", "sms_bios.s")).read()
+        with open(os.path.join(compare.ROOT, "tests", "emulator", "support", "sms_bios.s"), encoding="utf-8") as f:
+            bios = f.read()
         self.assertIn("SP $DFF0, AF $AB44", bios)
         self.assertIn("R 4", bios)
         regs = [int(v, 16) for v in re.findall(r"\.db \$([0-9A-F]{2}),CMD_REG", bios)]
@@ -501,6 +502,7 @@ class Sms(unittest.TestCase):
         self.assertIn('{2, ":START", "Start", 1}', gg)
         self.assertNotIn("RESET", gg)
         self.assertNotIn("ctrl2", compare.sms_lua_inputs("pad.s", "gg"))
+        self.assertNotIn(":RESET", compare.sms_lua_inputs("pad.s", "sms2"), "no Reset button on the Master System II")
         self.assertEqual(compare.sms_lua_inputs("start.s", "sms2"), "{}")
         self.assertEqual(compare.sms_vm_inputs("ports.s"), "0:0:1")
 
@@ -540,7 +542,8 @@ class Sms(unittest.TestCase):
         self.assertIn("model md1va3", compare.sms_blastem_config(cfg, "gg"))
 
     def test_the_blastem_template_has_every_section(self):
-        template = open(os.path.join(compare.HERE, "sms_blastem.txt")).read()
+        with open(os.path.join(compare.HERE, "sms_blastem.txt"), encoding="utf-8") as f:
+            template = f.read()
         sec = compare.blastem_sections(template)
         for name in ("start", "each", "entry", "stop", "save", "next", "end", "clear", "memory"):
             self.assertIn(name, sec)
