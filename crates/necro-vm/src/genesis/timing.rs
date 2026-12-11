@@ -175,7 +175,7 @@ pub const YM_PAN_POWER_ON: u8 = 0xC0;
 /// (517 levels): its swing is 0.376 of the square's in MAME 0.276 and 0.215 in BlastEm 1.0, which
 /// would be 6.1 and 3.5 here. 5 (0.31) sits between them; it was 8 (0.50), louder than both.
 pub const PSG_LEVEL: i32 = 5;
-// The PSG's tone at period 0 or 1 (Sega's PSG holds its output, `genesis::sound::psg`) is settled:
+// The PSG's tone at period 0 or 1 (Sega's PSG holds its output, `chips::sn76489`) is settled:
 // sound_levels.s switches the volume of a period 0 and a period 1 tone between 0 and 15 at 200 Hz,
 // and in MAME 0.276 and BlastEm 1.0 as here the square swings half as far as a 200 Hz tone's at
 // the same volume (0.50 in each), periods 0 and 1 alike.

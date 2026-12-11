@@ -21,6 +21,13 @@
 //! ([`Psg::take_centred`]): each channel counted as + its volume while high and − its volume while
 //! low, so a channel's output swings around 0 (the DC of the unipolar output taken away, as the
 //! console's output capacitor takes it), and a silent or constant one adds its level only.
+//!
+//! The Game Gear's chip has a stereo register (port $06, [`Psg::set_stereo`]): bit n+4 sends
+//! channel n to the left, bit n to the right (0-2 the tones, 3 the noise). It powers up $FF, every
+//! channel on both sides. [`Psg::output_lr`], [`Psg::take_average_lr`] and
+//! [`Psg::take_centred_lr`] are the left and right versions of the mono output and averages, each
+//! side the sum of the channels it is given; with $FF both sides are the mono values. The other
+//! machines never write it.
 
 use crate::{Component, Reader, Writer};
 
@@ -57,6 +64,11 @@ pub struct Psg {
     pub count: u32,
     /// The centred outputs added up since the last take.
     pub centred_sum: i64,
+    /// The Game Gear's stereo register: bit n+4 channel n to the left, bit n to the right.
+    stereo: u8,
+    /// The left and right outputs, and the centred ones, added up since the last take.
+    pub sum_lr: [i64; 2],
+    pub centred_lr: [i64; 2],
 }
 
 impl Default for Psg {
@@ -75,6 +87,9 @@ impl Default for Psg {
             sum: 0,
             count: 0,
             centred_sum: 0,
+            stereo: 0xFF,
+            sum_lr: [0; 2],
+            centred_lr: [0; 2],
         }
     }
 }
@@ -124,12 +139,55 @@ impl Psg {
         let out = self.output();
         self.sum += out as i64;
         self.centred_sum += (2 * out - self.levels()) as i64;
+        let (l, r) = self.output_lr();
+        let (ll, lr) = self.levels_lr();
+        self.sum_lr[0] += l as i64;
+        self.sum_lr[1] += r as i64;
+        self.centred_lr[0] += (2 * l - ll) as i64;
+        self.centred_lr[1] += (2 * r - lr) as i64;
         self.count += 1;
     }
 
     /// The four channels' volumes added up: the output with every channel high.
     fn levels(&self) -> i32 {
         self.volume.iter().map(|&v| VOLUME[v as usize]).sum()
+    }
+
+    /// The volumes of the channels on each side added up: the left and right with every channel
+    /// high.
+    fn levels_lr(&self) -> (i32, i32) {
+        let (mut l, mut r) = (0, 0);
+        for ch in 0..4 {
+            let level = VOLUME[self.volume[ch] as usize];
+            if self.left(ch) {
+                l += level;
+            }
+            if self.right(ch) {
+                r += level;
+            }
+        }
+        (l, r)
+    }
+
+    /// The Game Gear's stereo register (port $06).
+    pub fn stereo(&self) -> u8 {
+        self.stereo
+    }
+
+    /// A write to the Game Gear's stereo register: bit n+4 channel n to the left, bit n to the
+    /// right.
+    pub fn set_stereo(&mut self, v: u8) {
+        self.stereo = v;
+    }
+
+    /// Whether channel `ch` (0-2 the tones, 3 the noise) goes to the left.
+    fn left(&self, ch: usize) -> bool {
+        self.stereo >> (ch + 4) & 1 != 0
+    }
+
+    /// Whether channel `ch` goes to the right.
+    fn right(&self, ch: usize) -> bool {
+        self.stereo >> ch & 1 != 0
     }
 
     /// Tone `ch`'s (0-2) period, 10 bits.
@@ -165,27 +223,62 @@ impl Psg {
         self.period[ch] <= 1 || self.high[ch]
     }
 
+    /// Channel `ch`'s output now (0-2 the tones, 3 the noise): its volume while high, 0 while low.
+    fn channel_output(&self, ch: usize) -> i32 {
+        let high = if ch < 3 { self.tone_high(ch) } else { self.lfsr & 1 != 0 };
+        if high {
+            VOLUME[self.volume[ch] as usize]
+        } else {
+            0
+        }
+    }
+
     /// The four channels' sum now.
     pub fn output(&self) -> i32 {
-        let mut out = 0;
-        for ch in 0..3 {
-            if self.tone_high(ch) {
-                out += VOLUME[self.volume[ch] as usize];
+        (0..4).map(|ch| self.channel_output(ch)).sum()
+    }
+
+    /// The left and right outputs now: each the sum of the channels the stereo register gives it.
+    pub fn output_lr(&self) -> (i32, i32) {
+        let (mut l, mut r) = (0, 0);
+        for ch in 0..4 {
+            let out = self.channel_output(ch);
+            if self.left(ch) {
+                l += out;
+            }
+            if self.right(ch) {
+                r += out;
             }
         }
-        if self.lfsr & 1 != 0 {
-            out += VOLUME[self.volume[3] as usize];
-        }
-        out
+        (l, r)
+    }
+
+    /// The sums and count start again.
+    fn clear_sums(&mut self) {
+        self.sum = 0;
+        self.count = 0;
+        self.centred_sum = 0;
+        self.sum_lr = [0; 2];
+        self.centred_lr = [0; 2];
     }
 
     /// The average output since the last call (the current output if no step has run since), and
     /// the sum and count start again.
     pub fn take_average(&mut self) -> i32 {
         let avg = if self.count == 0 { self.output() } else { (self.sum / self.count as i64) as i32 };
-        self.sum = 0;
-        self.count = 0;
-        self.centred_sum = 0;
+        self.clear_sums();
+        avg
+    }
+
+    /// The left and right average outputs since the last take, as [`Psg::take_average`].
+    pub fn take_average_lr(&mut self) -> (i32, i32) {
+        let avg = if self.count == 0 {
+            self.output_lr()
+        } else {
+            let n = self.count as i64;
+            ((self.sum_lr[0] / n) as i32, (self.sum_lr[1] / n) as i32)
+        };
+        self.clear_sums();
         avg
     }
 
@@ -197,9 +290,21 @@ impl Psg {
         } else {
             (self.centred_sum / self.count as i64) as i32
         };
-        self.sum = 0;
-        self.count = 0;
-        self.centred_sum = 0;
+        self.clear_sums();
+        avg
+    }
+
+    /// The left and right centred averages since the last take, as [`Psg::take_centred`]: each
+    /// side's channels counted + their volume while high and − while low.
+    pub fn take_centred_lr(&mut self) -> (i32, i32) {
+        let avg = if self.count == 0 {
+            let ((l, r), (ll, lr)) = (self.output_lr(), self.levels_lr());
+            (2 * l - ll, 2 * r - lr)
+        } else {
+            let n = self.count as i64;
+            ((self.centred_lr[0] / n) as i32, (self.centred_lr[1] / n) as i32)
+        };
+        self.clear_sums();
         avg
     }
 }
@@ -225,6 +330,10 @@ impl Component for Psg {
         w.u64(self.sum as u64);
         w.u32(self.count);
         w.u64(self.centred_sum as u64);
+        w.u8(self.stereo);
+        for v in self.sum_lr.iter().chain(&self.centred_lr) {
+            w.u64(*v as u64);
+        }
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -247,6 +356,10 @@ impl Component for Psg {
         self.sum = r.u64() as i64;
         self.count = r.u32();
         self.centred_sum = r.u64() as i64;
+        self.stereo = r.u8();
+        for v in self.sum_lr.iter_mut().chain(self.centred_lr.iter_mut()) {
+            *v = r.u64() as i64;
+        }
     }
 }
 
@@ -460,6 +573,7 @@ mod tests {
         tone_0(&mut a, 37, 2);
         a.write(0xE5);
         a.write(0xF1);
+        a.set_stereo(0x9C);
         for _ in 0..1234 {
             a.step();
         }
@@ -470,11 +584,75 @@ mod tests {
         b.restore(&mut r);
         assert!(r.done());
         assert_eq!(a, b);
+        assert_eq!(b.stereo(), 0x9C);
         for _ in 0..50_000 {
             a.step();
             b.step();
             assert_eq!(a.output(), b.output());
+            assert_eq!(a.output_lr(), b.output_lr());
         }
         assert_eq!(a, b);
+        assert_eq!(a.take_centred_lr(), b.take_centred_lr());
+    }
+
+    /// Every channel at volume 0: tones 0-2 held high (period 0), the noise's bit 0 set.
+    fn all_channels_high() -> Psg {
+        let mut p = Psg::default();
+        for ch in 0..4u8 {
+            p.write(0x90 | ch << 5);
+        }
+        p.lfsr = 1;
+        p
+    }
+
+    #[test]
+    fn the_stereo_register_sends_each_channel_to_its_sides() {
+        let mut p = all_channels_high();
+        assert_eq!(p.stereo(), 0xFF, "power-up: every channel on both sides");
+        for ch in 0..4 {
+            p.set_stereo(0x10 << ch);
+            assert_eq!(p.output_lr(), (4096, 0), "channel {ch} left only");
+            assert_eq!(p.take_centred_lr(), (4096, 0));
+            p.set_stereo(1 << ch);
+            assert_eq!(p.output_lr(), (0, 4096), "channel {ch} right only");
+            assert_eq!(p.take_average_lr(), (0, 4096));
+        }
+        p.set_stereo(0);
+        assert_eq!(p.output_lr(), (0, 0));
+        // tone 1 at volume 2 left, tone 0 right, the noise both sides
+        p.write(0xB2);
+        p.set_stereo(0x20 | 0x01 | 0x88);
+        assert_eq!(p.output_lr(), (2584 + 4096, 4096 + 4096));
+        assert_eq!(p.output(), 3 * 4096 + 2584, "mono ignores the register");
+        // a channel low counts − its volume on its sides in the centred average
+        p.lfsr = 0;
+        p.set_stereo(0x80);
+        assert_eq!(p.take_centred_lr(), (-4096, 0));
+    }
+
+    #[test]
+    fn with_stereo_ff_both_sides_are_the_mono_output() {
+        let mut p = Psg::default();
+        tone_0(&mut p, 37, 2);
+        for b in [0xA5, 0x07, 0xB4, 0xC9, 0x11, 0xD7, 0xE4, 0xF3] {
+            p.write(b);
+        }
+        for i in 0..20_000 {
+            p.step();
+            let out = p.output();
+            assert_eq!(p.output_lr(), (out, out));
+            assert_eq!((p.sum_lr, p.centred_lr), ([p.sum; 2], [p.centred_sum; 2]));
+            if i % 77 == 0 {
+                let mut q = p.clone();
+                let avg = p.take_average();
+                assert_eq!(q.take_average_lr(), (avg, avg));
+                for _ in 0..37 {
+                    p.step();
+                }
+                let mut q = p.clone();
+                let c = p.take_centred();
+                assert_eq!(q.take_centred_lr(), (c, c));
+            }
+        }
     }
 }

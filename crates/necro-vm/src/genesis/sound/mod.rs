@@ -1,6 +1,6 @@
 //! The sound chips: the YM2612 (`ym/`), clocked by `Sound::ym_tick` once per 68000 tick, and the
-//! PSG (`psg.rs`), clocked by `Sound::psg_step` on the Z80's clock; their writes decoded into text
-//! on the `YM` and `PSG` lanes; and the mix into the audio sample.
+//! PSG (`crate::chips::sn76489`), clocked by `Sound::psg_step` on the Z80's clock; their writes
+//! decoded into text on the `YM` and `PSG` lanes; and the mix into the audio sample.
 //!
 //! At the end of each YM2612 sample (144 ticks, about 53,267 Hz) `ym_tick` returns the stereo
 //! sample: the YM2612's left and right (`ym::dac`: the six channels' 9-bit outputs with the ladder
@@ -21,13 +21,12 @@
 //! gives a tone's high 6 bits (a volume's or the noise's data are in the 4 or 3 low bits).
 //! Channel 3 is the noise: its `t` = 0 register is the noise control.
 
-pub mod psg;
 pub mod ym;
 
 use super::timing::PSG_LEVEL;
+use crate::chips::sn76489::Psg;
 use crate::json::{arr, obj, str};
 use crate::{Component, Lane, Reader, Trace, Writer};
-use psg::Psg;
 use ym::slot::EgPhase;
 use ym::{dac, Ch3Mode, Ym2612, OP_OFFSET, SAMPLE_TICKS};
 
