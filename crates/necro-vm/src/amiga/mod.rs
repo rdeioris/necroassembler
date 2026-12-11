@@ -9,6 +9,7 @@ pub mod breakpoint;
 pub mod bus;
 pub mod cia;
 pub mod custom;
+mod debuggable;
 pub mod denise;
 pub mod hunks;
 pub mod input;

@@ -1,5 +1,5 @@
 //! The debugger behind the playground's Debug button (web/debugger.js): a session on a
-//! PlayStation or Mega Drive program, cycle by cycle, with snapshots for going back. Cycles are
+//! PlayStation, Mega Drive or Amiga program, cycle by cycle, with snapshots for going back. Cycles are
 //! numbers; state, run results and events are JSON text (JSON.parse them). See necro_vm::session.
 //!
 //! ```js
@@ -15,9 +15,16 @@
 //!
 //! const md = Debugger.load("genesis", rom.bytes, rom.listing, {}); // a Mega Drive cartridge
 //! md.memory(0, 128, "cram");      // spaces: Debugger.spaces("genesis")
+//!
+//! const r = assemble(source, "amiga", {});
+//! const listing = Debugger.listing("amiga", r.bytes, r.listing); // runtime addresses
+//! const a = Debugger.load("amiga", r.bytes, listing, {});        // or { rom: Uint8Array }
+//! a.audio(0, 161 * 100);          // 44,061 Hz stereo on the Amiga: a sample every 161 cycles
 //! ```
 
-use js_sys::{Array, Reflect, Uint8Array};
+use crate::amiga::{amiga_rom, runtime_addresses};
+use js_sys::{Array, Object, Reflect, Uint8Array};
+use necro_vm::amiga::Amiga;
 use necro_vm::session::{Line, Session};
 use necro_vm::Debuggable;
 use necro_vm::genesis::Genesis;
@@ -28,6 +35,11 @@ use wasm_bindgen::prelude::*;
 
 fn get(o: &JsValue, key: &str) -> JsValue {
     Reflect::get(o, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
+}
+
+/// The error for a target the debugger does not run.
+fn unknown(target: &str) -> JsValue {
+    JsValue::from_str(&format!("the debugger knows psx, genesis and amiga, not '{target}'"))
 }
 
 /// What the bindings need from a session, whatever the machine.
@@ -98,14 +110,14 @@ pub struct Debugger {
 
 #[wasm_bindgen]
 impl Debugger {
-    /// A session on `exe`: a PS-X EXE for "psx", a cartridge ROM for "genesis". `listing` is
-    /// assemble()'s, for source lines. For "psx", `options.bios`, `{ rom: Uint8Array, symbols:
-    /// string }`, boots OpenBIOS first.
+    /// A session on `exe`: a PS-X EXE for "psx", a cartridge ROM for "genesis", an AmigaOS hunk
+    /// executable for "amiga". `listing` is assemble()'s, for source lines (for "amiga",
+    /// `Debugger.listing`'s: it must already hold runtime addresses). For "psx", `options.bios`,
+    /// `{ rom: Uint8Array, symbols: string }`, boots OpenBIOS first. For "amiga", `options.rom` (a
+    /// Uint8Array, 256 or 512 KB) boots that ROM and ignores `exe`; otherwise the stand-in
+    /// Kickstart is built around `exe` (`amiga_rom`).
     pub fn load(target: &str, exe: &[u8], listing: JsValue, options: JsValue) -> Result<Debugger, JsValue> {
         install_panic_hook();
-        if target != "psx" && target != "genesis" {
-            return Err(JsValue::from_str(&format!("the debugger knows psx and genesis, not '{target}'")));
-        }
         let lines: Vec<Line> = if Array::is_array(&listing) {
             Array::from(&listing)
                 .iter()
@@ -121,17 +133,55 @@ impl Debugger {
         } else {
             vec![]
         };
-        if target == "genesis" {
-            let md = Genesis::new(exe).map_err(|e| JsValue::from_str(&e))?;
-            return Ok(Debugger { s: Box::new(Session::new(md, &lines)), resume: None });
+        let option = |key: &str| if options.is_object() { get(&options, key) } else { JsValue::UNDEFINED };
+        let s: Box<dyn DebugSession> = match target {
+            "psx" => {
+                let b = option("bios");
+                let bios = b.is_object().then(|| Bios {
+                    rom: Uint8Array::new(&get(&b, "rom")).to_vec(),
+                    symbols: Symbols::parse(&get(&b, "symbols").as_string().unwrap_or_default()),
+                });
+                let psx = Psx::new(exe, bios).map_err(|e| JsValue::from_str(&e))?;
+                Box::new(Session::new(psx, &lines))
+            }
+            "genesis" => {
+                let md = Genesis::new(exe).map_err(|e| JsValue::from_str(&e))?;
+                Box::new(Session::new(md, &lines))
+            }
+            "amiga" => {
+                let r = option("rom");
+                let rom = if r.is_object() { Uint8Array::new(&r).to_vec() } else { amiga_rom(exe)? };
+                let a = Amiga::new(&rom).map_err(|e| JsValue::from_str(&e))?;
+                Box::new(Session::new(a, &lines))
+            }
+            _ => return Err(unknown(target)),
+        };
+        Ok(Debugger { s, resume: None })
+    }
+
+    /// A copy of assemble()'s `listing` with each entry's `address` the one the CPU sees: for
+    /// "amiga", the hunk's load address added to the entry's address in its `section` (entries
+    /// outside the hunks are dropped); for "psx" and "genesis", the same entries.
+    pub fn listing(target: &str, exe: &[u8], listing: JsValue) -> Result<Array, JsValue> {
+        let entries: Vec<JsValue> = if Array::is_array(&listing) { Array::from(&listing).to_vec() } else { vec![] };
+        let at: Vec<(usize, u32)> = entries
+            .iter()
+            .map(|e| {
+                (get(e, "section").as_f64().unwrap_or(0.0) as usize, get(e, "address").as_f64().unwrap_or(0.0) as u32)
+            })
+            .collect();
+        let runtime = match target {
+            "psx" | "genesis" | "amiga" => runtime_addresses(target, exe, &at).map_err(|e| JsValue::from_str(&e))?,
+            _ => return Err(unknown(target)),
+        };
+        let out = Array::new();
+        for (e, address) in entries.iter().zip(runtime) {
+            let Some(address) = address else { continue };
+            let copy = Object::assign(&Object::new(), &Object::from(e.clone()));
+            Reflect::set(&copy, &JsValue::from_str("address"), &JsValue::from_f64(address as f64))?;
+            out.push(&copy);
         }
-        let b = if options.is_object() { get(&options, "bios") } else { JsValue::UNDEFINED };
-        let bios = b.is_object().then(|| Bios {
-            rom: Uint8Array::new(&get(&b, "rom")).to_vec(),
-            symbols: Symbols::parse(&get(&b, "symbols").as_string().unwrap_or_default()),
-        });
-        let psx = Psx::new(exe, bios).map_err(|e| JsValue::from_str(&e))?;
-        Ok(Debugger { s: Box::new(Session::new(psx, &lines)), resume: None })
+        Ok(out)
     }
 
     /// The timeline's lane names for `target`, in display order (empty for an unknown target).
@@ -139,6 +189,7 @@ impl Debugger {
         match target {
             "psx" => <Psx as Debuggable>::lanes().iter().map(|l| l.name()).collect(),
             "genesis" => <Genesis as Debuggable>::lanes().iter().map(|l| l.name()).collect(),
+            "amiga" => <Amiga as Debuggable>::lanes().iter().map(|l| l.name()).collect(),
             _ => vec![],
         }
     }
@@ -148,6 +199,7 @@ impl Debugger {
         match target {
             "psx" => <Psx as Debuggable>::spaces().iter().map(|s| s.to_string()).collect(),
             "genesis" => <Genesis as Debuggable>::spaces().iter().map(|s| s.to_string()).collect(),
+            "amiga" => <Amiga as Debuggable>::spaces().iter().map(|s| s.to_string()).collect(),
             _ => vec![],
         }
     }
@@ -158,12 +210,13 @@ impl Debugger {
     }
 
     /// The machine description for `target`, as JSON (see `Debuggable::DESCRIPTION`): what the
-    /// VS Code debugger shows and how it steps. The Mega Drive has none yet.
+    /// VS Code debugger shows and how it steps. The Mega Drive and the Amiga have none yet.
     pub fn describe(target: &str) -> Result<String, JsValue> {
         let d = match target {
             "psx" => <Psx as Debuggable>::DESCRIPTION,
             "genesis" => <Genesis as Debuggable>::DESCRIPTION,
-            _ => return Err(JsValue::from_str(&format!("the debugger knows psx and genesis, not '{target}'"))),
+            "amiga" => <Amiga as Debuggable>::DESCRIPTION,
+            _ => return Err(unknown(target)),
         };
         d.map(str::to_string)
             .ok_or_else(|| JsValue::from_str(&format!("the VS Code debugger does not describe '{target}' yet")))
@@ -212,17 +265,19 @@ impl Debugger {
 
     /// `len` bytes at `addr` in `space`, "cpu" (the default) or one of the machine's other spaces as
     /// `Debugger.spaces(target)` lists them (the PlayStation's vram and spu, the Mega Drive's vram,
-    /// cram, vsram, z80 and frame).
+    /// cram, vsram, z80 and frame, the Amiga's chip, rom, custom, frame and slots).
     pub fn memory(&self, addr: u32, len: u32, space: Option<String>) -> Vec<u8> {
         self.s.memory(addr, len, space.as_deref().unwrap_or("cpu"))
     }
 
-    /// The audio made in cycles `from..to`: 44.1 kHz stereo, interleaved (an Int16Array).
+    /// The audio made in cycles `from..to`: stereo, interleaved (an Int16Array), at the machine's
+    /// rate (44,100 Hz on the PlayStation, 7,093,790 / 161 = 44,061 Hz on the Amiga).
     pub fn audio(&self, from: f64, to: f64) -> Vec<i16> {
         self.s.audio(from as u64, to as u64)
     }
 
-    /// For the Audio lane: per pixel, the lowest and highest left and right sample.
+    /// For the Audio lane: per pixel, the lowest and highest left and right sample, at the machine's
+    /// rate (as `audio`).
     pub fn audio_peaks(&self, from: f64, to: f64, width: u32) -> Vec<i16> {
         self.s.audio_peaks(from as u64, to as u64, width)
     }

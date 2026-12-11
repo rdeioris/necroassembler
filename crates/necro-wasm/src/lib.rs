@@ -15,10 +15,12 @@
 //! assemble(text, "nes", read, { name: "/home/me/game.s", defines: { DEBUG: 1 } });
 //! ```
 //!
-//! `Debugger` runs an assembled PlayStation program cycle by cycle, with stepping both ways,
-//! breakpoints, state, memory and event queries (see `debugger.rs`).
+//! `Debugger` runs an assembled PlayStation, Mega Drive or Amiga program cycle by cycle, with
+//! stepping both ways, breakpoints, state, memory and event queries (see `debugger.rs`).
 
+mod amiga;
 mod debugger;
+pub use amiga::{amiga_rom, runtime_addresses};
 pub use debugger::{last_panic, Debugger};
 
 use necroassembler::source::{FileProvider, MemoryFs};
@@ -101,7 +103,9 @@ fn defines_from(options: &JsValue) -> Vec<(String, i64)> {
 
 /// Assembles `source` for `target`. `files` maps names used by `.include`/`.incbin` to their
 /// contents, or is a function that reads them (see above). `options`: `{ name, defines }`.
-/// Returns `{ ok, bytes, symbols, listing, warnings }` or `{ ok: false, diagnostics }`.
+/// Returns `{ ok, bytes, symbols, listing, warnings }` or `{ ok: false, diagnostics }`; each listing
+/// entry is `{ file, line, address, offset, length, section }`, `section` being the Amiga hunk the
+/// address is in (0 for single-section targets).
 #[wasm_bindgen]
 pub fn assemble(source: &str, target: &str, files: JsValue, options: JsValue) -> Result<JsValue, JsValue> {
     let memory;
@@ -136,6 +140,7 @@ pub fn assemble(source: &str, target: &str, files: JsValue, options: JsValue) ->
                 set(&e, "address", l.address as f64);
                 set(&e, "offset", l.offset as u32);
                 set(&e, "length", l.len as u32);
+                set(&e, "section", l.section as u32);
                 listing.push(&e);
             }
             set(&out, "listing", listing);

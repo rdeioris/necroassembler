@@ -274,6 +274,8 @@ impl System {
     }
 
     /// The CIAs' timer underflows and TOD alarms since the last tick, as points on their lanes.
+    /// It must drain `events` even with tracing off (`trace.point` then records nothing): left
+    /// set, they would show on the lane at a later tick, and a replay that traces would differ.
     #[cold]
     fn cia_events(&mut self, trace: &mut Trace) {
         for (lane, cia) in [(Lane::CiaA, &mut self.cia_a), (Lane::CiaB, &mut self.cia_b)] {
