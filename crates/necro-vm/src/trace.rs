@@ -48,6 +48,8 @@ pub enum Lane {
     Ym,
     /// The SN76489 PSG.
     Psg,
+    /// The 6502 (the NES, the Atari 2600, the Apple II, the C64): one run per instruction.
+    Mos6502,
 }
 
 impl Lane {
@@ -83,6 +85,7 @@ impl Lane {
             Lane::Z80 => "Z80".into(),
             Lane::Ym => "YM".into(),
             Lane::Psg => "PSG".into(),
+            Lane::Mos6502 => "6502".into(),
         }
     }
     /// The lane of `lanes` called `s`.

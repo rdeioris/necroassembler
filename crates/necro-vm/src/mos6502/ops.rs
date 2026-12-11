@@ -452,6 +452,9 @@ fn branch() -> Vec<Step> {
     ]
 }
 
+/// The cycles a JAM opcode takes, its fetch included, before the core is jammed.
+pub const JAM_CYCLES: u32 = 5;
+
 /// JAM: the byte after the opcode, $FFFF, $FFFE twice, and the core stops (see `Mos6502::tick`).
 fn jam() -> Vec<Step> {
     vec![
@@ -907,6 +910,11 @@ mod tests {
             let last = steps.iter().rposition(|s| s.is_bus()).unwrap();
             assert_eq!(poll + 1, last, "opcode {op:02X}");
         }
+    }
+
+    #[test]
+    fn jam_cycles_counts_the_jam_program() {
+        assert_eq!(1 + build(Program::Op(0x02)).iter().filter(|s| s.is_bus()).count() as u32, JAM_CYCLES);
     }
 
     #[test]

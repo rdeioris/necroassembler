@@ -60,6 +60,7 @@
 pub mod alu;
 pub mod bus;
 pub mod dasm;
+pub mod debug;
 pub mod ops;
 #[cfg(test)]
 mod tests;
@@ -144,6 +145,19 @@ pub struct BusOp {
     pub value: u8,
 }
 
+/// The instruction or sequence the last tick worked on, for the debugger's lanes: what it is,
+/// where it started and how many cycles it has run, that tick (and RDY's stalls) included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Running {
+    /// The opcode's program (`Op`), or a sequence (`Reset`, `Irq`, `Nmi`); `Next` only on the
+    /// opcode fetch's tick before `Decode`, which never ends a tick.
+    pub prog: Program,
+    /// The address of the instruction (or where the sequence found PC).
+    pub pc: u16,
+    /// Its cycles so far.
+    pub cycles: u32,
+}
+
 /// What a program is, so its steps can be found again after a restore.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Program {
@@ -225,6 +239,12 @@ pub struct Mos6502 {
     pub jammed: Option<u8>,
     /// The last cycle's bus access (unchanged by a stalled cycle).
     pub last: BusOp,
+    /// The last tick was a read cycle RDY held.
+    pub stalled: bool,
+    /// The instruction or sequence the last tick belonged to.
+    pub running: Running,
+    /// The next tick starts a new instruction or sequence (`running` starts again).
+    fresh: bool,
     /// The program running and the step it is on.
     prog: Program,
     step: u8,
@@ -261,6 +281,9 @@ impl Mos6502 {
             data: 0,
             jammed: None,
             last: BusOp::default(),
+            stalled: false,
+            running: Running { prog: Program::Reset, pc: 0, cycles: 0 },
+            fresh: true,
             prog: Program::Reset,
             step: 0,
             instr_pc: 0,
@@ -314,6 +337,12 @@ impl Mos6502 {
         }
         self.nmi_prev = nmi;
         self.irq_line = bus.irq();
+        self.stalled = false;
+        if self.fresh {
+            self.fresh = false;
+            self.running = Running { prog: self.prog, pc: self.instr_pc, cycles: 0 };
+        }
+        self.running.cycles = self.running.cycles.saturating_add(1);
         if self.jammed.is_some() {
             // a jammed NMOS 6502 keeps reading $FFFF, as SingleStepTests' vectors show
             self.read(bus, 0xFFFF, BusKind::Dummy);
@@ -333,6 +362,7 @@ impl Mos6502 {
                 Step::Read(at, _) => self.address(at),
                 _ => self.pc,
             };
+            self.stalled = true;
             return Tick::Stalled { addr };
         }
         self.bus_cycle(step, bus);
@@ -354,12 +384,17 @@ impl Mos6502 {
     /// Starts program `p` as a new instruction (or sequence).
     fn start(&mut self, p: Program) {
         self.instr_pc = self.pc;
+        self.fresh = true;
         self.enter(p);
     }
 
     fn enter(&mut self, p: Program) {
         self.prog = p;
         self.step = 0;
+        if !self.fresh {
+            // `Decode`: the instruction is now its opcode's
+            self.running.prog = p;
+        }
     }
 
     /// Runs the steps that take no cycle, up to the next bus step, the next `Poll` (which `tick`
@@ -497,6 +532,11 @@ impl Component for Mos6502 {
         w.u16(self.prog.index() as u16);
         w.u8(self.step);
         w.u16(self.instr_pc);
+        w.bool(self.stalled);
+        w.u16(self.running.prog.index() as u16);
+        w.u16(self.running.pc);
+        w.u32(self.running.cycles);
+        w.bool(self.fresh);
         for b in [self.nmi_prev, self.nmi_pending, self.nmi_polled, self.irq_pending, self.irq_line] {
             w.bool(b);
         }
@@ -521,6 +561,9 @@ impl Component for Mos6502 {
         self.prog = Program::from_index(r.u16());
         self.step = r.u8();
         self.instr_pc = r.u16();
+        self.stalled = r.bool();
+        self.running = Running { prog: Program::from_index(r.u16()), pc: r.u16(), cycles: r.u32() };
+        self.fresh = r.bool();
         for b in [
             &mut self.nmi_prev,
             &mut self.nmi_pending,
