@@ -9,19 +9,17 @@
 //! buffer is empty and bytes remain: the address counts up, wrapping from $FFFF to $8000; when the
 //! last byte is read the sample restarts if it loops, or else the IRQ flag sets if the IRQ is
 //! enabled. A fill after $4015 starts playback with the buffer empty is a "load" DMA, which halts
-//! the CPU from the first get cycle at least 3 CPU cycles after the write (the wiki: "during the
-//! 2nd APU cycle after the write"); one after the output unit empties the buffer is a "reload" DMA,
-//! halting from the next put cycle. The DMA's timing is the bus's. ESTIMATE: the wiki gives the
-//! load's halt as the 3rd or 4th CPU cycle after the write and the reload's as a put cycle, without
-//! the reload's latency from the emptying; this takes the first get cycle from write + 3 and the
-//! first put cycle after the cycle the buffer empties.
+//! the CPU from the first get cycle `timing::DMC_LOAD_DELAY` CPU cycles or more after the write
+//! (the wiki: "during the 2nd APU cycle after the write"); one after the output unit empties the
+//! buffer is a "reload" DMA, halting from the first put cycle `timing::DMC_RELOAD_DELAY` cycles or
+//! more after the cycle the buffer empties. The DMA's timing is the bus's.
 //!
 //! **The output unit**: on each timer period, unless silent, bit 0 of the shift register moves the
 //! 7-bit level up 2 (if under 126) or down 2 (if over 1), and the register shifts right. After 8
 //! bits a new cycle starts: the buffer's byte goes into the shift register (emptying the buffer), or
 //! the unit is silent for 8 bits if the buffer is empty.
 
-use crate::nes::timing::{DMC_RATES, GET_PARITY};
+use crate::nes::timing::{DMC_LOAD_DELAY, DMC_RATES, DMC_RELOAD_DELAY, GET_PARITY};
 use crate::{Component, Reader, Writer};
 
 /// The DMC.
@@ -105,7 +103,7 @@ impl Dmc {
             self.addr = self.sample_addr;
             self.remaining = self.sample_len;
             if self.buffer.is_none() && self.dma_at.is_none() {
-                self.dma_at = Some(first(cycle + 3, GET_PARITY));
+                self.dma_at = Some(first(cycle + DMC_LOAD_DELAY, GET_PARITY));
             }
         }
     }
@@ -143,7 +141,7 @@ impl Dmc {
             self.timer -= 1;
         }
         if self.buffer.is_none() && self.remaining > 0 && self.dma_at.is_none() {
-            self.dma_at = Some(first(cycle + 1, 1 - GET_PARITY));
+            self.dma_at = Some(first(cycle + DMC_RELOAD_DELAY, 1 - GET_PARITY));
         }
     }
 

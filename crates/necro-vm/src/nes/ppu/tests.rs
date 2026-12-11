@@ -283,6 +283,18 @@ fn the_io_latch_returns_on_write_only_registers_and_decays() {
     assert_eq!(r.ppu.io_latch(r.cycle + crate::nes::timing::PPU_OPEN_BUS_DECAY - 2), 0xFF);
 }
 
+#[test]
+fn an_attribute_bytes_bits_2_to_4_are_never_stored() {
+    let mut r = Rig::at(0);
+    r.write(3, 0);
+    for _ in 0..8 {
+        r.write(4, 0xFF);
+    }
+    assert_eq!(r.ppu.oam.bytes()[..8], [0xFF, 0xFF, 0xE3, 0xFF, 0xFF, 0xFF, 0xE3, 0xFF]);
+    r.write(3, 6);
+    assert_eq!(r.read(4), 0xE3);
+}
+
 /// Pattern tile 1: row y is `0xF0 >> y` in plane 0 and `0x0F` in plane 1, so its colours change
 /// along the row; the nametable has tile 1 at (0, 0), and the attributes palette 2 there.
 fn tile_rig() -> Rig {

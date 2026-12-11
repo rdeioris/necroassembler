@@ -27,10 +27,8 @@
 //! **Drawing.** The first slot (lowest OAM index) with an opaque pixel at x wins; it is drawn over
 //! the background unless its attribute bit 5 puts it behind an opaque background pixel. Sprites
 //! are hidden in x 0-7 when PPUMASK bit 2 is clear. **Sprite 0 hit** sets when an opaque pixel of
-//! sprite 0 overlaps an opaque background pixel, both shown, not at x = 255; the flag sets on the
-//! dot after the pixel's, dot x + 2. ESTIMATE: "PPU rendering" says only that a hit is "treated as
-//! starting at cycle 2" (x = 0); the same one-dot lag is assumed for every x, until checked
-//! against MAME.
+//! sprite 0 overlaps an opaque background pixel, both shown, not at x = 255; the flag sets
+//! `timing::SPRITE0_HIT_LAG` dots after the pixel's dot (x + 1).
 
 use super::Ppu;
 use crate::nes::mapper::Cartridge;
@@ -79,8 +77,8 @@ pub struct Sprites {
     pub slots: [Slot; 8],
     pub count: u8,
     pub zero_line: bool,
-    /// A sprite 0 hit on the last dot's pixel: the flag sets on this dot.
-    pub hit_pending: bool,
+    /// A sprite 0 hit is on its way: the flag sets in this many dots (0: none).
+    pub hit_pending: u8,
 }
 
 impl Default for Sprites {
@@ -97,7 +95,7 @@ impl Default for Sprites {
             slots: [Slot::default(); 8],
             count: 0,
             zero_line: false,
-            hit_pending: false,
+            hit_pending: 0,
         }
     }
 }
@@ -292,9 +290,10 @@ impl Component for Sprites {
                 w.u8(v);
             }
         }
-        for b in [self.zero_next, self.zero_line, self.hit_pending] {
+        for b in [self.zero_next, self.zero_line] {
             w.bool(b);
         }
+        w.u8(self.hit_pending);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -314,8 +313,9 @@ impl Component for Sprites {
         for s in &mut self.slots {
             *s = Slot { low: r.u8(), high: r.u8(), attr: r.u8(), x: r.u8() };
         }
-        for b in [&mut self.zero_next, &mut self.zero_line, &mut self.hit_pending] {
+        for b in [&mut self.zero_next, &mut self.zero_line] {
             *b = r.bool();
         }
+        self.hit_pending = r.u8();
     }
 }

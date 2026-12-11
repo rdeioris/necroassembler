@@ -309,7 +309,9 @@ mod tests {
         for n in [a, b] {
             assert!(!n.bus.oam_dma.active);
             for i in 0..256 {
-                assert_eq!(n.bus.ppu.oam.read8(i), 255 - i as u8);
+                // an attribute byte loses bits 2-4
+                let mask = if i % 4 == 2 { 0xE3 } else { 0xFF };
+                assert_eq!(n.bus.ppu.oam.read8(i), (255 - i as u8) & mask);
             }
         }
     }

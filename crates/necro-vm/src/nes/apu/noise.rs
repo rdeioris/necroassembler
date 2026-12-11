@@ -149,8 +149,8 @@ mod tests {
     #[test]
     fn the_two_modes_repeat_after_32767_and_93_steps() {
         assert_eq!(period(false), 32767);
-        // from 1, mode 1 is in a 31-step loop or a 93-step one; the start value 1 is in the 31
-        let p = period(true);
-        assert!(p == 31 || p == 93, "{p}");
+        // mode 1's sequence is 93 or 31 steps long depending on where it starts: the power-on
+        // value 1 is in a 93-step one
+        assert_eq!(period(true), 93);
     }
 }

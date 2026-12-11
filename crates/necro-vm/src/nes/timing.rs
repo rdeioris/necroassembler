@@ -71,6 +71,24 @@ pub const NOISE_PERIODS: [u16; 16] = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 
 /// The DMC's periods in CPU cycles (NTSC; the wiki's "APU DMC").
 pub const DMC_RATES: [u16; 16] = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54];
 
+/// A load DMA (the DMC's first fetch after a $4015 write starts a sample with the buffer empty)
+/// halts the CPU from the first get cycle at least this many CPU cycles after the write's cycle.
+/// ESTIMATE: the wiki's "DMA" gives the halt as the 3rd or 4th CPU cycle after the write ("during
+/// the 2nd APU cycle after the write"); this is the first get cycle from write + 3.
+pub const DMC_LOAD_DELAY: u64 = 3;
+
+/// A reload DMA (the DMC's fetch after its output unit empties the buffer) halts the CPU from the
+/// first put cycle at least this many CPU cycles after the cycle the buffer empties. ESTIMATE: the
+/// wiki says a reload halts on a put cycle, without its latency from the emptying; this takes the
+/// first put cycle after it.
+pub const DMC_RELOAD_DELAY: u64 = 1;
+
+/// Sprite 0 hit's flag sets this many dots after the dot whose pixel hit (pixel x is drawn on dot
+/// x + 1, so the flag sets on dot x + 2). ESTIMATE: the wiki's "PPU rendering" says only that a hit
+/// is "treated as starting at cycle 2" (x = 0); the same one-dot lag is assumed for every x, until
+/// checked against MAME.
+pub const SPRITE0_HIT_LAG: u8 = 1;
+
 /// CPU cycles per audio sample: 1,789,773 / 40 = 44,744 Hz.
 pub const SAMPLE_CYCLES: u64 = 40;
 /// The audio sample rate.

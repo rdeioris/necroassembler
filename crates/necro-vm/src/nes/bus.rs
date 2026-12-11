@@ -343,10 +343,10 @@ mod tests {
     #[test]
     fn the_ppu_registers_are_mirrored_every_8_bytes() {
         let mut b = bus();
-        b.write(0x3FFB, 0x12);
-        assert_eq!(b.ppu.oam_addr, 0x12, "$3FFB is OAMADDR");
+        b.write(0x3FFB, 0x11);
+        assert_eq!(b.ppu.oam_addr, 0x11, "$3FFB is OAMADDR");
         b.write(0x200C, 0x34);
-        assert_eq!(b.ppu.oam.read8(0x12), 0x34, "$200C is OAMDATA");
+        assert_eq!(b.ppu.oam.read8(0x11), 0x34, "$200C is OAMDATA");
         assert_eq!(b.read(0x2FF3), 0x34, "$2FF3 is OAMADDR, write-only: the PPU's I/O latch");
     }
 

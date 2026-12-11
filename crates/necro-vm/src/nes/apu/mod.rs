@@ -17,10 +17,18 @@
 //!
 //! **The mixer** is the wiki's ("APU Mixer") non-linear formulas, with the channels' 4-bit outputs
 //! and the DMC's 7-bit level:
-//! pulse = 95.88 / (8128 / (p1 + p2) + 100), tnd = 159.79 / (1 / (t / 8227 + n / 12241 + d / 22638)
-//! + 100), each 0 when its inputs are all 0. Their sum (0 to about 1) is averaged over the 40 cycles
-//! of an audio sample (`timing::SAMPLE_CYCLES`) and scaled to an i16 (1.0 = 32767), left = right.
-//! The sum is in f64, whose +, -, × and / are exact IEEE operations on every target.
+//!
+//! - pulse = 95.88 / (8128 / (p1 + p2) + 100);
+//! - tnd = 159.79 / (1 / (t / 8227 + n / 12241 + d / 22638) + 100);
+//!
+//! each 0 when its inputs are all 0. Their sum (0 to about 1) is averaged over the 40 cycles of an
+//! audio sample (`timing::SAMPLE_CYCLES`) and scaled to an i16 (1.0 = 32767), left = right. The sum
+//! is in f64, whose +, -, × and / are exact IEEE operations on every target.
+//!
+//! The pulse half is a table of its 31 values (`PULSE_MIX`), computed at compile time from the same
+//! formula. The tnd half isn't a function of one index (the wiki's 203-entry table approximates it
+//! with 3t + 2n + d), so the mixer's output is kept from the last cycle and only recomputed when a
+//! channel's output changes, which most cycles it doesn't: the same values, bit for bit.
 
 pub mod dmc;
 pub mod frame;
@@ -110,10 +118,20 @@ impl Component for Envelope {
     }
 }
 
+/// The pulse half of the mixer for p1 + p2 (0-30).
+pub const PULSE_MIX: [f64; 31] = {
+    let mut t = [0.0; 31];
+    let mut p = 1;
+    while p < 31 {
+        t[p] = 95.88 / (8128.0 / p as f64 + 100.0);
+        p += 1;
+    }
+    t
+};
+
 /// The mixer's output for the channels' levels (pulses and triangle and noise 0-15, DMC 0-127).
 pub fn mix(p1: u8, p2: u8, t: u8, n: u8, d: u8) -> f64 {
-    let p = (p1 + p2) as f64;
-    let pulse = if p == 0.0 { 0.0 } else { 95.88 / (8128.0 / p + 100.0) };
+    let pulse = PULSE_MIX[(p1 + p2) as usize];
     let tnd_in = t as f64 / 8227.0 + n as f64 / 12241.0 + d as f64 / 22638.0;
     let tnd = if tnd_in == 0.0 { 0.0 } else { 159.79 / (1.0 / tnd_in + 100.0) };
     pulse + tnd
@@ -133,7 +151,13 @@ pub struct Apu {
     pub sum: f64,
     /// The sample the last tick finished; taken in the same cycle, so not saved.
     pub sample: Option<(i16, i16)>,
+    /// The mixer's last inputs (`NO_MIX` for none) and its output for them: a cache, not saved.
+    pub mix_key: u32,
+    pub mix_out: f64,
 }
+
+/// No mixer inputs cached.
+const NO_MIX: u32 = u32::MAX;
 
 impl Default for Apu {
     fn default() -> Apu {
@@ -152,6 +176,8 @@ impl Apu {
             regs: [0; 0x18],
             sum: 0.0,
             sample: None,
+            mix_key: NO_MIX,
+            mix_out: 0.0,
         }
     }
 
@@ -212,6 +238,18 @@ impl Apu {
         mix(self.pulse[0].output(), self.pulse[1].output(), self.triangle.output(), self.noise.output(), self.dmc.level)
     }
 
+    /// The mixer's output now, recomputed only when a channel's output has changed.
+    fn mixed(&mut self) -> f64 {
+        let (p1, p2) = (self.pulse[0].output(), self.pulse[1].output());
+        let (t, n, d) = (self.triangle.output(), self.noise.output(), self.dmc.level);
+        let key = (p1 as u32) << 19 | (p2 as u32) << 15 | (t as u32) << 11 | (n as u32) << 7 | d as u32;
+        if key != self.mix_key {
+            self.mix_key = key;
+            self.mix_out = mix(p1, p2, t, n, d);
+        }
+        self.mix_out
+    }
+
     /// One CPU cycle, `cycle`.
     pub fn tick(&mut self, cycle: u64) {
         let clocks = self.frame.tick(cycle);
@@ -234,7 +272,7 @@ impl Apu {
         self.triangle.clock_timer();
         self.noise.clock_timer();
         self.dmc.tick(cycle);
-        self.sum += self.output();
+        self.sum += self.mixed();
         if (cycle + 1).is_multiple_of(SAMPLE_CYCLES) {
             let s = (self.sum / SAMPLE_CYCLES as f64 * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
             self.sample = Some((s, s));
@@ -269,6 +307,7 @@ impl Component for Apu {
         }
         self.sum = f64::from_bits(r.u64());
         self.sample = None;
+        self.mix_key = NO_MIX;
     }
 }
 
@@ -293,6 +332,11 @@ mod tests {
         assert!(full > 0.99 && full < 1.02, "{full}");
         // non-linear: two pulses at 15 are less than twice one
         assert!(mix(15, 15, 0, 0, 0) < 2.0 * mix(15, 0, 0, 0, 0));
+        // the table is the formula, bit for bit
+        for (p, v) in PULSE_MIX.iter().enumerate().skip(1) {
+            assert_eq!(v.to_bits(), (95.88 / (8128.0 / p as f64 + 100.0)).to_bits());
+        }
+        assert_eq!(PULSE_MIX[0], 0.0);
     }
 
     #[test]

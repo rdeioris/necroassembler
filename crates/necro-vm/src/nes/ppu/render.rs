@@ -158,8 +158,8 @@ impl Ppu {
             let sprite = if show_sprites { self.sprite_pixel(x) } else { None };
             let entry = match sprite {
                 Some((c, p, behind, zero)) => {
-                    if zero && colour != 0 && x != 255 && self.status & 0x40 == 0 {
-                        self.sprites.hit_pending = true;
+                    if zero && colour != 0 && x != 255 && self.status & 0x40 == 0 && self.sprites.hit_pending == 0 {
+                        self.sprites.hit_pending = crate::nes::timing::SPRITE0_HIT_LAG;
                     }
                     if colour == 0 || !behind {
                         0x10 | (p << 2 | c) as usize
@@ -184,9 +184,11 @@ impl Ppu {
     /// The dot's drawing, fetches and v updates; `step` then moves on.
     pub(super) fn render_dot(&mut self, cart: &mut Cartridge) {
         let dot = self.dot;
-        if self.sprites.hit_pending {
-            self.sprites.hit_pending = false;
-            self.status |= 0x40;
+        if self.sprites.hit_pending > 0 {
+            self.sprites.hit_pending -= 1;
+            if self.sprites.hit_pending == 0 {
+                self.status |= 0x40;
+            }
         }
         if self.line < super::HEIGHT as u16 && (1..=256).contains(&dot) {
             self.output();

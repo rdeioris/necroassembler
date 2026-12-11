@@ -106,7 +106,7 @@ mod tests {
     fn run(v: u8, cycles: u64) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
         let mut f = FrameCounter::default();
         f.write(v, 0);
-        let reset = FRAME_WRITE_DELAY[(0 % 2 != GET_PARITY) as usize];
+        let reset = FRAME_WRITE_DELAY[(GET_PARITY != 0) as usize];
         let (mut q, mut h, mut irq) = (vec![], vec![], vec![]);
         for c in 1..cycles {
             let was = f.irq;

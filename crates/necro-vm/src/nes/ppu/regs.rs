@@ -8,9 +8,10 @@
 //! - $2002 PPUSTATUS (read): the three flags in bits 7-5, the I/O latch in 4-0; the read clears the
 //!   vertical blank flag and the write toggle w (the race with the flag is in `mod.rs`).
 //! - $2003 OAMADDR, $2004 OAMDATA: a write stores at OAMADDR and increments it; during rendering a
-//!   write doesn't reach OAM but bumps OAMADDR's high 6 bits. A read returns the byte at OAMADDR,
-//!   the attribute byte's unused bits 2-4 reading 0; during rendering, the sprite evaluation's
-//!   internal bus (`sprites.rs`).
+//!   write doesn't reach OAM but bumps OAMADDR's high 6 bits. An attribute byte (OAMADDR & 3 = 2)
+//!   has no bits 2-4: a write (the CPU's or OAM DMA's) stores them as 0, so neither reads, sprite
+//!   evaluation, secondary OAM nor the overflow scan ever see them. A read returns the byte at
+//!   OAMADDR; during rendering, the sprite evaluation's internal bus (`sprites.rs`).
 //! - $2005 PPUSCROLL, $2006 PPUADDR, with loopy's v, t, x and w:
 //!   - $2005 first write: t's coarse X = d7-3, x = d2-0; second: t's fine Y = d2-0, coarse Y = d7-3.
 //!   - $2006 first write: t's bits 13-8 = d5-0, bit 14 cleared; second: t's low byte, then v = t.
@@ -122,6 +123,8 @@ impl Ppu {
                 if self.rendering() && self.fetch_line() {
                     self.oam_addr = self.oam_addr.wrapping_add(4);
                 } else {
+                    // an attribute byte has no bits 2-4: they are never stored
+                    let v = if self.oam_addr & 3 == 2 { v & 0xE3 } else { v };
                     self.oam.write8(self.oam_addr as usize, v);
                     self.oam_addr = self.oam_addr.wrapping_add(1);
                 }
@@ -158,14 +161,7 @@ impl Ppu {
             2 => (self.status & 0xE0) | (self.io & 0x1F),
             // during rendering: the sprite evaluation's internal bus
             4 if self.rendering() && self.fetch_line() => self.sprites.oam_bus,
-            4 => {
-                let v = self.oam.read8(self.oam_addr as usize);
-                if self.oam_addr & 3 == 2 {
-                    v & 0xE3
-                } else {
-                    v
-                }
-            }
+            4 => self.oam.read8(self.oam_addr as usize),
             7 if self.v & 0x3FFF >= 0x3F00 => {
                 let p = self.mem_read(cart, self.v) & if self.mask & 0x01 != 0 { 0x30 } else { 0x3F };
                 p | (self.io & 0xC0)
