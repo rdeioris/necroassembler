@@ -3,3 +3,4 @@
 
 pub mod font;
 pub mod sn76489;
+pub mod ym2413;
