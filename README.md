@@ -73,8 +73,9 @@ Every CPU of the legacy Python version is now ported (x86 as the 16-bit 8086 onl
   python3 tools/emulator/snap.py --necro target/release/necro examples/nes/input.s \
       -o out/nes-input --seconds 6 --at 1,3,5 --press "P1 Right@2-4"
   ```
-* **The PlayStation debugger's machine**: unit tests per component, test programs, and an
-  instruction-by-instruction comparison with MAME (tools/vm/compare.py)
+* **The debuggers' machines** (PlayStation, Mega Drive, Master System and Game Gear): unit tests
+  per component, test programs, and an instruction-by-instruction comparison with MAME, and BlastEm
+  for the Sega machines (tools/vm/compare.py)
 
 The tools run in a Docker image: `docker build -t necro-tools tools/docker` (give the emulator
 tests `--shm-size=1g`, as Dolphin keeps the emulated memory in `/dev/shm`).
@@ -258,6 +259,27 @@ vectors into `target/z80-tests` and zexdoc and zexall into `target/zex`, and
 `cargo test -p necro-vm --release --test z80_vectors --test z80_zex -- --nocapture` runs them
 (`Z80_ONLY=00,ed_b0` runs only those files, `Z80_SHOW=5` prints five failures per file).
 
+For the Master System and the Game Gear (`sms`), **Debug** runs the program on a machine stepped
+one Z80 T-state at a time: the first Master System, the Master System II or the Game Gear, NTSC or
+PAL, Japanese or export, with or without the FM sound unit, chosen in the Debug bar and taken from
+the ROM header's region code (`.cartridge_region`) until changed. It has the Sega mapper with its
+cartridge RAM, a VDP timed by its access slots that loses a data port access coming too soon, as the
+console does (the `vdplost` breakpoint, always on with `unmapped`), mode 4 and the TMS9918 modes,
+the Game Gear's 160 x 144 window in 12-bit colours, the PSG with the Game Gear's stereo and the
+YM2413. No BIOS runs: the cartridge starts in the state a stand-in BIOS leaves. The VDP window shows
+the frame with its borders or cropped, the name table with the scroll window, the sprites, the 512
+tiles and CRAM, or a TMS9918 mode's tables, with each pixel's source on hover and the registers,
+counters and slot under it; the Z80 window (the Mega Drive's, shared) shows where the code runs
+from (the ROM bank, or RAM); the Sound window shows port $F2, the PSG and the YM2413's channels and
+user instrument and plays and saves at the run's rate (49,716 Hz, 49,262 on PAL). A source line's
+breakpoint stops only when its own bank runs it. Pad 1 is on the arrows, Z X (1, 2), Enter (Pause,
+or the Game Gear's Start) and Backspace (Reset), pad 2 on I J K L and N M. The timeline's lanes are
+the Z80, the bus, interrupts, the VDP, its slots, the line, the mapper, the PSG, the FM chip, the
+audio and the pads. [The Master System reference](docs/reference/sms.md) describes what is
+emulated, the options, every breakpoint, the timings still estimated, and the comparison with MAME
+and BlastEm 1.0 (`tools/vm/compare.py --target sms`), which every program in `tests/vm/sms` passes
+on every model; the YM2413's built-in instruments are not yet checked against the chip's own ROM.
+
 The NES (`nes`), the Atari 2600 (`atari2600`), the Apple II+ (`apple2`) and the PAL Commodore 64
 (`c64`) run on one 6502 core that is exact to the bus cycle, dummy reads and writes included, with
 the undocumented opcodes (the unstable ANE and LXA as the vectors define them); a JAM stops the run
@@ -410,8 +432,8 @@ node tools/editors/compare.mjs          # the grammars colour like the playgroun
 one language per CPU picked from the file name (`game.nes.s`, `demo.amiga.s`), and the assembler
 built in as WebAssembly: it builds, shows errors as you type and each line's address, bytes and
 cycles, runs the output in an emulator, and has hover help from the hardware reference. It also
-debugs PlayStation, Mega Drive, NES, Atari 2600, Apple II+ and Commodore 64 programs in the
-necro-vm with VS Code's own debugger, stepping backwards included.
+debugs PlayStation, Mega Drive, Master System, Game Gear, NES, Atari 2600, Apple II+ and Commodore
+64 programs in the necro-vm with VS Code's own debugger, stepping backwards included.
 
 ## Syntax
 

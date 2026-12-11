@@ -51,11 +51,11 @@ The Master System only decodes address bits 7, 6 and 0 of a port, so each port r
 
 | Start | End | Size | Contents |
 |---|---|---|---|
-| `$00` | `$00` | 1 B | Game Gear: Start button and region — read: bit 7 Start (0 = pressed), 6 0 = Japanese, 5 0 = NTSC |
-| `$01` | `$05` | 5 B | Game Gear: link port — parallel data, direction, NMI and serial transmit/receive/status |
-| `$06` | `$06` | 1 B | Game Gear: PSG stereo — write: bits 7-4 send noise and tones 2-0 to the left, bits 3-0 to the right |
+| `$00` | `$00` | 1 B | Game Gear: Start button and region — read: bit 7 Start (0 = pressed), 6 0 = Japanese, 5 0 = NTSC (always NTSC), bits 4-0 0; $C0 on an export Game Gear with Start up. Writes are ignored |
+| `$01` | `$05` | 5 B | Game Gear: link port — the link port's parallel data, direction, NMI and serial transmit, receive and status registers; read back as written, $7F $FF $00 $FF $00 at power on |
+| `$06` | `$06` | 1 B | Game Gear: PSG stereo — write: bits 7-4 send noise and tones 2-0 to the left, bits 3-0 to the right; $FF (every channel to both) at power on |
 | `$07` | `$3D` | 55 B | Mirrors of $3E/$3F — on the Master System $00-$06 are mirrors too |
-| `$3E` | `$3E` | 1 B | Memory control (write) — enables and disables the cartridge, card, BIOS, RAM and I/O chip; set by the BIOS |
+| `$3E` | `$3E` | 1 B | Memory control (write) — every bit active low: 7 expansion slot, 6 cartridge, 5 card slot, 4 RAM, 3 BIOS, 2 I/O chip (the pads read $FF while it is off); the BIOS writes $AB to start the cartridge (cartridge, RAM and I/O on). Not on the Game Gear |
 | `$3F` | `$3F` | 1 B | I/O port control (write) — direction and output level of the TR and TH pins of both controller ports (TH also latches the H counter) |
 | `$40` | `$7D` | 62 B | Mirrors of $7E/$7F |
 | `$7E` | `$7E` | 1 B | V counter (read) / PSG (write) |
@@ -63,10 +63,14 @@ The Master System only decodes address bits 7, 6 and 0 of a port, so each port r
 | `$80` | `$BD` | 62 B | Mirrors of $BE/$BF |
 | `$BE` | `$BE` | 1 B | VDP data port — read or write VRAM/CRAM at the current address, which then advances |
 | `$BF` | `$BF` | 1 B | VDP control port — write: two-byte commands; read: status |
-| `$C0` | `$DB` | 28 B | Mirrors of $DC/$DD — except $F0-$F2 on a Master System with FM sound |
+| `$C0` | `$DB` | 28 B | Mirrors of $DC/$DD — on the Game Gear only $C0 and $C1 mirror them |
 | `$DC` | `$DC` | 1 B | I/O port A: controller 1 and part of controller 2 |
 | `$DD` | `$DD` | 1 B | I/O port B: rest of controller 2, Reset button, TH inputs |
-| `$DE` | `$FF` | 34 B | Mirrors of $DC/$DD |
+| `$DE` | `$EF` | 18 B | Mirrors of $DC/$DD |
+| `$F0` | `$F0` | 1 B | FM unit: YM2413 address (write) — the register the next data write sets; reads give $DC. Without the FM unit, a mirror of $DC/$DD |
+| `$F1` | `$F1` | 1 B | FM unit: YM2413 data (write) — reads give $DD |
+| `$F2` | `$F2` | 1 B | FM unit: audio control — write: bit 0 FM on, bit 1 PSG control (0 the PSG only, 1 the FM only, 2 neither, 3 both); read: bits 1-0 back, bits 7-5 a C-Sync counter (see Port $F2) |
+| `$F3` | `$FF` | 13 B | Mirrors of $DC/$DD |
 
 ### VRAM
 
@@ -154,6 +158,203 @@ Set the address with two control port writes, then stream bytes to the data port
 ### Game Gear
 
 Game Gear ROMs carry region code 5 (Japan), 6 (export) or 7 (international) in the header: `.cartridge_region 7`. Colours in CRAM are 2 bytes each, the visible screen is the 160x144 area starting at pixel 48, line 24, Start is on port $00 and there is no Pause NMI. A Game Gear runs Master System cartridges in a compatibility mode (6-bit colours, the whole 256x192 picture scaled).
+
+Below $40 the Game Gear decodes its ports fully (SMS Power's Game Gear I/O map, Charles MacDonald's power-on values):
+
+| Port | Read | Write | Power on |
+|---|---|---|---|
+| $00 | bit 7 Start (0 = pressed), 6 region (0 Japan, 1 export), 5 video (0 NTSC), 4-0 0 | ignored | $C0 (export) or $80 (Japan) |
+| $01 | the link port's parallel data | the same | $7F |
+| $02 | the parallel port's directions and its NMI enable | the same | $FF |
+| $03 | the serial transmit register | the same | $00 |
+| $04 | the serial receive register | — | $FF |
+| $05 | the serial status and speed | the same | $00 |
+| $06 | — | the PSG's stereo: bits 7-4 noise and tones 2-0 to the left, 3-0 to the right | $FF |
+
+$07-$3F read $FF; port $3E does nothing on the Game Gear and $3F is its I/O control as on the Master System. The pad is port $DC's bits 0-5, mirrored only at $C0 ($DD at $C1). CRAM is written a byte at a time: an even address only latches the byte, the odd one writes the colour, %----BBBBGGGGRRRR.
+
+### The VDP's counters and timing
+
+The VDP's pixel clock is the master clock / 10: a line is 342 pixels, 3420 master clocks or 228 Z80 T-states, on every model and video. Its 9-bit pixel counter counts $000-$127, then jumps to $1D2 and counts to $1FF; the H counter is its top 8 bits, so $00-$93 then $E9-$FF, $00-$7F being the active display. Along a line, from the active display's first pixel: 256 active pixels (H $00-$7F), 15 of right border, 8 of blanking, 26 of horizontal sync, 24 of blanking (the colour burst within them) and 13 of left border (H $F9-$FF). Port $7F doesn't read the H counter as it runs but as it was latched when a TH pin last rose, through port $3F (an output) or a light gun.
+
+The V counter is 8 bits, so on a frame of more than 256 lines it jumps back once (msvdp.txt):
+
+| Lines | NTSC (262 a frame) | PAL (313 a frame) |
+|---|---|---|
+| 192 | $00-$DA, $D5-$FF | $00-$F2, $BA-$FF |
+| 224 | $00-$EA, $E5-$FF | $00-$FF, $00-$02, $CA-$FF |
+| 240 | $00-$FF, $00-$05 | $00-$FF, $00-$0A, $D2-$FF |
+
+The 224- and 240-line modes are on the Master System II and the Game Gear only; 240 lines don't work on an NTSC console (the picture rolls). Below the active display come its bottom border, 3 lines of blanking, 3 of vertical sync, 13 of blanking and the top border: in lines, NTSC 192 + 24 + 3 + 3 + 13 + 27 and 224 + 8 + 3 + 3 + 13 + 11; PAL 192 + 48 + 3 + 3 + 13 + 54, 224 + 32 + 3 + 3 + 13 + 38 and 240 + 24 + 3 + 3 + 13 + 30.
+
+- **Frame interrupt.** Raised on the line after the last the line counter counts: $C1 in 192 lines, $E1 in 224, $F1 in 240. Its flag is the status's bit 7.
+- **Line counter.** Reloaded from register 10 on every line outside the active display and the line after it, decremented on those; when it underflows the line interrupt is raised, so register 10 = N raises it every N + 1 lines, first as line N starts.
+- **Access slots.** A line has 171 slots, one every 2 pixels. On a line being drawn in mode 4, 152 fetch the names, the patterns and the sprites and 19 are the CPU's; on the others the CPU and the refresh alternate (85 CPU slots). A data port access waits for a CPU slot, and one that comes while the one before still waits is lost. In practice: in the active display keep data port accesses at least 26 T-states apart (Sega's manuals say 29, the Game Gear's 28); in the vertical blank or with the display off any speed works.
+
+### Port $F2 and the FM unit
+
+The FM sound unit (built into the Japanese Master System, an add-on for the Mark III) puts a YM2413 on port $F0 (address) and $F1 (data), both write only (reads give $DC and $DD), and adds the audio control register at $F2, which answers even with the I/O chip disabled (port $3E bit 2):
+
+| $F2 bits 1-0 written | Heard |
+|---|---|
+| 0 | the PSG only (power on) |
+| 1 | the FM only |
+| 2 | neither |
+| 3 | both |
+
+Bit 0 enables the YM2413 and bit 1 controls the PSG, which is heard while they are equal. A read gives bits 1-0 back, 0 in bits 4-2 and in bits 7-5 three bits of a counter of the C-Sync pulses (Charles MacDonald). Without the unit nothing holds the value: an export Master System reads %10 in bits 1-0 (SMS Power's Audio Control Port page), a Japanese one port $DC. So the detection (SMS Power's FM Chip Detection) disables the I/O chip, writes 0 and 1 to $F2 in turn seven times, and finds the unit only if each read, masked to bits 2-0, gives back what was written:
+
+```
+detect:         LD A,$AB|%00000100      ; port $3E: the I/O chip off
+                OUT ($3E),A
+                LD BC,$0700             ; B the passes, C the matches
+.loop:          LD A,B
+                AND 1
+                LD E,A
+                OUT ($F2),A
+                IN A,($F2)
+                AND %00000111
+                CP E
+                JR NZ,.next
+                INC C
+.next:          DJNZ .loop
+                XOR A                   ; the PSG only
+                OUT ($F2),A
+                LD A,$AB                ; the I/O chip on again
+                OUT ($3E),A
+                LD A,C                  ; 7: the unit is there
+```
+
+The Game Gear has no FM unit.
+
+### YM2413 registers
+
+Write a register by writing its number to $F0 and then its value to $F1. The chip takes the Z80's clock and wants 12 cycles after an address write and 84 after a data write before the next write (Yamaha's application manual); it makes a sample every 72 cycles, 49,716 Hz on NTSC.
+
+| Register | Bits | Function |
+|---|---|---|
+| $00, $01 | 7 AM, 6 VIB, 5 EG type, 4 KSR, 3-0 MULTI | The user instrument's modulator ($00) and carrier ($01): tremolo, vibrato, a sustained (1) or percussive (0) envelope, key scale rate, the frequency multiple |
+| $02 | 7-6 KSL, 5-0 TL | The modulator's key scale level and total level (0.75 dB steps) |
+| $03 | 7-6 KSL, 4 DC, 3 DM, 2-0 FB | The carrier's key scale level, the carrier's and the modulator's half sine (rectified), the modulator's feedback |
+| $04, $05 | 7-4 AR, 3-0 DR | Attack and decay rates of the modulator ($04) and the carrier ($05) |
+| $06, $07 | 7-4 SL, 3-0 RR | Sustain level (3 dB steps) and release rate of the modulator ($06) and the carrier ($07) |
+| $0E | 5 rhythm, 4 BD, 3 SD, 2 TOM, 1 TCY, 0 HH | Rhythm mode (channels 7-9 become five drums) and the drums' keys: bass drum, snare, tom-tom, top cymbal, hi-hat |
+| $0F | 3 EG stop, 2 phase reset, 1 LFO reset, 0 EG at 0 | Test register: keep 0. Bit 0 sets every envelope to its loudest, 1 resets and holds tremolo and vibrato, 2 resets the phase before each step, 3 stops the envelopes |
+| $10-$18 | 7-0 | Channels 1-9: F-number bits 7-0 |
+| $20-$28 | 5 sustain, 4 key, 3-1 block, 0 F-number bit 8 | Channels 1-9: the release goes slower with sustain on; key on (1) or off (0); the octave |
+| $30-$38 | 7-4 instrument, 3-0 volume | Channels 1-9: the instrument (0 the user's, 1-15 the built-in ones below) and the attenuation (3 dB steps, 0 loudest). In rhythm mode $36 bits 3-0 are the bass drum's volume, $37 the hi-hat's (7-4) and the snare's (3-0), $38 the tom-tom's (7-4) and the top cymbal's (3-0) |
+
+$19-$1F, $29-$2F and $39-$3F are the registers 9 below them; the other addresses are ignored. A note's frequency is F-number x 49,716 / 2^(19 - block) Hz: 440 Hz is block 4, F-number 290. In rhythm mode set channels 7-9's F-numbers too (the drums' pitch comes from them).
+
+The built-in instruments (the application manual's names):
+
+| Number | Instrument | Number | Instrument |
+|---|---|---|---|
+| 0 | the user's ($00-$07) | 8 | organ |
+| 1 | violin | 9 | horn |
+| 2 | guitar | 10 | synthesizer |
+| 3 | piano | 11 | harpsichord |
+| 4 | flute | 12 | vibraphone |
+| 5 | clarinet | 13 | synthesizer bass |
+| 6 | oboe | 14 | acoustic bass |
+| 7 | trumpet | 15 | electric guitar |
+
+Writing E to register A, waiting long enough on both sides (from examples/sms/fm.s):
+
+```
+fm_write:       OUT ($F0),A
+                NOP                     ; 11 + 4 + 4 cycles from the address to the data
+                LD A,E
+                OUT ($F1),A
+                PUSH BC
+                LD B,6                  ; more than 84 from the data to the next write
+.wait:          DJNZ .wait
+                POP BC
+                RET
+```
+
+### The machine in the debugger
+
+The playground's Debug button and the VS Code debugger run the `sms` target on a machine in crates/necro-vm/src/sms where one step is one Z80 T-state (the master clock / 15). Each tick runs the VDP, then the sound chips, then the Z80 (the Mega Drive's core, unchanged).
+
+- **Models.** The Master System (VDP 315-5124, as the Mark III and the Japanese Master System, with its Reset button), the Master System II (315-5246) and the Game Gear (315-5378), NTSC and PAL for both Master Systems (the Game Gear is NTSC everywhere), Japanese and export (the TH read-back of port $3F, the Game Gear's region bit), and the FM unit.
+- **The Sega mapper.** Three slots over a fixed first 1 KB, banks wrapping at the ROM's size rounded up to a power of two, 32 KB of cartridge RAM in slot 2 ($FFFC bit 3, bit 2 its bank) or over the console's RAM ($FFFC bit 4, its first 16 KB); a ROM of 48 KB or less has no mapper. Port $3E disables the cartridge, the RAM and the I/O chip: what is disabled reads $FF.
+- **The VDP, slot by slot.** The counters and interrupts above, the access slots of mode 4 (from the one published logic-analyser capture), a data port access lost when it comes while the one before still waits for its slot (nothing written, no refill, the address not stepped), and the picture drawn a pixel at a time from what the slots fetched, borders and blanking included, so mid-line CRAM and register writes show where they land. Mode 4 with the 224- and 240-line modes where the model has them, the 315-5124's name table mask and sprite zoom; the TMS9918 modes (Graphic I and II, Text, Multicolor, chosen by M1-M3 as msvdp.txt's chart has them per model, M4 with M1 the invalid text mode) with their sprites, the fifth sprite flag and the fixed palette (CRAM's colours 16-31 on the Game Gear); the Game Gear's LCD showing only the 160x144 window (active pixels 48-207 of lines 24-167) in 12-bit colours.
+- **Sound.** The PSG (Sega's SN76489, shared with the Mega Drive) with the Game Gear's stereo register, and the YM2413 slot by slot: its 18 operator slots one every 4 T-states, envelopes, tremolo and vibrato, rhythm mode and the noise, the 9-bit DAC multiplexed as the chip does. The mix, as $F2 chooses, is a stereo sample every 72 T-states: 49,716 Hz on NTSC, 49,262 Hz on PAL.
+- **Input.** Two 2-button pads on $DC and $DD, Pause on the NMI (once per press), Reset on the first Master System, the Game Gear's Start on port $00.
+- **No BIOS.** The cartridge starts at $0000 in the state tests/emulator/support/sms_bios.s, a stand-in BIOS written for this project (MAME runs it in the comparison), leaves: PC $0000, SP $DFF0, AF $AB44, the other registers 0, R 4, interrupt mode 0, interrupts disabled; RAM 0 but for the BIOS's trampoline at $DFF0 and the mapper's registers at $DFFC (00 00 01 02); port $3E $AB (cartridge, RAM and I/O chip on), port $3F $FF; VDP registers 0-10 $04 $80 $FF $FF $FF $FF $FB $00 $00 $00 $FF (mode 4, display off). Sega's BIOS isn't used: a program sets up what it needs, as Starting up says.
+
+**Options.** `Debugger.load("sms", rom, listing, { model, video, region, fm })`, the VS Code launch configuration's `model`, `video`, `region` and `fm`, the playground's Debug bar and `necro-vm --target sms ROM --model sms1|sms2|gg --video ntsc|pal --region export|japan --fm|--no-fm` choose the machine. Each option left out is the header's, on its own, from the region code `.cartridge_region` writes:
+
+| Region code | model | region | fm |
+|---|---|---|---|
+| 3 (SMS Japan) | `sms1` | `japan` | `true` |
+| 4 (SMS export) | `sms2` | `export` | `false` |
+| 5 (GG Japan) | `gg` | `japan` | `false` |
+| 6, 7 (GG export, international) | `gg` | `export` | `false` |
+| none (under 32 KB) or another | `sms2` | `export` | `false` |
+
+`video` is always `ntsc` unless given. A Game Gear with PAL or the FM unit is refused with the reason: a cartridge whose header asks for the FM unit (code 3) runs as `gg` only with `fm: false` given too.
+
+### Estimates
+
+The timings and levels no public document settles are marked ESTIMATE in crates/necro-vm/src/sms/timing.rs, each with its reason and what MAME 0.276 and BlastEm 1.0 do (tables and rules, such as the TMS9918 modes' slots, stay with their code and are listed there):
+
+- **The line's start** (`LINE_START_PIXEL`, H $F9, the left border's first pixel): where the V counter steps. BlastEm steps it between H $F0 and $FB; MAME latches no H counter.
+- **The frame interrupt** (`FRAME_INT_PIXEL`, as the line starts): MAME takes it 0-9 T-states after the V counter's step, as here; BlastEm 18-29 (about 26 pixels later).
+- **The status's low bits** (`STATUS_LOW_START`, $1F until a TMS9918 mode's sprites set them): MAME reads $1F or $00 (the Game Gear $04), BlastEm $08.
+- **The access setup** (`ACCESS_SETUP_PIXELS`, 7 pixels, which makes data port writes 26 T-states apart always land in the active display and 25 not, as measured on a Master System II): neither reference loses a write.
+- **The slots' place in the line** (`SLOT_CAPTURE_START`), the refresh slots outside the active display (`BLANK_CPU_EVERY`), Text's columns (`TEXT_FIRST_SLOT`, `TEXT_LEFT`), the 240-line NTSC layout and the Game Gear's window in 224 lines: from the documents' figures, no reference decides them.
+- **The PSG's and the YM2413's levels** (`PSG_LEVEL` 5/16, `FM_GAIN` 7): against necro-vm's mix MAME's PSG is 3.76 times as loud and BlastEm's 0.99; MAME's FM is about 0.56 of necro-vm's against the PSG; BlastEm has no FM unit.
+- **The C-Sync count** $F2 reads (`CSYNC_PULSE_TICKS`, a pulse a line from 0): neither reference shows it; the FM detection works as in MAME's `smsj`.
+
+Settled against both references: the line counter counts as the line starts, with the V counter's step (`LINE_COUNTER_PIXEL`), so register 10 = N raises the line interrupt as line N starts and its handler reads the V counter as N; MAME takes it 0-9 T-states after the step and BlastEm 4.
+
+**The instrument table is unverified.** The YM2413's 15 instruments and 3 rhythm patches are written from the published tables of the chip's ROM as read out through its test mode; their CRC (CD808AE9 in MAME's 144-byte layout) differs from that of the `ym2413_instruments.bin` MAME asks for (6F582D01), which was not available to check against. The comparison gives MAME necro-vm's own table (`necro-vm --dump-opll-patches FILE`), so it checks the synthesis, not the instruments' contents, and the FM sound is compared as a report only.
+
+### Checking against MAME and BlastEm
+
+The machine is checked by its own unit tests, by the test programs in tests/vm/sms (start.s, mapper.s, ports.s, pad.s, pause.s, vdp_ports.s, vdp_counters.s, vdp_int.s, vdp_access.s, vdp_render.s, vdp_legacy.s, fm.s and gg.s, each writing $600D at $C000 when it passes; `cargo test -p necro-vm --test sms_programs`), by every example run 60 frames on each model with its picture and audio pinned (`--test sms_examples`; a Game Gear cartridge only on the Game Gear, fm.s only on the Master Systems), and against MAME 0.276 and BlastEm 1.0 in the tools image:
+
+```
+python3 tools/vm/compare.py --target sms --necro target/release/necro --vm target/release/necro-vm \
+    [--model sms1|sms2|gg] [--video ntsc|pal] [--region export|japan] [--fm|--no-fm] [--frames N] \
+    [--picture] [--wav] [--keep DIR] [--no-blastem] tests/vm/sms/vdp_int.s
+```
+
+Options left out come from the ROM's header. MAME runs the driver for them (`sms1`, `sms`, `sms1pal`, `smspal`, `smsj`, `gamegear`, `gamegeaj`; a Japanese Master System II, which MAME lacks, runs on `sms` with a note), booting the stand-in BIOS into the cartridge; its start state, the trace (loops folded), RAM, VRAM, CRAM, the picture's active area (the Game Gear's window) and the sound are compared. BlastEm runs NTSC only, traced and for RAM only (its Master System VDP can't be saved), and presses no buttons. `necro-vm --input F:N:BITS` presses the same buttons MAME's script does.
+
+Every test program passes on its models, PAL, Japanese and FM variants (44 runs), with the differences the known lists in compare.py excuse, each with the document that decides it: neither emulator maps the cartridge RAM over $C000 or loses a VDP access to the slots; MAME latches no H counter and has no Japanese Master System II, its script presses Pause an instruction away, and on the Game Gear it lacks the TH outputs and two of the serial registers' power-on values and takes writes to $01-$06 as $3E/$3F; BlastEm has no inputs, no FM unit, no 224- or 240-line modes, no Japanese TH, reads $FF at the Game Gear's $01-$06 and doesn't load the read buffer on a data write; the TMS9918 modes' fifth sprite number is 8 in both where TI's manual says 4; the 240-line NTSC V counter follows msvdp.txt, where MAME and BlastEm each have another. Every example's picture after 8 frames matches MAME's to the pixel. The sound correlates 0.82-0.85 with MAME's and 0.82-0.89 with BlastEm's on the PSG (BlastEm's inverted); the FM 0.32-0.67 with MAME's.
+
+### The debugger's windows and breakpoints
+
+In the playground, the Debug bar offers the model, video, region and FM unit, from the ROM's header until changed (PAL and FM disabled on the Game Gear). The windows, which VS Code's Machine panel mounts too:
+
+- **VDP.** Display (the frame with its borders and blanking, or cropped to the active display; the Game Gear's window outlined; the beam marked), Name table (the scroll window outlined), Sprites (in table order, the line's eight marked), the 512 tiles in a chosen palette and CRAM; in a TMS9918 mode that mode's tables instead. Hovering says where a pixel comes from (tile, palette, priority, sprite); under the picture, the registers decoded, the latch, the counters, the line counter and the slot in progress. "break on" adds `vdpint` and `vdpreg`.
+- **Z80.** The registers with the alternate set, I, R, IM, the interrupt enables and lines, where the code runs from (the ROM bank and offset, or RAM) and the disassembly around the PC; a click on a line sets or clears a `pc:` breakpoint, **Step Z80** runs one instruction, and "break on" adds `int`, `nmi` and `mapper`.
+- **Sound.** Port $F2, the PSG's tones and noise (period, Hz, volume, the Game Gear's pan) and, with the FM unit, the YM2413's nine channels (or six and the drums), their instrument, note and Hz, volume, key and sustain, each operator's envelope and level, and the user instrument decoded; silent channels dimmed. ▶, ▶|, loop, ■ and WAV play and save at the run's rate (49,716 Hz, 49,262 Hz on PAL) as on the other machines. "break on" adds `fmkey` (a channel, a drum or any).
+- **Pads.** Pad 1 on the arrows and Z X (1, 2), Enter Pause and Backspace Reset; pad 2 on I J K L and N M and the second gamepad. On the Game Gear Enter is Start and there is no pad 2. Presses are recorded and replayed as on the other machines.
+- **Memory** windows read the spaces `cpu` (the Z80's 64 KB as it sees them now, without side effects), `rom` (by offset), `ram`, `cartram`, `vram`, `cram` and `frame` (the frame buffer: 342 x 313 little-endian words, bits 11-0 the colour BBBBGGGGRRRR, bits 13-12 blank, border or active).
+
+The timeline's lanes: Z80 (each instruction with the bank it came from), bus (each machine cycle with its device), IRQ, VDP (port accesses and register writes decoded), slots (each stretch of slots, every access served or lost), line, mapper, PSG, FM (writes decoded, writes that came too soon, key ons and offs, drum hits), Audio and pad.
+
+A source line's breakpoint (F9, or VS Code's gutter) stops when its own instruction runs: a line in the cartridge is a `rom:` breakpoint on its ROM offset, so it stops only when its bank runs it; a line assembled at $C000 or above (code copied to RAM) is a `pc:` breakpoint on its address. Step Over runs a `CALL` or `RST` through and Step Out to the `RET`.
+
+| Breakpoint | Stops when |
+|---|---|
+| `pc:0038` | The Z80 instruction at that address retires, whatever bank it came from |
+| `rom:01A2C0` | The instruction fetched from that ROM offset retires (one bank's) |
+| `read:C000-C0FF`, `write:C000` | A memory read (not an opcode fetch) or write in the range, by the address as issued (the mirror at $E000-$FFFF is its own) |
+| `in:BE`, `in:7E-7F`, `out:BF`, `out:F0-F1` | A port in the range is read or written (its low byte) |
+| `int`, `nmi` | The Z80 takes INT, or the NMI (Pause) |
+| `vdpint:frame`, `vdpint:line` | The VDP raises that interrupt, enabled or not |
+| `vdpreg:01` | VDP register $00-$0A is written |
+| `vdplost` | A VDP data port access is lost to the slots (always on in the playground, on by default in VS Code) |
+| `mapper`, `mapper:0`, `mapper:1`, `mapper:2`, `mapper:ctl` | A mapper register is written: any, a slot's bank ($FFFD-$FFFF) or the control ($FFFC) |
+| `fmkey`, `fmkey:3`, `fmkey:BD` | The YM2413 keys on any channel or drum, channel 1-9, or the drum `BD`, `SD`, `TOM`, `TCY` or `HH` (at the end of the sample) |
+| `unmapped` | A read of something not there: a device port $3E disabled, a port with nothing behind it (always on in the playground, on by default in VS Code) |
+| `return:DFEE` | A `RET` (or a `RET cc` taken, `RETI`, `RETN`) retires and leaves SP above $DFEE: Step Out sets it from SP |
+| `step` | The next instruction retires, once (Step Z80) |
 
 ## Zilog Z80 — Master System / Game Gear CPU
 
@@ -478,6 +679,11 @@ The Z80 puts a 16-bit address on the bus for I/O: `IN A,(n)` and `OUT (n),A` sen
 - SMS Power!, *Development* documents: memory map, mapper, I/O ports, VDP registers, PSG, ROM header: https://www.smspower.org/Development/
 - Charles MacDonald, *Sega Master System VDP documentation* and *Sega Game Gear Hardware Reference Manual*: https://www.smspower.org/Development/Documents
 - Richard Talbot-Watkins / Maxim, *SN76489 notes*: https://www.smspower.org/Development/SN76489
+- SMS Power!, *Audio Control Port* and *FM Chip Detection* (port $F2): https://www.smspower.org/Development/
+- Yamaha, *YM2413 (OPLL) Application Manual* (registers, instruments, write timing)
+- Wouter Vermaelen, *YM2413 Reverse Engineering Notes*, SMS Power! (2015-2018): https://github.com/andete/ym2413
+- Texas Instruments, *TMS9918A/TMS9928A/TMS9929A Video Display Processors* data manual (the legacy modes)
+- Mask of Destiny, *Genesis Mode 4 VRAM Timing*, SMS Power! forums, topic 16485 (mode 4's access slots)
 - Zilog, *Z80 CPU User Manual* UM0080 (instruction set, T-state counts and interrupt response): https://www.zilog.com/docs/z80/um0080.pdf
 - ClrHome, *Z80 Opcode Table* (sizes, timings and flags of every documented and undocumented opcode): https://clrhome.org/table/
 - Sean Young, *The Undocumented Z80 Documented* (IXH/IXL, SLL, IN F,(C), OUT (C),0, DDCB/FDCB copy forms, block-instruction flags): http://www.z80.info/zip/z80-documented.pdf

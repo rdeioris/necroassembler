@@ -43,7 +43,7 @@
 //! power on (`cycle / 228`).
 //!
 //! ESTIMATE: [`PSG_LEVEL`] and [`FM_GAIN`] (`timing.rs`), the chips' levels against each other,
-//! until Task 26 measures MAME's and BlastEm's.
+//! which MAME and BlastEm don't settle (`timing.rs` gives what each has).
 //!
 //! # The lanes
 //!
