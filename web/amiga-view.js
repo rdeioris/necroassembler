@@ -94,12 +94,13 @@ export const minterm = (lf) => mintermExpr(lf);
 export function decodePlanes(chip, pointers, modulos, planes, w, h) {
   const out = new Uint8Array(w * h), n = chip.length, rowBytes = w >> 3;
   for (let p = 0; p < planes; p++) {
-    const mod = modulos[p & 1] ?? 0;
+    const mod = modulos[p & 1] ?? 0, bit = 1 << p;
     let at = num(pointers[p]);
-    for (let y = 0; y < h; y++) {
+    for (let y = 0, row = 0; y < h; y++, row += w) {
+      const start = ((at % n) + n) % n; // the row's first byte, wrapped into chip RAM
       for (let x = 0; x < w; x++) {
-        const b = chip[(((at + (x >> 3)) % n) + n) % n];
-        if ((b >> (7 - (x & 7))) & 1) out[y * w + x] |= 1 << p;
+        const b = chip[(start + (x >> 3)) % n];
+        if ((b >> (7 - (x & 7))) & 1) out[row + x] |= bit;
       }
       at += rowBytes + mod;
     }

@@ -368,6 +368,19 @@ test("session: paused, the mouse goes in at the cursor and replaces what was set
   h.s.close();
 });
 
+test("session: after a seek, the mouse at the cursor starts from nothing", () => {
+  const h = amiga();
+  h.s.restart();
+  h.s.mouse(3, 4, 0);
+  h.s.seek(h.s.dbg.cycle());
+  h.s.mouse(2, 0, 2);
+  h.s.stepCycle(1);
+  h.flush();
+  const i = JSON.parse(h.s.dbg.state()).input;
+  assertEqual([i.mouse_x, i.mouse_y, i.right], [2, 0, true], "the move after the seek replaces the one before");
+  h.s.close();
+});
+
 test("session: the Mega Drive and the PlayStation keep their pad on port 0", () => {
   assertEqual([PSX.padPort, MD.padPort, PSX.mousePort, MD.mousePort], [undefined, undefined, undefined, undefined], "no ports");
   const h = harness("genesis", "examples/genesis/sprites.s", MD);

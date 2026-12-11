@@ -229,6 +229,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     if (mouseAt && mouseAt.cycle === prev?.cycle) mouseSent = mouseAt.buttons;
     else if (prev?.input) mouseSent = (prev.input.left ? 1 : 0) | (prev.input.right ? 2 : 0);
     mouseSum = { dx: 0, dy: 0, buttons: mouseSent };
+    mouseAt = null; // a later pause sums afresh, even back at this cycle
     running = true;
     const mine = ++generation;
     emit("running", true);
@@ -319,6 +320,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
 
   function seek(c) {
     if (!dbg || running) return;
+    mouseAt = null;
     if (c !== dbg.cycle()) dbg.seek(c);
     refresh();
   }
