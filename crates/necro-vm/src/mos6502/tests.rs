@@ -1,7 +1,7 @@
 //! The core's tests: RESET, the first opcodes' bus cycles, RDY, jamming and save/restore at every
 //! cycle, on a bus of 64 KB of RAM.
 
-use super::alu::{I, N, Z};
+use super::alu::{C, D, I, N, Z};
 use super::*;
 use crate::{Component, Reader, Writer};
 
@@ -228,6 +228,113 @@ fn an_nmi_edge_after_the_poll_waits_for_the_next_instruction() {
     c.tick(&mut bus);
     assert!(c.nmi_pending);
     assert!(!c.nmi_polled, "the edge came on the last cycle, after the poll");
+}
+
+/// The bus log's addresses and directions.
+fn accesses(bus: &TestBus) -> Vec<(u16, Rw)> {
+    bus.log.iter().map(|&(a, _, rw)| (a, rw)).collect()
+}
+
+#[test]
+fn an_indexed_read_spends_a_cycle_at_the_unfixed_address_only_on_a_page_cross() {
+    // LDX #$01; LDA $12FF,X; LDA $1200,X
+    let (mut c, mut bus) = at(0x0200, &[0xA2, 0x01, 0xBD, 0xFF, 0x12, 0xBD, 0x00, 0x12]);
+    bus.mem[0x1300] = 0x5A;
+    step(&mut c, &mut bus);
+    bus.log.clear();
+    assert_eq!(step(&mut c, &mut bus), (5, 0x0202));
+    let r = Rw::Read;
+    assert_eq!(accesses(&bus), [(0x0202, r), (0x0203, r), (0x0204, r), (0x1200, r), (0x1300, r)]);
+    assert_eq!(c.a, 0x5A);
+    bus.log.clear();
+    assert_eq!(step(&mut c, &mut bus), (4, 0x0205));
+    assert_eq!(accesses(&bus), [(0x0205, r), (0x0206, r), (0x0207, r), (0x1201, r)]);
+}
+
+#[test]
+fn an_indexed_store_always_reads_the_unfixed_address_first() {
+    // LDY #$01; STA ($10),Y with the pointer $12FF wrapping in page 0's $FF/$00 too
+    let (mut c, mut bus) = at(0x0200, &[0xA0, 0x10, 0x91, 0xFF]);
+    (bus.mem[0xFF], bus.mem[0x00]) = (0x00, 0x12);
+    step(&mut c, &mut bus);
+    bus.log.clear();
+    assert_eq!(step(&mut c, &mut bus), (6, 0x0202));
+    let (r, w) = (Rw::Read, Rw::Write);
+    assert_eq!(accesses(&bus), [(0x0202, r), (0x0203, r), (0x00FF, r), (0x0000, r), (0x1210, r), (0x1210, w)]);
+}
+
+#[test]
+fn a_read_modify_write_writes_the_byte_back_then_the_result() {
+    // INC $1234
+    let (mut c, mut bus) = at(0x0200, &[0xEE, 0x34, 0x12]);
+    bus.mem[0x1234] = 0x41;
+    assert_eq!(step(&mut c, &mut bus), (6, 0x0200));
+    let tail: Vec<_> = bus.log[3..].to_vec();
+    assert_eq!(tail, [(0x1234, 0x41, Rw::Read), (0x1234, 0x41, Rw::Write), (0x1234, 0x42, Rw::Write)]);
+    assert_eq!(c.last.kind, BusKind::Write);
+}
+
+#[test]
+fn jmp_indirect_takes_the_high_byte_from_the_same_page() {
+    let (mut c, mut bus) = at(0x0200, &[0x6C, 0xFF, 0x10]);
+    (bus.mem[0x10FF], bus.mem[0x1000], bus.mem[0x1100]) = (0x34, 0x12, 0x99);
+    assert_eq!(step(&mut c, &mut bus), (5, 0x0200));
+    assert_eq!(&accesses(&bus)[3..], [(0x10FF, Rw::Read), (0x1000, Rw::Read)]);
+    assert_eq!(c.pc, 0x1234);
+}
+
+#[test]
+fn decimal_99_plus_1_is_0_with_carry() {
+    // SED; CLC; LDA #$99; ADC #$01
+    let (mut c, mut bus) = at(0x0200, &[0xF8, 0x18, 0xA9, 0x99, 0x69, 0x01]);
+    for _ in 0..4 {
+        step(&mut c, &mut bus);
+    }
+    assert_eq!((c.a, c.p & C, c.p & D), (0x00, C, D));
+    // the 2A03 ignores D
+    let mut c = Mos6502::new(Variant::Ricoh2A03);
+    c.set_pc(0x0200);
+    for _ in 0..4 {
+        step(&mut c, &mut bus);
+    }
+    assert_eq!((c.a, c.p & C), (0x9A, 0));
+}
+
+#[test]
+fn branches_take_two_three_or_four_cycles() {
+    // BNE not taken (Z set by LDA #0), BEQ +2 taken in the page, then BEQ +$10 into the next page
+    let (mut c, mut bus) = at(0x02F0, &[0xA9, 0x00, 0xD0, 0x02, 0xF0, 0x02, 0xEA, 0xEA, 0xF0, 0x10]);
+    step(&mut c, &mut bus);
+    assert_eq!(step(&mut c, &mut bus), (2, 0x02F2));
+    assert_eq!(step(&mut c, &mut bus), (3, 0x02F4));
+    assert_eq!(c.pc, 0x02F8);
+    bus.log.clear();
+    assert_eq!(step(&mut c, &mut bus), (4, 0x02F8));
+    assert_eq!(c.pc, 0x030A);
+    let r = Rw::Read;
+    assert_eq!(accesses(&bus), [(0x02F8, r), (0x02F9, r), (0x02FA, r), (0x020A, r)]);
+}
+
+#[test]
+fn jsr_and_rts_push_and_pull_the_return_address_minus_one() {
+    // JSR $0300 ... RTS at $0300
+    let (mut c, mut bus) = at(0x0200, &[0x20, 0x00, 0x03]);
+    bus.mem[0x0300] = 0x60;
+    c.s = 0xFF;
+    assert_eq!(step(&mut c, &mut bus), (6, 0x0200));
+    assert_eq!((c.pc, c.s, bus.mem[0x01FF], bus.mem[0x01FE]), (0x0300, 0xFD, 0x02, 0x02));
+    assert_eq!(step(&mut c, &mut bus), (6, 0x0300));
+    assert_eq!((c.pc, c.s), (0x0203, 0xFF));
+}
+
+#[test]
+fn brk_pushes_b_and_bit_5_and_sets_i() {
+    let (mut c, mut bus) = at(0x0200, &[0x00, 0xFF]);
+    (bus.mem[0xFFFE], bus.mem[0xFFFF]) = (0x00, 0x90);
+    (c.s, c.p) = (0xFF, 0x20);
+    assert_eq!(step(&mut c, &mut bus), (7, 0x0200));
+    assert_eq!((bus.mem[0x01FF], bus.mem[0x01FE], bus.mem[0x01FD]), (0x02, 0x02, 0x30));
+    assert_eq!((c.pc, c.p), (0x9000, 0x24));
 }
 
 /// The state a save records.

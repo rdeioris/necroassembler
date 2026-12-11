@@ -1,6 +1,7 @@
 //! The programs: each opcode's cycles after its fetch, and RESET's, as steps the sequencer in
-//! `mod.rs` runs one bus cycle a tick. They follow the per-cycle tables of 64doc ("6502.txt") and
-//! "No More Secrets" (the undocumented opcodes).
+//! `mod.rs` runs one bus cycle a tick. They follow the per-cycle tables of 64doc ("6502.txt");
+//! SingleStepTests' vectors check them. The 151 documented opcodes have programs; the core jams on
+//! the others.
 //!
 //! **The steps.** A bus step is one cycle: `FetchOp`, `Read(at, to)`, `Write(at)` or
 //! `DummyWrite(at)`. `At` says where the address comes from (PC, the `addr` or `base` latch, the
@@ -11,18 +12,30 @@
 //! indexed read, a branch not taken), `Decode` goes on with the fetched opcode's program, and
 //! `Poll` samples the interrupt lines.
 //!
-//! **An addressing mode** is a run of bus steps that leaves the effective address in `addr`
-//! (see `address`). Later modes follow the same pattern: abs,X fetches the address, an `Exec`
-//! puts the right address in `base` and the one with the unfixed high byte in `addr`, then a
-//! `SkipIf(same page, 2)` over `[Read(Addr, Drop), Exec(fix)]` makes the extra cycle of a read
-//! (a write or an RMW does it always). (zp),Y and JMP (ind) read their pointer with
-//! `Read(Base, Lo)` and `Read(BaseNext, Hi)`, `BaseNext` staying in the pointer's page.
+//! **An addressing mode** is a run of bus steps that leaves the effective address in `addr` (see
+//! `address`). Every cycle of it is a bus access, so the chip's internal work shows as dummy reads:
+//! - zp,X and zp,Y read the zero-page address before adding the index (the sum stays in page 0);
+//!   (zp,X) reads its pointer the same way before adding X.
+//! - abs,X, abs,Y and (zp),Y add the index to the low byte first: an `Exec` puts the right address
+//!   in `base` and the one with the unfixed high byte in `addr`. The next cycle reads at `addr`; a
+//!   read instruction uses that byte when no page was crossed (a `SkipIf` over the dummy read and
+//!   the fix), every other instruction drops it and goes on at the fixed address.
+//! - (zp,X), (zp),Y and JMP (ind) read their pointer with `Read(Base, Lo)` and
+//!   `Read(BaseNext, Hi)`, `BaseNext` staying in the pointer's page: (zp) pointers wrap in page 0,
+//!   and JMP ($10FF) takes its high byte from $1000.
+//!
+//! **The instruction kinds.** A read instruction reads the operand and computes; a write computes
+//! `data` and writes it; a read-modify-write reads, writes the byte back unchanged (the dummy
+//! write) while it computes, then writes the result. Stack and control-flow opcodes (PHA, PLA, JSR,
+//! RTS, RTI, BRK, JMP, the branches) have programs of their own, written from 64doc's tables.
 //!
 //! **Interrupt polling.** The 6502 samples IRQ and NMI on the cycle before an instruction's last.
 //! `seal` puts a `Poll` before an opcode's last bus step unless the program places its own (a
 //! branch, whose last cycle depends on the outcome). The `Exec` after the last bus step runs after
-//! the poll, which is why CLI, SEI and PLP act one instruction late.
+//! the poll, which is why CLI, SEI and PLP act one instruction late (RTI's pull of P comes before
+//! the poll, so it acts at once).
 
+use super::alu::{B, C, D, I, N, U, V, Z};
 use super::{Mos6502, Program};
 
 /// Where a bus step's address comes from, and what moves after the access.
@@ -105,10 +118,31 @@ pub const DUMMY_PC: Step = Step::Read(At::PcStay, To::Drop);
 /// Addressing modes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
+    /// #nn: the byte after the opcode.
     Imm,
+    /// nn: page 0.
     Zp,
+    /// nn,X: page 0, wrapping.
+    ZpX,
+    /// nn,Y: page 0, wrapping.
+    ZpY,
+    /// nnnn.
     Abs,
+    /// nnnn,X.
+    AbsX,
+    /// nnnn,Y.
+    AbsY,
+    /// (nn,X): the pointer at nn + X in page 0.
+    IndX,
+    /// (nn),Y: the pointer at nn in page 0, plus Y.
+    IndY,
 }
+
+use Mode::*;
+
+/// The modes of the ALU column (opcodes %aaabbb01) and its undocumented twin (%aaabbb11), by bits
+/// 2-4 of the opcode.
+const ALU_MODES: [Mode; 8] = [IndX, Zp, Imm, Abs, IndY, ZpX, AbsY, AbsX];
 
 /// The program `p` before sealing, or None for an opcode not emulated (the core jams on it).
 pub(super) fn build(p: Program) -> Option<Vec<Step>> {
@@ -137,35 +171,116 @@ fn reset() -> Vec<Step> {
     ]
 }
 
-/// An opcode's cycles after its fetch.
+/// An opcode's cycles after its fetch. The opcode's bits are %aaabbbcc: `cc` picks the column
+/// group, `aaa` (the row) the operation and `bbb` the addressing mode, with the exceptions the
+/// arms before the general ones take.
 fn opcode(op: u8) -> Option<Vec<Step>> {
-    Some(match op {
-        0xEA => vec![DUMMY_PC],
-        0xA9 => read(Mode::Imm, lda),
-        0xA5 => read(Mode::Zp, lda),
-        0xAD => read(Mode::Abs, lda),
-        0x85 => write(Mode::Zp, sta),
-        0x8D => write(Mode::Abs, sta),
-        0x4C => vec![FETCH_LO, FETCH_HI, Step::Exec(jump)],
+    let row = (op >> 5) as usize;
+    let bbb = op >> 2 & 7;
+    Some(match op & 3 {
+        // ORA AND EOR ADC STA LDA CMP SBC
+        1 => match (row, ALU_MODES[bbb as usize]) {
+            (4, Imm) => return None,
+            (4, mode) => write(mode, sta),
+            (_, mode) => read(mode, [ora, and, eor, adc, nop, lda, cmp, sbc][row]),
+        },
+        // ASL ROL LSR ROR STX LDX DEC INC, and the register transfers
+        2 => match (row, bbb) {
+            (5, 0) => read(Imm, ldx),
+            (_, 0 | 4) => return None,
+            (_, 2) => implied([asl_a, rol_a, lsr_a, ror_a, txa, tax, dex, nop][row]),
+            (4, 6) => implied(txs),
+            (5, 6) => implied(tsx),
+            (_, 6) | (4, 7) => return None,
+            (4 | 5, _) => {
+                let mode = [Zp, Zp, Zp, Abs, Zp, ZpY, Zp, AbsY][bbb as usize];
+                if row == 4 { write(mode, stx) } else { read(mode, ldx) }
+            }
+            (_, _) => {
+                let mode = [Zp, Zp, Zp, Abs, Zp, ZpX, Zp, AbsX][bbb as usize];
+                rmw(mode, [asl, rol, lsr, ror, nop, nop, dec, inc][row])
+            }
+        },
+        // the control column: BRK JSR RTI RTS, stack, branches, flags, BIT, JMP, STY LDY CPY CPX
+        0 => match (row, bbb) {
+            (0, 0) => brk(),
+            (1, 0) => jsr(),
+            (2, 0) => rti(),
+            (3, 0) => rts(),
+            (_, 4) => branch(),
+            (_, 2) => match row {
+                0 => vec![DUMMY_PC, Step::Exec(php), Step::Write(At::Push)],
+                1 => pull(plp),
+                2 => vec![DUMMY_PC, Step::Exec(pha), Step::Write(At::Push)],
+                3 => pull(pla),
+                _ => implied([dey, tay, iny, inx][row - 4]),
+            },
+            (_, 6) => implied([clc, sec, cli, sei, tya, clv, cld, sed][row]),
+            (2, 3) => vec![FETCH_LO, FETCH_HI, Step::Exec(jump)],
+            (3, 3) => vec![
+                FETCH_LO,
+                FETCH_HI,
+                Step::Exec(pointer),
+                Step::Read(At::Base, To::Lo),
+                Step::Read(At::BaseNext, To::Hi),
+                Step::Exec(jump),
+            ],
+            (_, _) => {
+                let mode = [Imm, Zp, Imm, Abs, Imm, ZpX, Imm, AbsX][bbb as usize];
+                match row {
+                    1 if matches!(mode, Zp | Abs) => read(mode, bit),
+                    4 if matches!(mode, Zp | Abs | ZpX) => write(mode, sty),
+                    5 => read(mode, ldy),
+                    6 if matches!(mode, Imm | Zp | Abs) => read(mode, cpy),
+                    7 if matches!(mode, Imm | Zp | Abs) => read(mode, cpx),
+                    _ => return None,
+                }
+            }
+        },
         _ => return None,
     })
 }
 
-/// The bus steps that leave a mode's effective address in `addr`.
-fn address(mode: Mode) -> Vec<Step> {
+/// The bus steps that leave a mode's effective address in `addr`. With `always`, the indexed
+/// modes always spend the cycle at the unfixed address (writes and read-modify-writes); without
+/// it, only when the index crosses a page (reads).
+fn address(mode: Mode, always: bool) -> Vec<Step> {
+    let indexed = |mut steps: Vec<Step>, index: fn(&mut Mos6502)| {
+        steps.push(Step::Exec(index));
+        if !always {
+            steps.push(Step::SkipIf(same_page, 2));
+        }
+        steps.extend([Step::Read(At::Addr, To::Drop), Step::Exec(fix)]);
+        steps
+    };
     match mode {
-        Mode::Imm => unreachable!("an immediate operand has no address"),
-        Mode::Zp => vec![FETCH_LO],
-        Mode::Abs => vec![FETCH_LO, FETCH_HI],
+        Imm => unreachable!("an immediate operand has no address"),
+        Zp => vec![FETCH_LO],
+        ZpX => vec![FETCH_LO, Step::Read(At::Addr, To::Drop), Step::Exec(zp_x)],
+        ZpY => vec![FETCH_LO, Step::Read(At::Addr, To::Drop), Step::Exec(zp_y)],
+        Abs => vec![FETCH_LO, FETCH_HI],
+        AbsX => indexed(vec![FETCH_LO, FETCH_HI], index_x),
+        AbsY => indexed(vec![FETCH_LO, FETCH_HI], index_y),
+        IndX => vec![
+            FETCH_LO,
+            Step::Read(At::Addr, To::Drop),
+            Step::Exec(pointer_x),
+            Step::Read(At::Base, To::Lo),
+            Step::Read(At::BaseNext, To::Hi),
+        ],
+        IndY => indexed(
+            vec![FETCH_LO, Step::Exec(pointer), Step::Read(At::Base, To::Lo), Step::Read(At::BaseNext, To::Hi)],
+            index_y,
+        ),
     }
 }
 
 /// A read instruction: the operand into `data`, then `f`.
 fn read(mode: Mode, f: fn(&mut Mos6502)) -> Vec<Step> {
     let mut steps = match mode {
-        Mode::Imm => vec![FETCH_DATA],
+        Imm => vec![FETCH_DATA],
         _ => {
-            let mut s = address(mode);
+            let mut s = address(mode, false);
             s.push(Step::Read(At::Addr, To::Data));
             s
         }
@@ -176,9 +291,104 @@ fn read(mode: Mode, f: fn(&mut Mos6502)) -> Vec<Step> {
 
 /// A write instruction: `f` puts the byte in `data`, which is written at the address.
 fn write(mode: Mode, f: fn(&mut Mos6502)) -> Vec<Step> {
-    let mut steps = address(mode);
+    let mut steps = address(mode, true);
     steps.extend([Step::Exec(f), Step::Write(At::Addr)]);
     steps
+}
+
+/// A read-modify-write instruction: the byte is read, written back unchanged while `f` computes,
+/// then written as `f` left it.
+fn rmw(mode: Mode, f: fn(&mut Mos6502)) -> Vec<Step> {
+    let mut steps = address(mode, true);
+    steps.extend([Step::Read(At::Addr, To::Data), Step::DummyWrite(At::Addr), Step::Exec(f), Step::Write(At::Addr)]);
+    steps
+}
+
+/// A one-byte instruction: the dummy read of the next byte, then `f`.
+fn implied(f: fn(&mut Mos6502)) -> Vec<Step> {
+    vec![DUMMY_PC, Step::Exec(f)]
+}
+
+/// PLA, PLP: the dummy read of the next byte, a dummy read of the stack as S moves up, the pull.
+fn pull(f: fn(&mut Mos6502)) -> Vec<Step> {
+    vec![DUMMY_PC, Step::Read(At::Pull, To::Drop), Step::Read(At::Stack, To::Data), Step::Exec(f)]
+}
+
+/// JSR: the target's low byte, a dummy stack read, the return address (the JSR's last byte)
+/// pushed high byte first, then the target's high byte, read only now: a push may have changed it.
+fn jsr() -> Vec<Step> {
+    vec![
+        FETCH_LO,
+        Step::Read(At::Stack, To::Drop),
+        Step::Exec(pc_hi),
+        Step::Write(At::Push),
+        Step::Exec(pc_lo),
+        Step::Write(At::Push),
+        FETCH_HI,
+        Step::Exec(jump),
+    ]
+}
+
+/// RTS: the dummy read of the next byte, a dummy stack read, the address pulled, then a dummy read
+/// at it as PC moves past the JSR's last byte.
+fn rts() -> Vec<Step> {
+    vec![
+        DUMMY_PC,
+        Step::Read(At::Pull, To::Drop),
+        Step::Read(At::Pull, To::Lo),
+        Step::Read(At::Stack, To::Hi),
+        Step::Exec(jump),
+        Step::Read(At::Pc, To::Drop),
+    ]
+}
+
+/// RTI: as RTS but P is pulled first, and PC is the address pulled.
+fn rti() -> Vec<Step> {
+    vec![
+        DUMMY_PC,
+        Step::Read(At::Pull, To::Drop),
+        Step::Read(At::Pull, To::Data),
+        Step::Exec(plp),
+        Step::Read(At::Pull, To::Lo),
+        Step::Read(At::Stack, To::Hi),
+        Step::Exec(jump),
+    ]
+}
+
+/// BRK: the byte after the opcode is read and skipped, PC and P (B and bit 5 set) pushed, then the
+/// vector. `brk_vector` picks the vector after the pushes, where an NMI's hijack is decided.
+fn brk() -> Vec<Step> {
+    vec![
+        Step::Read(At::Pc, To::Drop),
+        Step::Exec(pc_hi),
+        Step::Write(At::Push),
+        Step::Exec(pc_lo),
+        Step::Write(At::Push),
+        Step::Exec(php),
+        Step::Write(At::Push),
+        Step::Exec(brk_vector),
+        Step::Read(At::Base, To::Lo),
+        Step::Read(At::BaseNext, To::Hi),
+        Step::Exec(jump),
+    ]
+}
+
+/// A branch: 2 cycles not taken; taken, a third (a dummy read of the next opcode while the offset
+/// is added to PC's low byte) and, when that crosses a page, a fourth (a dummy read at the unfixed
+/// PC). Interrupts are polled before the offset's fetch, and again before the fourth cycle: a taken
+/// branch that stays in its page doesn't poll on its last cycle.
+fn branch() -> Vec<Step> {
+    vec![
+        Step::Poll,
+        FETCH_DATA,
+        Step::SkipIf(not_taken, 6),
+        DUMMY_PC,
+        Step::Exec(branch_lo),
+        Step::SkipIf(pc_same_page, 3),
+        Step::Poll,
+        DUMMY_PC,
+        Step::Exec(branch_fix),
+    ]
 }
 
 /// Puts a `Poll` before the last bus step, unless the program has its own. `SkipIf` counts are
@@ -196,9 +406,17 @@ fn seal(mut steps: Vec<Step>) -> Vec<Step> {
     steps
 }
 
+// The addressing modes' and the control flow's computations.
+
 fn reset_vector(c: &mut Mos6502) {
     c.base = 0xFFFC;
-    c.p |= super::alu::I;
+    c.p |= I;
+}
+
+/// BRK's vector, $FFFE, and I set. (The interrupt sequences' NMI hijack goes here.)
+fn brk_vector(c: &mut Mos6502) {
+    c.base = 0xFFFE;
+    c.p |= I;
 }
 
 /// PC <- `addr`.
@@ -206,13 +424,282 @@ fn jump(c: &mut Mos6502) {
     c.pc = c.addr;
 }
 
+/// The pointer in `addr` (zero page or absolute) moves to `base` to be read from.
+fn pointer(c: &mut Mos6502) {
+    c.base = c.addr;
+}
+
+/// (zp,X)'s pointer: zp + X in page 0.
+fn pointer_x(c: &mut Mos6502) {
+    c.base = (c.addr + c.x as u16) & 0xFF;
+}
+
+fn zp_x(c: &mut Mos6502) {
+    c.addr = (c.addr + c.x as u16) & 0xFF;
+}
+
+fn zp_y(c: &mut Mos6502) {
+    c.addr = (c.addr + c.y as u16) & 0xFF;
+}
+
+/// `base` <- `addr` + `i`; `addr` keeps its high byte (the cycle before the carry reaches it).
+fn index(c: &mut Mos6502, i: u8) {
+    c.base = c.addr.wrapping_add(i as u16);
+    c.addr = (c.addr & 0xFF00) | (c.base & 0x00FF);
+}
+
+fn index_x(c: &mut Mos6502) {
+    index(c, c.x);
+}
+
+fn index_y(c: &mut Mos6502) {
+    index(c, c.y);
+}
+
+/// The index crossed no page: the unfixed address is the right one.
+fn same_page(c: &Mos6502) -> bool {
+    c.addr == c.base
+}
+
+fn fix(c: &mut Mos6502) {
+    c.addr = c.base;
+}
+
+fn pc_hi(c: &mut Mos6502) {
+    c.data = (c.pc >> 8) as u8;
+}
+
+fn pc_lo(c: &mut Mos6502) {
+    c.data = c.pc as u8;
+}
+
+/// The branch's condition is false. Bits 6-7 of the opcode pick the flag (N, V, C, Z), bit 5 the
+/// value that branches.
+fn not_taken(c: &Mos6502) -> bool {
+    let flag = [N, V, C, Z][(c.opcode >> 6) as usize];
+    (c.p & flag != 0) != (c.opcode & 0x20 != 0)
+}
+
+/// The target into `base`; PC takes its low byte only.
+fn branch_lo(c: &mut Mos6502) {
+    c.base = c.pc.wrapping_add(c.data as i8 as u16);
+    c.pc = (c.pc & 0xFF00) | (c.base & 0x00FF);
+}
+
+fn pc_same_page(c: &Mos6502) -> bool {
+    c.pc == c.base
+}
+
+fn branch_fix(c: &mut Mos6502) {
+    c.pc = c.base;
+}
+
+// The operations: `data` is the operand (read instructions, RMW) or the byte to write.
+
+fn nop(_: &mut Mos6502) {}
+
 fn lda(c: &mut Mos6502) {
     c.a = c.data;
     c.set_nz(c.a);
 }
 
+fn ldx(c: &mut Mos6502) {
+    c.x = c.data;
+    c.set_nz(c.x);
+}
+
+fn ldy(c: &mut Mos6502) {
+    c.y = c.data;
+    c.set_nz(c.y);
+}
+
 fn sta(c: &mut Mos6502) {
     c.data = c.a;
+}
+
+fn stx(c: &mut Mos6502) {
+    c.data = c.x;
+}
+
+fn sty(c: &mut Mos6502) {
+    c.data = c.y;
+}
+
+fn ora(c: &mut Mos6502) {
+    c.a |= c.data;
+    c.set_nz(c.a);
+}
+
+fn and(c: &mut Mos6502) {
+    c.a &= c.data;
+    c.set_nz(c.a);
+}
+
+fn eor(c: &mut Mos6502) {
+    c.a ^= c.data;
+    c.set_nz(c.a);
+}
+
+fn adc(c: &mut Mos6502) {
+    c.adc(c.data);
+}
+
+fn sbc(c: &mut Mos6502) {
+    c.sbc(c.data);
+}
+
+fn cmp(c: &mut Mos6502) {
+    c.compare(c.a, c.data);
+}
+
+fn cpx(c: &mut Mos6502) {
+    c.compare(c.x, c.data);
+}
+
+fn cpy(c: &mut Mos6502) {
+    c.compare(c.y, c.data);
+}
+
+fn bit(c: &mut Mos6502) {
+    c.bit(c.data);
+}
+
+fn asl(c: &mut Mos6502) {
+    c.data = c.asl(c.data);
+}
+
+fn lsr(c: &mut Mos6502) {
+    c.data = c.lsr(c.data);
+}
+
+fn rol(c: &mut Mos6502) {
+    c.data = c.rol(c.data);
+}
+
+fn ror(c: &mut Mos6502) {
+    c.data = c.ror(c.data);
+}
+
+fn inc(c: &mut Mos6502) {
+    c.data = c.data.wrapping_add(1);
+    c.set_nz(c.data);
+}
+
+fn dec(c: &mut Mos6502) {
+    c.data = c.data.wrapping_sub(1);
+    c.set_nz(c.data);
+}
+
+fn asl_a(c: &mut Mos6502) {
+    c.a = c.asl(c.a);
+}
+
+fn lsr_a(c: &mut Mos6502) {
+    c.a = c.lsr(c.a);
+}
+
+fn rol_a(c: &mut Mos6502) {
+    c.a = c.rol(c.a);
+}
+
+fn ror_a(c: &mut Mos6502) {
+    c.a = c.ror(c.a);
+}
+
+fn inx(c: &mut Mos6502) {
+    c.x = c.x.wrapping_add(1);
+    c.set_nz(c.x);
+}
+
+fn iny(c: &mut Mos6502) {
+    c.y = c.y.wrapping_add(1);
+    c.set_nz(c.y);
+}
+
+fn dex(c: &mut Mos6502) {
+    c.x = c.x.wrapping_sub(1);
+    c.set_nz(c.x);
+}
+
+fn dey(c: &mut Mos6502) {
+    c.y = c.y.wrapping_sub(1);
+    c.set_nz(c.y);
+}
+
+fn tax(c: &mut Mos6502) {
+    c.x = c.a;
+    c.set_nz(c.x);
+}
+
+fn tay(c: &mut Mos6502) {
+    c.y = c.a;
+    c.set_nz(c.y);
+}
+
+fn txa(c: &mut Mos6502) {
+    c.a = c.x;
+    c.set_nz(c.a);
+}
+
+fn tya(c: &mut Mos6502) {
+    c.a = c.y;
+    c.set_nz(c.a);
+}
+
+fn tsx(c: &mut Mos6502) {
+    c.x = c.s;
+    c.set_nz(c.x);
+}
+
+fn txs(c: &mut Mos6502) {
+    c.s = c.x;
+}
+
+fn clc(c: &mut Mos6502) {
+    c.p &= !C;
+}
+
+fn sec(c: &mut Mos6502) {
+    c.p |= C;
+}
+
+fn cli(c: &mut Mos6502) {
+    c.p &= !I;
+}
+
+fn sei(c: &mut Mos6502) {
+    c.p |= I;
+}
+
+fn clv(c: &mut Mos6502) {
+    c.p &= !V;
+}
+
+fn cld(c: &mut Mos6502) {
+    c.p &= !D;
+}
+
+fn sed(c: &mut Mos6502) {
+    c.p |= D;
+}
+
+/// P as PHP and BRK push it: B and bit 5 set.
+fn php(c: &mut Mos6502) {
+    c.data = c.p | B | U;
+}
+
+fn pha(c: &mut Mos6502) {
+    c.data = c.a;
+}
+
+fn pla(c: &mut Mos6502) {
+    c.a = c.data;
+    c.set_nz(c.a);
+}
+
+/// P from the stack (PLP, RTI): B isn't a latch and bit 5 is always 1.
+fn plp(c: &mut Mos6502) {
+    c.p = (c.data & !B) | U;
 }
 
 #[cfg(test)]
@@ -221,8 +708,8 @@ mod tests {
 
     #[test]
     fn the_poll_comes_before_the_last_bus_step() {
-        for op in [0xEA, 0xA9, 0xA5, 0xAD, 0x85, 0x8D, 0x4C] {
-            let steps = build(Program::Op(op)).unwrap();
+        for op in (0..=255u8).filter(|op| op & 0x1F != 0x10) {
+            let Some(steps) = build(Program::Op(op)) else { continue };
             let poll = steps.iter().position(|s| matches!(s, Step::Poll)).unwrap();
             let last = steps.iter().rposition(|s| s.is_bus()).unwrap();
             assert_eq!(poll + 1, last, "opcode {op:02X}");
@@ -230,7 +717,32 @@ mod tests {
     }
 
     #[test]
-    fn opcodes_not_emulated_have_no_program() {
+    fn the_documented_opcodes_have_programs() {
+        assert_eq!((0..=255).filter(|&op| build(Program::Op(op)).is_some()).count(), 151);
         assert!(build(Program::Op(0x02)).is_none());
+    }
+
+    /// The cycles each opcode takes without a page cross or a taken branch (64doc's table; the
+    /// undocumented opcodes' entries are for later).
+    #[test]
+    fn cycle_counts_match_the_table() {
+        #[rustfmt::skip]
+        const CYCLES: [u8; 256] = [
+            7,6,5,8,3,3,5,5,3,2,2,2,4,4,6,6, 2,5,5,8,4,4,6,6,2,4,2,7,4,4,7,7,
+            6,6,5,8,3,3,5,5,4,2,2,2,4,4,6,6, 2,5,5,8,4,4,6,6,2,4,2,7,4,4,7,7,
+            6,6,5,8,3,3,5,5,3,2,2,2,3,4,6,6, 2,5,5,8,4,4,6,6,2,4,2,7,4,4,7,7,
+            6,6,5,8,3,3,5,5,4,2,2,2,5,4,6,6, 2,5,5,8,4,4,6,6,2,4,2,7,4,4,7,7,
+            2,6,2,6,3,3,3,3,2,2,2,2,4,4,4,4, 2,6,5,6,4,4,4,4,2,5,2,5,5,5,5,5,
+            2,6,2,6,3,3,3,3,2,2,2,2,4,4,4,4, 2,5,5,5,4,4,4,4,2,4,2,4,4,4,4,4,
+            2,6,2,8,3,3,5,5,2,2,2,2,4,4,6,6, 2,5,5,8,4,4,6,6,2,4,2,7,4,4,7,7,
+            2,6,2,8,3,3,5,5,2,2,2,2,4,4,6,6, 2,5,5,8,4,4,6,6,2,4,2,7,4,4,7,7,
+        ];
+        for op in 0..=255u8 {
+            let Some(steps) = build(Program::Op(op)) else { continue };
+            let bus = steps.iter().filter(|s| s.is_bus()).count();
+            let skipped = if op & 0x1F == 0x10 { 2 } else { 0 };
+            let cross = steps.iter().any(|s| matches!(s, Step::SkipIf(_, 2)));
+            assert_eq!(1 + bus - skipped - cross as usize, CYCLES[op as usize] as usize, "opcode {op:02X}");
+        }
     }
 }
