@@ -55,6 +55,11 @@ function buildPlan(document) {
   return { cfg, folder, main, target, languageId: (mainDoc || document).languageId };
 }
 
+/** The include paths of a build, with ${workspaceFolder} expanded, relative to the folder. */
+function includePathsOf(plan) {
+  return (plan.cfg.get("includePaths") || []).map((p) => path.resolve(plan.folder, expand(p, { workspaceFolder: plan.folder })));
+}
+
 /** The text of a file, from its editor when it is open (unsaved changes included). */
 function textOf(fileName) {
   const d = vscode.workspace.textDocuments.find((x) => norm(x.fileName) === norm(fileName));
@@ -69,7 +74,7 @@ function assembleFor(document) {
   const source = textOf(plan.main);
   if (source == null) return null;
   const read = core.reader({
-    includePaths: plan.cfg.get("includePaths").map((p) => path.resolve(plan.folder, expand(p, { workspaceFolder: plan.folder }))),
+    includePaths: includePathsOf(plan),
     open: (p) => {
       const d = vscode.workspace.textDocuments.find((x) => norm(x.fileName) === norm(p));
       return d ? d.getText() : null;
@@ -361,6 +366,7 @@ async function activate(context) {
     refreshEditors();
   }));
   vscode.workspace.textDocuments.forEach(checkSoon);
+  require("./debug").activate(context, { build, buildPlan, documentToBuild, includePathsOf });
 }
 
 module.exports = { activate, deactivate() {} };

@@ -1,5 +1,7 @@
 """Unit tests for compare.py's parsing, loop folding and audio correlation: python tools/vm/test_compare.py"""
 
+import contextlib
+import io
 import math
 import os
 import sys
@@ -125,6 +127,155 @@ class Correlation(unittest.TestCase):
 
     def test_silence_correlates_with_nothing(self):
         self.assertEqual(compare.correlation([0] * 100, self.SINE[:100]), (0.0, 0))
+
+
+class Genesis(unittest.TestCase):
+    def test_mame_trace_with_six_digit_pcs(self):
+        lines = ["1234", "000200: move.w  #$2700, sr", "1250 000204: nop", "junk"]
+        self.assertEqual(compare.parse_genesis_mame_trace(lines), [(1234, 0x200), (1250, 0x204)])
+
+    def test_blastem_trace_in_68000_clocks_at_each_instructions_end(self):
+        # master clocks at the starts; the last instruction has no end and is dropped
+        lines = ["> T 200 70", "T 204 182", "noise", "T 20A 294"]
+        self.assertEqual(compare.parse_blastem_trace(lines), [(26, 0x200), (42, 0x204)])
+
+    def test_blastem_cycles_wrap_at_32_bits(self):
+        lines = ["T 200 2147483646", "T 202 -2147483641", "T 204 -2147483634"]
+        start = 2147483646
+        self.assertEqual(compare.parse_blastem_trace(lines),
+                         [((start + 7) // 7, 0x200), ((start + 14) // 7, 0x202)])
+
+    def test_words_swapped_and_compared(self):
+        self.assertEqual(compare.swap_words(bytes([1, 2, 3, 4])), bytes([2, 1, 4, 3]))
+        self.assertEqual(compare.word_differences(bytes([1, 2, 3, 4, 5, 6]), bytes([1, 2, 3, 0, 5, 6])), [2])
+
+    def test_code_addresses_skip_data(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "a.s"), "w") as f:
+                f.write("\n".join(["        dc.l    $00FFFE00, start", "start:  nop", "X equ 1",
+                                    "        bra.s   start", ""]))
+            listing = ["000000  00 FF FE 00 00 00 02 00  a.s:1", "000200  4E 71  a.s:2", "000202  60 FC  a.s:4"]
+            self.assertEqual(compare.code_addresses(listing, d), {0x200, 0x202})
+
+    def test_blastem_script_has_a_breakpoint_a_pc_and_the_entry_once(self):
+        template = "\n".join(["# comment", "@start", "S", "@each", "B {pc} {n}", "@entry", "E", "{clear}", "@stop",
+                              "IF {limit}", "@save", "SAVE {out}", "@next", "N", "@end", "C", "@clear", "Z",
+                              "@memory", "M {entry}", "{clear}", "F {frames}", ""])
+        script = compare.blastem_script(template, [0x200, 0x204], 0x200, 1, 100, "o").splitlines()
+        limit = compare.GENESIS_FRAME_MCLK - 100
+        self.assertEqual(script, ["S", "B 200 0", "E", "Z", f"IF {limit}", "SAVE o", "N", "B 204 1",
+                                  f"IF {limit}", "SAVE o", "N", "C"])
+        self.assertEqual(compare.blastem_memory_script(template, 0x200, 3, "o").splitlines(), ["M 200", "Z", "F 3"])
+
+    def test_rom_padded_to_a_power_of_two(self):
+        self.assertEqual(len(compare.pad_rom(b"\0" * 1000)), 1 << 17)
+        self.assertEqual(len(compare.pad_rom(b"\0" * ((1 << 17) + 1))), 1 << 18)
+        self.assertEqual(compare.pad_rom(b"\0")[-1], 0xFF)
+
+    def test_pictures_compare_colour_for_colour(self):
+        black, red, mame_red = (0, 0, 0), (36, 0, 0), (52, 0, 0)
+        ours = [[black, red, red, red], [black, black, red, black]]
+        self.assertEqual(compare.compare_pictures(ours, [[black, mame_red, mame_red, mame_red],
+                                                         [black, black, mame_red, black]])[0], 0)
+        self.assertEqual(compare.compare_pictures(ours, [[black, mame_red, black, mame_red],
+                                                         [black, black, mame_red, black]])[0], 1)
+        # two of necro-vm's colours can't both be one of MAME's
+        self.assertEqual(compare.compare_pictures([[red, red, black]], [[mame_red, mame_red, mame_red]])[0], 1)
+
+
+class GenesisVerdicts(unittest.TestCase):
+    def quiet(self, f, *args):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return f(*args)
+
+    def test_a_trace_difference_fails_a_test_program_only(self):
+        self.assertTrue(self.quiet(compare.trace_ok, "MAME", "x.s", (True, None, None), True))
+        self.assertFalse(self.quiet(compare.trace_ok, "MAME", "x.s", (False, 3, 0x200), True))
+        self.assertTrue(self.quiet(compare.trace_ok, "MAME", "x.s", (False, 3, 0x200), False))
+
+    def test_a_known_trace_difference_passes_where_its_entry_says(self):
+        known = {("MAME", "known.s"): (40, 0x234, "why")}
+        self.assertTrue(self.quiet(compare.trace_ok, "MAME", "known.s", (False, 40, 0x234), True, known))
+        # later, at the same PC (a loop ran longer first), still the known difference
+        self.assertTrue(self.quiet(compare.trace_ok, "MAME", "known.s", (False, 52, 0x234), True, known))
+
+    def test_a_known_trace_difference_that_moves_fails(self):
+        known = {("MAME", "known.s"): (40, 0x234, "why")}
+        self.assertFalse(self.quiet(compare.trace_ok, "MAME", "known.s", (False, 39, 0x234), True, known))
+        self.assertFalse(self.quiet(compare.trace_ok, "MAME", "known.s", (False, 40, 0x236), True, known))
+        self.assertFalse(self.quiet(compare.trace_ok, "MAME", "known.s", (False, 40, None), True, known))
+        # gone: the entry must go too
+        self.assertFalse(self.quiet(compare.trace_ok, "MAME", "known.s", (True, 60, None), True, known))
+        # an example's is only reported
+        self.assertTrue(self.quiet(compare.trace_ok, "MAME", "known.s", (False, 39, 0x234), False, known))
+
+    def test_traces_too_short_to_reach_a_known_difference_do_not_tell(self):
+        known = {("MAME", "known.s"): (40, 0x234, "why")}
+        # 30 or 40 entries compared (indices up to 39): the difference at 40 is not reached
+        self.assertTrue(self.quiet(compare.trace_ok, "MAME", "known.s", (True, 30, None), True, known))
+        self.assertTrue(self.quiet(compare.trace_ok, "MAME", "known.s", (True, 40, None), True, known))
+        self.assertFalse(self.quiet(compare.trace_ok, "MAME", "known.s", (True, 41, None), True, known))
+
+    def test_frames_default_per_target(self):
+        base = ["--necro", "n", "--vm", "v", "x.s"]
+        self.assertEqual(compare.parse_args(base).frames, 2)
+        self.assertEqual(compare.parse_args(base + ["--target", "psx"]).frames, 2)
+        self.assertEqual(compare.parse_args(base + ["--target", "genesis"]).frames, 8)
+        self.assertEqual(compare.parse_args(base + ["--target", "genesis", "--frames", "3"]).frames, 3)
+
+    def test_every_known_trace_difference_has_an_index_and_a_pc(self):
+        for (name, program), (at, pc, why) in compare.KNOWN_GENESIS_TRACE_DIFFERENCES.items():
+            self.assertIn(name, ("MAME", "BlastEm"))
+            self.assertTrue(program.endswith(".s") and at >= 0 and 0 <= pc < 1 << 24 and why)
+
+    def test_the_verdict_says_where_the_traces_part(self):
+        vm = [(n, pc) for n, pc in enumerate([0x200, 0x202, 0x204, 0x206])]
+        other = [(n, pc) for n, pc in enumerate([0x200, 0x202, 0x300, 0x302])]
+        self.assertEqual(self.quiet(compare.trace_verdict, vm, other), (False, 2, 0x204))
+        self.assertEqual(self.quiet(compare.trace_verdict, vm, vm), (True, 4, None))
+        self.assertEqual(self.quiet(compare.compare_traces, "BlastEm", vm, []), (False, 0, None))
+
+    def test_known_words_take_their_count_and_leave_the_rest(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            left, ok = compare.known_words([0, 2, 8], [([(0x100, 0x104)], 2, "why")], 0x100, "said", "changed")
+        self.assertEqual((left, ok), ([8], True))
+        self.assertEqual(out.getvalue(), "said: 2 words: why\n")
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(compare.known_words([0], [([(0x100, 0x104)], 2, "why")], 0x100, "said", "changed"),
+                             ([], False))
+
+    def test_the_first_instruction_start_from_necro_vms_trace(self):
+        self.assertEqual(compare.vm_start(["# first instruction starts at cycle 23", "28 000200"]), 23)
+        self.assertEqual(compare.vm_start(["28 000200"]), 0)
+        self.assertEqual(compare.parse_vm_trace(["# first instruction starts at cycle 23", "28 000200"]),
+                         [(28, 0x200)])
+
+    def test_a_blastem_config_line_must_be_there_once(self):
+        self.assertEqual(compare.replace_once("a b a", "b", "c"), "a c a")
+        with self.assertRaises(SystemExit):
+            compare.replace_once("a b b", "b", "c")
+        with self.assertRaises(SystemExit):
+            compare.replace_once("a", "b", "c")
+
+
+class GenesisPicture(unittest.TestCase):
+    def test_md_levels_as_md_view(self):
+        self.assertEqual([compare.md_level(v) for v in (0, 1, 7)], [0, 36, 252])
+        self.assertEqual([compare.md_level(v, 1) for v in (0, 7)], [0, 126])
+        self.assertEqual([compare.md_level(v, 2) for v in (0, 7)], [126, 252])
+
+    def test_frame_rows_read_bgr_and_the_shade(self):
+        fb = bytearray(320 * 240 * 2)
+        def put(x, y, p):
+            fb[(y * 320 + x) * 2:(y * 320 + x) * 2 + 2] = p.to_bytes(2, "big")
+        put(0, 0, 0b111_000_001)              # B 7, G 0, R 1, normal
+        put(1, 0, 1 << 9 | 0b000_111_000)     # G 7, shadow
+        put(0, 1, 2 << 9 | 0b000_000_111)     # R 7, highlight
+        put(1, 1, 3 << 9 | 0b000_000_111)     # shade 3 reads as normal
+        rows = compare.frame_rows(bytes(fb), 2, 2)
+        self.assertEqual(rows, [[(36, 0, 252), (0, 126, 0)], [(252, 126, 126), (252, 0, 0)]])
 
 
 if __name__ == "__main__":

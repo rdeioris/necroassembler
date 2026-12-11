@@ -48,7 +48,9 @@
     "onLanguage:necro-arm",
     "onLanguage:necro-mips",
     "onLanguage:necro-ppc",
-    "onLanguage:necro-sh2"
+    "onLanguage:necro-sh2",
+    "onDebugResolve:necro",
+    "onDebugDynamicConfigurations:necro"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -152,6 +154,12 @@
           "minimum": 0,
           "markdownDescription": "The column the line information starts at. It moves further right when a line is longer, so that all of it stays in one column.",
           "scope": "resource"
+        },
+        "necro.debug.showMachine": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Open the Machine panel (the GPU, the SPU, the pad and the timeline) beside the editor when a necro debug session starts. **necroassembler: Show the Machine**, or the debug toolbar's button, opens it at any time.",
+          "scope": "resource"
         }
       }
     },
@@ -172,9 +180,22 @@
         "command": "necro.toggleLineInfo",
         "title": "Toggle Line Addresses, Bytes and Cycles",
         "category": "necroassembler"
+      },
+      {
+        "command": "necro.showMachine",
+        "title": "Show the Machine",
+        "category": "necroassembler",
+        "icon": "$(circuit-board)"
       }
     ],
     "menus": {
+      "debug/toolbar": [
+        {
+          "command": "necro.showMachine",
+          "when": "debugType == necro",
+          "group": "navigation"
+        }
+      ],
       "editor/title": [
         {
           "command": "necro.build",
@@ -199,6 +220,10 @@
         {
           "command": "necro.toggleLineInfo",
           "when": "editorLangId =~ /^necro-/"
+        },
+        {
+          "command": "necro.showMachine",
+          "when": "inDebugMode && debugType == necro"
         }
       ]
     },
@@ -457,6 +482,105 @@
         "language": "necro-sh2",
         "scopeName": "source.necro.sh2",
         "path": "./syntaxes/sh2.tmLanguage.json"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "necro",
+        "label": "necroassembler (necro-vm)",
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The source file to assemble and debug.",
+                "default": "${file}"
+              },
+              "target": {
+                "type": "string",
+                "description": "The target (only psx so far). Empty: from the file name or the language, as for a build."
+              },
+              "bios": {
+                "type": "string",
+                "description": "The path of a BIOS ROM to boot through. \"openbios\" is the OpenBIOS bundled in a build of the extension made after building it (tools/bios/build-openbios.sh); the VSIX from the releases does not carry it. Empty: no BIOS, the program starts at once."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stop before the first instruction (with a BIOS: when the program is side-loaded).",
+                "default": true
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "necro",
+            "request": "launch",
+            "name": "Debug with necro-vm",
+            "program": "${file}",
+            "stopOnEntry": true
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "necroassembler: Debug with necro-vm",
+            "body": {
+              "type": "necro",
+              "request": "launch",
+              "name": "Debug with necro-vm",
+              "program": "^\"\\${file}\"",
+              "stopOnEntry": true
+            }
+          }
+        ],
+        "languages": [
+          "necro-6502",
+          "necro-8086",
+          "necro-65816",
+          "necro-68000",
+          "necro-spc700",
+          "necro-z80",
+          "necro-lr35902",
+          "necro-arm",
+          "necro-mips",
+          "necro-ppc",
+          "necro-sh2"
+        ]
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "necro-6502"
+      },
+      {
+        "language": "necro-8086"
+      },
+      {
+        "language": "necro-65816"
+      },
+      {
+        "language": "necro-68000"
+      },
+      {
+        "language": "necro-spc700"
+      },
+      {
+        "language": "necro-z80"
+      },
+      {
+        "language": "necro-lr35902"
+      },
+      {
+        "language": "necro-arm"
+      },
+      {
+        "language": "necro-mips"
+      },
+      {
+        "language": "necro-ppc"
+      },
+      {
+        "language": "necro-sh2"
       }
     ]
   },

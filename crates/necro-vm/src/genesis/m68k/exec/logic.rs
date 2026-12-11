@@ -331,6 +331,29 @@ mod tests {
     }
 
     #[test]
+    fn the_bus_is_not_granted_from_tas_s_read_to_its_write() {
+        let mut bus = TestBus::default();
+        let mut cpu = M68k::new();
+        cpu.a[0] = 0x2000;
+        cpu.begin_at(0x1000, 0x4AD0, 0x4E71); // tas (a0)
+        assert!(cpu.bus_granted(), "no bus cycle running yet");
+        let mut t = Trace::default();
+        let mut c = 0;
+        // the read's cycle, the two idle clocks and the write's cycle: never granted
+        while bus.log.len() < 2 {
+            cpu.tick(&mut bus, &mut t, c);
+            c += 1;
+            if bus.log.len() < 2 {
+                assert!(!cpu.bus_granted(), "granted on clock {c}");
+            }
+        }
+        assert_eq!(bus.log.iter().map(|l| l.0).collect::<Vec<_>>(), [Kind::Read, Kind::Write]);
+        assert!(!cpu.bus_granted(), "the write's cycle has its last clock to run");
+        cpu.tick(&mut bus, &mut t, c);
+        assert!(cpu.bus_granted(), "the write done: the bus can go before the prefetch");
+    }
+
+    #[test]
     fn the_bus_lane_shows_tas_as_one_span() {
         let mut bus = TestBus::default();
         let mut cpu = M68k::new();

@@ -276,6 +276,6 @@ mod tests {
         cpu.a[7] = 0x8000;
         assert_eq!(crate::genesis::m68k::tests::exception(&mut cpu, &mut bus), (5, 0x1000));
         assert_eq!(cpu.d[0], 1234);
-        assert_eq!(bus.word(0x7FFE), 0x1000, "the vectors: the dividing instruction's address");
+        assert_eq!(bus.word(0x7FFE), 0x1002, "the manual: the next instruction's address");
     }
 }

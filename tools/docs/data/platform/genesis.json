@@ -401,7 +401,7 @@
   "IO_CTRL1": "Controller port 1 direction: bits 6-0 set a pin to output (1) or input (0) ($40 for a pad: TH is an output); bit 7 enables the level 2 external interrupt from TH",
   "IO_CTRL2": "Controller port 2 direction (as IO_CTRL1)",
   "IO_CTRL3": "EXT port direction (as IO_CTRL1)",
-  "Z80_BUSREQ": "Z80 bus request (word). Write $0100 to stop the Z80 and take its bus, then wait until a read returns bit 8 = 0 (bit 0 of the byte at $A11100) before touching Z80 RAM or the YM2612. Write $0000 to give the bus back",
+  "Z80_BUSREQ": "Z80 bus request (word). Write $0100 to stop the Z80 and take its bus, then wait until a read returns bit 8 = 0 (bit 0 of the byte at $A11100) before touching Z80 RAM or the YM2612. The grant never comes while the Z80 is held in reset (Z80_RESET = 0): release it first. Write $0000 to give the bus back",
   "Z80_RESET": "Z80 reset line (word): write $0000 to hold the Z80 (and the YM2612) in reset, $0100 to release it. The Z80 starts at $0000 when released; hold reset a few hundred 68000 clocks so the YM2612 resets too",
   "TMSS": "TMSS lock: on consoles with IO_VERSION bits 3-0 non-zero, write the long $53454741 ('SEGA') here before any VDP access, or the 68000 locks up on the first one. Harmless on older consoles",
   "VDP_DATA": "VDP data port (word): reads or writes VRAM, CRAM or VSRAM at the address set by the last command on VDP_CTRL, which then advances by register $0F. Writes go through a 4-word FIFO; also the fill value of a VRAM fill",

@@ -60,8 +60,10 @@ fn shift<const KIND: u8, const LEFT: bool, const S: u8>(c: &mut M68k) {
             (AS, false) => {
                 let s = (v << (64 - w)) as i64 >> (64 - w);
                 r = (s >> n) as u64 & mask;
-                // past the width the vectors show C clear, not the sign
-                carry = v >> (n - 1) & 1 != 0;
+                // past the width every bit shifted out is the sign, so C and X take it, as the
+                // MC68000 manual has it and MAME 0.276 and BlastEm 1.0 run it (tests/vm/genesis/cpu.s
+                // check 13); SingleStepTests' vectors clear them there (see m68k_vectors.rs)
+                carry = if n >= w as u64 { s < 0 } else { v >> (n - 1) & 1 != 0 };
             }
             (RO, left) => {
                 let m = (n % w as u64) as u32;
@@ -206,6 +208,28 @@ mod tests {
         // asl.b #2,d0 on $C0: the sign changes at the second step; C = X = 1
         let (cpu, _) = exec(0xE500, |c| c.d[0] = 0xC0);
         assert_eq!((cpu.d[0], cpu.sr & 0x1F), (0, X | Z | V | C));
+    }
+
+    #[test]
+    fn asr_at_and_past_the_width_shifts_the_sign_into_c_and_x() {
+        // asr.b, asr.w and asr.l d1,d0 of a negative operand: all ones, C = X = the sign
+        for (ird, d0, w) in [(0xE220u16, 0x80u32, 8u32), (0xE260, 0x8000, 16), (0xE2A0, 0x8000_0000, 32)] {
+            let mask = ((1u64 << w) - 1) as u32;
+            for count in [w, w + 1, 40, 63] {
+                let (cpu, _) = exec(ird, |c| {
+                    c.d[0] = d0;
+                    c.d[1] = count;
+                });
+                assert_eq!((cpu.d[0] & mask, cpu.sr & 0x1F), (mask, X | N | C), "width {w}, count {count}");
+            }
+            // a positive operand: 0, C and X clear
+            let (cpu, _) = exec(ird, |c| {
+                c.d[0] = d0 >> 1;
+                c.d[1] = w + 1;
+                c.sr = 0x2710;
+            });
+            assert_eq!((cpu.d[0] & mask, cpu.sr & 0x1F), (0, Z), "width {w}, positive");
+        }
     }
 
     #[test]

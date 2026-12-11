@@ -2,9 +2,10 @@
 //! processing) is a program: a list of bus cycles, idle clocks and computations the sequencer
 //! steps through one clock a tick. A bus cycle takes `BUS_CYCLE` clocks: the address goes out on
 //! the first, DTACK is sampled on `DTACK_CLOCK` and on every wait clock after it, and the cycle
-//! ends on the clock after the bus answered. Before starting a bus cycle the 68000 checks BR: when
-//! another master (the VDP's DMA) wants the bus it is granted, and the 68000 waits on the first
-//! clock of the cycle until it comes back. TAS's read-modify-write is the exception: the 68000
+//! ends on the clock after the bus answered. Another master (the VDP's DMA) that asserts BR gets
+//! the bus as soon as no bus cycle runs (`bus_granted`); the 68000 goes on with its internal
+//! clocks, and before starting a bus cycle it checks BR and waits on the cycle's first clock
+//! until the bus comes back. TAS's read-modify-write is the exception: the 68000
 //! keeps the bus from its read to its write (AS stays asserted), so the write never yields to BR,
 //! and the bus lane shows the pair as one span.
 //!
@@ -65,7 +66,7 @@ pub enum Op {
     Read { at: At, sz: Sz, hi: bool },
     /// A write of `t.data`'s low word (or byte), or with `hi` its high word.
     Write { at: At, sz: Sz, hi: bool },
-    /// The read and the write of TAS's read-modify-write cycle (Task 10).
+    /// The read and the write of TAS's read-modify-write cycle: no bus grant comes between them.
     RmwRead { at: At },
     RmwWrite { at: At },
     /// Interrupt acknowledge for the level of the `Program::Interrupt` running: reads the vector
@@ -109,13 +110,29 @@ pub struct Temps {
 
 /// The wait causes the 68000 and the buses give, so `waiting` can be saved as an index. A cause
 /// missing here can't be saved: add it.
-const CAUSES: &[&str] = &[BUS_GRANTED, "test", STOPPED];
+const CAUSES: &[&str] = &[BUS_GRANTED, "test", STOPPED, VPA, VDP_FIFO_FULL, VDP_READ, REFRESH];
 
 /// The cause shown while STOP waits for an interrupt or a trace.
 pub const STOPPED: &str = "stopped";
 
+/// The cause the Mega Drive's bus gives while an IACK cycle, answered with VPA, waits for the E
+/// clock.
+pub const VPA: &str = "IACK answered with VPA: waiting for the E clock";
+
+/// The cause the Mega Drive's bus gives while a write to the VDP's data port waits for room in
+/// the FIFO.
+pub const VDP_FIFO_FULL: &str = "VDP FIFO full";
+
+/// The cause the Mega Drive's bus gives while an access to ROM or work RAM waits for a DRAM
+/// refresh.
+pub const REFRESH: &str = "DRAM refresh (estimate)";
+
+/// The cause the Mega Drive's bus gives while a read of the VDP's data port waits for the FIFO
+/// to empty and the read-ahead to read its word.
+pub const VDP_READ: &str = "VDP read";
+
 /// The cause shown while another master holds the bus.
-const BUS_GRANTED: &str = "bus granted to DMA";
+pub const BUS_GRANTED: &str = "bus granted to DMA";
 
 /// SR's bits the 68000 has: T, S, I2-I0, X, N, Z, V, C.
 const SR_MASK: u16 = 0xA71F;
@@ -162,6 +179,8 @@ fn reset_program() -> Box<[Op]> {
     ops.into_boxed_slice()
 }
 
+/// The 68000: its registers, its prefetch queue, the program it is stepping through and the bus
+/// cycle in progress. `tick` runs one clock against a `CpuBus`.
 pub struct M68k {
     pub d: [u32; 8],
     /// a[7] is the active stack pointer; the inactive one is in `usp` or `ssp`.
@@ -221,6 +240,8 @@ impl Default for M68k {
 }
 
 impl M68k {
+    /// A 68000 at power-on, about to run its reset: supervisor mode, interrupts masked (SR 2700h),
+    /// the registers clear; the reset program reads SSP and PC from the vectors at 0.
     pub fn new() -> M68k {
         M68k {
             d: [0; 8],
@@ -271,6 +292,23 @@ impl M68k {
         self.start(Program::Instr(ird));
     }
 
+    /// Another master may use the bus now (BG). As in the MC68000 manual's bus arbitration, the
+    /// 68000 grants a bus request as soon as no bus cycle of its own is running, and goes on with
+    /// its internal clocks (idle clocks, a division's steps) while the other master has the bus;
+    /// it stops only when it reaches a bus cycle (`BUS_GRANTED`). The exception is TAS: from its
+    /// read to its write the bus stays the 68000's. ESTIMATE: no latency between BR and BG
+    /// (`timing.rs`).
+    pub fn bus_granted(&self) -> bool {
+        if self.current.is_some() {
+            return false;
+        }
+        let ops = program(self.prog);
+        let (done, ahead) = ops.split_at(self.op.min(ops.len()));
+        let in_tas = done.iter().any(|o| matches!(o, Op::RmwRead { .. }))
+            && ahead.iter().any(|o| matches!(o, Op::RmwWrite { .. }));
+        !in_tas
+    }
+
     /// STOP is waiting for an interrupt.
     pub fn stopped(&self) -> bool {
         self.waiting == Some(STOPPED)
@@ -284,6 +322,28 @@ impl M68k {
             Program::Instr(op) => Some(op),
             _ => None,
         }
+    }
+
+    /// The address of the instruction whose program is running (while `opcode()` is Some), 32 bits.
+    pub fn instr_pc(&self) -> u32 {
+        self.instr_pc
+    }
+
+    /// The processing running, for the panels: "reset", an exception's or an interrupt's name
+    /// ("level 6 interrupt"); None while an instruction runs.
+    pub fn processing(&self) -> Option<String> {
+        match self.prog {
+            Program::Instr(_) => None,
+            Program::Reset => Some("reset".to_string()),
+            _ => Some(self.program_name()),
+        }
+    }
+
+    /// The running instruction's `Ir` has run: IRD holds the next instruction's opcode, at
+    /// `ird_pc` (which is the running one's own address for a branch to itself).
+    pub fn next_latched(&self) -> bool {
+        let ops = program(self.prog);
+        matches!(self.prog, Program::Instr(_)) && ops[..self.op.min(ops.len())].iter().any(|o| matches!(o, Op::Ir))
     }
 
     pub fn supervisor(&self) -> bool {
@@ -417,14 +477,17 @@ impl M68k {
     /// Leaves the program running for the processing of exception `vector`, from a `Do` (CHK,
     /// a division by zero, TRAP, TRAPV, a privilege violation, an illegal instruction, line A or
     /// F). The PC the frame pushes is worked out here, from where each raises: TRAP before its
-    /// prefetch, TRAPV and CHK after it, the others at the instruction itself.
+    /// prefetch, TRAPV and CHK after it, a division by zero before it (all of them the next
+    /// instruction's address), the others at the instruction itself.
     pub fn raise(&mut self, vector: u8) {
         use self::exceptions::*;
         self.t.pc = match vector {
             32..=47 => self.pc.wrapping_sub(2),
             TRAPV | CHK => self.pc.wrapping_sub(4),
-            // UNVERIFIED for a division by zero: its PC rests on the vectors' one zero divisor, a
-            // memory operand; with Dn it may differ. Task 26 cross-checks it against BlastEm.
+            // the next instruction's address, as the MC68000 manual has it and BlastEm 1.0 and
+            // MAME 0.276 do (tests/vm/genesis/exceptions.s); the vectors' one zero divisor stacks
+            // the DIVU's own address, an exception in crates/necro-vm/tests/m68k_vectors.rs
+            ZERO_DIVIDE => self.pc.wrapping_sub(2),
             _ => self.instr_pc,
         };
         self.enter_exception(vector);
@@ -687,7 +750,8 @@ impl M68k {
     }
 }
 
-fn kind_name(k: Kind) -> &'static str {
+/// A bus cycle's kind in words: fetch, read, write, iack.
+pub fn kind_name(k: Kind) -> &'static str {
     match k {
         Kind::Fetch => "fetch",
         Kind::Read => "read",
@@ -909,6 +973,30 @@ pub(crate) mod tests {
         assert_eq!(cpu.waiting, Some("bus granted to DMA"));
         bus.br = false;
         assert_eq!(clocks_to_retire(&mut cpu, &mut bus), 4);
+    }
+
+    #[test]
+    fn internal_clocks_go_on_while_another_master_has_the_bus() {
+        // divu d1,d0: its idle clocks come before its one bus cycle, the closing prefetch
+        let start = |cpu: &mut M68k| {
+            cpu.d[0] = 100_000;
+            cpu.d[1] = 7;
+            cpu.begin_at(0x1000, 0x80C1, 0x4E71);
+        };
+        let (mut bus, mut cpu) = (TestBus::default(), M68k::new());
+        start(&mut cpu);
+        let alone = clocks_to_retire(&mut cpu, &mut bus);
+        // the bus granted away for most of the division
+        let held = alone - 8;
+        let (mut bus, mut cpu) = (TestBus { br: true, ..Default::default() }, M68k::new());
+        start(&mut cpu);
+        run(&mut cpu, &mut bus, held);
+        assert!(bus.log.is_empty());
+        assert_eq!(cpu.waiting, None, "still dividing, not waiting for the bus");
+        assert!(cpu.bus_granted());
+        bus.br = false;
+        assert_eq!(held + clocks_to_retire(&mut cpu, &mut bus), alone, "the division's clocks ran meanwhile");
+        assert_eq!(cpu.d[0], 100_000 % 7 << 16 | 100_000 / 7);
     }
 
     #[test]

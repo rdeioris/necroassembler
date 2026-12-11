@@ -143,7 +143,7 @@ The I/O registers are bytes at odd addresses. Z80_BUSREQ and Z80_RESET are words
 | `IO_CTRL1` | `$A10009` | Controller port 1 direction: bits 6-0 set a pin to output (1) or input (0) ($40 for a pad: TH is an output); bit 7 enables the level 2 external interrupt from TH |
 | `IO_CTRL2` | `$A1000B` | Controller port 2 direction (as IO_CTRL1) |
 | `IO_CTRL3` | `$A1000D` | EXT port direction (as IO_CTRL1) |
-| `Z80_BUSREQ` | `$A11100` | Z80 bus request (word). Write $0100 to stop the Z80 and take its bus, then wait until a read returns bit 8 = 0 (bit 0 of the byte at $A11100) before touching Z80 RAM or the YM2612. Write $0000 to give the bus back |
+| `Z80_BUSREQ` | `$A11100` | Z80 bus request (word). Write $0100 to stop the Z80 and take its bus, then wait until a read returns bit 8 = 0 (bit 0 of the byte at $A11100) before touching Z80 RAM or the YM2612. The grant never comes while the Z80 is held in reset (Z80_RESET = 0): release it first. Write $0000 to give the bus back |
 | `Z80_RESET` | `$A11200` | Z80 reset line (word): write $0000 to hold the Z80 (and the YM2612) in reset, $0100 to release it. The Z80 starts at $0000 when released; hold reset a few hundred 68000 clocks so the YM2612 resets too |
 | `TMSS` | `$A14000` | TMSS lock: on consoles with IO_VERSION bits 3-0 non-zero, write the long $53454741 ('SEGA') here before any VDP access, or the 68000 locks up on the first one. Harmless on older consoles |
 
@@ -424,7 +424,7 @@ A MOVE's time is the destination's figure below plus the source's effective addr
 | **ADDI** | `ADDI.B/.W/.L #imm,Dn` | 4 / 6 | 8 / 16 | `X N Z V C` | Add the source to the destination, with an immediate value |
 |  | `ADDI.B/.W/.L #imm,<ea>` | 4+ext / 6+ext | 12+ea / 20+ea |  | data alterable memory modes |
 | **ADDQ** | `ADDQ.B/.W/.L #q,Dn` | 2 | 4 / 8 | `X N Z V C (none for An)` | Add the source to the destination, with a value of 1-8 held in the opcode |
-|  | `ADDQ.W/.L #q,An` | 2 | 8 / 6 |  | the whole 32-bit An changes, even with .W; the manual's 4 for .W and 8 for .L are wrong (SingleStepTests' vectors) |
+|  | `ADDQ.W/.L #q,An` | 2 | 8 / 8 |  | the whole 32-bit An changes, even with .W; the manual's 4 for .W is wrong (Yacht, SingleStepTests' vectors), its 8 for .L right (Yacht, BlastEm 1.0) |
 |  | `ADDQ.B/.W/.L #q,<ea>` | 2+ext | 8+ea / 12+ea |  | alterable memory modes |
 | **ADDX** | `ADDX.B/.W/.L Dy,Dx` | 2 | 4 / 8 | `X N Z V C` | Add the source to the destination, plus X, for multi-precision arithmetic. Z is only ever cleared, so after a chain it tells whether the whole result is 0 |
 |  | `ADDX.B/.W/.L -(Ay),-(Ax)` | 2 | 18 / 30 |  | works from the high addresses down |
@@ -434,7 +434,7 @@ A MOVE's time is the destination's figure below plus the source's effective addr
 | **SUBI** | `SUBI.B/.W/.L #imm,Dn` | 4 / 6 | 8 / 16 | `X N Z V C` | Subtract the source from the destination, with an immediate value |
 |  | `SUBI.B/.W/.L #imm,<ea>` | 4+ext / 6+ext | 12+ea / 20+ea |  | data alterable memory modes |
 | **SUBQ** | `SUBQ.B/.W/.L #q,Dn` | 2 | 4 / 8 | `X N Z V C (none for An)` | Subtract the source from the destination, with a value of 1-8 held in the opcode |
-|  | `SUBQ.W/.L #q,An` | 2 | 8 / 6 |  | the whole 32-bit An changes, even with .W; the manual's 4 for .W and 8 for .L are wrong (SingleStepTests' vectors) |
+|  | `SUBQ.W/.L #q,An` | 2 | 8 / 8 |  | the whole 32-bit An changes, even with .W; the manual's 4 for .W is wrong (Yacht, SingleStepTests' vectors), its 8 for .L right (Yacht, BlastEm 1.0) |
 |  | `SUBQ.B/.W/.L #q,<ea>` | 2+ext | 8+ea / 12+ea |  | alterable memory modes |
 | **SUBX** | `SUBX.B/.W/.L Dy,Dx` | 2 | 4 / 8 | `X N Z V C` | Subtract the source from the destination, minus X, for multi-precision arithmetic. Z is only ever cleared, so after a chain it tells whether the whole result is 0 |
 |  | `SUBX.B/.W/.L -(Ay),-(Ax)` | 2 | 18 / 30 |  | works from the high addresses down |

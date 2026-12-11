@@ -12,6 +12,81 @@ use std::path::PathBuf;
 /// The two ASL.b tests, numbers 1583 and 1761 of the file.
 const BAD_DATA: &[(&str, &str)] = &[("ASL.b", "e502 [ASL.b Q, D2] 1583"), ("ASL.b", "e502 [ASL.b Q, D2] 1761")];
 
+/// Extra clocks the hardware takes over a test's figures: ADDQ.L and SUBQ.L #q,An take 8 clocks
+/// (the manual, Yacht, BlastEm 1.0 measured with tools/vm/compare.py), the vectors 6. Their final
+/// idle clocks and length are expected 2 longer.
+fn extra_clocks(file: &str, name: &str) -> u32 {
+    let op = name.split_whitespace().next().and_then(|o| u16::from_str_radix(o, 16).ok()).unwrap_or(0);
+    // in the ADD.l and SUB.l files, 0101 qqq d 10 001 rrr: ADDQ or SUBQ, the long size, An direct
+    if (file == "ADD.l" || file == "SUB.l") && op & 0xF0F8 == 0x5088 {
+        2
+    } else {
+        0
+    }
+}
+
+/// The one division by zero in the vectors: DIVU (d16,A7),D0 at C00h stacks C00h, the DIVU's own
+/// address. The MC68000 manual has the next instruction's address stacked (C04h here, after the
+/// displacement), and BlastEm 1.0 and MAME 0.276 stack it (tests/vm/genesis/exceptions.s); the
+/// machine follows them, and this test is expected with C04h in the frame.
+const DIV_ZERO: (&str, &str) = ("DIVU", "80ef [DIVU (d16, A7), D0] 5745");
+
+/// ASR Dx,Dy by a count past the operand's width (9 to 63 on a byte, 17 to 63 on a word, 33 to 63
+/// on a long) on a negative operand: the vectors clear C and X. The MC68000 manual has C and X "set
+/// according to the last bit shifted out", which past the width is the sign, and MAME 0.276 and
+/// BlastEm 1.0 both set them there (tests/vm/genesis/cpu.s check 13, SR $2719 after ASR.B by 9 and
+/// 40, ASR.W by 17 and 40 and ASR.L by 33, 40 and 63 of a negative operand, where the vectors give
+/// $2708). The machine follows them; these tests are expected with C and X set. The result itself,
+/// all ones, agrees.
+fn asr_past_width(t: &Test) -> Option<Test> {
+    let op = t.init[19];
+    // 1110 ccc 0 ss 1 00 rrr: ASR, the count in Dc, the size not 11 (a memory shift)
+    if op & 0xF138 != 0xE020 || op >> 6 & 3 == 3 {
+        return None;
+    }
+    let w = 8 << (op >> 6 & 3);
+    let count = t.init[(op >> 9 & 7) as usize] % 64;
+    let negative = t.init[(op & 7) as usize] >> (w - 1) & 1 != 0;
+    if count <= w || !negative {
+        return None;
+    }
+    let mut fin = t.fin.clone();
+    assert_eq!(fin[17] & 0x11, 0, "{}: the vectors now set C or X past the width", t.name);
+    fin[17] |= 0x11;
+    Some(Test {
+        name: t.name.clone(),
+        init: t.init.clone(),
+        fin,
+        ram_i: t.ram_i.clone(),
+        ram_f: t.ram_f.clone(),
+        tx: t.tx.clone(),
+        length: t.length,
+    })
+}
+
+/// `t` as the hardware runs it, where it differs from the vectors (`DIV_ZERO`, `asr_past_width`).
+fn as_hardware(file: &str, t: &Test) -> Option<Test> {
+    if file.starts_with("ASR.") {
+        return asr_past_width(t);
+    }
+    if (file, t.name.as_str()) != DIV_ZERO {
+        return None;
+    }
+    let mut h = Test { name: t.name.clone(), init: t.init.clone(), fin: t.fin.clone(), ..Test::default() };
+    h.ram_i = t.ram_i.clone();
+    h.ram_f = t.ram_f.iter().map(|&(a, b)| if a == 0x7FF { (a, 0x04) } else { (a, b) }).collect();
+    h.tx =
+        t.tx.iter()
+            .map(|x| match *x {
+                Tx::Bus('w', n, fc, 0x7FE, false, 0x0C00) => Tx::Bus('w', n, fc, 0x7FE, false, 0x0C04),
+                ref other => other.clone(),
+            })
+            .collect();
+    h.length = t.length;
+    assert_ne!(h.tx, t.tx, "the division by zero's frame write is where it was");
+    Some(h)
+}
+
 /// Every file, with the task of the plan that makes it pass.
 const PLANNED: &[(&str, u8)] = &[
     ("ABCD", 12),
@@ -296,7 +371,7 @@ fn merge_rmw(raw: Vec<(Tx, bool)>) -> Vec<Tx> {
 }
 
 /// Runs one test; the error names the first difference.
-fn run(t: &Test) -> Result<(), String> {
+fn run(t: &Test, extra: u32) -> Result<(), String> {
     let mut bus = Bus::default();
     for &(a, b) in &t.ram_i {
         bus.mem.insert(a, b);
@@ -352,11 +427,18 @@ fn run(t: &Test) -> Result<(), String> {
             return Err(format!("RAM {a:06X} is {:02X}, expected {b:02X}", bus.byte(a)));
         }
     }
-    if tx != t.tx {
-        return Err(format!("bus: {tx:?}\nexpected {:?}", t.tx));
+    let mut expected = t.tx.clone();
+    if extra > 0 {
+        match expected.last_mut() {
+            Some(Tx::Idle(n)) => *n += extra,
+            _ => expected.push(Tx::Idle(extra)),
+        }
     }
-    if clocks as u32 != t.length {
-        return Err(format!("{clocks} clocks, expected {}", t.length));
+    if tx != expected {
+        return Err(format!("bus: {tx:?}\nexpected {expected:?}"));
+    }
+    if clocks as u32 != t.length + extra {
+        return Err(format!("{clocks} clocks, expected {}", t.length + extra));
     }
     Ok(())
 }
@@ -426,7 +508,8 @@ fn vectors() {
                 skips += 1;
                 continue;
             }
-            match run(t) {
+            let hardware = as_hardware(&name, t);
+            match run(hardware.as_ref().unwrap_or(t), extra_clocks(&name, &t.name)) {
                 Ok(()) => {}
                 Err(e) => {
                     fails += 1;

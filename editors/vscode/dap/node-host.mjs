@@ -1,0 +1,32 @@
+// The engine's Node side: the WASM module, assembling a launch's program from disk, and the
+// BIOS. Kept apart from session.mjs so that the engine itself could run in a browser worker.
+
+import { readFileSync, existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import * as core from "../src/core.mjs";
+
+const lib = join(dirname(fileURLToPath(import.meta.url)), "..", "lib");
+export const necro = core.necro;
+
+/** { program, target?, languageId?, bios?, includePaths?, defines? } -> what Session.launch loads. */
+export function prepare(args) {
+  if (!args.program) throw new Error("launch: no program (the source file to assemble)");
+  const program = resolve(args.program);
+  const target = core.targetFor(program, args.languageId || "necro-mips", args.target || "");
+  if (!target) throw new Error(`launch: no target for ${program} (name it game.psx.s or set "target")`);
+  const read = core.reader({ includePaths: (args.includePaths || []).map((p) => resolve(dirname(program), p)) });
+  const r = core.assemble(readFileSync(program, "utf8"), target, program, { read, defines: args.defines || {} });
+  if (!r.ok) {
+    const first = r.problems.find((p) => p.severity === "error") || r.problems[0];
+    throw new Error(`launch: ${program} does not assemble: ${first.file || program}:${first.line}: ${first.message}`);
+  }
+  let bios;
+  if (args.bios) {
+    const rom = args.bios === "openbios" ? join(lib, "bios", "openbios.bin") : resolve(args.bios);
+    if (!existsSync(rom)) throw new Error(`launch: no BIOS at ${rom}`);
+    const sym = rom.replace(/\.[^.\\/]*$/, "") + ".sym";
+    bios = { rom: new Uint8Array(readFileSync(rom)), symbols: existsSync(sym) ? readFileSync(sym, "utf8") : "" };
+  }
+  return { target, exe: r.bytes, listing: r.listing, symbols: r.symbols, bios };
+}

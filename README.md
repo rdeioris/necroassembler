@@ -143,52 +143,91 @@ the editor. Project files are kept in the browser and passed to the assembler fo
 `.include`. [web/tools/README.md](web/tools/README.md) explains how the tools are built;
 `node tools/web/run_tests.mjs` checks that what they emit assembles.
 
+The playground is a desktop of four areas of tabs: the editor and the output on the left, the
+machine's screen in the middle, the CPU and the chips on the right, and the timeline, the status,
+the memory and the search at the bottom. Splitters resize the areas, and an area with no tabs folds
+away. Drag a tab to another area to move it. Floating a tab lifts it over the areas as a window that
+moves and resizes (drag it out onto an area's body, ⇱, or double-click it); dropping it on a tab
+strip, or ⇲, docks it back. ⧉ detaches a tab into a browser window of its own, where it keeps
+working: keys pressed there still step the debugger, and closing it docks the tab back. **Windows**
+opens the mode's tabs and has **Reset layout**. The layout is remembered per mode: one for editing
+and one for debugging each machine. Below 800 pixels of width, one panel shows at a time, chosen
+from one strip of tabs.
+
 ### Debugger
 
 For the PlayStation, the playground's **Debug** button runs the program on a cycle-level machine
 (`crates/necro-vm`): the editor tints the line of the instruction in each of the R3000A's five
-pipeline stages, a column shows the stages with the cause of any stall, the registers, the
-system's state and memory (RAM, scratchpad, VRAM, sound RAM), the column beside it always shows
-the GPU's VRAM or display and, in tabs, the GTE's registers and the SPU's voices, and the bottom strip is a
-timeline of the pipeline, the bus, DMA, interrupts, timers, the GPU, SPU, an Audio lane with the SPU's output (the SPU tab plays it), MDEC, CD-ROM and
-controller ports. ←/→ step by instruction and Shift+←/→ by cycle, both ways (the machine keeps
-snapshots and replays from them); clicking the timeline jumps to a cycle and dragging its ruler
-scrubs through time; F5 runs to a breakpoint, set with F9 on a line. The GTE is
-emulated bit for bit, checked against ps1-tests' 1,150 hardware cases and MAME: a GTE lane shows
-each command for as long as it keeps the GTE busy, and the GTE panel shows its registers.
-The SPU is emulated sample by sample (24 ADPCM voices, ADSR, the reverb, the capture buffers, the
-SPU interrupt), checked against ps1-tests' memory-transfer log and MAME; its breakpoints are `spuirq`,
-`keyon` and `voiceend`. See [the PlayStation reference](docs/reference/psx.md) for its known gaps. `examples/psx/synth.s`
-is a small synth played on the pad: a sawtooth arpeggio on voice 1, a lead on voice 3 (Cross,
-Square, Triangle, Circle and R1 play notes, Up and Down change octave), reverb while L1 is held and
-a noise snare on R2, with a scope drawn from the capture buffers of voices 1 and 3.
+pipeline stages, the CPU tab shows the stages with the cause of any stall, the registers and the
+system's state, Memory tabs show RAM, scratchpad, VRAM or sound RAM, the GPU, GTE and SPU tabs
+show the GPU's VRAM or display, the GTE's registers and the SPU's voices, the Status tab why it
+stopped and the breakpoints, and the Timeline tab is a timeline of the pipeline, the bus, DMA,
+interrupts, timers, the GPU, SPU, an Audio lane with the SPU's output (the SPU tab plays it),
+MDEC, CD-ROM and controller ports. ←/→ step by instruction and Shift+←/→ by cycle, both ways (the
+machine keeps snapshots and replays from them); clicking the timeline jumps to a cycle and dragging
+its ruler scrubs through time; F5 runs to a breakpoint, set with F9 on a line. The SPU's output is
+recorded as the program runs (up to 10 minutes): paused, Shift+drag on the timeline selects a stretch
+of it (Shift+click drops it), and the SPU tab's ▶ plays the selection, or the visible range
+without one, once or in a loop, with a playhead on the timeline; WAV saves it. The debugger's
+buttons are in the menu bar while it runs. The GTE is emulated bit for bit, checked against
+ps1-tests' 1,150 hardware cases and MAME: a GTE lane shows each command for as long as it keeps the
+GTE busy, and the GTE tab shows its registers. The SPU is emulated sample by sample (24 ADPCM
+voices, ADSR, the reverb, the capture buffers, the SPU interrupt), checked against ps1-tests'
+memory-transfer log and MAME; its breakpoints are `spuirq`, `keyon` and `voiceend`. See [the
+PlayStation reference](docs/reference/psx.md) for its known gaps. `examples/psx/synth.s` is a small
+synth played on the pad: a sawtooth arpeggio on voice 1, a lead on voice 3 (Cross, Square, Triangle,
+Circle and R1 play notes, Up and Down change octave), reverb while L1 is held and a noise snare on
+R2, with a scope drawn from the capture buffers of voices 1 and 3.
 
 A digital pad is plugged into port 1. While the program runs, the arrow keys, Z X A S (Cross,
-Circle, Square, Triangle), Q W E R (L1, R1, L2, R2), Enter (Start) and Backspace (Select) press
-it, and so does a gamepad; the on-screen pad under the GPU view lights the buttons held at the
-cursor. Every change is recorded at the cycle it happens and shows on the pad lane, so going
-back and running again replays the same presses, until a key is pressed or let go: that
-records a new future from there. Paused, a click on the on-screen pad holds or lets go of a
-button from the cursor on. `examples/psx/input.s` shows the buttons and `steer.s` steers the
-bouncing ball with them.
+Circle, Square, Triangle), Q W E R (L1, R1, L2, R2), Enter (Start) and Backspace (Select) press it,
+and so does a gamepad; the Pad 1 tab lights the buttons held at the cursor. Every change is
+recorded at the cycle it happens and shows on the pad lane, so going back and running again replays
+the same presses, until a key is pressed or let go: that records a new future from there. Paused, a
+click on a button of the Pad 1 tab holds or lets go of it from the cursor on.
+`examples/psx/input.s` shows the buttons and `steer.s` steers the bouncing ball with them.
 
 The GPU draws into VRAM: triangles, quads, lines, rectangles, fills and copies, with Gouraud
-shading, textures, transparency and dithering. Its drawing is checked bit for bit against the
-VRAM images of ps1-tests' hardware runs (`crates/necro-vm/tests/gpu_hardware.rs`) and against
-MAME (`tests/vm/psx/gpu.s` and `gpu_dma.s`). The timeline has a "GPU FIFO" lane, and the right
-column a GPU panel that shows VRAM or the display, with the display area, the drawing area, the
-texture page, the CLUT and the primitive being drawn outlined; hovering shows a pixel, and a
-button enlarges the view. Under it, the FIFO's words are grouped by command, each with its role.
-A CPU write to the GPU's full 16-word FIFO is lost, and it stops the run (the `gpufull`
-breakpoint, always on); the PlayStation examples wait for GPUSTAT bit 28 before each word. The
-search finds "GPU drawing" and "GP0 write lost" events.
+shading, textures, transparency and dithering. Its drawing is checked bit for bit against the VRAM
+images of ps1-tests' hardware runs (`crates/necro-vm/tests/gpu_hardware.rs`) and against MAME
+(`tests/vm/psx/gpu.s` and `gpu_dma.s`). The timeline has a "GPU FIFO" lane, and the GPU tab shows
+VRAM or the display, with the display area, the drawing area, the texture page, the CLUT and the
+primitive being drawn outlined; hovering shows a pixel, and resizing the tab enlarges the view.
+Under it, the FIFO's words are grouped by command, each with its role. A CPU write to the GPU's full
+16-word FIFO is lost, and it stops the run (the `gpufull` breakpoint, always on); the PlayStation
+examples wait for GPUSTAT bit 28 before each word. The search finds "GPU drawing" and "GP0 write
+lost" events.
 
-Programs start directly, without a BIOS, or through OpenBIOS, PCSX-Redux's free BIOS (MIT
-licence), which `tools/bios/build-openbios.sh` builds from source in the tools image into
-`build/bios` (`tools/build-web.sh` copies it to `web/bios`). The machine is checked by its own
-tests (`cargo test -p necro-vm`), by test programs in `tests/vm/psx`, and against MAME with
-`tools/vm/compare.py`, which compares the instructions executed and the RAM. The PlayStation
-emulator tests also run under OpenBIOS in MAME.
+Programs start directly, without a BIOS, or through OpenBIOS, PCSX-Redux's free BIOS (MIT licence),
+which `tools/bios/build-openbios.sh` builds from source in the tools image into `build/bios`
+(`tools/build-web.sh` copies it to `web/bios`, and the published playground carries it). The machine
+is checked by its own tests (`cargo test -p necro-vm`), by test programs in `tests/vm/psx`, and
+against MAME with `tools/vm/compare.py`, which compares the instructions executed and the RAM. The
+PlayStation emulator tests also run under OpenBIOS in MAME.
+
+For the Mega Drive (`genesis`), **Debug** runs the program on a 68000 that is exact to the bus cycle
+and a VDP with the timing of its access slots. The editor tints the line of the instruction running
+strongly and the one already prefetched faintly; the CPU tab shows the instruction with its bus
+cycle and what the 68000 waits for, D0-D7, A0-A7, USP, SSP, SR with its flags, IRD and IRC, the
+system's lines (the interrupt level, the bus owner, the Z80's bus, reset and bank, the pad, TMSS),
+and Memory tabs show memory (the 68000's space, VRAM, CRAM, VSRAM, the Z80's RAM and the frame
+buffer). The VDP panel switches between views over one canvas: Display, with the beam's line and pixel marked;
+Plane A, Plane B and the window, unscrolled; Sprites, outlined over the display and listed in link
+order; the 2048 tiles in a chosen palette; and CRAM. Hovering shows the pixel with the tile, palette
+and priority of the plane or sprite it comes from, and resizing the tab enlarges the view. Under
+it are the 24 registers decoded, the command latch, the FIFO's entries and the DMA in progress. The
+timeline's lanes are the 68000, the bus (with its owner: the 68000 or a VDP DMA), its waits and
+exceptions, interrupts, VDP commands and register writes, the access slots, the FIFO, DMA, the line
+(active, hblank, vblank), the Z80, the YM2612, the PSG and the pad. Its 3-button pad answers to the
+arrow keys, Z X C (A, B, C) and Enter (Start), a gamepad and the Pad 1 tab's buttons, recorded
+and replayed as on the PlayStation; `examples/genesis/input.s` lights a label per button. The Z80
+and the sound chips record what the 68000 gives them (bus requests, resets, banks, register writes)
+but don't run or play yet. A TAS instruction's write is lost, as on the console. The breakpoints
+`unmapped` and `tmss` (the VDP touched before TMSS is unlocked) are always on. The machine is
+checked by its own tests and by the test programs in `tests/vm/genesis`, and against MAME and
+BlastEm 1.0 with `tools/vm/compare.py --target genesis`, which compares the instructions executed,
+the cycles they took, work RAM, VRAM, CRAM and VSRAM, and with `--picture` MAME's picture; the
+timings no Sega document gives (DRAM refresh, the V counter's step) are measured against BlastEm.
 
 The Mega Drive's 68000 is also checked against SingleStepTests' vectors, which are never committed:
 `python3 tools/vm/fetch-68000-tests.py` downloads them into `target/68000-tests`, and
@@ -229,7 +268,9 @@ node tools/editors/compare.mjs          # the grammars colour like the playgroun
 [editors/vscode](editors/vscode/README.md) is a Visual Studio Code extension with those grammars,
 one language per CPU picked from the file name (`game.nes.s`, `demo.amiga.s`), and the assembler
 built in as WebAssembly: it builds, shows errors as you type and each line's address, bytes and
-cycles, runs the output in an emulator, and has hover help from the hardware reference.
+cycles, runs the output in an emulator, and has hover help from the hardware reference. It also
+debugs PlayStation programs in the necro-vm with VS Code's own debugger, stepping backwards
+included.
 
 ## Syntax
 

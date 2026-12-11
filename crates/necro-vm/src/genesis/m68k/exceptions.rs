@@ -202,7 +202,7 @@ mod tests {
         clocks_to_retire(&mut cpu, &mut bus); // the nop
         let mut t = Trace::on();
         let mut c = 100;
-        // Ruling 3: the manual's 44 clocks end with the handler's second prefetch, four clocks
+        // the manual's 44 clocks end with the handler's second prefetch, four clocks
         // after its `Ir`; so the count runs until the handler's NOP starts (its Ir is at 40, its
         // retiring at 48).
         while !(cpu.ird_pc == 0x3000 && cpu.opcode().is_some()) {
