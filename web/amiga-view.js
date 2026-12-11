@@ -66,6 +66,9 @@ function copperText(ir1, ir2) {
   if (!(ir1 & 1)) return `MOVE ${regName(ir1)},$${hex(ir2, 4)}`;
   const op = ir2 & 1 ? "SKIP" : "WAIT";
   let text = `${op} $${hex(ir1 >> 8, 2)},$${hex(ir1 & 0xFE, 2)}`;
+  // the compare masks (IR2 bits 14-8 vertical, 7-1 horizontal), only when some bit isn't compared
+  const vm = (ir2 >> 8) & 0x7F, hm = ir2 & 0xFE;
+  if (vm !== 0x7F || hm !== 0xFE) text += ` mask $${hex(vm, 2)},$${hex(hm, 2)}`;
   if (!(ir2 & 0x8000)) text += " blitter"; // BFD clear: it also waits for the blitter
   if (ir1 === 0xFFFF && ir2 === 0xFFFE) text += " (end)";
   return text;

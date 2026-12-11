@@ -8,7 +8,7 @@ import {
   paulaHeader, channelRows, systemLines,
 } from "../../../web/amiga-view.js";
 import { PAULA_CLOCK } from "../../../web/tools/amiga/paula.js";
-import { PINNED, PINNED_PREV, PINNED_68000, PINNED_REGISTERS } from "./mdview.test.mjs";
+import { PINNED, PINNED_PREV, PINNED_68000, PINNED_REGISTERS } from "./fixtures-md.mjs";
 
 test("amiga view: the 68000's sections are the Mega Drive's, character for character", () => {
   const out = m68kSections(PINNED.cpu, PINNED_PREV.cpu).map((x) => x.title + "\n" + x.html).join("\n");
@@ -32,7 +32,9 @@ test("amiga view: the copper list reads MOVE, WAIT and SKIP", () => {
   assertEqual(l.map((x) => x.text).join("|"), "MOVE COLOR00,$0F00|WAIT $2C,$06|WAIT $FF,$FE (end)", "texts");
   assertEqual(l.map((x) => x.addr).join(), [0x1000, 0x1004, 0x1008].join(), "addresses");
   assertEqual(l.map((x) => x.here).join(), "false,true,false", "here");
-  assertEqual(copperList(new Uint8Array([0x40, 0x01, 0xFF, 0x01]), 0, 0)[0].text, "SKIP $40,$00", "skip");
+  assertEqual(copperList(new Uint8Array([0x40, 0x01, 0xFF, 0x01]), 0, 0)[0].text, "SKIP $40,$00 mask $7F,$00", "skip, horizontal position not compared");
+  assertEqual(copperList(new Uint8Array([0x40, 0x01, 0xFF, 0xFF]), 0, 0)[0].text, "SKIP $40,$00", "skip, every bit compared");
+  assertEqual(copperList(new Uint8Array([0x40, 0x01, 0x80, 0x00]), 0, 0)[0].text, "WAIT $40,$00 mask $00,$00", "no bit compared");
 });
 
 test("amiga view: minterms as expressions", () => {
