@@ -306,14 +306,16 @@ impl Machine for Sms {
         self.sample = None;
     }
 
-    /// The RAM, the cartridge RAM, VRAM and CRAM. The frame buffer comes after them with Task 12.
+    /// The RAM, the cartridge RAM, VRAM, CRAM and the frame buffer (its size the same on every
+    /// model and video).
     fn memories(&self) -> Vec<&PagedMem> {
-        vec![&self.sys.ram, &self.sys.cart_ram, &self.sys.vdp.vram, &self.sys.vdp.cram]
+        let v = &self.sys.vdp;
+        vec![&self.sys.ram, &self.sys.cart_ram, &v.vram, &v.cram, &v.frame]
     }
 
     fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
         let s = &mut self.sys;
-        vec![&mut s.ram, &mut s.cart_ram, &mut s.vdp.vram, &mut s.vdp.cram]
+        vec![&mut s.ram, &mut s.cart_ram, &mut s.vdp.vram, &mut s.vdp.cram, &mut s.vdp.frame]
     }
 }
 

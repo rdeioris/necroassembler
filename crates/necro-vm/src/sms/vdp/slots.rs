@@ -197,11 +197,16 @@ impl Vdp {
     /// Slot `s` starts (at an even pixel).
     pub(super) fn slot(&mut self, trace: &mut Trace, cycle: u64) {
         let (s, slot) = self.slot_now();
-        if slot == Slot::Cpu {
-            if let Some(p) = self.pending.filter(|p| p.wait == 0) {
-                self.pending = None;
-                self.serve(p, s, trace, cycle);
+        match slot {
+            Slot::Cpu => {
+                if let Some(p) = self.pending.filter(|p| p.wait == 0) {
+                    self.pending = None;
+                    self.serve(p, s, trace, cycle);
+                }
             }
+            Slot::Name(k) => self.fetch_name(k),
+            Slot::Pattern(k, h) => self.fetch_pattern(k, h),
+            Slot::Refresh | Slot::SpriteY(_) | Slot::SpriteX(_) | Slot::SpritePattern(..) => {}
         }
     }
 

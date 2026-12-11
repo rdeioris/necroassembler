@@ -280,3 +280,37 @@ const ACCESS_PINNED: [u8; 20] = [
     0x53, 0xCD, 0x5B, 0x5D, 0x5A, 0x7A, 0xAF, 0xFF, 0xBF, 0xFF, 0xFF, // 15-25
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // 26-32
 ];
+
+/// The active display of `m`'s frame buffer, 256 x 192 words, as bytes.
+fn active_area(m: &Sms) -> Vec<u8> {
+    use necro_vm::sms::vdp::render::FB_ACTIVE_X;
+    let v = &m.sys.vdp;
+    (0..192).flat_map(|y| (0..256).flat_map(move |x| v.fb(FB_ACTIVE_X + x, y).to_le_bytes())).collect()
+}
+
+#[test]
+fn vdp_render() {
+    use necro_vm::sms::vdp::render::{FB_ACTIVE_X, FROM_BACKDROP, FROM_BACKGROUND};
+    for opts in models() {
+        let m = run("tests/vm/sms/vdp_render.s", opts, 4);
+        assert_eq!(result(&m), PASS, "{opts:?}: unfinished");
+        let v = &m.sys.vdp;
+        let backdrop = v.colour(16 + 3);
+        for y in [0, 100, 191] {
+            for x in 0..8 {
+                assert_eq!(v.fb(FB_ACTIVE_X + x, y) & 0xCFFF, FROM_BACKDROP | backdrop, "{opts:?}: the left column");
+            }
+            assert_eq!(v.fb(FB_ACTIVE_X + 8, y) >> 14, FROM_BACKGROUND >> 14, "{opts:?}");
+        }
+        let hash = necro_vm::fnv64(necro_vm::FNV_START, &active_area(&m));
+        // the Game Gear reads the same CRAM bytes as 12-bit colours
+        let want = if opts.model == Model::Gg { RENDER_HASH_GG } else { RENDER_HASH };
+        assert_eq!(hash, want, "{opts:?}: {hash:016X}");
+    }
+}
+
+/// vdp_render.s's active display on the Master Systems, as this renderer draws it; Task 26
+/// compares MAME's picture.
+const RENDER_HASH: u64 = 0x05BC_AA0A_4C48_3589;
+/// The same on the Game Gear, its whole 256 x 192 (its 160 x 144 window comes with Task 15).
+const RENDER_HASH_GG: u64 = 0xC0D3_AD55_2A2B_183D;

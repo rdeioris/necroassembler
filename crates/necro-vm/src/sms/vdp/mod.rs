@@ -39,6 +39,7 @@
 //!
 //! - **Access slots** (`slots.rs`): data port accesses wait for a CPU slot, and one that comes
 //!   while another waits is lost; the fetches of the picture have their slots.
+//! - **Drawing** (`render.rs`): each pixel into the frame buffer as the beam enters it.
 //!
 //! Port accesses and register writes are points on the `VDP` lane, decoded ("reg 1 = E2h: display on, frame int on, 8x16
 //! sprites"). The `line` lane has a run for each part of each line: the left border, the active
@@ -46,9 +47,11 @@
 //! sync lines with their blanking; each with the line number and the V counter.
 
 pub mod counters;
+pub mod render;
 pub mod slots;
 
 use self::counters::{h_counter, height, line_kind, segment, v_counter, LineKind};
+use self::render::{Picture, FB_SIZE, H_SCROLL_LATCH};
 use self::slots::{Access, Pending};
 use super::options::{Model, Options};
 use super::timing::{
@@ -121,6 +124,10 @@ pub struct Vdp {
     /// The register the last control port write set, for `Happened::vdp_reg`: the machine takes it
     /// at the end of the tick, so it isn't saved.
     pub last_reg: Option<u8>,
+    /// The frame buffer (`render.rs`), kept as pages (`Sms::memories`).
+    pub frame: PagedMem,
+    /// What the drawing keeps between pixels.
+    pub pic: Picture,
     /// The data port access waiting for a CPU slot.
     pub pending: Option<Pending>,
     /// A data port access was lost in the last tick (`slots.rs`): cleared as each tick starts, so
@@ -151,6 +158,8 @@ impl Vdp {
             int_line: false,
             raised: 0,
             last_reg: None,
+            frame: PagedMem::new(FB_SIZE),
+            pic: Picture::default(),
             pending: None,
             lost: false,
         }
@@ -228,9 +237,13 @@ impl Vdp {
             }
         }
         self.pending_pixel();
+        if self.pixel == H_SCROLL_LATCH {
+            self.latch_scroll();
+        }
         if self.pixel & 1 == 0 {
             self.slot(trace, cycle);
         }
+        self.draw();
         if self.pixel == LINE_COUNTER_PIXEL {
             self.count_line(trace, cycle);
         }
@@ -461,7 +474,7 @@ pub fn status_text(v: u8) -> String {
 }
 
 impl Component for Vdp {
-    /// VRAM and CRAM are kept as pages (`Sms::memories`): not here.
+    /// VRAM, CRAM and the frame buffer are kept as pages (`Sms::memories`): not here.
     fn save(&self, w: &mut Writer) {
         w.bytes(&self.regs);
         w.bool(self.latch);
@@ -489,6 +502,7 @@ impl Component for Vdp {
         w.u8(v);
         w.u16(p.addr);
         w.u8(p.wait);
+        self.pic.save(w);
     }
 
     /// Takes the model from `opts`, set before: CRAM is sized for it.
@@ -520,6 +534,7 @@ impl Component for Vdp {
             _ => Access::Cram(v),
         };
         self.pending = pending.then_some(Pending { access, addr, wait });
+        self.pic.restore(r);
         self.raised = 0;
         self.last_reg = None;
         self.lost = false;
