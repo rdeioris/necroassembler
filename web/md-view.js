@@ -1,13 +1,13 @@
 // The Mega Drive as the debugger describes it (MD, below; web/debugger.js keeps what every
 // machine shares): the 68000's instruction, prefetch, bus cycle and wait with their lines tinted
-// in the editor, its registers and SR, the system's lines (IPL, the bus owner, the Z80's bus,
-// reset and bank, the pad, TMSS), and the decoding of the VDP's memories: CRAM colours, the
-// frame buffer, tiles, planes, sprites, and the pixel's source. The VDP's window, which draws
-// them, is web/panels/md-vdp.js.
+// in the editor, its registers and SR (web/m68k-view.js, shared with the Amiga), the system's
+// lines (IPL, the bus owner, the Z80's bus, reset and bank, the pad, TMSS), and the decoding of
+// the VDP's memories: CRAM colours, the frame buffer, tiles, planes, sprites, and the pixel's
+// source. The VDP's window, which draws them, is web/panels/md-vdp.js.
 
 import { heldNames } from "./pad.js";
+import { esc, m68kSections, sourceLines, focusLine } from "./m68k-view.js";
 
-const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
 export const hex = (v, n) => (v >>> 0).toString(16).toUpperCase().padStart(n, "0");
 const be16 = (m, a) => (m[a & 0xFFFF] << 8) | m[(a + 1) & 0xFFFF];
 
@@ -231,9 +231,6 @@ export function indexRgba(pixels, pal, bg, out) {
   }
 }
 
-const main = (x) => (x?.file === "main.s" ? x.line : undefined);
-const changedCell = (name, v, old) => `<span class="${old !== undefined && old !== v ? "chg" : ""}">${name.padEnd(4)}${v}</span>`;
-
 // MD.cpuSections replaces the old view's drawCpu and drawSystem.
 /** The Mega Drive as the debugger's session and windows see it. No DOM. */
 export const MD = {
@@ -249,20 +246,6 @@ export const MD = {
   startMessage: () => "",
   /** The CPU window: the 68000's instruction, prefetch, bus and wait, its registers, the system. */
   cpuSections(s, p) {
-    const c = s.cpu, q = p?.cpu, where = (x) => (x?.file ? `${x.file}:${x.line}` : "");
-    const row = (name, text, at = "") => `<tr><td class="stage">${name}</td><td>${esc(text)}</td><td class="t-dim">${esc(at)}</td></tr>`;
-    const rows = [
-      ...(c.exception ? [row("exception", c.exception)] : []),
-      row("instruction", c.instr ? `${c.instr.pc}  ${c.instr.text}` : "—", where(c.instr)),
-      row("next", c.next ? c.next.pc : "—", where(c.next)),
-      row("bus", c.bus ?? "idle"),
-      row("wait", c.wait ?? "none"),
-      row("SR", `${c.sr}  ${c.flags}`),
-    ];
-    const regs = [];
-    c.d.forEach((v, i) => regs.push(changedCell("d" + i, v, q?.d[i])));
-    c.a.forEach((v, i) => regs.push(changedCell("a" + i, v, q?.a[i])));
-    for (const k of ["usp", "ssp", "pc", "sr", "ird", "irc"]) regs.push(changedCell(k, c[k], q?.[k]));
     const z = s.z80;
     const system = [
       `IPL ${s.irq.ipl} · VINT ${s.vdp.vint ? "pending" : "-"} · HINT ${s.vdp.hint ? "pending" : "-"} · bus owner ${s.busowner}`,
@@ -270,20 +253,10 @@ export const MD = {
       `pad 1: ${heldNames(s.pad, "genesis")} · TMSS ${s.tmss ? "unlocked" : "locked"}`,
       `frame ${s.frame} · line ${s.scanline} · pixel ${s.pixel}`,
     ];
-    return [
-      { title: "68000", html: `<table class="dbg-table">${rows.join("")}</table>` },
-      { title: "Registers", html: `<div class="dbg-regs">${regs.join("")}</div>` },
-      { title: "System", html: `<pre class="dbg-pre">${esc(system.join("\n"))}</pre>` },
-    ];
+    return [...m68kSections(s.cpu, p?.cpu), { title: "System", html: `<pre class="dbg-pre">${esc(system.join("\n"))}</pre>` }];
   },
-  /** The instruction's line the strongest, the prefetched one's faintly. */
-  sourceLines(s) {
-    const bars = [];
-    if (main(s.cpu.next) !== undefined) bars.push([s.cpu.next.line, "dbg-s1"]);
-    if (main(s.cpu.instr) !== undefined) bars.push([s.cpu.instr.line, "dbg-s4"]);
-    return bars;
-  },
-  focusLine: (s) => main(s.cpu.instr) ?? main(s.cpu.next),
+  sourceLines,
+  focusLine,
   position: (s) => `frame ${s.frame} · line ${s.scanline}`,
   hereSkip: ["68k", "bus"],
   stopWindow: () => null,

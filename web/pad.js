@@ -1,5 +1,5 @@
-// Port 1's digital pad in the debugger: the keyboard, a gamepad and the on-screen buttons all
-// press it. The buttons are a mask, 1 = pressed, in the machine's own order: one table per
+// Port 1's digital pad in the debugger (on the Amiga, the joystick in port 2): the keyboard, a
+// gamepad and the on-screen buttons all press it. The buttons are a mask, 1 = pressed, in the machine's own order: one table per
 // machine gives its buttons, keys, gamepad mapping and on-screen layout, and every function takes
 // the machine (`kind`, "psx" when left out) last.
 
@@ -36,6 +36,15 @@ export const PADS = {
     never: [],
     layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"],
       ["A", "A", "Z"], ["B", "B", "X"], ["C", "C", "C"], ["Start", "Start", "Enter"]],
+  },
+  // the Amiga's joystick in port 2: 5 bits in the order of the machine's input mask
+  // (crates/necro-vm/src/amiga/input.rs: UP 1, DOWN 2, LEFT 4, RIGHT 8, FIRE 16)
+  amiga: {
+    buttons: ["Up", "Down", "Left", "Right", "Fire"],
+    keys: { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", KeyZ: "Fire" },
+    gamepad: ["Fire", null, null, null, null, null, null, null, null, null, null, null, "Up", "Down", "Left", "Right"],
+    never: [],
+    layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"], ["Fire", "FIRE", "Z"]],
   },
 };
 

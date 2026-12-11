@@ -55,3 +55,15 @@ test("pad: the Mega Drive's 3-button pad has its own buttons and keys", () => {
   assertEqual((padHtml("genesis").match(/data-button=/g) || []).length, 8, "8 buttons");
   assertEqual(gamepadButtons(gp([0, 9]), "genesis"), bit("A", "genesis") | bit("Start", "genesis"), "gamepad A and Start");
 });
+
+test("pad: the Amiga's joystick has its own bits and keys", () => {
+  assertEqual(bit("Up", "amiga"), 1, "Up is bit 0");
+  assertEqual(bit("Fire", "amiga"), 16, "Fire is bit 4");
+  assertEqual(heldNames(5, "amiga"), "Up Left", "names");
+  const p = padInput("amiga");
+  p.key("ArrowRight", true);
+  p.key("KeyZ", true);
+  assertEqual(p.held(), 8 | 16, "Right and Fire");
+  assertEqual(gamepadButtons(gp([0]), "amiga"), bit("Fire", "amiga"), "a gamepad's button 0 is Fire");
+  assertEqual((padHtml("amiga").match(/data-button=/g) || []).length, 5, "five on-screen buttons");
+});
