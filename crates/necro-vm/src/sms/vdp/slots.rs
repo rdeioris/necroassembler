@@ -8,7 +8,7 @@
 //! - **Not rendering** (`BLANK`): a refresh and a CPU slot alternating, 85 CPU slots.
 //! - **The TMS9918 modes, rendering** (`LEGACY`, Graphic I and II, Multicolor): no capture of the
 //!   Master System's VDPs in these modes was published, so `MODE4`'s layout is kept with the TMS9918's
-//!   fetches in its slots (ESTIMATE, to move to `timing.rs` at consolidation): the first sprite block
+//!   fetches in its slots (ESTIMATE, listed in `timing.rs`): the first sprite block
 //!   fetches the next line's four sprites (each its X, pattern number and colour, then its pattern
 //!   row's left and right bytes: the TMS9918A data manual's four sprites a line), the second sprite
 //!   block is free for the CPU, the Y slots check one sprite each (sprites 0-31), and each column's
@@ -18,7 +18,8 @@
 //! - **Text** (`TEXT`): forty columns of six pixels, each a name and a pattern slot and a CPU slot
 //!   (column k's name at slot 3k - 2, its row ready eight pixels before its first, `8 + 6k`), the
 //!   other 51 slots refresh and CPU alternating as on a blank line: 65 CPU slots, at most 4 slots
-//!   (8 pixels, 1.5 µs) apart, within the manual's 2 µs for Text mode. ESTIMATE, as `LEGACY`. The
+//!   (8 pixels, 1.5 µs) apart, within the manual's 2 µs for Text mode. ESTIMATE, as `LEGACY`
+//!   (`timing::TEXT_FIRST_SLOT`). The
 //!   invalid text mode (`legacy.rs`) takes it too; Text has no sprites, so no sprite slots.
 //!
 //! A line's fetches run from its first sprite Y slot (`PHASE_START_PIXEL`, the end of the line
@@ -146,8 +147,7 @@ const fn legacy() -> [Slot; SLOTS] {
     t
 }
 
-/// The first slot of Text's column 0: column k's name is at slot `TEXT_FIRST_SLOT + 3k` (mod 171).
-pub const TEXT_FIRST_SLOT: usize = SLOTS - 2;
+pub use super::super::timing::TEXT_FIRST_SLOT;
 
 const fn text() -> [Slot; SLOTS] {
     let mut t = blank();

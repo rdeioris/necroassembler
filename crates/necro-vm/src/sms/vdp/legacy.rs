@@ -153,11 +153,7 @@ pub const TMS_PALETTE: [u8; 16] = [
     0x3F, // 15 white
 ];
 
-/// Text's first pixel: 8 pixels of backdrop at each side of its 240 (ESTIMATE, see above; to move
-/// to `timing.rs` at consolidation).
-pub const TEXT_LEFT: usize = 8;
-/// The early clock bit's shift (the TMS9918A data manual: 32 pixels).
-pub const EARLY_CLOCK_SHIFT: isize = 32;
+pub use crate::sms::timing::{EARLY_CLOCK_SHIFT, TEXT_LEFT};
 
 /// `Picture::spr`'s bit in the TMS9918 modes: a sprite's 1 bit is here (its colour may be 0).
 pub const SPRITE_PRESENT: u8 = 0x20;
@@ -396,6 +392,23 @@ mod tests {
     use crate::sms::options::{Options, Video};
     use crate::sms::timing::lines;
     use crate::{Reader, Trace, Writer};
+
+    #[test]
+    fn the_first_frame_finds_no_sprites_the_start_missed() {
+        // Graphic I, the display on from the first tick, sprite 0's Y $D0 ending the list and the
+        // others' 0 (on line 1): the start is in the middle of line 0's fetch line, past sprites
+        // 0-7's Y slots, so its search would find sprites 8-11 and a false fifth, 12
+        for model in [Model::Sms1, Model::Sms2, Model::Gg] {
+            let mut v = vdp(model, 0x00, 0x40);
+            v.vram.write8(0x3F00, 0xD0);
+            let mut t = Trace::default();
+            for c in 0..lines(v.opts.video) as u64 * 228 {
+                v.tick(&mut t, c);
+                assert_eq!(v.status & 0x40, 0, "{model:?}: no fifth sprite, cycle {c}");
+            }
+            assert_eq!(v.status & 0x1F, 0, "{model:?}: the search ends at sprite 0's $D0");
+        }
+    }
 
     fn vdp(model: Model, r0: u8, r1: u8) -> Vdp {
         let mut v = Vdp::new(Options { model, ..Options::default() });

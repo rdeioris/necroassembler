@@ -162,7 +162,8 @@ impl Vdp {
             raised: 0,
             last_reg: None,
             frame: PagedMem::new(FB_SIZE),
-            pic: Picture::default(),
+            // the fetch line in progress started on the reset VDP, its display off: no search
+            pic: Picture { search_done: true, ..Picture::default() },
             pending: None,
             lost: false,
         }

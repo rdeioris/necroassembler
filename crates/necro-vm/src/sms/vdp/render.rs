@@ -89,10 +89,7 @@ pub const FROM_BACKDROP: u16 = 0;
 pub const FROM_BACKGROUND: u16 = 1 << 14;
 pub const FROM_SPRITE: u16 = 2 << 14;
 
-/// The Game Gear's window: the active display's pixels and lines its LCD shows, 160 × 144 centred
-/// in the 256 × 192 (SMS Power's Game Gear notes). To move to `timing.rs` at consolidation.
-pub const GG_WINDOW_X: std::ops::Range<u16> = 48..208;
-pub const GG_WINDOW_Y: std::ops::Range<u16> = 24..168;
+pub use super::super::timing::{GG_WINDOW_X, GG_WINDOW_Y};
 
 /// Where register 8 is latched for a line: as its first name fetch starts.
 pub const H_SCROLL_LATCH: u16 = FIRST_NAME_PIXEL;
@@ -341,10 +338,16 @@ impl Vdp {
         (if self.regs[1] & 0x02 != 0 { 16 } else { 8 }) << (self.regs[1] & 1)
     }
 
-    /// A fetch line starts: its sprite search starts, for the line after it if that is active.
+    /// A fetch line starts: its sprite search starts, for the line after it if that is active and
+    /// the fetch line renders. One that starts while not rendering (the display off) searches
+    /// nothing, even if the display comes on during it (ESTIMATE: nothing documents what a search
+    /// whose first Y slots weren't taken does; this keeps a line from finding the sprites after the
+    /// ones it missed, a false fifth or ninth sprite included). `Vdp::new` starts in the middle of
+    /// such a fetch line, the reset VDP's display being off.
     pub(super) fn start_search(&mut self) {
         self.pic.found_n = 0;
-        self.pic.search_done = next_line(self.fetch_line(), self.opts.video) >= self.height();
+        let fetch = self.fetch_line();
+        self.pic.search_done = !self.renders(fetch) || next_line(fetch, self.opts.video) >= self.height();
     }
 
     /// A sprite Y slot: sprites 2N and 2N + 1 checked against the line after the fetch line.

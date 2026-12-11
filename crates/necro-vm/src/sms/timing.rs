@@ -150,6 +150,71 @@ pub const BLANK_CPU_EVERY: usize = 2;
 /// places. `slots.rs`'s tests and `vdp_access.s` pin it.
 pub const ACCESS_SETUP_PIXELS: u8 = 7;
 
+/// Text's first column: column k's name is fetched at slot `TEXT_FIRST_SLOT + 3k` (mod 171), its
+/// pattern row in the next slot and the CPU's after it, so column k's row is ready 8 pixels before
+/// its first, `TEXT_LEFT + 6k`. ESTIMATE: no capture of the Master System's VDPs in the TMS9918
+/// modes was published; the TMS9918A data manual gives only the access windows (2 µs in Text),
+/// which this layout keeps (`slots.rs`'s `TEXT`).
+pub const TEXT_FIRST_SLOT: usize = PIXELS_PER_LINE as usize / 2 - 2;
+
+// ---------------------------------------------------------------- the picture
+
+/// Text's first pixel in the 256-pixel active display: its forty 6-pixel columns are 240 pixels,
+/// with 8 of backdrop at each side. ESTIMATE: the TMS9918A data manual draws Text's 240 pixels
+/// centred and gives no pixel count for the sides (`legacy.rs`).
+pub const TEXT_LEFT: usize = 8;
+/// The TMS9918 sprites' early clock bit moves a sprite this many pixels left (the TMS9918A data
+/// manual: 32 pixels); register 0 bit 3 a further 8 (msvdp.txt), as in mode 4.
+pub const EARLY_CLOCK_SHIFT: isize = 32;
+/// The Game Gear's window: the active display's pixels and lines its LCD shows, 160 × 144 centred
+/// in the 256 × 192 (SMS Power's Game Gear notes; msvdp.txt section 14). ESTIMATE in the 224-line
+/// mode, where it stays at lines 24-167: msvdp.txt says the GG's resolution "is fixed and does not
+/// change", not where the window sits (`render.rs`).
+pub const GG_WINDOW_X: std::ops::Range<u16> = 48..208;
+pub const GG_WINDOW_Y: std::ops::Range<u16> = 24..168;
+
+// ---------------------------------------------------------------- sound
+
+/// The PSG's level in the mix, in sixteenths of its centred output (±4096 a channel at volume 0),
+/// so ±1280 a channel. ESTIMATE: the Mega Drive's value (`genesis::timing::PSG_LEVEL`, between
+/// MAME's and BlastEm's there) as a start, until Task 26 measures MAME's `smsj` (`sound.rs`).
+pub const PSG_LEVEL: i32 = 5;
+/// The YM2413's sum of 9-bit levels to the 16-bit sample: 7 puts its loudest output (±4608, every
+/// slot at full scale) just inside 16 bits, a melodic channel at full volume at ±1785, a little
+/// above a PSG channel. ESTIMATE, as `PSG_LEVEL`.
+pub const FM_GAIN: i32 = 7;
+/// Ticks per pulse of the C-Sync counter port $F2's bits 7-5 read (`sound.rs`): a pulse a line,
+/// counted from 0 at power on. ESTIMATE: the vertical sync's equalising and serration pulses,
+/// which C-Sync also carries, are not counted, and nothing documents the counter's power-on value.
+/// No program relies on it.
+pub const CSYNC_PULSE_TICKS: u32 = TICKS_PER_LINE;
+
+// ---------------------------------------------------------------- estimates kept with their code
+//
+// Some ESTIMATEs are tables or rules rather than numbers, and stay where they are used; each is
+// marked ESTIMATE there with its reason:
+//
+// - `vdp/slots.rs`: `LEGACY`, the TMS9918 modes' slots (mode 4's capture with the TMS9918's
+//   fetches in its places: four sprites in the first sprite block, the second the CPU's, a sprite
+//   a Y slot, each column's pattern then colour byte) and `TEXT` (`TEXT_FIRST_SLOT` above): no
+//   capture of these modes was published.
+// - `vdp/render.rs`: mode 4's sprite search skips the lines past the active display; the
+//   315-5124's pattern mask lands on the number's bits 7 and 6; the collision flag is set under
+//   the left column blank too; register 0 bit 3, the zoom and the size are taken when the line's
+//   sprites are laid out; a fetch line that starts while not rendering searches no sprites (the
+//   start's included: `Vdp::new`).
+// - `vdp/legacy.rs`: which TMS9918 mode each undocumented M1-M3 mix is; the invalid text mode drawn
+//   as Text in CRAM's colours; Graphic II's register 3 and 4 masks on every model; the fifth
+//   sprite field's number without a fifth sprite (the last sprite checked); a collision whatever
+//   the sprites' colours; the 315-5124's TMS9918 palette as the 315-5246's (`TMS_PALETTE`).
+// - `mapper.rs`: the cartridge RAM over $C000 is its first 16 KB, whatever $FFFC bit 2 says.
+// - `bus.rs`: the first Master System's open bus on ports $00-$3F reads $FF, as the Master
+//   System II's.
+// - `chips/ym2413/`: a write takes effect at once; a modulator's slot gives the DAC 0; the LFOs'
+//   and the noise's power-on values; the rhythm sounds' phase details the die notes leave open;
+//   when the test register's bits take hold; the order of the envelope's steps inside a sample
+//   (mod.rs and slot.rs).
+
 /// Lines per frame for `video`.
 pub fn lines(video: Video) -> u32 {
     match video {

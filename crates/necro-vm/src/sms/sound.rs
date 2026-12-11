@@ -38,12 +38,11 @@
 //! register answers with the I/O chip disabled, and without the FM unit the read is the pads' port
 //! $DD, $FF while the I/O chip is disabled, and the check fails.
 //!
-//! ESTIMATE: the C-Sync counter counts one pulse a line from 0 at power on (`cycle / 228`); the
-//! vertical sync's equalising and serration pulses, which C-Sync also carries, are not counted, and
-//! nothing documents its power-on value. No program relies on it.
+//! ESTIMATE (`timing::CSYNC_PULSE_TICKS`): the C-Sync counter counts one pulse a line from 0 at
+//! power on (`cycle / 228`).
 //!
-//! ESTIMATE: [`PSG_LEVEL`] and [`FM_GAIN`], the chips' levels against each other, until Task 26
-//! measures MAME's and BlastEm's (they move to `timing.rs` then).
+//! ESTIMATE: [`PSG_LEVEL`] and [`FM_GAIN`] (`timing.rs`), the chips' levels against each other,
+//! until Task 26 measures MAME's and BlastEm's.
 //!
 //! # The lanes
 //!
@@ -61,16 +60,7 @@ use crate::{Component, Lane, Reader, Trace, Writer};
 /// Ticks per audio sample: the YM2413's (`timing::SAMPLE_TICKS`).
 pub const SAMPLE_TICKS: u64 = super::timing::SAMPLE_TICKS as u64;
 
-/// The PSG's level in the mix, in sixteenths of its centred output (±4096 a channel at volume 0),
-/// so ±1280 a channel. ESTIMATE: the Mega Drive's value (`genesis::timing::PSG_LEVEL`, between
-/// MAME's and BlastEm's there) as a start; Task 26 measures MAME's `smsj` and moves this to
-/// `timing.rs`.
-pub const PSG_LEVEL: i32 = 5;
-
-/// The YM2413's sum of 9-bit levels to the 16-bit sample: 7 puts its loudest output (±4608, every
-/// slot at full scale) just inside 16 bits, a melodic channel at full volume at ±1785, a little
-/// above a PSG channel. ESTIMATE, as [`PSG_LEVEL`].
-pub const FM_GAIN: i32 = 7;
+pub use super::timing::{FM_GAIN, PSG_LEVEL};
 
 /// The C-Sync counter's bits in $F2's read: D7, D6 and D5 are its bits 11, 7 and 3.
 const CSYNC_BITS: [(u32, u8); 3] = [(11, 7), (7, 6), (3, 5)];
@@ -225,7 +215,7 @@ impl Sound {
     /// A read of $F2 at tick `cycle`: bits 1-0 as written, bits 4-2 0, bits 7-5 the C-Sync
     /// counter's (see the module doc).
     pub fn control_read(&self, cycle: u64) -> u8 {
-        let csync = (cycle / super::timing::TICKS_PER_LINE as u64) as u32 & 0xFFF;
+        let csync = (cycle / super::timing::CSYNC_PULSE_TICKS as u64) as u32 & 0xFFF;
         CSYNC_BITS.iter().fold(self.control, |v, &(bit, d)| v | ((csync >> bit & 1) as u8) << d)
     }
 }
