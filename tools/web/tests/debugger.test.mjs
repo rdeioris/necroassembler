@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { necro, check, test, assert, assertEqual } from "../harness.mjs";
+import { AMIGA } from "../../../web/amiga-view.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const hex8 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(8, "0");
@@ -274,4 +275,110 @@ test("debugger (Mega Drive): the pad is recorded and replayed", () => {
   assertEqual(s0.cpu.d[7].slice(-2), "00", "nothing read");
   assertEqual(ballPal(none), "0000", "the ball's palette unchanged");
   none.free();
+});
+
+function amigaSession(example = "copperlist") {
+  const r = check("amiga", readFileSync(join(root, `examples/amiga/${example}.s`), "utf8"));
+  const listing = necro.Debugger.listing("amiga", r.bytes, r.listing);
+  return { r, listing, d: necro.Debugger.load("amiga", r.bytes, listing, {}) };
+}
+
+test("debugger (Amiga): loads, runs to a custom register write, steps back", () => {
+  const lanes = necro.Debugger.lanes("amiga");
+  assertEqual(lanes[0], "68k", "first lane");
+  assert(lanes.includes("Paula") && lanes.includes("Audio"), "Paula and Audio lanes");
+  assertEqual(necro.Debugger.spaces("amiga").join(), "cpu,chip,rom,custom,frame,slots", "spaces");
+  const { d } = amigaSession("copperlist");
+  d.set_breakpoints(["custom:180"]);
+  const res = JSON.parse(d.run(3_000_000));
+  assertEqual(res.stop?.kind, "breakpoint", "stopped");
+  assertEqual(res.stop.text, "COLOR00 (180) written", "the register");
+  const s = JSON.parse(d.state());
+  assertEqual(s.machine, "amiga", "machine");
+  assertEqual(typeof s.copper.state, "string", "the copper's state");
+  const back = d.step_instr(-1);
+  assert(back < res.cycle, "stepped back");
+  // the copper runs its list from just after: its first MOVEs are in the window from 2,000
+  // cycles before to a little past the instruction (the first COLOR00 MOVE is after `back`)
+  const ev = JSON.parse(d.events(back - 2000, back + 400, ["copper", "custom", "slots"], 200));
+  assert(ev.points.some((x) => x.lane === "copper"), "a copper point");
+  assertEqual(Array.from(d.memory(0, 4, "rom")), [0x00, 0x08, 0x00, 0x00], "the ROM's first long");
+  d.free();
+});
+
+test("debugger (Amiga): every event kind is one the description knows", () => {
+  const { d } = amigaSession("copper");
+  d.run(300_000);
+  const ev = JSON.parse(d.events(150_000, 290_000, necro.Debugger.lanes("amiga"), 5000));
+  assertEqual(ev.too_wide, false, "too_wide");
+  const known = new Set(AMIGA.kinds.map((k) => k[0]));
+  known.add("many"); // the timeline's merge of several events into one run
+  assert(ev.runs.length > 0, "runs");
+  for (const x of [...ev.runs, ...ev.points]) assert(known.has(x.kind), `unknown kind ${x.kind} (${x.lane})`);
+  d.free();
+});
+
+test("debugger (Amiga): the audio log has a stereo sample every 161 cycles", () => {
+  const { d } = amigaSession("audio");
+  d.run(161 * 1000);
+  assertEqual(d.audio(0, 161 * 1000).length, 2000, "two values a sample");
+  d.free();
+});
+
+test("debugger (Amiga): the joystick and the mouse are recorded and replayed", () => {
+  const sprites = (d) => JSON.parse(d.state()).denise.sprites;
+  const start = () => {
+    const { d } = amigaSession("input");
+    // the setup is done when the main loop first reads JOY1DAT; the inputs start after it
+    d.set_breakpoints(["read:DFF00C-DFF00D"]);
+    assertEqual(JSON.parse(d.run(3_000_000)).stop?.kind, "breakpoint", "reached the loop");
+    d.set_breakpoints([]);
+    return d;
+  };
+  // 5 frames on (frames are 140,000 cycles), at a cycle when the sprite lists have been read
+  const AT = 760_000;
+  const live = start();
+  const from = live.cycle();
+  live.input(1, 8); // joystick: right
+  live.input(0, 20); // mouse: +20, 0
+  live.run(AT);
+  assertEqual(live.cycle(), from + AT, "ran on");
+  const l = JSON.parse(live.state());
+  assertEqual(l.input.joystick, ["right"], "the joystick");
+  assertEqual(l.input.mouse_x, 20, "the mouse");
+  live.free();
+  // no input at the same cycle
+  const none = start();
+  none.run(AT);
+  assertEqual(none.cycle(), from + AT, "the same cycle");
+  const n = JSON.parse(none.state());
+  assert(JSON.stringify(n.denise.sprites) !== JSON.stringify(l.denise.sprites), "the input moved the sprites");
+  assertEqual(n.input.joystick, [], "no joystick");
+  none.free();
+  // replayed: back before the inputs, then forward again from the recording alone
+  const d = start();
+  d.input(1, 8);
+  d.input(0, 20);
+  d.run(AT);
+  d.seek(from - 100_000);
+  assertEqual(JSON.parse(d.state()).input.mouse_x, 0, "not moved yet");
+  d.seek(from + AT);
+  const r = JSON.parse(d.state());
+  assertEqual(r.cpu, l.cpu, "the same cpu");
+  assertEqual(r.denise.sprites, l.denise.sprites, "the same sprites");
+  assertEqual(r.input, l.input, "the same input");
+  assertEqual(sprites(d), l.denise.sprites, "and again");
+  d.free();
+});
+
+test("debugger (Amiga): no VS Code description, listings at the hunks' addresses", () => {
+  let threw = "";
+  try { necro.Debugger.describe("amiga"); } catch (e) { threw = String(e); }
+  assert(threw.includes("amiga"), "describe throws: " + threw);
+  const { listing } = amigaSession("copperlist");
+  assert(listing.length > 0, "a listing");
+  for (const e of listing) assert(e.address >= 0x20000, `address ${e.address.toString(16)} below the hunks' load address`);
+  let err = "";
+  try { necro.Debugger.load("nes", new Uint8Array(4), [], {}); } catch (e) { err = String(e); }
+  assert(err.includes("amiga"), "the known targets name amiga: " + err);
 });

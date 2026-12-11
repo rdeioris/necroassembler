@@ -313,6 +313,38 @@ test("session: the Amiga's line breakpoints are at runtime addresses", () => {
   h.s.close();
 });
 
+test("session: the Amiga's session and description", () => {
+  const h = amiga();
+  h.s.restart();
+  h.s.stepInstr(1);
+  h.flush();
+  const st = h.s.state;
+  assertEqual(st.machine, "amiga", "machine");
+  const titles = AMIGA.cpuSections(st, null).map((x) => x.title);
+  assert(titles.length > 0 && titles.every((t) => typeof t === "string"), "sections: " + titles);
+  assert(AMIGA.position(st).startsWith("frame "), "position");
+  h.s.close();
+});
+
+test("session: a pc breakpoint on the Amiga stops after the line's instruction", () => {
+  const h = amiga();
+  h.s.restart();
+  const line = lineOf(h.r, h.r.symbols.loop); // the main loop's `bsr wait_frame`
+  h.s.toggleBreakpoint(line);
+  const [[, address]] = h.last("breakpoints");
+  h.s.run();
+  h.flush();
+  const stop = h.last("stop");
+  assertEqual(stop?.kind, "breakpoint", "stopped");
+  assertEqual(stop.text, "breakpoint at " + hex6(address), "where");
+  const cpu = h.last("refresh").s.cpu;
+  // the stop is after the line's `bsr`: its instruction is done and the subroutine's first one
+  // (wait_frame's) is the one running, as on the Mega Drive
+  assertEqual(cpu.instr?.pc, hex6(h.r.symbols.wait_frame + (address - h.r.symbols.loop)), "wait_frame's first instruction runs");
+  assert(cpu.instr.line !== line, "not the line's own instruction");
+  h.s.close();
+});
+
 test("session: the joystick is port 1 on the Amiga", () => {
   const h = amiga();
   h.s.restart();
