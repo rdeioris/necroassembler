@@ -210,7 +210,7 @@ fn every_test_program_finishes_cleanly_and_their_timings_together() {
             ticks += 1;
             assert_eq!(m.halted(), None, "{name}");
             if let Some(what) = &m.sys.happened.unmapped {
-                panic!("{name} at cycle {}, PC {:06X}: {what}", m.cycle(), m.instr_pc());
+                panic!("{name} at cycle {}, PC {:06X}: {what}", m.cycle(), m.cpu.instr_pc() & 0xFF_FFFF);
             }
         }
         let w = |at: usize| word(&m, at);
@@ -508,13 +508,13 @@ fn balanced(json: &str) -> bool {
 
 #[test]
 fn the_state_json_describes_the_whole_machine() {
-    use necro_vm::amiga::state::state_json;
     let m = run_frames("examples/amiga/copperlist.s", 2);
-    let s = state_json(&m, &|_| Some(7));
+    let s = m.state_json(&|_| Some(("main.s".to_string(), 7)));
     assert!(balanced(&s), "{s}");
     #[rustfmt::skip]
     let keys = [
-        "machine", "cpu", "d", "a", "usp", "ssp", "sr", "flags", "pc", "ird", "irc", "instr", "line", "bus", "wait",
+        "machine", "frame", "scanline", "pixel", "cpu", "d", "a", "usp", "ssp", "sr", "flags", "pc", "ird", "irc",
+        "instr", "next", "exception", "file", "line", "bus", "wait", "halted", "pad",
         "beam", "v", "h", "lof", "dmacon", "owner", "copper", "state", "waiting_for", "blitter", "busy", "zero", "x",
         "y", "channel", "denise", "bplcon0", "bplcon1", "bplcon2", "diw", "ddf", "colors", "sprites", "paula",
         "intena", "intreq", "channels", "cia_a", "cia_b", "tod", "icr", "mask", "overlay", "input",
@@ -570,7 +570,7 @@ fn breakpoints_stop_on_paula_sources_copper_fetches_blits_and_lines() {
     // once BBUSY reads set, the state shows the channel it runs next: D's cycle or the idle one
     tl.m.breakpoints.clear();
     tl.run(4);
-    let s = necro_vm::amiga::state::state_json(&tl.m, &|_| None);
+    let s = tl.m.state_json(&|_| Some(("main.s".to_string(), 7)));
     assert!(s.contains(r#""busy":true"#) && s.contains(r#""use":"D""#), "{s}");
     assert!(s.contains(r#""channel":"D""#) || s.contains(r#""channel":"-""#), "{s}");
 }

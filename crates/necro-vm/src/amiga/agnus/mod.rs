@@ -204,6 +204,8 @@ pub struct Agnus {
     pub lof: bool,
     /// Interlace (BPLCON0 bit 2): frames alternate long and short.
     pub lace: bool,
+    /// Frames begun since power-on (the debugger's frame number).
+    pub frames: u64,
     /// DMACON's writable bits.
     pub dmacon: u16,
     /// This CCK's owner.
@@ -234,6 +236,7 @@ impl Agnus {
             h: 0,
             lof: true,
             lace: false,
+            frames: 0,
             dmacon: 0,
             owner: Owner::Free,
             slots: PagedMem::new(SLOT_MAP),
@@ -323,6 +326,7 @@ impl Agnus {
             self.v = 0;
             self.lof = !self.lace || !self.lof;
             events.new_frame = true;
+            self.frames += 1;
             events.request |= int::VERTB;
             // ESTIMATE: vAmiga (Task 24): the copper restarts at COP1LC with its first fetch due
             // (Fetch1) from line 0, h 0
@@ -445,6 +449,7 @@ impl Component for Agnus {
         w.u16(self.v);
         w.u16(self.h);
         w.bool(self.lof);
+        w.u64(self.frames);
         w.bool(self.lace);
         w.u16(self.dmacon);
         w.u8(self.owner.code());
@@ -459,6 +464,7 @@ impl Component for Agnus {
         self.v = r.u16();
         self.h = r.u16();
         self.lof = r.bool();
+        self.frames = r.u64();
         self.lace = r.bool();
         self.dmacon = r.u16();
         self.owner = Owner::from_code(r.u8());
@@ -505,6 +511,19 @@ mod tests {
             frames += e.new_frame as usize;
         }
         (vertb, lines, frames)
+    }
+
+    #[test]
+    fn frames_counts_the_frames_begun_and_is_saved() {
+        use crate::amiga::timing::{TICKS_PER_CCK, TICKS_PER_FRAME};
+        let mut a = Agnus::new();
+        let (_, _, frames) = run(&mut a, (2 * TICKS_PER_FRAME / TICKS_PER_CCK) as usize);
+        assert_eq!((frames, a.frames), (2, 2));
+        let mut w = Writer::new();
+        a.save(&mut w);
+        let mut b = Agnus::new();
+        b.restore(&mut Reader::new(&w.buf));
+        assert_eq!(b.frames, 2);
     }
 
     /// Puts the beam so that the next CCK is at `(v, h)`.

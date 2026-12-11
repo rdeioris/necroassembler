@@ -15,16 +15,25 @@ pub const VDP_FIFO_FULL: &str = "VDP FIFO full";
 pub const VDP_READ: &str = "VDP read";
 /// An access to ROM or work RAM waiting for a DRAM refresh.
 pub const REFRESH: &str = "DRAM refresh (estimate)";
-/// The Amiga's: the DMA channel holding the colour clock the 68000 wanted, the CIAs' E clock, and
-/// an odd colour clock.
+// The Amiga's: the DMA channel holding the colour clock the 68000 wanted, the CIAs' E clock, and
+// an odd colour clock.
+/// An Amiga chip-bus access waiting while bitplane DMA holds the even colour clock.
 pub const BITPLANE_DMA: &str = "bitplane DMA";
+/// An Amiga chip-bus access waiting while the copper holds the even colour clock.
 pub const COPPER: &str = "copper";
+/// An Amiga chip-bus access waiting while the blitter holds the even colour clock.
 pub const BLITTER: &str = "blitter";
+/// An Amiga chip-bus access waiting while sprite DMA holds the colour clock.
 pub const SPRITE_DMA: &str = "sprite DMA";
+/// An Amiga chip-bus access waiting while audio DMA holds the colour clock.
 pub const AUDIO_DMA: &str = "audio DMA";
+/// An Amiga chip-bus access waiting while Agnus refreshes chip RAM.
 pub const CHIP_REFRESH: &str = "refresh";
+/// An Amiga chip-bus access waiting while disk DMA holds the colour clock.
 pub const DISK_DMA: &str = "disk DMA";
+/// An Amiga CIA access or interrupt acknowledge waiting for the E clock.
 pub const E_CLOCK: &str = "E clock";
+/// An Amiga chip-bus access waiting for the first tick of an even colour clock.
 pub const EVEN_CYCLE: &str = "even cycle";
 
 /// Every cause, in the order the snapshot saves them; "test" is the test bus's (`testbus`).

@@ -1,5 +1,6 @@
-//! Breakpoints, checked after every tick. An instruction address breaks on the tick its program
-//! starts (the 68000 is about to run it); a memory range when the 68000 reads or writes in it;
+//! Breakpoints, checked after every tick. An instruction address breaks on the tick the
+//! instruction there retires (its effects are done), as on the Mega Drive and the PlayStation; a
+//! memory range when the 68000 reads or writes in it;
 //! the others on what the system reports for the tick (`bus::Happened`). Unmapped accesses only
 //! break when asked: Amiga programs read open bus on purpose often enough.
 
@@ -9,7 +10,7 @@ use super::Amiga;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Breakpoint {
-    /// An instruction starts here (24 bits).
+    /// The instruction here retires (24 bits).
     Pc(u32),
     /// The 68000 reads in this inclusive range.
     Read(u32, u32),
@@ -82,17 +83,16 @@ impl Breakpoint {
         })
     }
 
-    /// Why it stops at this tick, if it does. `started` is true on the tick an instruction's
-    /// program starts.
+    /// Why it stops at this tick, if it does.
     // kept out of line: it is only called while breakpoints are set, and inlined it slows the tick
     #[inline(never)]
-    pub fn hit(&self, m: &Amiga, started: bool) -> Option<String> {
+    pub fn hit(&self, m: &Amiga) -> Option<String> {
         let h = &m.sys.happened;
         let inside = |a: u32, lo: u32, hi: u32| ((lo & 0xFF_FFFF)..=(hi & 0xFF_FFFF)).contains(&a);
         match *self {
             Breakpoint::Pc(a) => {
-                let pc = m.cpu.ird_pc & 0xFF_FFFF;
-                (started && pc == a & 0xFF_FFFF).then(|| format!("breakpoint at {pc:06X}"))
+                let a = a & 0xFF_FFFF;
+                (m.cpu.retired.map(|pc| pc & 0xFF_FFFF) == Some(a)).then(|| format!("breakpoint at {a:06X}"))
             }
             Breakpoint::Read(lo, hi) => match h.read {
                 Some((a, _)) if inside(a, lo, hi) => Some(format!("read at {a:06X}")),
@@ -105,7 +105,7 @@ impl Breakpoint {
                 }
                 _ => None,
             },
-            Breakpoint::Custom(off) => (h.custom_write == Some(off)).then(|| {
+            Breakpoint::Custom(off) => (h.custom_write.map(|w| w.offset) == Some(off)).then(|| {
                 let name = super::custom::reg(off).map_or("?", |r| r.name);
                 format!("{name} ({off:03X}) written")
             }),
@@ -140,6 +140,7 @@ impl Breakpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mem::be16;
     use crate::{Machine, Stop, Timeline};
 
     #[test]
@@ -172,22 +173,24 @@ mod tests {
     }
 
     #[test]
-    fn stops_where_an_instruction_starts_and_on_writes() {
+    fn stops_where_an_instruction_retires_and_on_writes() {
         // moveq #5,d0 ; move.w d0,$100.w ; move.w d0,$DFF180 ; bra.s *
         let code = [0x70, 0x05, 0x31, 0xC0, 0x01, 0x00, 0x33, 0xC0, 0x00, 0xDF, 0xF1, 0x80, 0x60, 0xFE];
         let mut t = Timeline::new(machine(&code));
         t.m.breakpoints = vec![Breakpoint::Pc(0xFC_0012)];
         let Some(Stop::Breakpoint(why)) = t.run(1000) else { panic!() };
-        assert!(why.contains("FC0012"), "{why}");
-        assert_eq!(t.m.cpu.opcode(), Some(0x31C0));
-        assert_eq!(t.m.cpu.d[0], 5);
+        assert_eq!(why, "breakpoint at FC0012");
+        assert_eq!(t.m.cpu.retired.map(|pc| pc & 0xFF_FFFF), Some(0xFC_0012));
+        assert_eq!(be16(&t.m.sys.chip, 0x100), 5, "the move.w has written");
+        // a fresh run for the write breakpoint: the move.w's write is already done above
+        let mut t = Timeline::new(machine(&code));
         t.m.breakpoints = vec![Breakpoint::Write(0x100, 0x101)];
         let Some(Stop::Breakpoint(why)) = t.run(1000) else { panic!() };
         assert!(why.contains("000100"), "{why}");
         assert_eq!(t.m.sys.chip.read8(0x101), 5);
         t.m.breakpoints = vec![Breakpoint::Custom(0x180)];
         let Some(Stop::Breakpoint(why)) = t.run(1000) else { panic!() };
-        assert!(why.contains("COLOR00"), "{why}");
+        assert_eq!(why, "COLOR00 (180) written");
         assert_eq!(t.m.sys.custom[0x180 / 2], 5);
     }
 
@@ -197,8 +200,10 @@ mod tests {
         let mut t = Timeline::new(machine(&[0x60, 0xFE]));
         t.m.breakpoints = vec![Breakpoint::Pc(0xFC_0010)];
         let Some(Stop::Breakpoint(_)) = t.run(1000) else { panic!() };
+        assert_eq!(t.m.cpu.retired.map(|pc| pc & 0xFF_FFFF), Some(0xFC_0010));
         let first = t.m.cycle();
         let Some(Stop::Breakpoint(_)) = t.run(1000) else { panic!() };
+        assert_eq!(t.m.cpu.retired.map(|pc| pc & 0xFF_FFFF), Some(0xFC_0010));
         assert_eq!(t.m.cycle() - first, 10, "bra.s takes 10 clocks");
     }
 

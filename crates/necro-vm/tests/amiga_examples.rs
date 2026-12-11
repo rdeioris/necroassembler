@@ -9,6 +9,7 @@ mod amiga_common;
 use amiga_common::*;
 use necro_vm::amiga::timing::{FRAME_H, FRAME_W, TICKS_PER_FRAME};
 use necro_vm::amiga::Amiga;
+use necro_vm::m68k::causes::E_CLOCK;
 use necro_vm::{fnv64, Machine, Reader, Trace, Writer, FNV_START};
 
 /// Each example, the frames it runs, its frame buffer's hash then and its samples' hash where it
@@ -41,7 +42,7 @@ fn run_example(name: &str, frames: u64) -> (Amiga, Vec<i16>) {
             panic!("{name} halted at cycle {}: {h}", m.cycle());
         }
         if let Some(what) = &m.sys.happened.unmapped {
-            panic!("{name} at cycle {}, PC {:06X}: {what}", m.cycle(), m.instr_pc());
+            panic!("{name} at cycle {}, PC {:06X}: {what}", m.cycle(), m.cpu.instr_pc() & 0xFF_FFFF);
         }
         if let Some((l, r)) = m.take_sample() {
             samples.extend([l, r]);
@@ -132,7 +133,7 @@ fn run_until(m: &mut Amiga, frames: u64, what: &str, at: impl Fn(&Amiga) -> bool
 
 #[test]
 fn a_snapshot_in_a_cia_wait_or_a_blit_restores_exactly() {
-    let e_clock = |m: &Amiga| m.sys.wait_cause == Some("E clock");
+    let e_clock = |m: &Amiga| m.cpu.waiting == Some(E_CLOCK);
     for name in ["copper", "blitter"] {
         let rom = boot_rom(&assemble_amiga(&format!("examples/amiga/{name}.s")));
         let mut m = Amiga::new(&rom).unwrap();

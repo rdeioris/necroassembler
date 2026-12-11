@@ -1,25 +1,24 @@
-//! The Amiga's state at the cursor as JSON, for the debugger's panels: the 68000 (registers, SR
-//! and its flags by name, IRD and IRC, the instruction running and its source line, the bus cycle
-//! in progress and the real cause of a wait), the beam, DMACON by name and the owner of the
-//! current colour clock, the copper (its PC, state and the position a WAIT waits for), the
-//! blitter (registers decoded, progress and the channel it runs next), Denise (BPLCON0-2 decoded,
+//! The Amiga's state at the cursor as JSON, for the debugger's panels: the frame, scanline and
+//! low-res pixel the beam is at (`frame`, `scanline`, `pixel`), the 68000 (`cpu`, the shape the
+//! Mega Drive gives too: `crate::m68k::state`), the text of a halt (`halted`), the beam, DMACON by
+//! name and the owner of the current colour clock, the copper (its PC, state and the position a
+//! WAIT waits for), the blitter (registers decoded, progress and the channel it runs next), Denise (BPLCON0-2 decoded,
 //! the display window, the fetch window, the 32 colours, the 8 sprites), Paula (INTENA and INTREQ
-//! by name, the 4 audio channels), both CIAs (ports, timers, TOD, ICR and mask), the overlay and
-//! the controllers.
+//! by name, the 4 audio channels), both CIAs (ports, timers, TOD, ICR and mask), the overlay, the
+//! controllers, and the joystick's mask as a number (`pad`, what the session's pad reads).
 //!
 //! Every 68000 address is 24 bits, written as 6 hex digits; chip RAM pointers (19 bits) too.
 
 use super::agnus::copper::CopState;
 use super::agnus::dmacon;
 use super::agnus::sprites::SprState;
-use super::bus::HELD;
 use super::cia::Cia;
 use super::denise::{bplcon0, PF2PRI};
 use super::input::{DOWN, FIRE, LEFT, RIGHT, UP};
 use super::paula::{int, state as audio};
 use super::Amiga;
-use crate::json::{arr, hex, obj, str};
-use crate::m68k::bus::Kind;
+use crate::json::{arr, obj, str};
+use crate::m68k::state::cpu_json;
 use crate::Machine;
 
 const MASK: u32 = 0xFF_FFFF;
@@ -49,24 +48,6 @@ fn bits(v: u32, names: &[&str]) -> String {
     arr(names.iter().enumerate().filter(|(i, n)| !n.is_empty() && v >> i & 1 != 0).map(|(_, n)| str(n)))
 }
 
-/// SR's set flags by name, and the interrupt mask always: `S I=7 Z`.
-fn flags(sr: u16) -> String {
-    let mut f = vec![];
-    if sr & 0x8000 != 0 {
-        f.push("T".to_string());
-    }
-    if sr & 0x2000 != 0 {
-        f.push("S".to_string());
-    }
-    f.push(format!("I={}", sr >> 8 & 7));
-    for (bit, name) in [(4, "X"), (3, "N"), (2, "Z"), (1, "V"), (0, "C")] {
-        if sr >> bit & 1 != 0 {
-            f.push(name.to_string());
-        }
-    }
-    f.join(" ")
-}
-
 /// DMACON(R)'s bits by number.
 const DMACON_NAMES: [&str; 15] = [
     "AUD0EN", "AUD1EN", "AUD2EN", "AUD3EN", "DSKEN", "SPREN", "BLTEN", "COPEN", "BPLEN", "DMAEN", "BLTPRI", "", "",
@@ -75,63 +56,6 @@ const DMACON_NAMES: [&str; 15] = [
 
 /// The 8520's interrupt sources (ICR and its mask) by bit.
 const ICR_NAMES: [&str; 5] = ["TA", "TB", "ALRM", "SP", "FLG"];
-
-fn cpu_json(m: &Amiga, line_of: &dyn Fn(u32) -> Option<u32>) -> String {
-    let cpu = &m.cpu;
-    let sys = &m.sys;
-    let line = |pc: u32| line_of(pc & MASK).map_or_else(null, |l| l.to_string());
-    let instr = match cpu.opcode() {
-        None => null(),
-        Some(op) => {
-            let pc = m.instr_pc();
-            obj(&[("pc", h6(pc)), ("text", str(&cpu.instr_text(op, sys))), ("line", line(pc))])
-        }
-    };
-    // a cycle is 4 clocks, and wait clocks after the third while it waits
-    let bus = match cpu.current {
-        None => null(),
-        Some((a, clock)) => {
-            let size = if a.byte { "b" } else { "w" };
-            let what = match a.kind {
-                Kind::Fetch => "fetch",
-                Kind::Read if a.rmw => "tas",
-                Kind::Read => "read",
-                Kind::Write => "write",
-                Kind::Iack => "iack",
-            };
-            let k = clock as u32 + 1;
-            let at =
-                if cpu.waiting.is_some() && k >= 3 { format!("clock {k}, waiting") } else { format!("clock {k} of 4") };
-            str(&format!("{what}.{size} {:06X} ({at})", a.addr & MASK))
-        }
-    };
-    // every Amiga wait answers HELD to the core: the bus knows the real cause
-    let wait = match cpu.waiting {
-        Some(w) if w == HELD => Some(sys.wait_cause.unwrap_or(w)),
-        w => w,
-    };
-    // A7 is the active stack pointer; the field of the active one is stale
-    let (usp, ssp) = if cpu.supervisor() { (cpu.usp, cpu.a[7]) } else { (cpu.a[7], cpu.ssp) };
-    // the instruction running; between instructions, the next one (IRD's address), which is the
-    // address a Pc breakpoint on it stops at, so `line` shows the line the stop names
-    let pc = if cpu.opcode().is_some() { m.instr_pc() } else { cpu.ird_pc };
-    obj(&[
-        ("d", arr(cpu.d.iter().map(|&v| hex(v)))),
-        ("a", arr(cpu.a.iter().map(|&v| hex(v)))),
-        ("usp", h6(usp)),
-        ("ssp", h6(ssp)),
-        ("sr", h4(cpu.sr)),
-        ("flags", str(&flags(cpu.sr))),
-        ("pc", h6(cpu.pc)),
-        ("ird", h4(cpu.ird)),
-        ("irc", h4(cpu.irc)),
-        ("instr", instr),
-        ("line", line(pc)),
-        ("bus", bus),
-        ("wait", wait.map_or_else(null, str)),
-        ("halted", cpu.halted.as_deref().map_or_else(null, str)),
-    ])
-}
 
 fn copper_json(m: &Amiga) -> String {
     let c = &m.sys.agnus.copper;
@@ -383,26 +307,34 @@ fn input_json(m: &Amiga) -> String {
     ])
 }
 
-/// The machine's state as one JSON object; `line_of` gives the source line of a 24-bit address.
-pub fn state_json(m: &Amiga, line_of: &dyn Fn(u32) -> Option<u32>) -> String {
-    let a = &m.sys.agnus;
-    let dmaconr = a.dmaconr();
-    obj(&[
-        ("machine", str("amiga")),
-        ("cycle", m.cycle().to_string()),
-        ("cpu", cpu_json(m, line_of)),
-        ("beam", obj(&[("v", a.v.to_string()), ("h", a.h.to_string()), ("lof", a.lof.to_string())])),
-        ("dmacon", obj(&[("value", h4(dmaconr)), ("bits", bits(dmaconr as u32, &DMACON_NAMES))])),
-        ("owner", str(&a.owner.name())),
-        ("copper", copper_json(m)),
-        ("blitter", blitter_json(m)),
-        ("denise", denise_json(m)),
-        ("paula", paula_json(m)),
-        ("cia_a", cia_json(&m.sys.cia_a)),
-        ("cia_b", cia_json(&m.sys.cia_b)),
-        ("overlay", m.sys.overlay().to_string()),
-        ("input", input_json(m)),
-    ])
+impl Amiga {
+    /// The state as a JSON object; `line_of` gives the source file and line of a 24-bit address.
+    pub fn state_json(&self, line_of: &dyn Fn(u32) -> Option<(String, u32)>) -> String {
+        let m = self;
+        let a = &m.sys.agnus;
+        let dmaconr = a.dmaconr();
+        obj(&[
+            ("machine", str("amiga")),
+            ("cycle", m.cycle().to_string()),
+            ("frame", a.frames.to_string()),
+            ("scanline", a.v.to_string()),
+            ("pixel", (a.h * 2).to_string()),
+            ("cpu", cpu_json(&m.cpu, &m.sys, line_of)),
+            ("halted", m.cpu.halted.as_deref().map_or_else(null, str)),
+            ("beam", obj(&[("v", a.v.to_string()), ("h", a.h.to_string()), ("lof", a.lof.to_string())])),
+            ("dmacon", obj(&[("value", h4(dmaconr)), ("bits", bits(dmaconr as u32, &DMACON_NAMES))])),
+            ("owner", str(&a.owner.name())),
+            ("copper", copper_json(m)),
+            ("blitter", blitter_json(m)),
+            ("denise", denise_json(m)),
+            ("paula", paula_json(m)),
+            ("cia_a", cia_json(&m.sys.cia_a)),
+            ("cia_b", cia_json(&m.sys.cia_b)),
+            ("overlay", m.sys.overlay().to_string()),
+            ("input", input_json(m)),
+            ("pad", m.sys.input.joy.to_string()),
+        ])
+    }
 }
 
 #[cfg(test)]
@@ -410,9 +342,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_the_flags_and_the_set_bits() {
-        assert_eq!(flags(0x2704), "S I=7 Z");
-        assert_eq!(flags(0x8011), "T I=0 X C");
+    fn names_the_set_bits() {
         assert_eq!(bits(0x0380, &DMACON_NAMES), r#"["COPEN","BPLEN","DMAEN"]"#);
         assert_eq!(bits(0x6000, &DMACON_NAMES), r#"["BZERO","BBUSY"]"#);
         assert_eq!(bits(0x13, &ICR_NAMES), r#"["TA","TB","FLG"]"#);
@@ -421,8 +351,11 @@ mod tests {
     #[test]
     fn a_powered_on_machine_has_the_overlay_on_and_the_68000_in_reset() {
         let m = Amiga::new(&[0; 256 * 1024]).unwrap();
-        let s = state_json(&m, &|_| None);
-        assert!(s.starts_with(r#"{"machine":"amiga","cycle":0,"cpu":{"#), "{s}");
+        let s = m.state_json(&|_| None);
+        assert!(s.starts_with(r#"{"machine":"amiga","cycle":0,"frame":0,"scanline":"#), "{s}");
+        for want in [r#""cpu":{"d":["#, r#""instr":null"#, r#""exception":"reset""#, r#""halted":null"#, r#""pad":0"#] {
+            assert!(s.contains(want), "{want} in {s}");
+        }
         assert!(s.contains(r#""overlay":true"#), "{s}");
         assert!(s.contains(r#""owner":"free""#), "{s}");
         assert!(s.contains(r#""copper":{"pc":"000000","lc1":"000000","lc2":"000000""#), "{s}");
@@ -438,6 +371,28 @@ mod tests {
             m.tick(&mut t);
         }
         assert_eq!(m.cycle(), 3);
-        assert!(state_json(&m, &|_| None).starts_with(r#"{"machine":"amiga","cycle":3,"#));
+        assert!(m.state_json(&|_| None).starts_with(r#"{"machine":"amiga","cycle":3,"#));
+    }
+
+    #[test]
+    fn the_instruction_running_has_its_text_and_source_line_and_the_pad_its_mask() {
+        // SSP 80000h, PC FC0010h: moveq #5,d0 ; bra.s *
+        let mut rom = vec![0u8; 256 * 1024];
+        rom[0..8].copy_from_slice(&[0, 8, 0, 0, 0, 0xFC, 0, 0x10]);
+        rom[0x10..0x14].copy_from_slice(&[0x70, 0x05, 0x60, 0xFE]);
+        let mut m = Amiga::new(&rom).unwrap();
+        let mut t = crate::Trace::default();
+        let mut ticks = 0;
+        while !(m.cpu.opcode().is_some() && m.cpu.instr_pc() & 0xFF_FFFF == 0xFC_0010) {
+            m.tick(&mut t);
+            ticks += 1;
+            assert!(ticks < 1000, "the moveq never ran");
+        }
+        let line_of = |a: u32| (a == 0xFC_0010).then(|| ("rom.s".to_string(), 4));
+        let s = m.state_json(&line_of);
+        assert!(s.contains(r#""instr":{"pc":"FC0010","text":"moveq #5,d0","file":"rom.s","line":4}"#), "{s}");
+        m.input(1, 0x11); // up, fire
+        m.tick(&mut t);
+        assert!(m.state_json(&line_of).contains(r#""pad":17"#));
     }
 }

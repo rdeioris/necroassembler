@@ -41,11 +41,6 @@ pub struct Amiga {
     pub breakpoints: Vec<Breakpoint>,
     cycle: u64,
     stop: Option<Stop>,
-    /// An instruction's program was running at the end of the last tick (to see one start).
-    was_instr: bool,
-    /// The address of the instruction whose program is running (IRD's when it started): the core
-    /// keeps its own private, and IRD moves on to the next instruction mid-way.
-    instr_pc: u32,
     /// The audio sample the last tick made, if it made one: not saved (`take_sample` takes it
     /// on the tick that made it).
     sample: Option<(i16, i16)>,
@@ -68,28 +63,9 @@ impl Amiga {
             breakpoints: vec![],
             cycle: 0,
             stop: None,
-            was_instr: false,
-            instr_pc: 0,
             sample: None,
             pad_notes: vec![],
         })
-    }
-
-    /// An instruction's program started on this tick: one is running now and, on the last tick,
-    /// none was, or one retired (a program that ends starts the next one on the same tick).
-    fn instr_started(&mut self) -> bool {
-        let running = self.cpu.opcode().is_some();
-        let started = running && (!self.was_instr || self.cpu.retired.is_some());
-        self.was_instr = running;
-        if started {
-            self.instr_pc = self.cpu.ird_pc & 0xFF_FFFF;
-        }
-        started
-    }
-
-    /// The address of the instruction running (the last one started), 24 bits.
-    pub fn instr_pc(&self) -> u32 {
-        self.instr_pc
     }
 
     /// A point on the IRQ lane for each Paula source requested or cleared on this tick.
@@ -106,11 +82,10 @@ impl Amiga {
     }
 
     fn check_breakpoints(&mut self) {
-        let started = self.instr_started();
         if self.breakpoints.is_empty() {
             return;
         }
-        if let Some(why) = self.breakpoints.iter().find_map(|b| b.hit(self, started)) {
+        if let Some(why) = self.breakpoints.iter().find_map(|b| b.hit(self)) {
             self.stop = Some(Stop::Breakpoint(why));
         }
     }
@@ -136,7 +111,12 @@ impl Machine for Amiga {
         self.cpu.tick(&mut self.sys, trace, c);
         self.sys.trace_slot(trace);
         self.int_points(trace, c);
-        self.check_breakpoints();
+        // the tick the 68000 halts (a double bus fault) stops the run; later ticks do nothing
+        if let Some(why) = &self.cpu.halted {
+            self.stop = Some(Stop::Error(why.clone()));
+        } else {
+            self.check_breakpoints();
+        }
         self.cycle += 1;
     }
 
@@ -175,8 +155,6 @@ impl Machine for Amiga {
         w.u64(self.cycle);
         self.cpu.save(w);
         self.sys.save(w);
-        w.bool(self.was_instr);
-        w.u32(self.instr_pc);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -184,8 +162,6 @@ impl Machine for Amiga {
         self.cycle = r.u64();
         self.cpu.restore(r);
         self.sys.restore(r);
-        self.was_instr = r.bool();
-        self.instr_pc = r.u32();
         self.stop = None;
         self.sample = None;
     }
@@ -269,6 +245,54 @@ mod tests {
             n.tick(&mut t);
         }
         assert_eq!(n.state_hash(), after);
+    }
+
+    #[test]
+    fn a_wait_shows_its_cause_on_the_wait_lane() {
+        // the ROM of a_restored_snapshot_runs_on_identically: its first instruction writes CIA-A
+        let mut rom = vec![0u8; 256 * 1024];
+        rom[0..8].copy_from_slice(&[0, 8, 0, 0, 0, 0xFC, 0, 0x10]);
+        #[rustfmt::skip]
+        let code = [
+            0x13, 0xFC, 0x00, 0x03, 0x00, 0xBF, 0xE2, 0x01, // move.b #3,$BFE201
+            0x13, 0xFC, 0x00, 0x02, 0x00, 0xBF, 0xE0, 0x01, // move.b #2,$BFE001
+            0x52, 0x80,                                     // addq.l #1,d0
+            0x31, 0xC0, 0x01, 0x00,                         // move.w d0,$100.w
+            0x60, 0xF8,                                     // bra.s the addq
+        ];
+        rom[0x10..0x10 + code.len()].copy_from_slice(&code);
+        let mut m = Amiga::new(&rom).unwrap();
+        let mut t = Trace::on();
+        for _ in 0..300 {
+            m.tick(&mut t);
+        }
+        let waits: Vec<_> = t.runs.iter().filter(|r| r.lane == Lane::Wait).map(|r| r.text.as_str()).collect();
+        assert!(waits.contains(&"E clock"), "{waits:?}");
+        assert!(!waits.contains(&"bus granted to DMA"), "{waits:?}");
+    }
+
+    #[test]
+    fn a_double_bus_fault_stops_the_run_with_an_error() {
+        // SSP $00080001 (odd), PC FC0010h: move.w d0,-(sp) ; bra.s *
+        let mut rom = vec![0u8; 256 * 1024];
+        rom[0..8].copy_from_slice(&[0, 8, 0, 1, 0, 0xFC, 0, 0x10]);
+        rom[0x10..0x14].copy_from_slice(&[0x3F, 0x00, 0x60, 0xFE]);
+        let mut m = Amiga::new(&rom).unwrap();
+        let mut t = Trace::default();
+        let mut stop = None;
+        for _ in 0..1000 {
+            m.tick(&mut t);
+            if let Some(s) = m.take_stop() {
+                stop = Some(s);
+                break;
+            }
+        }
+        let Some(Stop::Error(why)) = stop else { panic!("no error: {stop:?}") };
+        assert!(why.contains("double bus fault"), "{why}");
+        assert!(m.halted().is_some());
+        let at = m.cycle();
+        m.tick(&mut t);
+        assert_eq!(m.cycle(), at, "a halted machine does not tick");
     }
 
     #[test]

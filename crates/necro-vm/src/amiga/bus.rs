@@ -32,16 +32,21 @@ use super::input::Input;
 use super::paula::Paula;
 use super::timing::{CHIP_RAM, E_DIV, E_MIN_WAIT, E_SYNC, TICKS_PER_CCK};
 use crate::m68k::bus::{Access, CpuBus, Kind, Reply};
+use crate::m68k::causes::{
+    AUDIO_DMA, BITPLANE_DMA, BLITTER, CHIP_REFRESH, COPPER, DISK_DMA, EVEN_CYCLE, E_CLOCK, SPRITE_DMA,
+};
 use crate::mem::{be16, set_be16};
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
-/// The wait cause every Amiga wait gives the 68000: the core can only save the causes it knows.
-/// The real cause is in `System::wait_cause`.
-pub const HELD: &str = "bus granted to DMA";
-
-/// The causes `System::wait_cause` can hold, so it can be saved as an index.
-pub const WAIT_CAUSES: &[&str] =
-    &["bitplane DMA", "copper", "blitter", "sprite DMA", "audio DMA", "refresh", "disk DMA", "E clock", "even cycle"];
+/// A custom register written, for breakpoints and the trace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CustomWrite {
+    /// The register's offset from $DFF000 (even, $000-$1FE).
+    pub offset: u16,
+    pub value: u16,
+    /// Written by a copper MOVE, not the 68000.
+    pub by_copper: bool,
+}
 
 /// What the last tick did that breakpoints look at.
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
@@ -52,11 +57,11 @@ pub struct Happened {
     pub write: Option<(u32, u32)>,
     /// An access nothing answered properly, described.
     pub unmapped: Option<String>,
-    /// A custom register written: its offset. One field is enough because at most one custom
+    /// A custom register written: its offset, the value and the writer. One field is enough because at most one custom
     /// write happens per tick: the copper writes only on its own (even) CCK, which the 68000
     /// cannot take, and the 68000 is answered only on the first tick of a CCK; the blitter writes
     /// chip RAM, never a custom register. Keep it that way, or make this a list.
-    pub custom_write: Option<u16>,
+    pub custom_write: Option<CustomWrite>,
     /// Paula's sources requested (INTREQ bits that went from clear to set).
     pub int_set: u16,
     /// Paula's sources cleared.
@@ -92,8 +97,6 @@ pub struct System {
     pub cycle: u64,
     /// The last word on the bus.
     pub open_bus: u16,
-    /// Why the 68000 waits, while it does (it is told `HELD`).
-    pub wait_cause: Option<&'static str>,
     /// The tick a CIA access first asked on, while it waits for the E clock.
     pub cia_since: Option<u64>,
     /// The 68000 was told to wait for the chip bus on this tick (for the blitter's BLTPRI rule).
@@ -130,7 +133,6 @@ impl System {
             custom: [0; 256],
             cycle: 0,
             open_bus: 0,
-            wait_cause: None,
             cia_since: None,
             cpu_wants: false,
             happened: Happened::default(),
@@ -247,17 +249,17 @@ impl System {
         // on an odd CCK the 68000 waits for its phase, whoever has the slot: the owner is named
         // only when it holds an even CCK the 68000 wanted
         if self.agnus.h & 1 != 0 {
-            return Some("even cycle");
+            return Some(EVEN_CYCLE);
         }
         Some(match owner {
-            Owner::Bitplane(_) => "bitplane DMA",
-            Owner::Copper => "copper",
-            Owner::Blitter => "blitter",
-            Owner::Sprite(_) => "sprite DMA",
-            Owner::Audio(_) => "audio DMA",
-            Owner::Refresh => "refresh",
-            Owner::Disk => "disk DMA",
-            Owner::Free | Owner::Cpu => "even cycle",
+            Owner::Bitplane(_) => BITPLANE_DMA,
+            Owner::Copper => COPPER,
+            Owner::Blitter => BLITTER,
+            Owner::Sprite(_) => SPRITE_DMA,
+            Owner::Audio(_) => AUDIO_DMA,
+            Owner::Refresh => CHIP_REFRESH,
+            Owner::Disk => DISK_DMA,
+            Owner::Free | Owner::Cpu => EVEN_CYCLE,
         })
     }
 
@@ -421,7 +423,7 @@ impl System {
             None => return self.flag(format!("write{by} to no register at {addr:06X}")),
         }
         self.custom[(offset / 2) as usize] = v;
-        self.happened.custom_write = Some(offset);
+        self.happened.custom_write = Some(CustomWrite { offset, value: v, by_copper });
         let before = self.paula.intreq;
         match offset {
             0x09A => self.paula.write_intena(v),
@@ -502,23 +504,19 @@ impl CpuBus for System {
             // the interrupt acknowledge, which the Amiga autovectors through VPA
             let since = *self.cia_since.get_or_insert(self.cycle);
             if self.cycle % E_DIV != E_SYNC || self.cycle - since < E_MIN_WAIT {
-                self.wait_cause = Some("E clock");
-                return Reply::Wait(HELD);
+                return Reply::Wait(E_CLOCK);
             }
             self.cia_since = None;
-            self.wait_cause = None;
         } else if self.on_chip_bus(addr, a.kind) {
             if let Some(cause) = self.chip_bus_busy() {
-                if cause == "blitter" && self.cycle % TICKS_PER_CCK == 0 {
+                if cause == BLITTER && self.cycle % TICKS_PER_CCK == 0 {
                     // the blitter refused the 68000 an even CCK: BLTPRI's count
                     self.agnus.cpu_refused();
                 }
                 self.cpu_wants = true;
-                self.wait_cause = Some(cause);
-                return Reply::Wait(HELD);
+                return Reply::Wait(cause);
             }
             self.cpu_wants = false;
-            self.wait_cause = None;
             if self.agnus.owner == Owner::Free {
                 self.agnus.grant_cpu();
             }
@@ -567,8 +565,6 @@ impl Component for System {
         }
         w.u64(self.cycle);
         w.u16(self.open_bus);
-        let cause = self.wait_cause.map(|c| WAIT_CAUSES.iter().position(|&k| k == c).expect("an unknown wait cause"));
-        w.u8(cause.map_or(0xFF, |i| i as u8));
         w.bool(self.cia_since.is_some());
         w.u64(self.cia_since.unwrap_or(0));
         w.bool(self.cpu_wants);
@@ -586,7 +582,6 @@ impl Component for System {
         }
         self.cycle = r.u64();
         self.open_bus = r.u16();
-        self.wait_cause = WAIT_CAUSES.get(r.u8() as usize).copied();
         let some = r.bool();
         let since = r.u64();
         self.cia_since = some.then_some(since);
@@ -647,8 +642,7 @@ mod tests {
             match sys.access(&a, &mut Trace::default(), sys.cycle) {
                 Reply::Ready(_) => return sys.cycle,
                 Reply::Wait(h) => {
-                    assert_eq!(h, HELD);
-                    assert_eq!(sys.wait_cause, Some("E clock"));
+                    assert_eq!(h, E_CLOCK);
                     sys.cycle += 1;
                 }
             }
@@ -677,7 +671,6 @@ mod tests {
         let mut t = System::new(&rom());
         t.restore(&mut Reader::new(&w.buf));
         assert_eq!(t.cia_since, Some(1000));
-        assert_eq!(t.wait_cause, Some("E clock"));
     }
 
     #[test]
@@ -791,10 +784,9 @@ mod tests {
             sys.chipset(&mut Trace::default());
             match sys.access(&a, &mut Trace::default(), sys.cycle) {
                 Reply::Ready(_) => return (sys.cycle, causes),
-                Reply::Wait(h) => {
-                    assert_eq!(h, HELD);
+                Reply::Wait(cause) => {
                     assert!(sys.cpu_wants || kind == Kind::Iack);
-                    causes.push(sys.wait_cause.unwrap());
+                    causes.push(cause);
                 }
             }
         }
@@ -806,13 +798,12 @@ mod tests {
         // the first CCK (ticks 0-1) is h = 1: even CCKs start on ticks 2, 6, 10...
         let mut sys = chip_system(0);
         sys.cycle = u64::MAX; // the next tick is 0
-        assert_eq!(timed(&mut sys, Kind::Read, 0x1000), (2, vec!["even cycle", "even cycle"]), "h = 1 is odd");
+        assert_eq!(timed(&mut sys, Kind::Read, 0x1000), (2, vec![EVEN_CYCLE, EVEN_CYCLE]), "h = 1 is odd");
         assert!(!sys.cpu_wants);
-        assert_eq!(sys.wait_cause, None);
         assert_eq!(sys.agnus.owner, Owner::Cpu);
         assert_eq!(sys.agnus.slots.read8(2), Owner::Cpu.code(), "the free CCK the 68000 took");
         let late = timed(&mut sys, Kind::Write, 0x1000);
-        assert_eq!(late, (6, vec!["even cycle"; 3]), "the second tick of an even CCK is too late");
+        assert_eq!(late, (6, vec![EVEN_CYCLE; 3]), "the second tick of an even CCK is too late");
         assert_eq!(be16(&sys.chip, 0x1000), 0x5555);
         let mut sys = chip_system(6);
         sys.cycle = 5;
@@ -838,11 +829,7 @@ mod tests {
         let mut sys = six_planes(0x40, 0x3E); // plane 5's slot: $38 + 6
         let (done, causes) = timed(&mut sys, Kind::Read, 0x1000);
         assert_eq!(done, 104, "$3F is plane 1's, $40 is the next unit's first, free");
-        assert_eq!(
-            causes,
-            vec!["bitplane DMA", "bitplane DMA", "even cycle", "even cycle"],
-            "plane 1's odd CCK is not named"
-        );
+        assert_eq!(causes, vec![BITPLANE_DMA, BITPLANE_DMA, EVEN_CYCLE, EVEN_CYCLE], "plane 1's odd CCK is not named");
         assert_eq!(sys.agnus.h, 0x40);
         let mut sys = six_planes(0x40, 0x3C); // offset 4: no plane
         assert_eq!(timed(&mut sys, Kind::Read, 0x1000), (100, vec![]));
@@ -867,7 +854,7 @@ mod tests {
         sys.cycle += 1;
         sys.chipset(&mut Trace::default());
         let a = Access { kind: Kind::Read, addr: 0x1000, byte: false, fc: 5, value: 0, rmw: false };
-        assert!(matches!(sys.access(&a, &mut Trace::default(), sys.cycle), Reply::Wait(HELD)));
+        assert!(matches!(sys.access(&a, &mut Trace::default(), sys.cycle), Reply::Wait(BITPLANE_DMA)));
         let mut w = Writer::new();
         sys.save(&mut w);
         let mut t = System::new(&rom());
@@ -875,7 +862,6 @@ mod tests {
         t.restore(&mut r);
         assert!(r.done());
         assert!(t.cpu_wants);
-        assert_eq!(t.wait_cause, Some("bitplane DMA"));
         assert_eq!(t.agnus.bpl, sys.agnus.bpl);
     }
 
@@ -944,10 +930,10 @@ mod tests {
             sys.happened = Happened::default();
             sys.chipset(&mut Trace::default());
             set |= sys.happened.int_set;
-            written.extend(sys.happened.custom_write);
+            written.extend(sys.happened.custom_write.map(|w| (w.offset, w.value, w.by_copper)));
         }
         assert_eq!(set, int::COPER, "COPER requested by a MOVE to INTREQ");
-        assert_eq!(written, vec![0x09C, 0x040], "custom writes, as for the 68000");
+        assert_eq!(written, vec![(0x09C, 0x8010, true), (0x040, 0x09F0, true)], "custom writes, as for the 68000");
         assert_eq!(sys.custom[0x40 / 2], 0x09F0, "BLTCON0 with the danger bit");
         let mut sys = chip_system(0);
         sys.write_custom(0x006, 0, true);
@@ -1008,12 +994,12 @@ mod tests {
     #[test]
     fn the_68000_waits_for_the_blitter_and_gets_a_cck_after_three_unless_bltpri() {
         let (done, causes, end) = read_during_a_blit(false);
-        assert!(causes.contains(&"blitter"), "{causes:?}");
+        assert!(causes.contains(&BLITTER), "{causes:?}");
         assert!(done < end, "the read went in during the blit");
         // refused three even CCKs, the 68000 gets the fourth
-        assert_eq!(causes.iter().filter(|&&c| c == "blitter").count(), 3 * 2, "three even CCKs of two ticks");
+        assert_eq!(causes.iter().filter(|&&c| c == BLITTER).count(), 3 * 2, "three even CCKs of two ticks");
         let (done, causes, end) = read_during_a_blit(true);
-        assert!(causes.contains(&"blitter"));
+        assert!(causes.contains(&BLITTER));
         assert_eq!(done, end, "blitter nasty: the blit had ended when the read went in");
         assert!(causes.len() >= 2 * 21 - 1, "it waited through the 21 CCKs of the blit: {} ticks", causes.len());
     }
@@ -1068,8 +1054,7 @@ mod tests {
             match sys.access(&a, &mut Trace::default(), sys.cycle) {
                 Reply::Ready(v) => break v,
                 Reply::Wait(h) => {
-                    assert_eq!(h, HELD);
-                    assert_eq!(sys.wait_cause, Some("E clock"));
+                    assert_eq!(h, E_CLOCK);
                     first.get_or_insert(sys.cycle);
                     sys.cycle += 1;
                 }
@@ -1078,10 +1063,37 @@ mod tests {
         assert_eq!(done, 0xFFFF);
         assert_eq!(sys.cycle % E_DIV, E_SYNC);
         assert!(sys.cycle - 1000 >= E_MIN_WAIT);
-        assert_eq!(sys.wait_cause, None);
         assert_eq!(sys.cia_since, None);
         assert_eq!(sys.open_bus, 0x1234, "an IACK leaves the data bus alone");
         assert_eq!(sys.happened, Happened::default());
+    }
+
+    #[test]
+    fn every_wait_the_amiga_gives_is_in_causes() {
+        use crate::m68k::causes::CAUSES;
+        let mut sys = System::new(&rom());
+        let owners = [
+            Owner::Free,
+            Owner::Cpu,
+            Owner::Refresh,
+            Owner::Disk,
+            Owner::Audio(0),
+            Owner::Sprite(0),
+            Owner::Bitplane(1),
+            Owner::Copper,
+            Owner::Blitter,
+        ];
+        for owner in owners {
+            for h in [0x40, 0x41] {
+                for cycle in [100, 101] {
+                    (sys.agnus.owner, sys.agnus.h, sys.cycle) = (owner, h, cycle);
+                    if let Some(cause) = sys.chip_bus_busy() {
+                        assert!(CAUSES.contains(&cause), "{owner:?} at h {h:X}: {cause}");
+                    }
+                }
+            }
+        }
+        assert!(CAUSES.contains(&E_CLOCK));
     }
 
     #[test]
