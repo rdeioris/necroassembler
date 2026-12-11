@@ -39,6 +39,12 @@ pub const POWER_ON_DOT: u32 = 31;
 /// varies by console and temperature; 0.6 s of CPU cycles.
 pub const PPU_OPEN_BUS_DECAY: u64 = CPU_HZ * 6 / 10;
 
+/// OAM DMA's get (read) cycles are the CPU cycles with this parity, counted from power-on; its put
+/// (write) cycles the others. ESTIMATE: the NESdev wiki's "DMA" puts gets on the first half of an
+/// APU cycle and puts on the second, and says the CPU and the APU power up in either of the two
+/// alignments at random; this picks the one with gets on even cycles.
+pub const OAM_DMA_GET_PARITY: u64 = 0;
+
 /// The pre-render line's dot whose rendering state decides an odd frame's skipped dot: with
 /// rendering on at this dot of an odd frame, the line ends after dot 339 (the wiki's "PPU frame
 /// timing": "(339,261)" jumps to "(0,0)"). ESTIMATE: the wiki doesn't say on which dot the enable

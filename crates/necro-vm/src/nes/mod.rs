@@ -4,8 +4,10 @@
 //!
 //! **A tick.** The CPU makes its cycle's bus access first (`Mos6502::tick` through `Bus`), then the
 //! chips do their share of the cycle (`Bus::after_cpu`): the PPU's three dots, the APU's cycle.
-//! What the chips drive in cycle N (the PPU's NMI, the APU's IRQ) is what the CPU samples at the top
-//! of cycle N + 1, as the core's timing model wants (see `mos6502`'s module doc).
+//! On a cycle the CPU is halted (RDY low), the OAM DMA does its cycle in the CPU's place
+//! (`Bus::dma_cycle`). What the chips drive in cycle N (the PPU's NMI, the APU's IRQ) is what the
+//! CPU samples at the top of cycle N + 1, as the core's timing model wants (see `mos6502`'s
+//! module doc).
 //!
 //! **Power-on.** The CPU runs its RESET sequence (seven cycles, then the vector at $FFFC); the
 //! PPU starts at a fixed dot (`timing::POWER_ON_DOT`), so every run is the same.
@@ -70,10 +72,13 @@ impl Machine for Nes {
         }
         let cycle = self.bus.cycle;
         let tick = self.cpu.tick(&mut self.bus);
+        if let Tick::Stalled { addr } = tick {
+            self.bus.dma_cycle(addr);
+        }
         self.last_tick = tick;
         self.bus.after_cpu();
         let bus = &self.bus;
-        trace_cycle(trace, cycle, &self.cpu, tick, "DMA", &|a| {
+        trace_cycle(trace, cycle, &self.cpu, tick, "OAM DMA", &|a| {
             use crate::mos6502::Mos6502Bus;
             bus.peek(a)
         });
@@ -236,6 +241,53 @@ mod tests {
         run(&mut b, 50_000);
         assert_eq!(a.state_hash(), b.state_hash());
         assert_ne!(a.bus.ram.read8(0x10), 0);
+    }
+
+    /// Runs `prefix` then LDA #$02; STA $4014; NOPs, with RAM $0200-$02FF holding 255 - i; the
+    /// cycles the CPU was halted, and the CPU cycle of the STA's write.
+    fn oam_dma(prefix: &[u8]) -> (Nes, u64, u64) {
+        let mut code = prefix.to_vec();
+        code.extend([0xA9, 0x02, 0x8D, 0x14, 0x40]);
+        let mut n = Nes::new(&rom(&code)).unwrap();
+        for i in 0..256 {
+            n.bus.ram.write8(0x200 + i, 255 - i as u8);
+        }
+        let mut t = Trace::on();
+        let (mut stalled, mut write) = (0, 0);
+        for _ in 0..700 {
+            n.tick(&mut t);
+            if matches!(n.last_tick, Tick::Stalled { .. }) {
+                stalled += 1;
+            }
+            if n.cpu.last.addr == 0x4014 && n.cpu.last.kind.is_write() && !n.cpu.stalled {
+                write = n.cycle() - 1;
+            }
+        }
+        let stall_runs: Vec<String> =
+            t.runs.iter().filter(|r| r.lane == crate::Lane::Stall).map(|r| r.text.clone()).collect();
+        assert_eq!(stall_runs.len(), 1);
+        assert!(stall_runs[0].starts_with("OAM DMA: read at C0"), "{stall_runs:?}");
+        (n, stalled, write)
+    }
+
+    #[test]
+    fn oam_dma_halts_the_cpu_513_or_514_cycles_and_copies_the_page() {
+        // NOP (2 cycles) or LDA $00 (3) first: the write lands on cycles of both parities
+        let (a, stalled_a, write_a) = oam_dma(&[0xEA]);
+        let (b, stalled_b, write_b) = oam_dma(&[0xA5, 0x00]);
+        assert_ne!(write_a % 2, write_b % 2);
+        // the halt is the cycle after the write; with gets on even cycles, a halt on an odd cycle
+        // is followed by a get, one on an even cycle needs an alignment cycle
+        for (stalled, write) in [(stalled_a, write_a), (stalled_b, write_b)] {
+            let halt = write + 1;
+            assert_eq!(stalled, if halt % 2 == 1 { 513 } else { 514 }, "write in cycle {write}");
+        }
+        for n in [a, b] {
+            assert!(!n.bus.oam_dma.active);
+            for i in 0..256 {
+                assert_eq!(n.bus.ppu.oam.read8(i), 255 - i as u8);
+            }
+        }
     }
 
     #[test]

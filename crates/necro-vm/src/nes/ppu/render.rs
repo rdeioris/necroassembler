@@ -24,8 +24,9 @@
 //! 1 clear), colour 0 being the backdrop ($3F00); greyscale keeps the index's bits 5-4. With
 //! rendering off the PPU draws the backdrop, or the palette entry v points at when v is in
 //! $3F00-$3FFF. The pixel is the palette index with PPUMASK's emphasis bits (`super::pixel`).
-//! Sprites are not drawn yet. The output pipeline's delay (the wiki: the first pixel comes out on
-//! dot 4) shifts the picture, not what is in it, so pixels go to the frame buffer on their dot.
+//! Sprites are mixed in as `sprites.rs` says. The output pipeline's delay (the wiki: the first
+//! pixel comes out on dot 4) shifts the picture, not what is in it, so pixels go to the frame
+//! buffer on their dot.
 
 use super::{pixel, Ppu, WIDTH};
 use crate::nes::mapper::Cartridge;
@@ -151,9 +152,24 @@ impl Ppu {
     fn output(&mut self) {
         let x = self.dot - 1;
         let index = if self.rendering() {
-            let show = self.mask & 0x08 != 0 && (x >= 8 || self.mask & 0x02 != 0);
-            let (colour, palette) = if show { self.bg.pixel(self.x) } else { (0, 0) };
-            let entry = if colour == 0 { 0 } else { (palette << 2 | colour) as usize };
+            let show_bg = self.mask & 0x08 != 0 && (x >= 8 || self.mask & 0x02 != 0);
+            let show_sprites = self.mask & 0x10 != 0 && (x >= 8 || self.mask & 0x04 != 0);
+            let (colour, palette) = if show_bg { self.bg.pixel(self.x) } else { (0, 0) };
+            let sprite = if show_sprites { self.sprite_pixel(x) } else { None };
+            let entry = match sprite {
+                Some((c, p, behind, zero)) => {
+                    if zero && colour != 0 && x != 255 && self.status & 0x40 == 0 {
+                        self.sprites.hit_pending = true;
+                    }
+                    if colour == 0 || !behind {
+                        0x10 | (p << 2 | c) as usize
+                    } else {
+                        (palette << 2 | colour) as usize
+                    }
+                }
+                None if colour == 0 => 0,
+                None => (palette << 2 | colour) as usize,
+            };
             self.palette.read8(entry)
         } else if self.v & 0x3F00 == 0x3F00 {
             self.palette.read8(Ppu::palette_index(self.v))
@@ -168,12 +184,17 @@ impl Ppu {
     /// The dot's drawing, fetches and v updates; `step` then moves on.
     pub(super) fn render_dot(&mut self, cart: &mut Cartridge) {
         let dot = self.dot;
+        if self.sprites.hit_pending {
+            self.sprites.hit_pending = false;
+            self.status |= 0x40;
+        }
         if self.line < super::HEIGHT as u16 && (1..=256).contains(&dot) {
             self.output();
         }
         if !self.rendering() || !self.fetch_line() {
             return;
         }
+        self.sprite_dot(cart);
         if (1..=256).contains(&dot) || (321..=336).contains(&dot) {
             self.bg.shift();
             self.fetch(cart);

@@ -20,6 +20,16 @@
 //!
 //! The bus also owns the chips, so it steps them after each CPU cycle (`after_cpu`): the PPU's three
 //! dots, then the APU.
+//!
+//! **OAM DMA** (after the NESdev wiki's "DMA"). A write to $4014 schedules a copy of the 256 bytes
+//! of page XX00 to $2004. From the next cycle the bus holds RDY low, which halts the CPU on its next
+//! read cycle (writes go on: the NMOS 6502 doesn't stop on them). On each cycle the CPU is halted
+//! (`Tick::Stalled`), `dma_cycle` does the DMA's work: first a halt cycle, then an alignment cycle
+//! if this cycle isn't a get cycle (`timing::OAM_DMA_GET_PARITY`), then 256 get/put pairs (a read of
+//! the page, a write to $2004), 513 or 514 cycles in all. The halt and alignment cycles do no
+//! transfer, and on them the halted CPU's read goes out on the bus again (the wiki's examples
+//! show it reading its address there), side effects included. The DMA's reads and writes are on
+//! the CPU's bus too, so they set the open bus.
 
 use super::apu::Apu;
 use super::mapper::Cartridge;
@@ -44,6 +54,31 @@ pub struct Bus {
     pub cycle: u64,
     /// The last write changed a mapper's bank or mirroring (for the `mapper` lane and breakpoint).
     pub mapper_changed: bool,
+    pub oam_dma: OamDma,
+}
+
+/// An OAM DMA's progress.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OamDma {
+    /// A DMA is scheduled or running: RDY is low.
+    pub active: bool,
+    /// The source page (the high byte of its address).
+    pub page: u8,
+    /// The halt cycle is done.
+    pub halted: bool,
+    /// Gets and puts done (0-512): an even count waits for a get, an odd one for a put.
+    pub done: u16,
+    /// The byte the last get read.
+    pub data: u8,
+}
+
+/// What a DMA cycle did, for the lanes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaCycle {
+    Halt,
+    Align,
+    Get(u16),
+    Put,
 }
 
 impl Bus {
@@ -58,7 +93,43 @@ impl Bus {
             open: 0,
             cycle: 0,
             mapper_changed: false,
+            oam_dma: OamDma::default(),
         }
+    }
+
+    /// The DMA's work on a cycle the CPU is halted, `addr` being the read the CPU holds.
+    pub fn dma_cycle(&mut self, addr: u16) -> Option<DmaCycle> {
+        use super::timing::OAM_DMA_GET_PARITY;
+        let d = self.oam_dma;
+        if !d.active {
+            return None;
+        }
+        if !d.halted {
+            self.oam_dma.halted = true;
+            self.read(addr);
+            return Some(DmaCycle::Halt);
+        }
+        let get = self.cycle % 2 == OAM_DMA_GET_PARITY;
+        Some(match (d.done.is_multiple_of(2), get) {
+            (true, false) => {
+                self.read(addr);
+                DmaCycle::Align
+            }
+            (true, true) => {
+                let from = ((d.page as u16) << 8) | (d.done / 2);
+                self.oam_dma.data = self.read(from);
+                self.oam_dma.done += 1;
+                DmaCycle::Get(from)
+            }
+            (false, _) => {
+                self.write(0x2004, d.data);
+                self.oam_dma.done += 1;
+                if self.oam_dma.done == 512 {
+                    self.oam_dma.active = false;
+                }
+                DmaCycle::Put
+            }
+        })
     }
 
     /// The chips' share of the CPU cycle that just ran: the PPU's three dots, then the APU. The NMI
@@ -97,12 +168,16 @@ impl Mos6502Bus for Bus {
             0x0000..=0x1FFF => self.ram.write8(addr as usize & 0x7FF, v),
             0x2000..=0x3FFF => self.ppu.cpu_write(addr & 7, v, &mut self.cart, self.cycle),
             // OAM DMA comes with the sprites
-            0x4014 => {}
+            0x4014 => self.oam_dma = OamDma { active: true, page: v, ..OamDma::default() },
             0x4016 => self.pads.write(v),
             0x4000..=0x4017 => self.apu.write(addr, v),
             0x4018..=0x401F => {}
             _ => self.mapper_changed = self.cart.cpu_write(addr, v, self.cycle),
         }
+    }
+
+    fn rdy(&self) -> bool {
+        !self.oam_dma.active
     }
 
     fn irq(&self) -> bool {
@@ -134,6 +209,13 @@ impl Component for Bus {
         w.u8(self.open);
         w.u64(self.cycle);
         w.bool(self.mapper_changed);
+        let d = self.oam_dma;
+        for b in [d.active, d.halted] {
+            w.bool(b);
+        }
+        w.u8(d.page);
+        w.u16(d.done);
+        w.u8(d.data);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -144,6 +226,7 @@ impl Component for Bus {
         self.open = r.u8();
         self.cycle = r.u64();
         self.mapper_changed = r.bool();
+        self.oam_dma = OamDma { active: r.bool(), halted: r.bool(), page: r.u8(), done: r.u16(), data: r.u8() };
     }
 }
 
@@ -190,6 +273,30 @@ mod tests {
         assert_eq!(b.read(0x4000), 0x3F, "the APU's registers are write-only");
         b.write(0x6000, 0x99);
         assert_eq!(b.read(0x6000), 0x99, "PRG RAM");
+    }
+
+    #[test]
+    fn the_halt_and_alignment_cycles_read_the_held_address_again() {
+        let mut b = bus();
+        b.write(0x4014, 0x80);
+        assert!(!b.rdy());
+        // a halt held on a $2002 read: the read happens, clearing the vertical blank flag
+        b.ppu.status = 0x80;
+        b.cycle = 10;
+        assert_eq!(b.dma_cycle(0x2002), Some(DmaCycle::Halt));
+        assert_eq!(b.ppu.status & 0x80, 0);
+        assert_eq!(b.open & 0x80, 0x80, "the flag read went out on the bus");
+        // cycle 11 isn't a get cycle: alignment, the same read again
+        b.cycle = 11;
+        b.ppu.status = 0x80;
+        assert_eq!(b.dma_cycle(0x2002), Some(DmaCycle::Align));
+        assert_eq!(b.ppu.status & 0x80, 0);
+        b.cycle = 12;
+        assert_eq!(b.dma_cycle(0x2002), Some(DmaCycle::Get(0x8000)));
+        assert_eq!(b.open, 0x00, "the get read PRG $8000");
+        b.cycle = 13;
+        assert_eq!(b.dma_cycle(0x2002), Some(DmaCycle::Put));
+        assert_eq!(b.ppu.oam_addr, 1);
     }
 
     #[test]

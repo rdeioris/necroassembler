@@ -51,3 +51,17 @@ fn frame_hash(name: &str, frames: u64) -> u64 {
 fn video_draws_its_title_screen() {
     assert_eq!(frame_hash("video.s", 10), 17901576315934228038);
 }
+
+/// sprites.s's four ghosts: checked by eye, 2026-12-11 (as video.s): each 16x16 of four sprites in
+/// its own palette, the eyes facing their way (the flipped ones too), over the text.
+#[test]
+fn sprites_draws_its_ghosts() {
+    assert_eq!(frame_hash("sprites.s", 10), 4522653849085267005);
+}
+
+/// split.s's status bar over the city: checked by eye, 2026-12-11 (as video.s): the bar unscrolled,
+/// the city below scrolled from the sprite 0 hit on.
+#[test]
+fn split_scrolls_below_the_sprite_0_hit() {
+    assert_eq!(frame_hash("split.s", 10), 16967428554985999376);
+}

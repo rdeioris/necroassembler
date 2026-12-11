@@ -349,3 +349,163 @@ fn a_snapshot_mid_line_continues_identically() {
     assert_eq!(a.ppu.frame.bytes(), b.ppu.frame.bytes());
     assert_eq!((a.ppu.v, a.ppu.line, a.ppu.dot), (b.ppu.v, b.ppu.line, b.ppu.dot));
 }
+
+/// `tile_rig` with the sprites on (no clipping), every sprite off screen (Y $FF), tile 2 solid
+/// colour 1, and sprite palette 0 = $16 $27 $18.
+fn sprite_rig(sprites: &[(u8, u8, u8, u8)]) -> Rig {
+    let mut r = tile_rig();
+    r.ppu.mask = 0x1E;
+    for a in 0..256 {
+        r.ppu.oam.write8(a, 0xFF);
+    }
+    for (i, &(y, tile, attr, x)) in sprites.iter().enumerate() {
+        r.ppu.oam.write_slice(i * 4, &[y, tile, attr, x]);
+    }
+    for y in 0..8 {
+        r.cart.ppu_write(0x20 + y, 0xFF);
+    }
+    for (i, c) in [0x16, 0x27, 0x18].iter().enumerate() {
+        r.ppu.mem_write(&mut r.cart, 0x3F11 + i as u16, *c);
+    }
+    r
+}
+
+/// Steps dot by dot until the frame's line `until`; the (line, dot) whose step set status bit `bit`.
+fn dot_setting(r: &mut Rig, bit: u8, until: u16) -> Option<(u16, u16)> {
+    let mut found = None;
+    loop {
+        let (line, dot) = (r.ppu.line, r.ppu.dot);
+        if line == until && dot == 0 {
+            return found;
+        }
+        let before = r.ppu.status & bit;
+        r.ppu.step(&mut r.cart);
+        if found.is_none() && before == 0 && r.ppu.status & bit != 0 {
+            found = Some((line, dot));
+        }
+    }
+}
+
+#[test]
+fn sprite_0_hit_sets_on_the_dot_after_its_pixel() {
+    // sprite 0 at Y 0 (drawn from line 1), x 2, over tile 1's opaque pixels 0-5
+    let mut r = sprite_rig(&[(0, 2, 0, 2)]);
+    assert_eq!(dot_setting(&mut r, 0x40, 20), Some((1, 4)), "pixel 2 is drawn on dot 3");
+    // the flag stays until the pre-render line
+    assert_ne!(r.ppu.status & 0x40, 0);
+    // another sprite than 0 doesn't hit
+    let mut r = sprite_rig(&[(0xFF, 0, 0, 0), (0, 2, 0, 2)]);
+    assert_eq!(dot_setting(&mut r, 0x40, 20), None);
+}
+
+#[test]
+fn sprite_0_hit_is_not_at_x_255_nor_in_a_hidden_left_column() {
+    let at = |x: u8, column: u16, mask: u8| {
+        let mut r = sprite_rig(&[(0, 2, 0, x)]);
+        r.ppu.mem_write(&mut r.cart, 0x2000 + column, 2);
+        r.ppu.mask = mask;
+        dot_setting(&mut r, 0x40, 20)
+    };
+    assert_eq!(at(255, 31, 0x1E), None, "x = 255");
+    assert_eq!(at(254, 31, 0x1E), Some((1, 256)));
+    // row 1 (lines 8-15): tile 2 at columns 0 and 1, sprite 0 over x 4-11
+    let clipped = |mask: u8| {
+        let mut r = sprite_rig(&[(8, 2, 0, 4)]);
+        r.ppu.mem_write(&mut r.cart, 0x2020, 2);
+        r.ppu.mem_write(&mut r.cart, 0x2021, 2);
+        r.ppu.mask = mask;
+        dot_setting(&mut r, 0x40, 30)
+    };
+    assert_eq!(clipped(0x18), Some((9, 10)), "the left 8 pixels hidden: the first hit is at x 8");
+    assert_eq!(clipped(0x1E), Some((9, 6)));
+}
+
+#[test]
+fn nine_sprites_on_a_line_set_the_overflow_flag() {
+    let eight: Vec<(u8, u8, u8, u8)> = (0..8).map(|i| (10, 2, 0, i * 16)).collect();
+    let mut r = sprite_rig(&eight);
+    assert_eq!(dot_setting(&mut r, 0x20, 40), None);
+    let mut nine = eight.clone();
+    nine.push((12, 2, 0, 200));
+    let mut r = sprite_rig(&nine);
+    let (line, dot) = dot_setting(&mut r, 0x20, 40).unwrap();
+    assert_eq!(line, 12, "found on the line it is in range");
+    assert!((65..=256).contains(&dot), "during evaluation: {dot}");
+    // only 8 are drawn: the ninth's pixels at x 200 on line 13 stay background
+    assert_eq!(r.ppu.frame.read16((13 * 256 + 200) * 2), 0x0F);
+}
+
+#[test]
+fn the_overflow_check_scans_diagonally() {
+    // 8 sprites on line 10, sprite 8 off the line, sprite 9's *tile* byte 10: the buggy check reads
+    // sprite 8's Y, then sprite 9's byte 1 as a Y, and finds an overflow that isn't there
+    let mut s: Vec<(u8, u8, u8, u8)> = (0..8).map(|i| (10, 2, 0, i * 16)).collect();
+    s.push((100, 2, 0, 0));
+    s.push((200, 10, 0, 0));
+    let mut r = sprite_rig(&s);
+    assert!(dot_setting(&mut r, 0x20, 40).is_some(), "a false positive");
+    // and a real ninth sprite missed: sprite 8 off the line, sprite 9 on it, but the check reads
+    // sprite 9's tile byte ($02) as its Y
+    s[8] = (100, 2, 0, 0);
+    s[9] = (10, 2, 0, 0);
+    let mut r = sprite_rig(&s);
+    assert_eq!(dot_setting(&mut r, 0x20, 40), None, "a false negative");
+}
+
+#[test]
+fn sprites_flip_and_go_behind_the_background() {
+    // tile 1 (colours 1 1 3 3 2 2 0 0) as a sprite at x 16, line 1; flipped, then behind tile 2
+    let row = |r: &Rig| -> Vec<u16> { (16..24).map(|x| r.ppu.frame.read16((256 + x) * 2)).collect() };
+    let mut r = sprite_rig(&[(0, 1, 0, 16)]);
+    r.run_to(800);
+    assert_eq!(row(&r), [0x16, 0x16, 0x18, 0x18, 0x27, 0x27, 0x0F, 0x0F]);
+    let mut r = sprite_rig(&[(0, 1, 0x40, 16)]);
+    r.run_to(800);
+    assert_eq!(row(&r), [0x0F, 0x0F, 0x27, 0x27, 0x18, 0x18, 0x16, 0x16]);
+    // behind an opaque background (tile 2, palette 0 colour 1 = $01): the background shows
+    let mut r = sprite_rig(&[(0, 1, 0x20, 16)]);
+    r.ppu.mem_write(&mut r.cart, 0x2002, 2);
+    r.run_to(800);
+    assert_eq!(row(&r), [0x01; 8]);
+    // in front of it
+    let mut r = sprite_rig(&[(0, 1, 0x00, 16)]);
+    r.ppu.mem_write(&mut r.cart, 0x2002, 2);
+    r.run_to(800);
+    assert_eq!(row(&r)[..2], [0x16, 0x16]);
+    assert_eq!(row(&r)[6..], [0x01, 0x01]);
+}
+
+#[test]
+fn an_8x16_sprite_takes_its_table_from_the_tile() {
+    let mut p = Ppu::new(false);
+    p.ctrl = 0x20;
+    p.line = 19;
+    p.sprites.secondary[..4].copy_from_slice(&[10, 0x03, 0x00, 0]);
+    assert_eq!(p.sprite_pattern(0), 0x1000 | 3 << 4 | 1, "row 9: the bottom tile, $03 | 1");
+    p.sprites.secondary[2] = 0x80;
+    assert_eq!(p.sprite_pattern(0), 0x1000 | 2 << 4 | 6, "flipped: row 6 of the top tile");
+}
+
+#[test]
+fn oamaddr_is_cleared_over_257_to_320_and_2004_reads_the_evaluation() {
+    let mut r = sprite_rig(&[(0, 2, 0, 2)]);
+    r.run_to(120); // line 0, dot 19
+    assert_eq!(r.ppu.line, 0);
+    r.ppu.oam_addr = 5;
+    while r.ppu.dot != 30 {
+        r.ppu.step(&mut r.cart);
+    }
+    assert_eq!(r.ppu.cpu_read(4, &mut r.cart, r.cycle), 0xFF, "secondary OAM being cleared");
+    while r.ppu.dot != 66 {
+        r.ppu.step(&mut r.cart);
+    }
+    assert_eq!(r.ppu.cpu_read(4, &mut r.cart, r.cycle), 0, "sprite 0's Y, just read");
+    while r.ppu.dot != 259 {
+        r.ppu.step(&mut r.cart);
+    }
+    assert_eq!(r.ppu.oam_addr, 0);
+    assert_eq!(r.ppu.cpu_read(4, &mut r.cart, r.cycle), 2, "slot 0's tile, being fetched");
+    r.ppu.mask = 0;
+    r.ppu.oam_addr = 1;
+    assert_eq!(r.ppu.cpu_read(4, &mut r.cart, r.cycle), 2, "rendering off: OAM at OAMADDR");
+}

@@ -12,7 +12,8 @@
 //! arranges them (4 KB with a four-screen cartridge); 32 bytes of palette RAM at $3F00, mirrored up
 //! to $3FFF, its $3F10/$3F14/$3F18/$3F1C being $3F00/$3F04/$3F08/$3F0C. Palette RAM holds 6 bits.
 //!
-//! **The CPU's registers** are in `regs.rs`, the drawing in `render.rs`.
+//! **The CPU's registers** are in `regs.rs`, the background and the pixel in `render.rs`, the sprites
+//! in `sprites.rs`.
 //!
 //! **NMI.** The PPU pulls NMI while the vertical blank flag and PPUCTRL bit 7 are both set. The
 //! CPU's cycle comes first in a machine tick and the PPU's three dots after it (`Bus::after_cpu`);
@@ -32,6 +33,7 @@
 
 pub mod regs;
 pub mod render;
+pub mod sprites;
 
 use super::mapper::Cartridge;
 use super::timing::{DOTS, LINES, POWER_ON_DOT};
@@ -84,6 +86,8 @@ pub struct Ppu {
     pub nmi_out: bool,
     /// The background pipeline (`render.rs`).
     pub bg: render::Background,
+    /// The sprite unit (`sprites.rs`).
+    pub sprites: sprites::Sprites,
     /// The nametables: 2 KB, or 4 KB with a four-screen cartridge.
     pub vram: PagedMem,
     /// 32 bytes of palette RAM.
@@ -117,6 +121,7 @@ impl Ppu {
             skip_vblank: false,
             nmi_out: false,
             bg: render::Background::default(),
+            sprites: sprites::Sprites::default(),
             vram: PagedMem::new(if four_screen { 4096 } else { 2048 }),
             palette: PagedMem::new(32),
             oam: PagedMem::new(256),
@@ -239,6 +244,7 @@ impl Component for Ppu {
             w.bool(b);
         }
         self.bg.save(w);
+        self.sprites.save(w);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -265,6 +271,7 @@ impl Component for Ppu {
             *b = r.bool();
         }
         self.bg.restore(r);
+        self.sprites.restore(r);
     }
 }
 
