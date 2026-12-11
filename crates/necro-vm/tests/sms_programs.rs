@@ -296,7 +296,8 @@ fn vdp_render() {
         assert_eq!(result(&m), PASS, "{opts:?}: unfinished");
         let v = &m.sys.vdp;
         let backdrop = v.colour(16 + 3);
-        for y in [0, 100, 191] {
+        // (outside the Game Gear's window)
+        for y in [0, 100, 191].into_iter().filter(|_| opts.model != Model::Gg) {
             for x in 0..8 {
                 assert_eq!(v.fb(FB_ACTIVE_X + x, y) & 0xCFFF, FROM_BACKDROP | backdrop, "{opts:?}: the left column");
             }
@@ -320,8 +321,9 @@ fn vdp_render() {
 const RENDER_HASH: u64 = 0xBBF1_6457_1550_13AA;
 /// The same on the first Master System.
 const RENDER_HASH_SMS1: u64 = 0xDF50_0A20_A618_F043;
-/// The same on the Game Gear, its whole 256 x 192 (its 160 x 144 window comes with Task 15).
-const RENDER_HASH_GG: u64 = 0xA256_0A7F_C42C_949C;
+/// The same on the Game Gear: the 160 x 144 window of it (outside, blank) in 12-bit colours. Was
+/// 0xA256_0A7F_C42C_949C before the window was cut out: the whole 256 x 192 drawn.
+const RENDER_HASH_GG: u64 = 0xDC43_2D86_30F6_BD21;
 
 /// vdp_legacy.s's modes: for each model, each mode's last frame's active display hashed, and the
 /// status read at its end.
@@ -369,13 +371,45 @@ const LEGACY_HASHES: [u64; 7] = [
     0x846A_AE94_3D74_4A85,
     0x0017_0459_F190_B0EF,
 ];
-/// The same on the Game Gear, its whole 256 x 192 (its 160 x 144 window comes with Task 15).
+/// The same on the Game Gear: CRAM's colours 16-31, the 160 x 144 window (outside, blank).
 const LEGACY_HASHES_GG: [u64; 7] = [
-    0xA998_8518_990F_B451,
-    0xBF98_A058_3112_89ED,
-    0x1E06_1D6D_138F_33ED,
-    0x2AA1_0E2B_CFAB_696D,
-    0x63A6_12F1_83EF_0E79,
-    0xBF98_A058_3112_89ED,
-    0x782B_EC91_13D3_E3E5,
+    0x560F_137D_5ECF_E6E9,
+    0xC3F8_B136_3037_7D85,
+    0x4852_EB40_9F88_4915,
+    0x3156_F67F_45F6_323D,
+    0xFF6B_CF87_0ADE_1FD9,
+    0xC3F8_B136_3037_7D85,
+    0x80D2_D76C_5F64_AAAD,
 ];
+
+#[test]
+fn gg() {
+    use necro_vm::sms::vdp::render::{FB_ACTIVE_X, FROM_BACKGROUND, KIND_ACTIVE, KIND_BLANK};
+    let opts = models()[2];
+    assert_eq!(opts.model, Model::Gg);
+    let m = run("tests/vm/sms/gg.s", opts, 4);
+    assert_eq!(result(&m), PASS, "unfinished");
+    let ram = m.sys.ram.bytes();
+    assert_eq!([ram[2], ram[3]], [0xC0, 0xC0], "$00: export, NTSC, Start up; the write ignored");
+    assert_eq!(ram[4..10], [0x7F, 0xFF, 0x00, 0xFF, 0x00, 0xFF], "$01-$06 at power-on");
+    assert_eq!(ram[10..16], [0x11, 0x22, 0x33, 0x44, 0x55, 0x5A], "$01-$06 read back as written");
+    // CRAM: the colours as written in pairs, then the latch carried to another colour's odd byte
+    let v = &m.sys.vdp;
+    let colour = |i: u16| (i & 15) << 8 | (i * 17) & 0xFF;
+    for i in (0..32).filter(|&i| i != 18) {
+        assert_eq!(v.cram.read16(i as usize * 2), colour(i), "colour {i}");
+    }
+    assert_eq!(v.cram.read16(36), 0x0756, "colour 18: the latched $56 with the odd $07");
+    // the window: active display pixels 48-207 of lines 24-167; column x shows colour x mod 8 + 1
+    let px = |x: usize, y: usize| v.fb(FB_ACTIVE_X + x, y);
+    let shown = |x: usize| KIND_ACTIVE | FROM_BACKGROUND | colour(x as u16 % 8 + 1);
+    for y in [24, 100, 167] {
+        assert_eq!((px(47, y), px(48, y), px(207, y), px(208, y)), (KIND_BLANK, shown(48), shown(207), KIND_BLANK));
+    }
+    for x in [48, 100, 207] {
+        assert_eq!((px(x, 23), px(x, 24), px(x, 167), px(x, 168)), (KIND_BLANK, shown(x), shown(x), KIND_BLANK));
+    }
+    // nothing else: no border, every pixel outside the window blank
+    let lit = (0..262).flat_map(|y| (0..342).map(move |x| (x, y))).filter(|&(x, y)| v.fb(x, y) != KIND_BLANK).count();
+    assert_eq!(lit, 160 * 144);
+}

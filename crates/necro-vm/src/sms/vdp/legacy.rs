@@ -485,7 +485,7 @@ mod tests {
     /// Graphic I: pattern 1 a checkerboard rows, colours from the colour table's byte for 0-7.
     #[test]
     fn graphic_i() {
-        // (the Game Gear shows these pixels' place blank: `gg_window`)
+        // (the Game Gear shows these pixels' place blank: render.rs's `the_game_gears_window`)
         for model in [Model::Sms1, Model::Sms2] {
             let mut v = vdp(model, 0x00, 0x40);
             v.regs[3] = 0x80; // colours at $2000

@@ -54,7 +54,17 @@
 //!
 //! **The TMS9918 modes** (`legacy.rs`) take the same slots' places (`slots.rs`'s `LEGACY` and
 //! `TEXT`), the same search and layout points, and their own palette; their border is register 7's
-//! low nibble in it. The Game Gear's window is not cut out yet (Task 15).
+//! low nibble in it.
+//!
+//! **The Game Gear**: its LCD shows the middle 160 × 144 of the 256 × 192 picture (SMS Power's
+//! Game Gear notes; msvdp.txt section 14: "The GG's LCD screen isn't big enough to display SMS
+//! graphics in their entirety"), the active display's pixels 48-207 of lines 24-167 (`GG_WINDOW_X`,
+//! `GG_WINDOW_Y`); everything else, the borders included, is `KIND_BLANK` (the LCD shows nothing
+//! there; the drawing goes on underneath, so the collision flag is set out there too). msvdp.txt:
+//! "If the GameGear is in GG mode, it's resolution is fixed and does not change when the extended
+//! resolutions are used": the window stays at lines 24-167 in the 224-line mode (ESTIMATE: where
+//! it sits then is not documented). Its colours are CRAM's 12-bit ones (`Vdp::colour`), and in the
+//! TMS9918 modes CRAM's colours 16-31 (`legacy.rs`).
 
 use super::super::options::Model;
 use super::counters::{line_kind, segment, LineKind};
@@ -78,6 +88,11 @@ pub const KIND_ACTIVE: u16 = 2 << 12;
 pub const FROM_BACKDROP: u16 = 0;
 pub const FROM_BACKGROUND: u16 = 1 << 14;
 pub const FROM_SPRITE: u16 = 2 << 14;
+
+/// The Game Gear's window: the active display's pixels and lines its LCD shows, 160 × 144 centred
+/// in the 256 × 192 (SMS Power's Game Gear notes). To move to `timing.rs` at consolidation.
+pub const GG_WINDOW_X: std::ops::Range<u16> = 48..208;
+pub const GG_WINDOW_Y: std::ops::Range<u16> = 24..168;
 
 /// Where register 8 is latched for a line: as its first name fetch starts.
 pub const H_SCROLL_LATCH: u16 = FIRST_NAME_PIXEL;
@@ -277,11 +292,14 @@ impl Vdp {
     /// Draws the pixel the beam just entered.
     pub(super) fn draw(&mut self) {
         let x = (self.pixel as usize + FB_ACTIVE_X) % FB_WIDTH;
-        let word = match (line_kind(self.line, self.height(), self.opts.video), segment(self.pixel)) {
+        let mut word = match (line_kind(self.line, self.height(), self.opts.video), segment(self.pixel)) {
             (_, 3) | (LineKind::BottomBlank | LineKind::Sync | LineKind::TopBlank, _) => KIND_BLANK,
             (LineKind::Active, 1) => KIND_ACTIVE | self.active_pixel(),
             _ => KIND_BORDER | self.backdrop_rgb(),
         };
+        if self.gg() && !(GG_WINDOW_X.contains(&self.pixel) && GG_WINDOW_Y.contains(&self.line)) {
+            word = KIND_BLANK;
+        }
         self.frame.write16((self.line as usize * FB_WIDTH + x) * 2, word);
     }
 
@@ -539,6 +557,60 @@ mod tests {
         assert_eq!(v.frame.len(), FB_SIZE);
         let pal = Vdp::new(Options { video: Video::Pal, ..Options::default() });
         assert_eq!(pal.frame.len(), FB_SIZE, "the same size whatever the video");
+    }
+
+    #[test]
+    fn the_game_gears_window() {
+        let mut v = vdp(Model::Gg);
+        for i in 0..32u16 {
+            v.cram.write16(i as usize * 2, i * 0x111 + 1);
+        }
+        pattern(&mut v, 1, ramp());
+        for row in 0..24 {
+            for col in 0..32 {
+                name(&mut v, row, col, 0x0001);
+            }
+        }
+        v.regs[7] = 0x05;
+        frame(&mut v);
+        let c = |x: usize, y: usize| ((x + y) % 15 + 1) as u8;
+        for y in 0..262 {
+            for x in 0..FB_WIDTH {
+                let w = v.fb(x, y);
+                let (ax, inside) = (x.wrapping_sub(FB_ACTIVE_X), (48..208).contains(&x.wrapping_sub(FB_ACTIVE_X)));
+                if inside && (24..168).contains(&y) {
+                    assert_eq!(w, KIND_ACTIVE | bgc(&v, c(ax % 8, y % 8)), "({ax}, {y}): 12-bit CRAM");
+                } else {
+                    assert_eq!(w, KIND_BLANK, "({x}, {y}): outside the window, borders too");
+                }
+            }
+        }
+        assert_eq!(v.colour(3), 0x334, "CRAM's 12 bits");
+        // the edges
+        assert_eq!(v.fb(FB_ACTIVE_X + 47, 24), KIND_BLANK);
+        assert_eq!(v.fb(FB_ACTIVE_X + 48, 24) & 0x3000, KIND_ACTIVE);
+        assert_eq!(v.fb(FB_ACTIVE_X + 207, 167) & 0x3000, KIND_ACTIVE);
+        assert_eq!(v.fb(FB_ACTIVE_X + 208, 167), KIND_BLANK);
+        assert_eq!(v.fb(FB_ACTIVE_X + 100, 23), KIND_BLANK);
+        assert_eq!(v.fb(FB_ACTIVE_X + 100, 168), KIND_BLANK);
+        // a collision outside the window still sets the flag
+        pattern(&mut v, 2, solid(1));
+        sprite(&mut v, 0, 0, 2, 2);
+        sprite(&mut v, 1, 4, 2, 2);
+        off(&mut v, 2);
+        v.status = 0;
+        frame(&mut v);
+        assert_eq!(v.status & 0x20, 0x20);
+        // the TMS9918 modes: CRAM's colours 16-31, in the same window
+        v.regs[0] = 0x00;
+        v.regs[3] = 0x80;
+        v.regs[4] = 0x00;
+        v.vram.write_slice(0x2000, &[0xC3; 32]);
+        frame(&mut v);
+        let tms = |x: usize, y: usize| v.fb(FB_ACTIVE_X + x, y);
+        assert_eq!(tms(100, 100) & 0x3FFF, KIND_ACTIVE | v.colour(16 + 3) & 0xFFF);
+        assert_eq!(tms(47, 100), KIND_BLANK);
+        assert_eq!(v.fb(5, 100), KIND_BLANK, "no border");
     }
 
     #[test]
