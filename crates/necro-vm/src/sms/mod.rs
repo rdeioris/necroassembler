@@ -3,9 +3,9 @@
 //! YM2413 FM unit. One timeline cycle (a tick) is one Z80 T-state (`timing.rs`).
 //!
 //! The machine owns the Z80 (`crate::z80`, unchanged) and the system (`bus.rs`: the ROM, the RAM,
-//! the I/O port decoding, the VDP) and ticks them once a cycle: the VDP, then the sound chips, then
-//! the Z80 (the sound comes with its task; the order is the spec's). After the tick the
-//! breakpoints look at what it did.
+//! the I/O port decoding, the VDP, the sound chips) and ticks them once a cycle: the VDP, then the
+//! sound chips (`sound.rs`), then the Z80 (the spec's order). After the tick the breakpoints look
+//! at what it did. A stereo audio sample comes every 72 ticks from power on (`take_sample`).
 //!
 //! ## Start
 //!
@@ -39,6 +39,7 @@ pub mod io;
 pub mod lanes;
 pub mod mapper;
 pub mod options;
+pub mod sound;
 pub mod timing;
 pub mod vdp;
 
@@ -84,7 +85,7 @@ pub struct Sms {
     retired: Option<u32>,
     /// Where that instruction's opcode was fetched from (the bank of a ROM address).
     retired_source: Option<Source>,
-    /// The audio sample the last tick made (none yet: the sound comes with Task 19).
+    /// The audio sample the last tick made.
     sample: Option<(i16, i16)>,
 }
 
@@ -242,8 +243,12 @@ impl Machine for Sms {
         if pause {
             trace.point(Lane::Irq, self.cycle, "nmi", || "NMI pulled: Pause pressed".into());
         }
-        // the VDP, then the sound chips (their task), then the Z80
+        // the VDP, then the sound chips, then the Z80
         self.sys.vdp.tick(trace, self.cycle);
+        if let Some(sample) = self.sys.sound.tick(trace, self.cycle) {
+            self.sample = Some(sample);
+        }
+        self.sys.happened.fm_keys = self.sys.sound.keys.0;
         self.z80_tick(trace);
         self.vdp_done(trace);
         self.cycle += 1;
@@ -273,6 +278,11 @@ impl Machine for Sms {
 
     fn take_sample(&mut self) -> Option<(i16, i16)> {
         self.sample.take()
+    }
+
+    /// A sample ends every 72 ticks from power on: the YM2413's slot counter is never reset.
+    fn samples_before(&self, cycle: u64) -> usize {
+        (cycle / sound::SAMPLE_TICKS) as usize
     }
 
     fn save(&self, w: &mut Writer) {

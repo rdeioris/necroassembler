@@ -3,9 +3,12 @@
 //! unused port), `int` (the Z80 took INT: its processing ended, at the handler), `vdpint:frame` and
 //! `vdpint:line` (the VDP raised that interrupt, enabled or not) and `vdpreg:01` (VDP register 1
 //! written, the number in hex) and `vdplost` (a VDP data port access was lost: it came while the
-//! one before waited for its slot). The spec's other forms come with Task 20.
+//! one before waited for its slot), `fmkey` (the YM2413 keyed a channel or a rhythm sound on: seen
+//! at the end of the sample it happened in), `fmkey:3` (channel 3, 1-9) and `fmkey:BD` (the bass
+//! drum; `SD`, `TOM`, `TCY`, `HH` the others). The spec's other forms come with Task 20.
 
 use super::Sms;
+use crate::chips::ym2413::RHYTHM_NAMES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Breakpoint {
@@ -16,6 +19,8 @@ pub enum Breakpoint {
     LineInt,
     VdpReg(u8),
     VdpLost,
+    /// Any key on (`None`), or the one of `Happened::fm_keys`'s bit.
+    FmKey(Option<u8>),
 }
 
 impl Breakpoint {
@@ -28,6 +33,7 @@ impl Breakpoint {
             "vdpint:frame" => return Ok(Breakpoint::FrameInt),
             "vdpint:line" => return Ok(Breakpoint::LineInt),
             "vdplost" => return Ok(Breakpoint::VdpLost),
+            "fmkey" => return Ok(Breakpoint::FmKey(None)),
             _ => {}
         }
         match s.split_once(':') {
@@ -36,7 +42,23 @@ impl Breakpoint {
                 Ok(n) if (n as usize) < super::vdp::REGS => Ok(Breakpoint::VdpReg(n)),
                 _ => Err(format!("unknown breakpoint '{s}': VDP registers are 00-0A")),
             },
+            Some(("fmkey", k)) => {
+                match (k.parse::<u8>(), RHYTHM_NAMES.iter().position(|n| n.eq_ignore_ascii_case(k))) {
+                    (Ok(n @ 1..=9), _) => Ok(Breakpoint::FmKey(Some(n - 1))),
+                    (_, Some(i)) => Ok(Breakpoint::FmKey(Some(9 + i as u8))),
+                    _ => Err(format!("unknown breakpoint '{s}': FM keys are 1-9, BD, SD, TOM, TCY and HH")),
+                }
+            }
             _ => Err(bad()),
+        }
+    }
+
+    /// `fmkey`'s string for `Happened::fm_keys`'s bit `bit`.
+    fn fmkey_name(bit: u8) -> String {
+        if bit < 9 {
+            format!("fmkey:{}", bit + 1)
+        } else {
+            format!("fmkey:{}", RHYTHM_NAMES[bit as usize - 9])
         }
     }
 
@@ -52,6 +74,11 @@ impl Breakpoint {
             Breakpoint::VdpReg(n) if m.sys.happened.vdp_reg == Some(n) => Some(format!("vdpreg:{n:02X}")),
             Breakpoint::VdpReg(_) => None,
             Breakpoint::VdpLost => m.sys.happened.vdp_lost.then(|| "vdplost".to_string()),
+            Breakpoint::FmKey(None) => {
+                let keys = m.sys.happened.fm_keys;
+                (keys != 0).then(|| format!("fmkey ({})", Self::fmkey_name(keys.trailing_zeros() as u8)))
+            }
+            Breakpoint::FmKey(Some(b)) => (m.sys.happened.fm_keys >> b & 1 != 0).then(|| Self::fmkey_name(b)),
         }
     }
 }
@@ -76,5 +103,14 @@ mod tests {
         assert_eq!(Breakpoint::parse("vdpreg:0a"), Ok(Breakpoint::VdpReg(10)));
         assert!(Breakpoint::parse("vdpreg:0B").unwrap_err().contains("00-0A"));
         assert_eq!(Breakpoint::parse("vdplost"), Ok(Breakpoint::VdpLost));
+        assert_eq!(Breakpoint::parse("fmkey"), Ok(Breakpoint::FmKey(None)));
+        assert_eq!(Breakpoint::parse("fmkey:1"), Ok(Breakpoint::FmKey(Some(0))));
+        assert_eq!(Breakpoint::parse("fmkey:9"), Ok(Breakpoint::FmKey(Some(8))));
+        assert_eq!(Breakpoint::parse("fmkey:BD"), Ok(Breakpoint::FmKey(Some(9))));
+        assert_eq!(Breakpoint::parse("fmkey:hh"), Ok(Breakpoint::FmKey(Some(13))));
+        assert!(Breakpoint::parse("fmkey:0").unwrap_err().contains("1-9, BD"));
+        assert!(Breakpoint::parse("fmkey:10").is_err());
+        assert_eq!(Breakpoint::fmkey_name(2), "fmkey:3");
+        assert_eq!(Breakpoint::fmkey_name(11), "fmkey:TOM");
     }
 }

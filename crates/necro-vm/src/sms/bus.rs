@@ -24,7 +24,11 @@
 //! The I/O ports are decoded by `decode_port`, as the spec's table says per model. Port $3E is
 //! kept (above), the I/O chip's ports $3F, $DC and $DD and the Game Gear's $00-$06 are `io.rs`'s.
 //! The VDP's data and control ports and its counters are the VDP's (`vdp/mod.rs`; the H counter
-//! reads as TH last latched it); the PSG and the FM unit ignore writes until their tasks. A port that is write-only or has nothing behind it reads $FF and is an `unmapped` access:
+//! reads as TH last latched it). The PSG takes the writes to $40-$7F and, with the FM unit, the
+//! YM2413 those to $F0 (address) and $F1 (data), and $F2 is the audio control register (`sound.rs`:
+//! written and read back, also with the I/O chip disabled, as SMS Power's FM detection needs); the
+//! Game Gear's $06 is the PSG's stereo. A port that is write-only or has nothing behind it reads
+//! $FF and is an `unmapped` access:
 //! $00-$3F (SMS Power's IOPortMap: $FF on the Master System II, open bus on the first Master
 //! System, $FF here too), the Game Gear's $07-$3F, and on the Game Gear $C0-$FF but for $C0/$DC
 //! and $C1/$DD (SMS Power's PeripheralPorts: in Game Gear mode $DC and $DD mirror only at $C0 and
@@ -41,6 +45,7 @@
 use super::io::Io;
 use super::mapper::{Mapper, Source, CART_RAM_SIZE};
 use super::options::{Model, Options};
+use super::sound::Sound;
 use super::vdp::Vdp;
 use crate::z80::{Access, Program, Table, Z80Bus};
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
@@ -154,6 +159,9 @@ pub struct Happened {
     pub vdp_lost: bool,
     /// A read of something not there: a device port $3E disabled. What it was.
     pub unmapped: Option<String>,
+    /// The YM2413's keys that went on in the sample that ended (`Ym2413::key_edges`: bits 0-8
+    /// channels 1-9, bits 9-13 BD SD TOM TCY HH).
+    pub fm_keys: u16,
 }
 
 /// Everything on the Z80's bus.
@@ -174,6 +182,8 @@ pub struct System {
     pub memctl: u8,
     /// The pads, the console's buttons, port $3F, the Game Gear's $00-$06.
     pub io: Io,
+    /// The PSG, the YM2413 with the FM unit, and the audio control register.
+    pub sound: Sound,
     /// Where the opcode of the instruction in progress was fetched from.
     pub instr_source: Source,
     /// The cycle the instruction on the `Z80` lane began on: the key of its run.
@@ -192,6 +202,7 @@ impl System {
             vdp: Vdp::new(opts),
             memctl: 0,
             io: Io::new(),
+            sound: Sound::new(&opts),
             instr_source: Source::None,
             run_start: 0,
             happened: Happened::default(),
@@ -273,8 +284,8 @@ impl System {
         self.opts.model == Model::Gg || self.memctl & 0x04 == 0
     }
 
-    /// A read of I/O port `port`, decoded as `p`. The VDP's data and control ports are
-    /// `Side::io_read`'s; the FM unit's control register reads $FF until its task.
+    /// A read of I/O port `port`, decoded as `p`. The VDP's data and control ports and the audio
+    /// control register are `Side::io_read`'s.
     pub fn port_read(&mut self, port: u8, p: Port) -> u8 {
         let nothing = |why: &str| Some(format!("in ${port:02X}: nothing: {why}"));
         let (v, unmapped) = match p {
@@ -299,8 +310,8 @@ impl System {
     }
 
     /// A write of `v` to I/O port `p`: $3E (not on the Game Gear), $3F and the Game Gear's $01-$06
-    /// are kept (the VDP's ports are `Side::io_write`'s; the PSG and the FM unit come with their
-    /// tasks). Returns whether TH rose.
+    /// are kept (the VDP's ports and the sound chips' are `Side::io_write`'s). Returns whether TH
+    /// rose.
     pub fn port_write(&mut self, p: Port, v: u8) -> bool {
         match p {
             Port::MemCtl if self.opts.model != Model::Gg => self.memctl = v,
@@ -310,7 +321,10 @@ impl System {
                     return true;
                 }
             }
-            Port::Gg(6) => self.io.stereo = v,
+            Port::Gg(6) => {
+                self.io.stereo = v;
+                self.sound.set_stereo(v);
+            }
             Port::Gg(n @ 1..=5) => self.io.serial[n as usize - 1] = v,
             _ => {}
         }
@@ -331,6 +345,7 @@ impl Component for System {
         w.u8(self.memctl);
         self.io.save(w);
         self.mapper.save(w);
+        self.sound.save(w);
         self.instr_source.save(w);
         w.u64(self.run_start);
     }
@@ -341,6 +356,8 @@ impl Component for System {
         self.memctl = r.u8();
         self.io.restore(r);
         self.mapper.restore(r);
+        self.sound.clock = super::sound::clock(self.opts.video);
+        self.sound.restore(r);
         self.instr_source = Source::restore(r);
         self.run_start = r.u64();
         self.happened = Happened::default();
@@ -418,6 +435,7 @@ impl Z80Bus for Side<'_> {
         let v = match p {
             Port::VdpData => self.sys.vdp.read_data(self.trace, self.cycle),
             Port::VdpCtrl => self.sys.vdp.read_status(self.trace, self.cycle),
+            Port::FmCtrl => self.sys.sound.control_read(self.cycle),
             _ => self.sys.port_read(port, p),
         };
         self.note("in", || format!("in ${port:02X} = {v:02X} ({})", p.name()));
@@ -448,6 +466,22 @@ impl Z80Bus for Side<'_> {
             }
             Port::VdpCtrl => {
                 self.sys.vdp.write_ctrl(v, self.trace, self.cycle);
+                false
+            }
+            Port::VCounter | Port::HCounter => {
+                self.sys.sound.psg_write(v, self.trace, self.cycle);
+                false
+            }
+            Port::FmAddr => {
+                self.sys.sound.fm_addr(v, self.trace, self.cycle);
+                false
+            }
+            Port::FmData => {
+                self.sys.sound.fm_data(v, self.trace, self.cycle);
+                false
+            }
+            Port::FmCtrl => {
+                self.sys.sound.control_write(v, self.trace, self.cycle);
                 false
             }
             _ => self.sys.port_write(p, v),
@@ -744,7 +778,32 @@ mod tests {
         s.io.input(0, 1);
         s.io.input(1, 4);
         assert_eq!((read_port(&mut s, 0xF0).0, read_port(&mut s, 0xF1).0), (0xFE, 0xFE));
-        assert_eq!(read_port(&mut s, 0xF2), (0xFF, None), "the audio control register: Task 19");
+        assert_eq!(read_port(&mut s, 0xF2), (0x00, None), "the audio control register at power on");
+        let mut t = Trace::default();
+        Side { sys: &mut s, trace: &mut t, cycle: 0, program: Program::Next }.io_write(0xF2, 0x07);
+        assert_eq!(read_port(&mut s, 0xF2), (0x03, None), "bits 1-0 read back");
+        s.memctl = 0xAF;
+        assert_eq!(read_port(&mut s, 0xF2), (0x03, None), "with the I/O chip disabled too");
+        assert_eq!(read_port(&mut s, 0xF1).0, 0xFF, "the pads' $DD not");
+        let mut n = System::new(&[], opts(Model::Sms1, false));
+        n.memctl = 0xAF;
+        assert_eq!(read_port(&mut n, 0xF2).0, 0xFF, "no FM unit: $DD, the I/O chip disabled");
+    }
+
+    #[test]
+    fn the_psg_and_the_stereo_register_take_their_writes() {
+        let mut g = System::new(&[], opts(Model::Gg, false));
+        let mut t = Trace::on();
+        let mut side = Side { sys: &mut g, trace: &mut t, cycle: 0, program: Program::Next };
+        side.io_write(0x7F, 0x90);
+        side.io_write(0x40, 0xBF);
+        side.io_write(0x06, 0x0F);
+        assert_eq!(
+            (g.sound.psg.volume(0), g.sound.psg.volume(1), g.sound.psg.stereo(), g.io.stereo),
+            (0, 15, 0x0F, 0x0F)
+        );
+        let psg: Vec<&str> = t.points.iter().filter(|p| p.lane == Lane::Psg).map(|p| p.text.as_str()).collect();
+        assert_eq!(psg, ["volume 0 0", "volume 1 15"]);
     }
 
     #[test]
