@@ -36,12 +36,14 @@
 pub mod breakpoint;
 pub mod bus;
 pub mod lanes;
+pub mod mapper;
 pub mod options;
 pub mod timing;
 
 pub use self::breakpoint::Breakpoint;
 pub use self::bus::System;
 pub use self::lanes::lanes;
+pub use self::mapper::Source;
 pub use self::options::{Model, Options, Region, Video};
 
 use self::bus::{Happened, Side};
@@ -78,6 +80,8 @@ pub struct Sms {
     halted: Option<String>,
     /// The instruction that retired in the last tick (taken right after it, so not saved).
     retired: Option<u32>,
+    /// Where that instruction's opcode was fetched from (the bank of a ROM address).
+    retired_source: Option<Source>,
     /// The audio sample the last tick made (none yet: the sound comes with Task 19).
     sample: Option<(i16, i16)>,
 }
@@ -99,10 +103,21 @@ impl Sms {
         sys.vdp_regs = VDP_START;
         sys.memctl = MEMCTL_START;
         sys.ioctl = IOCTL_START;
-        sys.mapper = MAPPER_START;
+        sys.mapper.regs = MAPPER_START;
         sys.ram.write_slice(START_SP as usize & 0x1FFF, &TRAMPOLINE);
         sys.ram.write_slice(0x1FFC, &MAPPER_START);
-        Ok(Sms { cpu, sys, opts, breakpoints: vec![], cycle: 0, stop: None, halted: None, retired: None, sample: None })
+        Ok(Sms {
+            cpu,
+            sys,
+            opts,
+            breakpoints: vec![],
+            cycle: 0,
+            stop: None,
+            halted: None,
+            retired: None,
+            retired_source: None,
+            sample: None,
+        })
     }
 
     /// Ticks in a frame.
@@ -115,14 +130,28 @@ impl Sms {
         self.sys.peek(addr)
     }
 
+    /// Where the instruction that retired in the last tick was fetched from: `Source::Rom` gives
+    /// its ROM offset (so its bank), for the state and the line key.
+    pub fn retired_source(&self) -> Option<Source> {
+        self.retired_source
+    }
+
     /// The instruction running, as the `Z80` lane shows it: `$0038 DI`, or the interrupt being
-    /// processed.
+    /// processed. With a mapper, where it came from follows: `$8003 LD A,(HL) [bank 5]`,
+    /// `[cartridge RAM]`.
     pub fn instr_text(&self) -> String {
         let pc = self.cpu.instr_pc();
         match self.cpu.program() {
             Program::Int(_) | Program::Nmi => self.cpu.program_name(),
             Program::Halted => format!("${pc:04X} HALT (halted, waiting for an interrupt)"),
-            _ => format!("${pc:04X} {}", dasm(|a| self.sys.peek(a), pc).0),
+            _ => {
+                let text = format!("${pc:04X} {}", dasm(|a| self.sys.peek(a), pc).0);
+                match self.sys.source(pc) {
+                    Source::Rom(o) if self.sys.mapper.present => format!("{text} [bank {}]", o / 0x4000),
+                    Source::CartRam(_) => format!("{text} [cartridge RAM]"),
+                    _ => text,
+                }
+            }
         }
     }
 
@@ -142,6 +171,7 @@ impl Sms {
             Tick::Retired { pc } => {
                 self.sys.happened.pc = Some(pc);
                 self.retired = Some(pc as u32);
+                self.retired_source = Some(self.sys.instr_source);
                 self.sys.run_start = cycle + 1;
             }
             Tick::Interrupt { vector } => {
@@ -171,6 +201,7 @@ impl Machine for Sms {
         }
         self.sys.happened = Happened::default();
         self.retired = None;
+        self.retired_source = None;
         // the VDP, then the sound chips (their tasks), then the Z80
         self.z80_tick(trace);
         self.cycle += 1;
@@ -222,17 +253,18 @@ impl Machine for Sms {
         self.halted = halted.then_some(why);
         self.stop = None;
         self.retired = None;
+        self.retired_source = None;
         self.sample = None;
     }
 
-    /// The RAM. Later tasks add, in this order: the cartridge RAM, VRAM, CRAM and the frame
+    /// The RAM and the cartridge RAM. Later tasks add, in this order: VRAM, CRAM and the frame
     /// buffer.
     fn memories(&self) -> Vec<&PagedMem> {
-        vec![&self.sys.ram]
+        vec![&self.sys.ram, &self.sys.cart_ram]
     }
 
     fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
-        vec![&mut self.sys.ram]
+        vec![&mut self.sys.ram, &mut self.sys.cart_ram]
     }
 }
 
@@ -263,7 +295,10 @@ mod tests {
         assert_eq!(m.sys.ram.bytes()[0x1FF0..0x1FF3], TRAMPOLINE);
         assert_eq!(m.sys.ram.bytes()[0x1FFC..], MAPPER_START);
         assert_eq!(m.sys.ram.bytes().iter().filter(|&&b| b != 0).count(), 5, "the rest is 0");
-        assert_eq!((m.sys.memctl, m.sys.ioctl, m.sys.mapper, m.sys.vdp_regs), (0xAB, 0xFF, [0, 0, 1, 2], VDP_START));
+        assert_eq!(
+            (m.sys.memctl, m.sys.ioctl, m.sys.mapper.regs, m.sys.vdp_regs),
+            (0xAB, 0xFF, [0, 0, 1, 2], VDP_START)
+        );
     }
 
     #[test]
@@ -319,6 +354,64 @@ mod tests {
         assert_eq!(m.retired(), Some(7));
     }
 
+    /// A 64 KB ROM (with a mapper) that pages bank 3 into slot 2 and runs there: LD A,3;
+    /// LD ($FFFF),A; JP $8000; in bank 3: LD HL,$C100; loop: INC (HL); JR loop.
+    fn paging() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x10000];
+        rom[..8].copy_from_slice(&[0x3E, 0x03, 0x32, 0xFF, 0xFF, 0xC3, 0x00, 0x80]);
+        rom[0xC000..0xC006].copy_from_slice(&[0x21, 0x00, 0xC1, 0x34, 0x18, 0xFD]);
+        rom
+    }
+
+    #[test]
+    fn the_z80_lane_and_the_retired_instruction_say_the_bank() {
+        let mut m = Sms::new(&paging(), Options::default()).unwrap();
+        let mut t = Trace::on();
+        let mut sources = vec![];
+        for _ in 0..200 {
+            m.tick(&mut t);
+            if let Some(pc) = m.retired() {
+                sources.push((pc, m.retired_source().unwrap()));
+            }
+        }
+        assert_eq!(
+            sources[..4],
+            [(0, Source::Rom(0)), (2, Source::Rom(2)), (5, Source::Rom(5)), (0x8000, Source::Rom(0xC000))]
+        );
+        let z80: Vec<&str> = t.runs.iter().filter(|r| r.lane == Lane::Z80).map(|r| r.text.as_str()).collect();
+        assert_eq!(
+            z80[..4],
+            [
+                "$0000 LD A,$03 [bank 0]",
+                "$0002 LD ($FFFF),A [bank 0]",
+                "$0005 JP $8000 [bank 0]",
+                "$8000 LD HL,$C100 [bank 3]"
+            ]
+        );
+        let mapper: Vec<&str> = t.points.iter().filter(|p| p.lane == Lane::Mapper).map(|p| p.text.as_str()).collect();
+        assert_eq!(mapper, ["slot 2 = bank 3"]);
+        assert!(m.sys.ram.read8(0x100) > 3);
+    }
+
+    #[test]
+    fn an_unmapped_breakpoint_stops_on_a_disabled_devices_read() {
+        // LD A,$BB; OUT ($3E),A (the RAM off); LD A,($C000); JR $
+        let mut m =
+            Sms::new(&rom(&[0x3E, 0xBB, 0xD3, 0x3E, 0x3A, 0x00, 0xC0, 0x18, 0xFE]), Options::default()).unwrap();
+        m.breakpoints.push(Breakpoint::Unmapped);
+        let mut t = Trace::default();
+        let stop = loop {
+            m.tick(&mut t);
+            if let Some(s) = m.take_stop() {
+                break s;
+            }
+            assert!(m.cycle() < 1000);
+        };
+        assert_eq!(stop, Stop::Breakpoint("unmapped".into()));
+        assert_eq!(m.sys.happened.unmapped.as_deref(), Some("read $C000: nothing: the RAM is disabled"));
+        assert_eq!(m.cpu.a(), 0xBB, "LD A,(nn) still in progress");
+    }
+
     /// `a` and a machine restored from its snapshot run on alike.
     fn replay(a: &mut Sms, rom: &[u8]) {
         let mut w = Writer::new();
@@ -363,6 +456,19 @@ mod tests {
     }
 
     #[test]
+    fn a_paged_run_replays_with_its_mapper_and_cartridge_ram() {
+        let rom = paging();
+        let mut a = Sms::new(&rom, Options::default()).unwrap();
+        a.sys.cart_ram.write8(0x7FFF, 0x5A);
+        let mut t = Trace::default();
+        for _ in 0..77 {
+            a.tick(&mut t);
+        }
+        assert_eq!(a.sys.mapper.regs[3], 3);
+        replay(&mut a, &rom);
+    }
+
+    #[test]
     fn the_options_are_in_the_snapshot() {
         let rom = counting();
         let opts = Options { model: Model::Sms1, video: Video::Pal, region: Region::Japan, fm: true };
@@ -388,7 +494,7 @@ mod tests {
         let mut m = Sms::new(&bios, Options::default()).unwrap();
         m.cpu = Z80::new();
         m.sys.ram.write_slice(0, &(0..0x2000u32).map(|k| (k * 7 + 5) as u8).collect::<Vec<_>>());
-        (m.sys.memctl, m.sys.ioctl, m.sys.mapper) = (0, 0, [9, 9, 9, 9]);
+        (m.sys.memctl, m.sys.ioctl, m.sys.mapper.regs) = (0, 0, [9, 9, 9, 9]);
         let mut t = Trace::default();
         while m.retired() != Some(0xDFF2) {
             m.tick(&mut t);
@@ -405,7 +511,10 @@ mod tests {
         assert_eq!(regs(c), regs(w));
         assert_eq!((c.iff1, c.iff2, c.halted, c.program()), (false, false, false, Program::Next));
         assert_eq!(m.sys.ram.bytes(), want.sys.ram.bytes());
-        assert_eq!((m.sys.memctl, m.sys.ioctl, m.sys.mapper), (want.sys.memctl, want.sys.ioctl, want.sys.mapper));
+        assert_eq!(
+            (m.sys.memctl, m.sys.ioctl, &m.sys.mapper.regs),
+            (want.sys.memctl, want.sys.ioctl, &want.sys.mapper.regs)
+        );
         // the VDP's registers: its eleven writes, value then CMD_REG | n, are the start values
         let table = bios.windows(2).position(|p| p == [VDP_START[0], 0x80]).expect("the register table");
         for (n, v) in VDP_START.iter().enumerate() {

@@ -39,3 +39,16 @@ fn start() {
         assert_eq!(result(&m), PASS, "{opts:?}: check {} failed", m.sys.ram.read8(0));
     }
 }
+
+#[test]
+fn mapper() {
+    for opts in models() {
+        let m = run("tests/vm/sms/mapper.s", opts, 2);
+        assert_eq!(result(&m), PASS, "{opts:?}: check {} failed", m.sys.ram.read8(0));
+        assert_eq!(
+            (m.sys.cart_ram.read8(0), m.sys.cart_ram.read8(0x4000), m.sys.cart_ram.read8(0x100)),
+            (0x11, 0x22, 0x33)
+        );
+        assert_eq!(m.sys.mapper.regs, [0, 0, 1, 2]);
+    }
+}
