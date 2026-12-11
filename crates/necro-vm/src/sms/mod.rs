@@ -35,11 +35,13 @@
 
 pub mod breakpoint;
 pub mod bus;
+pub mod debuggable;
 pub mod io;
 pub mod lanes;
 pub mod mapper;
 pub mod options;
 pub mod sound;
+pub mod state;
 pub mod timing;
 pub mod vdp;
 
