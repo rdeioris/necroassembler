@@ -189,7 +189,7 @@ if (check) {
     "nes-view.js", "a26-view.js", "apple2-view.js", "c64-view.js", "font8x8.js", "sound-controls.js"];
   for (const f of views) copyFileSync(join(root, "web", f), join(lib, "views", f));
   mkdirSync(join(lib, "views", "panels"), { recursive: true });
-  const panels = ["psx-gpu.js", "psx-spu.js", "md-vdp.js", "md-z80.js", "md-sound.js",
+  const panels = ["psx-gpu.js", "psx-spu.js", "md-vdp.js", "z80.js", "md-sound.js",
     "nes-ppu.js", "nes-apu.js", "a26-tia.js", "a26-audio.js", "apple2-video.js", "apple2-speaker.js", "keyboard.js",
     "c64-vic.js", "c64-sid.js", "c64-cia.js"];
   for (const f of panels) copyFileSync(join(root, "web", "panels", f), join(lib, "views", "panels", f));

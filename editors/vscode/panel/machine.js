@@ -19,7 +19,7 @@ import { playSamples, playheadAt, audioOf } from "./audio.js";
 import { html as gpuHtml } from "./panels/psx-gpu.js";
 import { html as spuHtml } from "./panels/psx-spu.js";
 import mdVdp from "./panels/md-vdp.js";
-import mdZ80 from "./panels/md-z80.js";
+import mdZ80 from "./panels/z80.js";
 import mdSound from "./panels/md-sound.js";
 import nesPpu from "./panels/nes-ppu.js";
 import nesApu from "./panels/nes-apu.js";

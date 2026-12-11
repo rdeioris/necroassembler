@@ -411,7 +411,7 @@ test("panel: the Mega Drive's VDP, Z80 and Sound windows render from an engine's
   assertEqual(target, "genesis");
   assertEqual(description.views, ["vdp", "z80", "sound", "pad", "timeline"]);
   const vdp = (await import(url("web", "panels", "md-vdp.js"))).default;
-  const z80 = (await import(url("web", "panels", "md-z80.js"))).default;
+  const z80 = (await import(url("web", "panels", "z80.js"))).default;
   const sound = (await import(url("web", "panels", "md-sound.js"))).default;
 
   let snap = null;

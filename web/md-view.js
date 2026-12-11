@@ -4,7 +4,7 @@
 // reset and bank, the pad, TMSS), the decoding of the VDP's memories: CRAM colours, the frame
 // buffer, tiles, planes, sprites, and the pixel's source, the Z80's registers, bus state and
 // disassembly, and the YM2612's and the PSG's state. The VDP's window, which draws them, is
-// web/panels/md-vdp.js; the Z80's is web/panels/md-z80.js; the Sound window is web/panels/md-sound.js.
+// web/panels/md-vdp.js; the Z80's is web/panels/z80.js (MD.z80View); the Sound window is web/panels/md-sound.js.
 
 import { heldNames } from "./pad.js";
 
@@ -263,8 +263,9 @@ const Z80_ADDRS = new Set(["bc", "de", "hl", "ix", "iy", "sp", "pc", "memptr"]);
  *  I, R and MEMPTR; changed ones lit, those holding addresses link to the memory window), the
  *  flags, IM, the enables and the INT line, and the disassembly `lines` ({ pc, bytes, text }, as
  *  the WASM `z80_dasm` gives them) with the instruction running marked and the addresses in
- *  `bps` (numbers) shown as breakpoints. `z` and `p` are the state's `z80` now and before. */
-export function z80Html(z, p, lines, bps) {
+ *  `bps` (numbers) shown as breakpoints. `z` and `p` are the Z80's state now and before;
+ *  `codeBank`, when given, the bank the code comes from, shown beside the disassembly. */
+export function z80Html(z, p, lines, bps, codeBank) {
   const row = (name, text) => `<tr><td class="stage">${name}</td><td>${esc(text)}</td></tr>`;
   const bank = parseInt(z.bank, 16);
   const head = [
@@ -285,7 +286,8 @@ export function z80Html(z, p, lines, bps) {
   });
   return `<table class="dbg-table">${head.join("")}</table>`
     + `<h3>Registers</h3><div class="dbg-regs">${regs.join("")}</div><div>${esc(ints)}</div>`
-    + `<h3>Disassembly</h3><table class="dbg-table z80-dasm" title="Click a line to set or clear a breakpoint there">${dasm.join("")}</table>`;
+    + `<h3>Disassembly${codeBank === undefined || codeBank === null ? "" : ` <span class="t-dim">bank ${esc(String(codeBank))}</span>`}</h3>`
+    + `<table class="dbg-table z80-dasm" title="Click a line to set or clear a breakpoint there">${dasm.join("")}</table>`;
 }
 
 /** `count` Z80 instructions around `pc`, about `before` of them before it: `dasm(addr, n)` gives
@@ -490,6 +492,9 @@ export const MD = {
     { id: "z80int", label: "Z80 interrupt", title: "The Z80 takes an interrupt" },
     { id: "z80bank", label: "bank window", title: "The Z80 reads or writes the 68000's bus through its bank window" },
   ],
+  /** The Z80 window's view (web/panels/z80.js): its kind, the state path of the Z80 and the space
+   *  its code is disassembled from. */
+  z80View: { kind: "md-z80", modes: ["md"], path: "z80", space: "z80" },
   /** The Sound window's "break on" menu, as breakMenu. */
   soundBreakMenu: [
     {

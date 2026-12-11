@@ -1,4 +1,4 @@
-// The Mega Drive's Z80 window (web/panels/md-z80.js) and what web/md-view.js decodes for it: the
+// The Z80 window (web/panels/z80.js) on the Mega Drive and what web/md-view.js decodes for it: the
 // registers and the bus state from a state fixture, the disassembly around the PC, the z80pc
 // breakpoints a click on a line toggles, Step Z80's z80step and the menu's breakpoints; then the
 // same on the real WASM Debugger running examples/genesis/z80.s.
@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { necro, check, test, assert, assertEqual } from "../harness.mjs";
 import { MD, z80Bus, z80Html, dasmAround, KINDS } from "../../../web/md-view.js";
 import { createSession } from "../../../web/debugger.js";
-import z80Panel from "../../../web/panels/md-z80.js";
+import z80Panel, { z80Window } from "../../../web/panels/z80.js";
 import { PANELS } from "../../../web/panels/index.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -122,14 +122,14 @@ function fakeRoot() {
 // an event on an element inside the window, found by closest()
 const on = (attrs) => ({ target: { closest: (sel) => { const k = sel.match(/\[data-(\w+)\]/)[1]; return k in attrs ? { dataset: { [k]: attrs[k] } } : null; } } });
 
-function mountFake(session, state = {}) {
+function mountFake(session, state = {}, panel = z80Panel) {
   const handlers = {}, opened = [];
   const ctx = {
     state, signal: new AbortController().signal, session: () => session,
     on: (ev, fn) => { (handlers[ev] ||= []).push(fn); }, setTitle() {}, open: (...a) => opened.push(a),
   };
   const rootEl = fakeRoot();
-  const m = z80Panel.mount(rootEl, ctx);
+  const m = panel.mount(rootEl, ctx);
   return { m, root: rootEl, emit: (ev, v) => (handlers[ev] || []).forEach((f) => f(v)), opened };
 }
 
@@ -150,6 +150,36 @@ test("md z80 window: renders the registers and the disassembly from the state", 
   const body = root.querySelector("#dbgz80body").innerHTML;
   assert(body.includes("1F00") && body.includes("s-h-pnc"), "registers");
   assert(/<tr data-pc="0038" class="cur">/.test(body), "the line running, marked");
+});
+
+test("z80 window: the Mega Drive's view, its Z80 at z80, disassembled from the z80 space, no bank", () => {
+  assertEqual(MD.z80View, { kind: "md-z80", modes: ["md"], path: "z80", space: "z80" }, "the view");
+  assertEqual([z80Panel.kind, z80Panel.modes, z80Panel.title], ["md-z80", ["md"], "Z80"], "the window layouts name");
+  assertEqual(PANELS["md-z80"], z80Panel, "the kind the Mega Drive's layouts save");
+  const { s } = fakeSession(), spaces = [];
+  const dasm = s.dbg.z80_dasm;
+  s.dbg.z80_dasm = (a, n, space) => { spaces.push(space); return dasm(a, n); };
+  const { root } = mountFake(s);
+  assert(spaces.length && spaces.every((x) => x === "z80"), "from the z80 space");
+  assert(root.querySelector("#dbgz80body").innerHTML.includes("<h3>Disassembly</h3>"), "no bank beside the disassembly");
+});
+
+test("z80 window: another machine's view, its Z80 at cpu with the code's bank", () => {
+  const panel = z80Window({ kind: "x-z80", modes: ["x"], path: "cpu", space: "cpu", bank: "cpu.bank", breakMenu: [] });
+  assertEqual([panel.kind, panel.modes], ["x-z80", ["x"]], "its kind and modes");
+  const { s, last } = fakeSession(), spaces = [];
+  s.state = { cycle: 1, cpu: { ...fixture(), bank: "2" } };
+  const dasm = s.dbg.z80_dasm;
+  s.dbg.z80_dasm = (a, n, space) => { spaces.push(space); return dasm(a, n); };
+  const { root, opened } = mountFake(s, {}, panel);
+  const body = root.querySelector("#dbgz80body");
+  assert(spaces.length && spaces.every((x) => x === "cpu"), "from the cpu space");
+  assert(/<tr data-pc="0038" class="cur">/.test(body.innerHTML), "the line running, from cpu's PC");
+  assert(body.innerHTML.includes(`<h3>Disassembly <span class="t-dim">bank 2</span></h3>`), "the code's bank beside the disassembly");
+  body.fire("click", on({ pc: "0038" }));
+  assertEqual(last(), ["x-z80", ["z80pc:0038"]], "its breakpoints, owned by its kind");
+  body.fire("click", on({ addr: "1F00" }));
+  assertEqual(opened, [["memory", { space: "cpu", addr: 0x1F00 }, { reuse: true }]], "an address opens its space");
 });
 
 test("md z80 window: a click on a line toggles its z80pc breakpoint", () => {
@@ -218,6 +248,7 @@ test("md z80: the WASM disassembles the Z80's space, its RAM and the bank window
   h.flush();
   assertEqual(h.last("stop")?.text, "Z80 breakpoint at $0038", "the interrupt handler");
   const lines = JSON.parse(h.s.dbg.z80_dasm(0x38, 3));
+  assertEqual(h.s.dbg.z80_dasm(0x38, 3, "z80"), JSON.stringify(lines), "the z80 space when none is given");
   assertEqual(lines.length, 3, "three");
   assertEqual(lines[0].pc, "0038", "from the address");
   assertEqual(lines[1].pc, (0x38 + lines[0].bytes.split(" ").length).toString(16).toUpperCase().padStart(4, "0"), "one after the other");

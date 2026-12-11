@@ -10,7 +10,7 @@ import { necro, check, test, assert, assertEqual } from "../harness.mjs";
 import { MD, ALGORITHMS, algorithmSvg, ymHeader, ymChannelRows, dacRow, psgRows, soundHtml, channelSilent } from "../../../web/md-view.js";
 import { createSession } from "../../../web/debugger.js";
 import soundPanel from "../../../web/panels/md-sound.js";
-import z80Panel, { stepTitle } from "../../../web/panels/md-z80.js";
+import z80Panel, { stepTitle } from "../../../web/panels/z80.js";
 import timelinePanel from "../../../web/panels/timeline.js";
 import { PANELS } from "../../../web/panels/index.js";
 import { defaultLayout } from "../../../web/desk/docks.js";

@@ -13,7 +13,7 @@ import psxGpu from "./psx-gpu.js";
 import psxGte from "./psx-gte.js";
 import psxSpu from "./psx-spu.js";
 import mdVdp from "./md-vdp.js";
-import mdZ80 from "./md-z80.js";
+import mdZ80 from "./z80.js";
 import mdSound from "./md-sound.js";
 import nesPpu from "./nes-ppu.js";
 import nesApu from "./nes-apu.js";

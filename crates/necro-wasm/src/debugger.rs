@@ -283,15 +283,16 @@ impl Debugger {
         self.s.memory(addr, len, space.as_deref().unwrap_or("cpu"))
     }
 
-    /// `n` (up to 256) Z80 instructions from `addr`, one after the other, read from the `z80` space
-    /// (the Z80's 64 KB as it sees them) and disassembled by the machine's own disassembler: JSON
-    /// `[{ pc, bytes, text }]`, `pc` 4 hex digits, `bytes` the instruction's in hex. Mega Drive
-    /// only.
-    pub fn z80_dasm(&self, addr: u32, n: u32) -> Result<String, JsValue> {
+    /// `n` (up to 256) Z80 instructions from `addr`, one after the other, read from `space` (the
+    /// Z80's 64 KB as it sees them; `z80` when not given) and disassembled by the machine's own
+    /// disassembler: JSON `[{ pc, bytes, text }]`, `pc` 4 hex digits, `bytes` the instruction's in
+    /// hex. Mega Drive only.
+    pub fn z80_dasm(&self, addr: u32, n: u32, space: Option<String>) -> Result<String, JsValue> {
         if !self.z80 {
             return Err(JsValue::from_str("this machine has no Z80"));
         }
-        let peek = |a: u16| self.s.memory(a as u32, 1, "z80").first().copied().unwrap_or(0xFF);
+        let space = space.as_deref().unwrap_or("z80");
+        let peek = |a: u16| self.s.memory(a as u32, 1, space).first().copied().unwrap_or(0xFF);
         let mut pc = addr as u16;
         let mut lines = Vec::new();
         for _ in 0..n.min(256) {
