@@ -23,6 +23,9 @@
 //!   cycles (the two writes of a read-modify-write instruction) are ignored after the first, a bit
 //!   7 reset excepted, so the mapper needs each write's cycle. PRG bank bit 4 disables PRG RAM (the
 //!   MMC1B). With more than 256 KB of PRG (SUROM), CHR bank 0's bit 4 selects the 256 KB half.
+//!   On the board it is the CHR bank register the PPU's A12 selects (bank 1 while the PPU reads
+//!   $1000-$1FFF in 4 KB CHR mode); here it is always bank 0's: a simplification, as SUROM games
+//!   (8 KB CHR RAM) write the same outer bit to both registers.
 //! - 2, UxROM: a write to $8000-$FFFF selects the 16 KB bank at $8000; $C000 is the last bank.
 //! - 3, CNROM: a write to $8000-$FFFF selects the 8 KB CHR bank.
 //!
@@ -134,17 +137,23 @@ pub struct Cartridge {
 
 const KB: usize = 1024;
 
+/// The largest ROM size taken: the plain NES 2.0 form's largest PRG (4095 × 16 KB, just under 64
+/// MB). The exponent form can say far more (up to 2^63 × 7), which no file holds.
+const MAX_ROM: u64 = 64 << 20;
+
 /// A size from NES 2.0's byte 9 nibble `msb` and the iNES byte `lsb`, in `unit` bytes, with the
-/// exponent-multiplier form when the nibble is $F.
-fn rom_size(lsb: u8, msb: u8, unit: usize, nes2: bool) -> usize {
-    if !nes2 {
-        return lsb as usize * unit;
-    }
-    if msb == 0xF {
+/// exponent-multiplier form when the nibble is $F; None if it is over `MAX_ROM`. Computed in u64,
+/// so a 32-bit target (WASM) can't overflow on a bad header.
+fn rom_size(lsb: u8, msb: u8, unit: u64, nes2: bool) -> Option<usize> {
+    let size = if !nes2 {
+        lsb as u64 * unit
+    } else if msb == 0xF {
         let (e, m) = (lsb >> 2, lsb & 3);
-        return (1usize << e.min(40)) * (m as usize * 2 + 1);
-    }
-    ((msb as usize) << 8 | lsb as usize) * unit
+        1u64.checked_shl(e as u32)?.checked_mul(m as u64 * 2 + 1)?
+    } else {
+        ((msb as u64) << 8 | lsb as u64) * unit
+    };
+    (size <= MAX_ROM).then_some(size as usize)
 }
 
 impl Cartridge {
@@ -163,8 +172,9 @@ impl Cartridge {
             number |= ((h[8] & 0x0F) as u16) << 8;
             submapper = h[8] >> 4;
         }
-        let prg_len = rom_size(h[4], h[9] & 0x0F, 16 * KB, nes2);
-        let chr_len = rom_size(h[5], h[9] >> 4, 8 * KB, nes2);
+        let too_large = || format!("the header's ROM sizes are over {} MB", MAX_ROM >> 20);
+        let prg_len = rom_size(h[4], h[9] & 0x0F, 16 * KB as u64, nes2).ok_or_else(too_large)?;
+        let chr_len = rom_size(h[5], h[9] >> 4, 8 * KB as u64, nes2).ok_or_else(too_large)?;
         if prg_len == 0 {
             return Err("the header gives no PRG ROM".into());
         }
@@ -470,6 +480,27 @@ mod tests {
         let mut short = ines(0, 2, 1, 0);
         short.truncate(20_000);
         assert!(Cartridge::from_ines(&short).is_err());
+    }
+
+    #[test]
+    fn nes2_sizes_too_large_are_refused() {
+        for (byte4, nibble) in [(0xFC, 0x0F), (0xFF, 0x0F), (0x04, 0x0F)] {
+            let mut f = ines(0, 1, 1, 0);
+            f[7] |= 0x08;
+            (f[4], f[9]) = (byte4, nibble);
+            let e = Cartridge::from_ines(&f).err();
+            if byte4 == 0x04 {
+                // 2^1 × 1 = 2 bytes of PRG: small, and the file is long enough
+                assert!(e.is_none(), "{e:?}");
+            } else {
+                assert!(e.unwrap().contains("over 64 MB"));
+            }
+        }
+        // the plain form's largest: 4095 × 16 KB, refused only for the file's length
+        let mut f = ines(0, 1, 1, 0);
+        f[7] |= 0x08;
+        (f[4], f[9]) = (0xFF, 0x0E);
+        assert!(Cartridge::from_ines(&f).err().unwrap().contains("needed"));
     }
 
     #[test]

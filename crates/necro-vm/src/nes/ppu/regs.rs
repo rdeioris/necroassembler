@@ -23,7 +23,8 @@
 //! **The I/O latch.** Every write to a register, and every read of $2004 and $2007, drives the
 //! PPU's data bus to the CPU, which keeps that byte; reads of $2002 drive bits 7-5 only, palette
 //! reads bits 5-0. Reads of the write-only registers return the latch. Each bit decays to 0 a while
-//! after it was last driven (`timing::PPU_OPEN_BUS_DECAY`).
+//! after it was last driven: the wiki says it "decays after 3ms to 30ms, faster when the PPU is
+//! warm" (`timing::PPU_OPEN_BUS_DECAY`).
 //!
 //! The internal reset signal after power-on ignores writes to $2000, $2001, $2005 and $2006, and w
 //! doesn't flip (see `mod.rs`).
@@ -165,7 +166,10 @@ impl Ppu {
                     v
                 }
             }
-            7 if self.v & 0x3FFF >= 0x3F00 => (self.mem_read(cart, self.v) & 0x3F) | (self.io & 0xC0),
+            7 if self.v & 0x3FFF >= 0x3F00 => {
+                let p = self.mem_read(cart, self.v) & if self.mask & 0x01 != 0 { 0x30 } else { 0x3F };
+                p | (self.io & 0xC0)
+            }
             7 => self.read_buffer,
             _ => self.io,
         }

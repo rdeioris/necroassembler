@@ -256,6 +256,15 @@ fn ppudata_reads_through_the_buffer_and_palette_reads_at_once() {
     assert_eq!(r.ppu.palette.read8(0), 0x3F);
     r.set_addr(0x3F00);
     assert_eq!(r.read(7), 0x3F, "the latch holds $00 from the last write");
+    // greyscale applies to palette reads, and to peek
+    r.ppu.mem_write(&mut r.cart, 0x3F01, 0x2A);
+    r.set_addr(0x3F01);
+    r.write(1, 0x01);
+    assert_eq!(r.ppu.peek(7, &r.cart) & 0x3F, 0x20);
+    assert_eq!(r.read(7) & 0x3F, 0x20);
+    r.write(1, 0x00);
+    r.set_addr(0x3F00);
+    r.read(7);
     // the buffer took the nametable byte under it ($2F00)
     assert_eq!(r.ppu.read_buffer, r.ppu.mem_read(&r.cart, 0x2F00));
 }

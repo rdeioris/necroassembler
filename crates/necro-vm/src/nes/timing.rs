@@ -35,9 +35,9 @@ pub const CPU_PER_FRAME: u64 = 29_781;
 pub const POWER_ON_DOT: u32 = 31;
 
 /// The PPU's I/O latch (its open bus) forgets a bit this many CPU cycles after the bit was last
-/// driven. ESTIMATE: the NESdev wiki's "PPU registers" gives "about 600 ms" for the decay, which
-/// varies by console and temperature; 0.6 s of CPU cycles.
-pub const PPU_OPEN_BUS_DECAY: u64 = CPU_HZ * 6 / 10;
+/// driven. ESTIMATE: the NESdev wiki's "PPU registers" says a bit "decays after 3ms to 30ms, faster
+/// when the PPU is warm"; this takes the cold PPU's 30 ms of CPU cycles, for every bit.
+pub const PPU_OPEN_BUS_DECAY: u64 = CPU_HZ * 3 / 100;
 
 /// OAM DMA's get (read) cycles are the CPU cycles with this parity, counted from power-on; its put
 /// (write) cycles the others. ESTIMATE: the NESdev wiki's "DMA" puts gets on the first half of an
