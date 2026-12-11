@@ -16,9 +16,10 @@ one 68000 clock: each tick the chipset runs first (Agnus decides the colour cloc
 ticks, Denise outputs a pixel, the CIAs count E clocks), then the 68000 ticks; a 68000 access to the
 chip bus answers `Wait` until Agnus gives the 68000 an even colour clock. The ROM is
 `tests/emulator/support/amiga_boot.s`, assembled with the program inside it; it runs as 68000 code.
-After the Mega Drive branch merges, the core moves to `crates/necro-vm/src/m68k/`, the Amiga gets its
-own lanes and joins the generic `Session`, the WASM `Debugger` and the debugger page through
-`web/amiga-view.js`.
+In Phase B, on the merged Mega Drive debugger, the core moves to `crates/necro-vm/src/m68k/`, the
+Amiga gets its own lanes and joins the generic `Session`, the WASM `Debugger` and the docked
+playground through `web/amiga-view.js`, the shared `web/m68k-view.js` and two panels,
+`amiga-chipset` and `amiga-paula`.
 
 **Tech stack:** Rust 2021 with no new dependencies in `necro-vm`; plain JS (ES modules) in the
 playground; Python 3 (standard library only) for the tools; MAME, vAmiga and FS-UAE in the
@@ -46,12 +47,15 @@ the framework they create.
 - No Kickstart, ever: not committed, not fetched, not used by any test or tool. Unlicensed test data
   is fetched at test time and never committed.
 - `necro-vm` gets no new dependencies (its `necroassembler` dev-dependency already exists).
-- **Until `claude/megadrive-debugger-05705d` has merged into master** (Phase A), do not edit:
-  `crates/necro-vm/src/genesis/**`, the lanes in `crates/necro-vm/src/trace.rs`,
-  `crates/necro-vm/src/session.rs`, `crates/necro-vm/src/psx/session.rs`,
-  `crates/necro-wasm/src/debugger.rs`, `web/debugger.js`, `web/pad.js`, `web/index.html`,
-  `web/md-view.js`, `crates/necro-vm/tests/common/mod.rs`. Phase A only adds files, plus the line
-  `pub mod amiga;` in `crates/necro-vm/src/lib.rs` and the boot ROM's changes (Task 1).
+- Phase A only added files, plus the line `pub mod amiga;` in `crates/necro-vm/src/lib.rs` and the
+  boot ROM's changes (Task 1). The Mega Drive branch has merged (master merged in at `1be218b`), so
+  **Phase B may edit** `crates/necro-vm/src/genesis/**`, the lanes in `crates/necro-vm/src/trace.rs`,
+  the shared session (`crates/necro-vm/src/session.rs`, `psx/session.rs`), the WASM bindings
+  (`crates/necro-wasm/**`), the web debugger and playground (`web/debugger.js`, `web/pad.js`,
+  `web/index.html`, `web/md-view.js`, `web/spu-view.js`, `web/app.js`, `web/desk/**`,
+  `web/panels/**`) and `crates/necro-vm/tests/common/mod.rs`. It must keep every Mega Drive and
+  PlayStation test passing, Rust and web; the Mega Drive's state JSON and its CPU tab
+  (`MD.cpuSections`' output) are pinned unchanged by tests (Tasks 17 and 20a).
 - Commit messages are high level and readable by a human, with **no co-author trailer**. Never
   commit `media/`. Push only when the user asks.
 - Assembly sources use necroassembler's own syntax. Amiga programs use the Motorola (Devpac) style
@@ -73,26 +77,30 @@ the framework they create.
 ## Decisions made while planning
 
 1. **Two phases around the Mega Drive merge.** Phase A (Tasks 1-16) only adds files; it can run now,
-   on a branch cut from `claude/megadrive-debugger-05705d`. Phase B (Tasks 17-22) begins with
-   `git merge master` after that branch has merged, and fails fast if it has not: Task 17's first
-   step checks `git merge-base --is-ancestor claude/megadrive-debugger-05705d master`. Phase C
-   (Tasks 23-25) needs Phase B.
-2. **Wait causes.** The core saves `M68k::waiting` as an index into the private
+   on a branch cut from `claude/megadrive-debugger-05705d`. Phase B (Tasks 17, 18a, 18b, 19, 20a,
+   20b, 21a, 21b, 22) runs on master as merged into this branch at `1be218b` (the Mega Drive
+   debugger and the docked playground): there is no merge step left. Phase C (Tasks 23-25) needs
+   Phase B.
+2. **Wait causes (Phase A only; superseded in Phase B by Task 17 and 18a: one shared table,
+   `crate::m68k::causes`, and the Amiga gives the 68000 its real cause; `HELD`, `WAIT_CAUSES` and
+   `System::wait_cause` are gone).** The core saves `M68k::waiting` as an index into the private
    `const CAUSES: &[&str] = &[BUS_GRANTED, "test", STOPPED]` in `genesis/m68k/mod.rs`, and saving a
    cause missing there panics. Phase A cannot edit that file, so **every Amiga wait answers
    `Reply::Wait(amiga::bus::HELD)`** where `pub const HELD: &str = "bus granted to DMA"` (the same
    text as the core's `BUS_GRANTED`, so it is found in `CAUSES`). The bus records the real cause in
    `System::wait_cause` (`"bitplane DMA"`, `"copper"`, `"blitter"`, `"sprite DMA"`, `"audio DMA"`,
    `"refresh"`, `"disk DMA"`, `"E clock"`, `"even cycle"`) and reports it on the `slots` lane.
-   Task 17 replaces `CAUSES` with a shared table that includes the Amiga's causes, and the Amiga
-   switches to passing the real cause.
+   Task 17 replaces `CAUSES` with a shared table that includes the Amiga's causes, and Task 18a
+   switches the Amiga to passing the real cause.
 3. **The 68000 gets even colour clocks only.** The HRM: the 68000 uses the even-numbered memory
    cycles; odd ones go to refresh, disk, audio, sprites and bitplanes 1-4. A chip-bus access is
    answered `Ready` only on the first tick of an even CCK that Agnus gave to the 68000; on any other
    tick it waits (cause `"even cycle"` or the owner). The phase is `ESTIMATE`, settled in Task 24.
-4. **Lanes before the merge.** Phase A reports only on lanes that exist: `M68k`, `Bus`, `Wait`,
+4. **Lanes before the merge (Phase A only; superseded in Phase B by Task 18b: the Amiga's own
+   lanes in `amiga/lanes.rs`, Paula's events on `Lane::Paula`, `Lane::Audio` the waveform row).**
+   Phase A reports only on lanes that exist: `M68k`, `Bus`, `Wait`,
    `Exception` (from the core), `Irq`, `Slots`, `Line`, `Audio`, `Pad`. Copper, blitter, custom and
-   CIA events are added with their lanes in Task 18.
+   CIA events are added with their lanes in Task 18b.
 5. **Test helpers without touching `tests/common/mod.rs`.** Amiga integration tests include
    `crates/necro-vm/tests/common/amiga.rs` with `#[path = "common/amiga.rs"] mod amiga_common;`.
 6. **The ROM is not a `PagedMem`.** It is `System::rom: Vec<u8>`, never in `memories()`, not saved.
@@ -102,7 +110,9 @@ the framework they create.
 8. **Listing addresses.** necroassembler lists hunk `n`'s addresses as `n * 0x0100_0000 + offset`
    (`SECTION_STRIDE`). `amiga::hunks::Hunks` computes each hunk's load address exactly as the ROM
    does, and `Hunks::runtime(listing_addr)` gives the address the 68000 sees. Task 3 pins this with a
-   test.
+   test. (As built: each listing entry carries its `section` and its address inside the hunk, and
+   `Hunks::runtime(section, address)` takes both, as `tests/amiga_programs.rs` uses it; Phase B's
+   `Debugger.listing` relies on that.)
 9. **Behaviour families.** Where the HRM gives a table (DMA slots, bitplane fetch order, blitter cycle
    sequences, the audio state machine), the plan gives the table as code and marks positions that
    reference checks may move as `ESTIMATE`. Task 24 settles every `ESTIMATE` against vAmiga with the
@@ -137,23 +147,29 @@ Phase A (new files only):
 | `crates/necro-vm/tests/amiga_examples.rs` | every example runs; frame and sample hashes |
 | `tests/vm/amiga/*.s` | test programs |
 
-Phase B (after the merge):
+Phase B (on the merged Mega Drive debugger and docked playground):
 
 | File | Change |
 |---|---|
-| `crates/necro-vm/src/m68k/**` | moved from `genesis/m68k/`; `causes.rs` with the shared cause table |
-| `crates/necro-vm/src/genesis/**` | uses `crate::m68k`; 68000 constants moved out of `genesis/timing.rs` |
+| `crates/necro-vm/src/m68k/**` | moved from `genesis/m68k/`; `causes.rs` (every machine's wait causes), `timing.rs` (the 68000's own constants), `state.rs` (the 68000's state JSON) |
+| `crates/necro-vm/src/genesis/**` | uses `crate::m68k`; its 68000 JSON from `m68k/state.rs`, pinned unchanged |
 | `crates/necro-vm/src/mem.rs` | `be16`, `set_be16` |
-| `crates/necro-vm/src/trace.rs` | `Copper`, `Blitter`, `Custom`, `CiaA`, `CiaB` lanes |
+| `crates/necro-vm/src/trace.rs` | `Copper`, `Blitter`, `Custom`, `Paula`, `CiaA`, `CiaB` lanes |
+| `crates/necro-vm/src/amiga/{bus,mod,breakpoint,state}.rs` | real wait causes, retire-time `pc:`, halts stop the run, the shared 68000 JSON |
 | `crates/necro-vm/src/amiga/lanes.rs` | the Amiga's lanes in display order |
 | `crates/necro-vm/src/amiga/debuggable.rs` | `impl Debuggable for Amiga` |
 | `crates/necro-vm/tests/amiga_snapshots.rs` | the generic snapshot checks |
-| `crates/necro-wasm/src/debugger.rs` | `load("amiga")` assembling the ROM; `{ rom }` |
-| `web/m68k-panel.js` | the 68000 panel, out of `md-view.js` |
-| `web/md-view.js` | uses `m68k-panel.js` |
-| `web/amiga-view.js` | the Amiga panels and the chipset column |
-| `web/pad.js`, `web/index.html` | the Amiga's buttons; Debug for `amiga` |
-| `tools/web/tests/amigaview.test.mjs` | amiga-view helpers |
+| `crates/necro-wasm/src/amiga.rs` | `amiga_rom`, `runtime_addresses` (plain Rust) |
+| `crates/necro-wasm/src/{debugger,lib}.rs` | `amiga` in `load`/`lanes`/`spaces`/`describe`; `Debugger.listing`; `section` in listings |
+| `crates/necro-wasm/tests/amiga.rs` | the ROM and the listing addresses |
+| `web/m68k-view.js` | the 68000's CPU-tab sections, out of `md-view.js` |
+| `web/md-view.js` | uses `m68k-view.js` |
+| `web/amiga-view.js` | `AMIGA` (the description) and the decoders the panels use |
+| `web/panels/amiga-chipset.js` | the chipset panel |
+| `web/panels/amiga-paula.js` | the Paula panel |
+| `web/spu-view.js` | `playSamples`/`wavOf` take the rate |
+| `web/debugger.js`, `web/app.js`, `web/pad.js`, `web/desk/docks.js`, `web/panels/*.js`, `web/index.html` | the `amiga` mode, the joystick's port, listings at runtime addresses, the mouse |
+| `tools/web/tests/{amigaview,mdview,pad,desk,session,debugger,spuview}.test.mjs` | the web tests |
 
 Phase C:
 
@@ -1448,183 +1464,960 @@ impl Input {
 
 ---
 
-## Phase B: the debugger, after the Mega Drive merge
+## Phase B: the debugger, on the merged Mega Drive debugger and the docked playground
 
-### Task 17: The 68000 moves out of genesis/, with shared wait causes
+Master, with the Mega Drive debugger (`Debuggable`, `Session<M>`, `genesis/debuggable.rs`,
+`genesis/lanes.rs`, the WASM `Debugger` for `psx` and `genesis`) and the playground's docked panels
+(`web/panels/*.js`, `web/desk/docks.js`), was merged into this branch at `1be218b`: there is no merge
+step left. Phase B keeps the plan's task numbers for Phase C (Tasks 23-25, which Phase A cites), so
+the split tasks are lettered: 17, 18a, 18b, 19, 20a, 20b, 21a, 21b, 22, in that order, each its own
+commit.
+
+What Phase B decides, besides the Global constraints:
+
+- **`pc:` breakpoints stop when the instruction there retires** (`cpu.retired`), as on the Mega
+  Drive (`genesis/breakpoint.rs`) and the PlayStation. Phase A's start-of-instruction stop, its
+  `Amiga::instr_pc` and its `was_instr` go (Task 18a).
+- **The 68000 lives at `crates/necro-vm/src/m68k/`**, with one table of wait causes
+  (`m68k/causes.rs`) naming the core's, the Mega Drive's and the Amiga's causes as `pub const`s. The
+  Amiga gives the 68000 its real cause; `HELD`, `WAIT_CAUSES` and `System::wait_cause` go. The
+  68000's part of the state JSON is built once, in `m68k/state.rs`, for both machines.
+- **Lanes:** `Lane::Audio` stays the waveform row the timeline draws from `audio_peaks` (as on the
+  PlayStation); Paula's channel events go on a new `Lane::Paula`.
+- **Panels:** the `registers` panel shows the 68000 through the shared, DOM-free
+  `web/m68k-view.js`; the Amiga adds `amiga-chipset` (the picture, DMA, copper, blitter, bitplanes,
+  sprites, colours: no Audio tab) and `amiga-paula` (Paula's sound, in the PlayStation SPU panel's
+  style, following the debugger audio approach: the audio log, the Audio lane, the sound chip's
+  panel, ▶ / ▶| / ■ / loop / WAV on the timeline's selection, sound breakpoints).
+- **Input:** the joystick is the playground's pad, on port `desc.padPort` (1 on the Amiga, 0
+  elsewhere); the mouse is port 0, its moves summed in JS and sent once per run chunk.
+- **Listings:** `Debugger.listing(target, exe, listing)` gives the listing with the addresses the CPU
+  sees (an Amiga hunk's load address added; unchanged for `psx` and `genesis`); the session uses it
+  for line breakpoints and for `Debugger.load`.
+- **necro-wasm's tests are integration tests** in `crates/necro-wasm/tests/` (its lib has
+  `test = false`), on plain Rust functions the bindings call.
+- Out of scope: the VS Code debugger (`Debugger.describe("amiga")` throws "the VS Code debugger does
+  not describe 'amiga' yet"), `necro-vm --target amiga` (Phase C adds it if Task 24 needs it), new
+  `tools/docs/data` (Task 25).
+
+House rules for every Phase B task: format only the Rust files you touched, with
+`rustfmt --edition 2021 --config max_width=120,use_small_heuristics=Max <files>` (never a bare
+`cargo fmt`); web tests are `node tools/web/run_tests.mjs` after `sh tools/build-web.sh` (which
+rebuilds `web/pkg`); generated docs come from `tools/docs/data` through `node tools/docs/build.mjs`;
+`.s` files use necroassembler's own syntax (the Devpac style of `examples/amiga/*.s`); commit
+messages are high level, with no trailer. Every Mega Drive and PlayStation test keeps passing in
+every task: `cargo test -p necro-vm`, and the web tests from Task 20a on.
+
+### Task 17: The 68000 moves to crate::m68k, with one table of wait causes and one state builder
 
 **Files:**
-- Move: `crates/necro-vm/src/genesis/m68k/` → `crates/necro-vm/src/m68k/`
-- Create: `crates/necro-vm/src/m68k/causes.rs`
-- Modify: `crates/necro-vm/src/lib.rs`, `crates/necro-vm/src/genesis/**` (imports), `genesis/timing.rs`,
-  `crates/necro-vm/src/mem.rs`, `crates/necro-vm/src/amiga/**`, `crates/necro-vm/tests/m68k_*.rs`
+- Move: `crates/necro-vm/src/genesis/m68k/` → `crates/necro-vm/src/m68k/` (`mod.rs`, `bus.rs`,
+  `disasm.rs`, `ea.rs`, `exceptions.rs`, `exec/`, `testbus.rs`)
+- Create: `crates/necro-vm/src/m68k/causes.rs`, `crates/necro-vm/src/m68k/timing.rs`,
+  `crates/necro-vm/src/m68k/state.rs`
+- Modify: `crates/necro-vm/src/lib.rs`, `crates/necro-vm/src/mem.rs`, `crates/necro-vm/src/trace.rs`
+  (the docs of `Lane::M68k`, `Wait`, `Exception`)
+- Modify: `crates/necro-vm/src/genesis/{mod,bus,state,timing,debuggable}.rs`,
+  `crates/necro-vm/src/genesis/vdp/{mod,ports,fifo,render}.rs`
+- Modify: `crates/necro-vm/src/amiga/{mod,bus,state}.rs`,
+  `crates/necro-vm/src/amiga/agnus/{bitplanes,blitter,copper,sprites}.rs` (paths only)
+- Modify: `crates/necro-vm/tests/m68k_vectors.rs`, `crates/necro-vm/tests/m68k_doc_timing.rs` (paths),
+  `crates/necro-vm/tests/{genesis_programs,amiga_programs}.rs` (`be16`'s path)
+
+**Interfaces:**
+- Consumes: `genesis/m68k/mod.rs`'s `CAUSES` and its cause constants (`BUS_GRANTED`, `STOPPED`,
+  `VPA`, `VDP_FIFO_FULL`, `VDP_READ`, `REFRESH`); `genesis/state.rs`'s 68000 part of
+  `Genesis::state_json`; `genesis::{be16, set_be16}`, `amiga::{be16, set_be16}`.
+- Produces:
+
+```rust
+// m68k/causes.rs
+//! Every cause a bus can give the 68000 for a wait (`Reply::Wait`), so `M68k::waiting` can be saved
+//! as an index into CAUSES. The core's own first, then the Mega Drive's, then the Amiga's. A cause
+//! missing here can't be saved: add it, after the others (the order is the snapshot format).
+pub const BUS_GRANTED: &str = "bus granted to DMA";
+pub const STOPPED: &str = "stopped";
+/// The Mega Drive's (the texts as they were in genesis/m68k/mod.rs).
+pub const VPA: &str = "IACK answered with VPA: waiting for the E clock";
+pub const VDP_FIFO_FULL: &str = "VDP FIFO full";
+pub const VDP_READ: &str = "VDP read";
+pub const REFRESH: &str = "DRAM refresh (estimate)";
+/// The Amiga's: the DMA channel holding the colour clock the 68000 wanted, the CIAs' E clock, and
+/// an odd colour clock.
+pub const BITPLANE_DMA: &str = "bitplane DMA";
+pub const COPPER: &str = "copper";
+pub const BLITTER: &str = "blitter";
+pub const SPRITE_DMA: &str = "sprite DMA";
+pub const AUDIO_DMA: &str = "audio DMA";
+pub const CHIP_REFRESH: &str = "refresh";
+pub const DISK_DMA: &str = "disk DMA";
+pub const E_CLOCK: &str = "E clock";
+pub const EVEN_CYCLE: &str = "even cycle";
+pub const CAUSES: &[&str] = &[
+    BUS_GRANTED, "test", STOPPED, VPA, VDP_FIFO_FULL, VDP_READ, REFRESH,
+    BITPLANE_DMA, COPPER, BLITTER, SPRITE_DMA, AUDIO_DMA, CHIP_REFRESH, DISK_DMA, E_CLOCK, EVEN_CYCLE,
+];
+
+// m68k/timing.rs: moved from genesis/timing.rs with their comments and values
+pub const BUS_CYCLE: u8 = 4;
+pub const DTACK_CLOCK: u8 = 2;
+pub const RESET_IDLE: u8 = 0;
+pub const RESET_LINE: u8 = 124;
+pub const INTERRUPT_CLOCKS: u8 = 44;
+
+// m68k/state.rs
+/// SR's set flags by name, and the interrupt mask always: `S I=7 Z`.
+pub fn flags(sr: u16) -> String;
+/// The 68000 as the debugger's state JSON gives it (the Mega Drive's shape, unchanged): d, a, usp,
+/// ssp, pc, sr, flags, ird, irc, instr {pc, text, file, line}, next {pc, file, line}, bus, wait,
+/// exception. Addresses are 24 bits; `line_of` takes a 24-bit address.
+pub fn cpu_json(cpu: &M68k, bus: &impl CpuBus, line_of: &dyn Fn(u32) -> Option<(String, u32)>) -> String;
+
+// mem.rs
+/// The big-endian word at `a` (even): the 68000's view of memory.
+pub fn be16(m: &PagedMem, a: usize) -> u16;
+/// Writes a big-endian word at `a` (even), the high byte first.
+pub fn set_be16(m: &mut PagedMem, a: usize, v: u16);
+```
+
+  `IACK_VPA_WAIT`, `REFRESH_EVERY`, `REFRESH_FIRST`, `REFRESH_CLOCKS` and the rest of
+  `genesis/timing.rs` stay there: they are the Mega Drive's bus.
+
+- [ ] **Step 1: Pin the Mega Drive's state before anything moves.** In `genesis/state.rs`'s tests,
+  add a test that records the whole JSON:
+
+```rust
+#[test]
+fn the_state_json_is_pinned() {
+    // the 68000 part moves to m68k/state.rs in this task: not a byte of the Mega Drive's may change
+    let mut g = Genesis::new(&moveq_rom()).unwrap();
+    let mut t = Trace::default();
+    for _ in 0..5000 {
+        g.tick(&mut t);
+    }
+    let s = g.state_json(&|pc| (pc == 0x200).then(|| ("main.s".to_string(), 3)));
+    assert_eq!(crate::fnv64(crate::FNV_START, s.as_bytes()), PINNED, "{s}");
+}
+```
+
+  Run it once with `PINNED = 0` (`cargo test -p necro-vm --lib genesis::state`), put the hash it
+  prints in `const PINNED: u64` in the test module, run it again: PASS. This test is committed with
+  the task and is not changed by it.
+
+- [ ] **Step 2: The failing tests for the shared tables.** In `m68k/causes.rs` (create it with only
+  the tests, so they fail to compile):
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_cause_is_listed_once() {
+        let mut c = CAUSES.to_vec();
+        c.sort();
+        c.dedup();
+        assert_eq!(c.len(), CAUSES.len());
+        assert!(CAUSES.len() < 255, "saved as a byte, 0xFF for none");
+    }
+
+    #[test]
+    fn the_mega_drive_s_causes_keep_their_places() {
+        assert_eq!(&CAUSES[..7], &[BUS_GRANTED, "test", STOPPED, VPA, VDP_FIFO_FULL, VDP_READ, REFRESH]);
+    }
+}
+```
+
+  In `genesis/bus.rs`'s tests: `every_wait_the_mega_drive_gives_is_in_causes` asserts that `VPA`,
+  `VDP_FIFO_FULL`, `VDP_READ`, `REFRESH` and `BUS_GRANTED` are in `crate::m68k::causes::CAUSES`. In
+  `m68k/state.rs`'s tests (on `testbus::TestBus` with `moveq #5,d0` at $200): `flags(0x2704) ==
+  "S I=7 Z"`, `flags(0x8011) == "T I=0 X C"`, and `cpu_json` of a fresh core contains
+  `"instr":null`, `"exception":"reset"` and `"wait":null`. In `mem.rs`'s tests:
+  `set_be16(&mut m, 4, 0x1234)` leaves `m.read8(4) == 0x12`, `m.read8(5) == 0x34`, and
+  `be16(&m, 4) == 0x1234`.
+
+- [ ] **Step 3: Run, expect compile failures.** `cargo test -p necro-vm --lib`
+
+- [ ] **Step 4: Move.** `git mv crates/necro-vm/src/genesis/m68k crates/necro-vm/src/m68k`; add
+  `pub mod m68k;` to `lib.rs` (after `pub mod json;`); remove `pub mod m68k;` from `genesis/mod.rs`.
+  Change every path: `crate::genesis::m68k` → `crate::m68k` (the core's own `exec/*.rs` included),
+  `super::m68k` in `genesis/` → `crate::m68k`, `necro_vm::genesis::m68k` → `necro_vm::m68k` in the
+  two test files. Move `BUS_CYCLE`, `DTACK_CLOCK`, `RESET_IDLE`, `RESET_LINE`, `INTERRUPT_CLOCKS` into
+  `m68k/timing.rs` (`pub mod timing;` in `m68k/mod.rs`), and import them from there in the core,
+  `genesis/bus.rs` and the tests. The module doc of `m68k/mod.rs` says the core is shared by the
+  Mega Drive and the Amiga.
+
+- [ ] **Step 5: Shared causes.** Fill `m68k/causes.rs` as above (`pub mod causes;`, and
+  `pub use causes::{BUS_GRANTED, STOPPED};` in `m68k/mod.rs` so the core's own uses stay short);
+  delete `CAUSES` and the cause constants from `m68k/mod.rs`; the core's save, restore and wait key
+  use `causes::CAUSES`. `genesis/bus.rs` imports `crate::m68k::causes::{REFRESH, VDP_FIFO_FULL,
+  VDP_READ, VPA}`. The Amiga still answers `amiga::bus::HELD` in this task (its text is
+  `BUS_GRANTED`'s, so it is found); Task 18a switches it.
+
+- [ ] **Step 6: The shared state builder.** Create `m68k/state.rs` from the 68000 part of
+  `Genesis::state_json` (`flags`, `h4`, `h6`, the `source` closure, `instr`, `next`, `bus`, the
+  `usp`/`ssp` choice, `wait`, `exception`), as `cpu_json`; `Genesis::state_json` calls
+  `crate::m68k::state::cpu_json(&self.cpu, sys, line_of)` and keeps its own `h2`/`h4`/`h6` for the
+  VDP. Move the `flags` test cases from `genesis/state.rs` if it has any. The Amiga's `state.rs` is
+  not changed here.
+
+- [ ] **Step 7: Shared big-endian helpers.** `be16`/`set_be16` into `mem.rs`; delete the copies in
+  `genesis/mod.rs` and `amiga/mod.rs`; every user imports `crate::mem::{be16, set_be16}`
+  (`genesis/{bus,debuggable,mod}.rs`, `genesis/vdp/{fifo,mod,ports,render}.rs`, `amiga/{bus,mod,
+  breakpoint}.rs`, `amiga/agnus/{mod,bitplanes,blitter,copper,sprites}.rs`) or
+  `necro_vm::mem::{be16, set_be16}` (`tests/genesis_programs.rs`, `tests/amiga_programs.rs`).
+
+- [ ] **Step 8: Lane docs.** In `trace.rs`: `Lane::M68k` "The 68000 (Mega Drive, Amiga): one run per
+  instruction.", `Lane::Wait` "Clocks the 68000 spends waiting, with the bus's cause.",
+  `Lane::Exception` "The 68000's exception processing."
+
+- [ ] **Step 9: Run everything.** `cargo test -p necro-vm` (Step 1's pinned hash unchanged), then with
+  the vectors fetched (`python tools/vm/fetch-68000-tests.py`)
+  `cargo test -p necro-vm --release --test m68k_vectors --test m68k_doc_timing`. Expected: PASS,
+  every vector. `cargo build -p necro-wasm --target wasm32-unknown-unknown` builds.
+
+- [ ] **Step 10: Format the files you touched and commit.**
+  `git commit -m "Move the 68000 out of the Mega Drive into its own module shared with the Amiga, with one table of wait causes and one builder for its state"`
+
+### Task 18a: The Amiga on the shared core: real wait causes, retire-time pc breakpoints, halts
+
+**Files:**
+- Modify: `crates/necro-vm/src/amiga/bus.rs` (no `HELD`, `WAIT_CAUSES`, `System::wait_cause`; the
+  causes from `m68k::causes`; `Happened::custom_write` carries the value and the writer)
+- Modify: `crates/necro-vm/src/amiga/mod.rs` (no `instr_pc`, `was_instr`, `instr_started`; a halt
+  stops the run with `Stop::Error`)
+- Modify: `crates/necro-vm/src/amiga/breakpoint.rs` (`Pc` on retire; `hit(&self, m: &Amiga)`)
+- Modify: `crates/necro-vm/src/amiga/state.rs` (`Amiga::state_json` with the shared 68000 JSON and
+  the top-level fields the session and the views read)
+- Modify: `crates/necro-vm/src/amiga/agnus/mod.rs` (a saved frame counter)
+- Modify: `crates/necro-vm/tests/amiga_examples.rs`, `crates/necro-vm/tests/amiga_programs.rs`
+
+**Interfaces:**
+- Consumes: `crate::m68k::causes::*`, `crate::m68k::state::cpu_json`, `M68k::instr_pc()`,
+  `M68k::retired`.
+- Produces:
+
+```rust
+// amiga/bus.rs
+pub struct CustomWrite { pub offset: u16, pub value: u16, pub by_copper: bool }
+// Happened::custom_write: Option<CustomWrite>   (was Option<u16>)
+// amiga/agnus/mod.rs
+pub struct Agnus { /* ... */ pub frames: u64 /* frames begun since power-on, saved */ }
+// amiga/state.rs
+impl Amiga {
+    /// The state as a JSON object; `line_of` gives the source file and line of a 24-bit address.
+    pub fn state_json(&self, line_of: &dyn Fn(u32) -> Option<(String, u32)>) -> String;
+}
+```
+
+  The JSON's top level becomes: `machine`, `cycle`, `frame` (`agnus.frames`), `scanline`
+  (`agnus.v`), `pixel` (`agnus.h * 2`, the low-res pixel), `cpu` (`cpu_json`), `halted` (the halt's
+  text or null), `beam`, `dmacon`, `owner`, `copper`, `blitter`, `denise`, `paula`, `cia_a`,
+  `cia_b`, `overlay`, `input`, `pad` (the joystick's mask, `input.joy`, as a number: what the
+  session's pad reads).
+
+- [ ] **Step 1: Failing tests.**
+  - `amiga/breakpoint.rs`: replace `stops_where_an_instruction_starts_and_on_writes` with
+    `stops_where_an_instruction_retires_and_on_writes` (same code: `moveq #5,d0 ; move.w d0,$100.w ;
+    move.w d0,$DFF180 ; bra.s *` at $FC0010):
+
+```rust
+t.m.breakpoints = vec![Breakpoint::Pc(0xFC_0012)];
+let Some(Stop::Breakpoint(why)) = t.run(1000) else { panic!() };
+assert_eq!(why, "breakpoint at FC0012");
+assert_eq!(t.m.cpu.retired.map(|pc| pc & 0xFF_FFFF), Some(0xFC_0012));
+assert_eq!(be16(&t.m.sys.chip, 0x100), 5, "the move.w has written");
+```
+
+    and keep its write and custom checks (`Breakpoint::Custom(0x180)` stops with "COLOR00 (180)
+    written"). `a_pc_breakpoint_stops_each_time_a_loop_comes_round` keeps its shape: two stops on
+    `bra.s *` are one `bra.s` apart (10 clocks with no DMA), and both have `retired == Some(FC0010)`.
+  - `amiga/bus.rs`: the tests that matched `Reply::Wait(HELD)` and read `sys.wait_cause` (the E-clock
+    wait, the contention table, the bitplane wait, the IACK wait) match the cause itself:
+    `Reply::Wait(E_CLOCK)`, `Reply::Wait(BITPLANE_DMA)`, and the collected causes of the contention
+    test are the `causes::*` values. A new test `every_wait_the_amiga_gives_is_in_causes`: for every
+    `Owner` (`Free`, `Cpu`, `Refresh`, `Disk`, `Audio(0)`, `Sprite(0)`, `Bitplane(1)`, `Copper`,
+    `Blitter`) on an even and an odd CCK, `chip_bus_busy()`'s answer, when Some, is in `CAUSES`; and
+    `E_CLOCK` is.
+  - `amiga/mod.rs`: `a_wait_shows_its_cause_on_the_wait_lane`: the ROM of
+    `a_restored_snapshot_runs_on_identically` traced for 300 ticks (its first instruction writes
+    CIA-A, which waits for the E clock): some `Lane::Wait` run's text is `"E clock"` and none is
+    `"bus granted to DMA"`. `a_double_bus_fault_stops_the_run_with_an_error`: SSP $00080001 (odd),
+    PC $FC0010, code `move.w d0,-(sp) ; bra.s *` (`3F 00 60 FE`): within 1000 ticks `take_stop()` is
+    `Some(Stop::Error(why))` with `why` containing "double bus fault", `halted()` is Some, and one
+    more tick leaves `cycle()` unchanged.
+  - `amiga/state.rs`: `a_powered_on_machine_...` asserts the start
+    `{"machine":"amiga","cycle":0,"frame":0,"scanline":` and contains `"cpu":{"d":[` and
+    `"instr":null`, `"exception":"reset"`, `"halted":null`, `"pad":0`; a new test ticks the
+    `moveq #5,d0 ; bra.s *` ROM (at $FC0010) until `cpu.opcode().is_some() && cpu.instr_pc() &
+    0xFF_FFFF == 0xFC_0010` and finds
+    `"instr":{"pc":"FC0010","text":"moveq #5,d0","file":"rom.s","line":4}` (with `line_of` giving
+    `("rom.s", 4)` for $FC0010 only); and after `m.input(1, 0x11)` (up, fire) and one tick,
+    `"pad":17`.
+  - `amiga/agnus/mod.rs`: `frames` counts frames: `2 * TICKS_PER_FRAME` ticks of a non-interlaced
+    machine raise it by exactly 2, and it survives a save and restore.
+  - `tests/amiga_programs.rs`: `the_state_json_describes_the_whole_machine` calls
+    `m.state_json(&|_| Some(("main.s".to_string(), 7)))`, and its key list gains `"frame"`,
+    `"scanline"`, `"pixel"`, `"next"`, `"exception"`, `"file"`, `"halted"`, `"pad"`;
+    `"line":7` and `"text":"bra.s $"` stay. The blit test's `state_json` call changes the same way.
+
+- [ ] **Step 2: Run, expect failures.** `cargo test -p necro-vm amiga`
+
+- [ ] **Step 3: Implement.**
+  - `bus.rs`: delete `HELD`, `WAIT_CAUSES`, `System::wait_cause` (and its save/restore byte: the
+    snapshot format changes, which is fine on this branch); `chip_bus_busy` returns the
+    `causes::*` constants; `access` answers `Reply::Wait(E_CLOCK)` and `Reply::Wait(cause)`.
+    `write_custom` fills `happened.custom_write = Some(CustomWrite { offset, value, by_copper })`.
+  - `breakpoint.rs`: `Pc(a)` hits when `m.cpu.retired.map(|pc| pc & 0xFF_FFFF) == Some(a &
+    0xFF_FFFF)`, saying `"breakpoint at {a:06X}"`; `hit` loses `started`; the module doc says an
+    instruction address breaks when the instruction there retires, as on the Mega Drive and the
+    PlayStation. `Custom(off)` matches `custom_write.offset`.
+  - `mod.rs`: delete `instr_pc`, `was_instr`, `instr_started` and their save/restore; in `tick`,
+    after `self.cpu.tick(...)`, if the core halted on this tick set
+    `self.stop = Some(Stop::Error(why.clone()))` (only on the tick it halts: `tick` returns early
+    once halted, as now).
+  - `agnus/mod.rs`: `frames += 1` where `Events::new_frame` is set; saved and restored after `lof`.
+  - `state.rs`: delete its `flags` and `cpu_json`; `impl Amiga { pub fn state_json }` builds the top
+    level above with `crate::m68k::state::cpu_json(&self.cpu, &self.sys, line_of)`; the module doc
+    names the new fields. Drop the free `state_json` function.
+  - `tests/amiga_examples.rs`: `e_clock` is `|m: &Amiga| m.cpu.waiting == Some(E_CLOCK)`;
+    `m.instr_pc()` in both test files becomes `m.cpu.instr_pc() & 0xFF_FFFF`.
+
+- [ ] **Step 4: Run.** `cargo test -p necro-vm` and
+  `cargo test -p necro-vm --release --test amiga_examples --test amiga_programs`. Expected: PASS,
+  with the Mega Drive's and the PlayStation's tests; the example hashes unchanged (no behaviour of
+  the machine changed, only what it reports).
+
+- [ ] **Step 5: Format and commit.**
+  `git commit -m "Run the Amiga on the shared 68000 with its real wait causes, stop pc breakpoints when the instruction retires, and stop the run when the 68000 halts"`
+
+### Task 18b: The Amiga's lanes
+
+**Files:**
+- Modify: `crates/necro-vm/src/trace.rs` (variants `Copper`, `Blitter`, `Custom`, `Paula`, `CiaA`,
+  `CiaB`; names `copper`, `blitter`, `custom`, `Paula`, `CIA-A`, `CIA-B`)
+- Create: `crates/necro-vm/src/amiga/lanes.rs`
+- Modify: `crates/necro-vm/src/amiga/mod.rs` (`pub mod lanes; pub use lanes::lanes;`; the custom
+  lane's points), `amiga/agnus/mod.rs` (`Events::copper_done`, `Events::blit_started`),
+  `amiga/agnus/copper.rs` (`copper_text`), `amiga/agnus/blitter.rs` (`blit_text`),
+  `amiga/bus.rs` (the copper, blitter, Paula and CIA points; the slots lane coalesced),
+  `amiga/cia.rs` (`Cia::events`), `amiga/paula.rs` (DMA on/off notes)
 
 **Interfaces:**
 - Produces:
 
 ```rust
-// m68k/causes.rs
-/// Every wait cause any machine's bus gives the 68000, so `M68k::waiting` can be saved as an index.
-pub const CAUSES: &[&str] = &[
-    BUS_GRANTED, "test", STOPPED,
-    /* the Mega Drive's, as genesis/m68k/mod.rs's CAUSES lists them at the merge */
-    "bitplane DMA", "sprite DMA", "audio DMA", "disk DMA", "refresh", "copper", "blitter",
-    "E clock", "even cycle",
-];
-// mem.rs
-pub fn be16(m: &PagedMem, a: usize) -> u16;
-pub fn set_be16(m: &mut PagedMem, a: usize, v: u16);
-// m68k/timing.rs: BUS_CYCLE, DTACK_CLOCK, RESET_IDLE, RESET_LINE, INTERRUPT_CLOCKS
+// amiga/lanes.rs
+/// The Amiga's lanes, in display order: the 68000 and its bus, Paula's interrupts, Agnus (slots,
+/// copper, blitter), the custom registers, the beam, Paula's sound (its events, then the waveform),
+/// the CIAs and the input.
+pub fn lanes() -> Vec<Lane> {
+    vec![Lane::M68k, Lane::Bus, Lane::Wait, Lane::Exception, Lane::Irq, Lane::Slots, Lane::Copper,
+         Lane::Blitter, Lane::Custom, Lane::Line, Lane::Paula, Lane::Audio, Lane::CiaA, Lane::CiaB, Lane::Pad]
+}
+// amiga/agnus/copper.rs
+/// An instruction as the copper lane names it: "MOVE COLOR00=0F00", "WAIT v=2C h=06",
+/// "WAIT v=2C h=06 blitter" (BFD clear), "SKIP v=40 h=00".
+pub fn copper_text(ir1: u16, ir2: u16) -> String;
+// amiga/agnus/blitter.rs
+/// A blit as the blitter lane names it, from BLTCON0, BLTCON1 and BLTSIZE:
+/// "ABCD lf=CA 2x3 asc", "AD lf=F0 20x768 desc fill incl", "line octant 3 x16".
+pub fn blit_text(con0: u16, con1: u16, size: u16) -> String;
+// amiga/agnus/mod.rs, Events
+pub copper_done: Option<(u32, u16, u16)>,  // the instruction's address, IR1, IR2, on its last CCK
+pub blit_started: Option<u16>,             // BLTSIZE, on the CCK a blit starts
+// amiga/cia.rs
+pub struct Cia { /* ... */ pub events: u8 /* ICR bits raised on the last E tick; taken by the bus */ }
 ```
 
-- [ ] **Step 1: Check the merge.** Run `git fetch` (if a remote exists) and
-  `git merge-base --is-ancestor claude/megadrive-debugger-05705d master`. If it fails, stop: Phase B
-  must wait. Otherwise `git merge master` and resolve conflicts keeping both sides.
+  Kinds (the search's): copper `MOVE`, `WAIT`, `SKIP` (points) and `waiting` (a span while a WAIT
+  holds, keyed by its address); blitter `blit` (a span from BLTSIZE to the last D write, keyed by
+  the start cycle); custom `custom` (one point per write: `"DMACON set DMAEN BPLEN COPEN"`,
+  `"COLOR00 = 0F00 (copper)"`, BPLCON0, INTENA and INTREQ decoded as DMACON is, any other register
+  `"NAME = VALUE"`); Paula `block` (moved from `Audio`: `"ch0 block 0102A0, 512 words, period
+  428"`), `on`/`off` (a channel's DMA started or stopped: `"ch2 on"`), `dat` (a direct-mode word:
+  `"ch1 AUD1DAT 7F80"`); CIA `underflow` (`"timer A underflow"`), `alarm` (`"TOD alarm"`), `icr`
+  (`"ICR read: TA"`), `port` (`"PRA = 02 (OVL off, LED off)"` on CIA-A, `"PRB = .."`), `reg` (any
+  other register written: `"CRA = 11"`); slots `dma` (a DMA owner's CCK, `"bitplane 1"`) and `cpu`
+  (a stretch of CCKs the 68000 took or left free, one run, text `"CPU and free"`). The core's kinds
+  (`instr`, `exception`, `fetch`, `read`, `write`, `tas`, `iack`, `wait`), the IRQ lane's `int`, the
+  line lane's `line`/`vblank` and the pad's `input` are unchanged.
 
-- [ ] **Step 2: Move.** `git mv crates/necro-vm/src/genesis/m68k crates/necro-vm/src/m68k`; add
-  `pub mod m68k;` to `lib.rs`; move the 68000's constants out of `genesis/timing.rs` into
-  `m68k/timing.rs` (the Mega Drive's bus constants such as `IACK_VPA_WAIT` stay); in `genesis/mod.rs`
-  `pub use crate::m68k;` so `crate::genesis::m68k::...` paths keep compiling, then change every path
-  in `genesis/`, `amiga/` and the tests to `crate::m68k` / `necro_vm::m68k` and remove that re-export.
-  Update the lane docs of `Lane::M68k`, `Wait`, `Exception` to say "the 68000" rather than "the Mega
-  Drive's 68000".
+- [ ] **Step 1: Failing tests** (each on a short ROM built by `assemble_rom` in `amiga/mod.rs`'s
+  tests, or `run_frames` in `tests/amiga_programs.rs`, with `Trace::on()`):
+  - `lanes.rs`: `fifteen_lanes_with_distinct_names`: 15 names, all distinct, the first `"68k"`,
+    and `Lane::parse("copper", &lanes()) == Some(Lane::Copper)`, `Lane::parse("Paula", &lanes())
+    == Some(Lane::Paula)`, `Lane::parse("Audio", &lanes()) == Some(Lane::Audio)`.
+  - `copper.rs`: `copper_text(0x0180, 0x0F00) == "MOVE COLOR00=0F00"`, `copper_text(0x2C07,
+    0xFFFE) == "WAIT v=2C h=06"`, `copper_text(0x2C07, 0x7FFE) == "WAIT v=2C h=06 blitter"`,
+    `copper_text(0x4001, 0xFF01) == "SKIP v=40 h=00"`.
+  - `blitter.rs`: `blit_text(0x0FCA, 0x0000, 3 << 6 | 2) == "ABCD lf=CA 2x3 asc"`,
+    `blit_text(0x09F0, 0x000A, 768 << 6 | 20) == "AD lf=F0 20x768 desc fill incl"`,
+    `blit_text(0x0BCA, 0x0001 | 6 << 2, 16 << 6 | 2) == "line octant 6 x16"` (line mode: the octant
+    from BLTCON1 bits 4-2, the length from BLTSIZE's height).
+  - `tests/amiga_programs.rs`, `the_lanes_show_the_copper_the_custom_registers_and_paula`: run
+    `examples/amiga/copperlist.s` 2 frames, then one more frame traced: the copper lane has `MOVE`
+    points whose text starts `"MOVE COLOR00="` and a `waiting` run; the custom lane has a point
+    `"COLOR00 = ... (copper)"`. Run `examples/amiga/audio.s` 3 frames traced: the Paula lane has a
+    `block` point starting `"ch0 block "` and the Audio lane has no points or runs at all.
+  - `blitter.s` traced through its first blit: one `blit` run on the blitter lane, text
+    `"D lf=00 20x768 asc"` (the clear: BLTCON0 $0100, D only, minterm 0), from the BLTSIZE write's
+    tick to the last D write's.
+  - `amiga/mod.rs`: the ROM's `move.b #2,$BFE001` gives a CIA-A point `"PRA = 02 (OVL off, LED
+    off)"`; a ROM that starts timer A one-shot with a latch of 5 gives a `"timer A underflow"`
+    point within 100 ticks and, when it reads ICR, `"ICR read: TA"`.
+  - `amiga/mod.rs`, `each_cck_is_one_run_on_the_slots_lane...` becomes
+    `the_slots_lane_has_one_run_per_dma_cck_and_one_per_stretch_the_68000_shares`: in the
+    chip-reading loop, every run starts on an even tick, a `"CPU and free"` run is longer than one
+    CCK, and over 2000 ticks there are fewer Slots runs than 1000 / 4 (the TODO in `trace_slot`
+    is resolved and removed).
 
-- [ ] **Step 3: Shared causes.** Move `CAUSES` into `m68k/causes.rs` as above, with every cause the
-  Mega Drive's bus passes (grep `Reply::Wait(` in `genesis/`). Add a test that every string any
-  machine's bus passes to `Reply::Wait` is in `CAUSES` (a test in `causes.rs` listing the bus modules'
-  cause constants: make each machine's causes `pub const` in its `bus.rs` so the test can name them).
-  In `amiga/bus.rs`, remove `HELD` and pass `wait_cause`'s value itself to `Reply::Wait`.
+- [ ] **Step 2: Run, expect failures.** `cargo test -p necro-vm amiga`
 
-- [ ] **Step 4: Shared big-endian helpers.** Move `be16`/`set_be16` to `mem.rs`; delete the copies in
-  `genesis/mod.rs` and `amiga/mod.rs`, importing `crate::mem::{be16, set_be16}`.
+- [ ] **Step 3: Implement.**
+  - `trace.rs`: the six variants with `///` docs, and their names.
+  - The copper: when an instruction's second word has been fetched and executed (MOVE written,
+    SKIP decided, WAIT armed) Agnus sets `Events::copper_done = Some((pc_of_first_word, ir1, ir2))`;
+    `System::chipset` records a point (kind `MOVE`/`WAIT`/`SKIP` by IR1 bit 0 and IR2 bit 0,
+    text `copper_text`); while `copper.state == CopState::Waiting` it records a `waiting` span keyed
+    by the WAIT's address, text `copper_text(ir1, ir2)`.
+  - The blitter: `Blitter::start` sets `Events::blit_started`; `System::chipset` opens a `blit`
+    span (key = the start cycle, text `blit_text(con0, con1, size)`) and extends it every tick while
+    `blitter.busy`.
+  - Custom writes: in `Amiga::tick`, after the 68000's clock, `happened.custom_write` gives one
+    `custom` point (at most one write a tick, as `Happened` says).
+  - Paula: `System::audio` records the `block` points on `Lane::Paula`; Paula notes AUDxEN going on
+    or off (from `write_dmacon`'s change) and direct-mode words, which `System::audio` records as
+    `on`/`off`/`dat`.
+  - The CIAs: `Cia::e_tick` and `tod_tick` OR the ICR bits they raise into `events`;
+    `System::chipset` takes `events` and records `underflow`/`alarm` points on `CiaA`/`CiaB`. The
+    CIA branch of `CpuBus::access` (which has `trace` and `cycle`) records `icr` on an ICR read,
+    `port` on a PRA/PRB write, `reg` on other writes.
+  - The slots lane: `trace_slot` gives `Owner::Free` and `Owner::Cpu` one key and kind `cpu`
+    (text `"CPU and free"`), every DMA owner kind `dma` with its name; a run still starts with its
+    CCK's first tick.
+  - `lanes.rs` as above; `amiga/mod.rs` re-exports `lanes`.
 
-- [ ] **Step 5: Run everything.** `cargo test -p necro-vm`; with the vectors fetched
-  (`python tools/vm/fetch-68000-tests.py`), `cargo test -p necro-vm --release --test m68k_vectors`.
-  Expected: PASS, every vector. **Step 6: Format the files you touched and commit:**
-  `git commit -m "Move the 68000 out of the Mega Drive into its own module shared with the Amiga, with one table of wait causes"`
+- [ ] **Step 4: Run.** `cargo test -p necro-vm` and
+  `cargo test -p necro-vm --release --test amiga_programs --test amiga_examples`. Expected: PASS.
 
-### Task 18: The Amiga's lanes
-
-**Files:**
-- Modify: `crates/necro-vm/src/trace.rs` (variants `Copper`, `Blitter`, `Custom`, `CiaA`, `CiaB`;
-  names `copper`, `blitter`, `custom`, `CIA-A`, `CIA-B`)
-- Create: `crates/necro-vm/src/amiga/lanes.rs`
-- Modify: `agnus/copper.rs`, `agnus/blitter.rs`, `bus.rs`, `cia.rs`
-
-**Interfaces:**
-- Produces: `pub fn lanes() -> Vec<Lane>`: `M68k, Bus, Wait, Exception, Irq, Slots, Copper, Blitter,
-  Custom, Line, Audio, CiaA, CiaB, Pad`.
-
-- [ ] **Step 1: Failing tests** (one per lane, each running a short hand-made ROM or a test program
-  with `Trace::on()`): the copper lane has a point per instruction with the text
-  `"MOVE COLOR00=0F00"`, `"WAIT v=2C h=06"` (h as the compare uses it), `"SKIP v=.. h=.."`; the
-  blitter lane has one run per blit from BLTSIZE to the final D with `"ABCD lf=CA 2x3 asc"` (or
-  `"line octant 3"`, `"fill incl"`); the custom lane a point per write with the register name and a
-  decoding for DMACON, INTENA, INTREQ, BPLCON0 (`"DMACON set DMAEN BPLEN COPEN"`); the CIA lanes
-  points for underflows (`"timer A underflow"`), ICR reads, port writes (`"PRA = 02 (OVL off)"`) and
-  TOD alarms; `Lane::parse("copper", &lanes())` finds the lane.
-
-- [ ] **Step 2: Run, expect failures. Step 3: Implement** with `trace.point`/`trace.span` in each
-  component (pass `trace` and `cycle` where the components don't have them yet: `System::chipset`
-  already gets `trace`). **Step 4: Run.** Expected: PASS. **Step 5: Format and commit:**
-  `git commit -m "Give the Amiga its own lanes: the copper's instructions, each blit, custom register writes and both CIAs"`
+- [ ] **Step 5: Format and commit.**
+  `git commit -m "Give the Amiga its own lanes: the copper's instructions, each blit, custom register writes, Paula's channels and both CIAs, with the 68000's colour clocks in stretches"`
 
 ### Task 19: The Amiga in a session and in WASM
 
 **Files:**
 - Create: `crates/necro-vm/src/amiga/debuggable.rs`, `crates/necro-vm/tests/amiga_snapshots.rs`
-- Modify: `crates/necro-wasm/src/debugger.rs`, `crates/necro-wasm/Cargo.toml` only if needed (it
-  already depends on `necroassembler`)
+- Modify: `crates/necro-vm/src/amiga/mod.rs` (`mod debuggable;`)
+- Modify: `crates/necro-wasm/src/debugger.rs`, `crates/necro-wasm/src/lib.rs`
+- Create: `crates/necro-wasm/src/amiga.rs` (plain Rust, no `wasm_bindgen`),
+  `crates/necro-wasm/tests/amiga.rs`
 
 **Interfaces:**
-- Consumes: `Debuggable` and `Session<M>` (Mega Drive plan Tasks 1-3); `tests/common/snapshots.rs`
-  (its Task 4).
-- Produces: `impl Debuggable for Amiga` with `lanes()`, `state_json`, `spaces()` =
-  `["cpu", "chip", "rom", "custom", "frame", "slots"]`, `memory(space, addr, len)` without side
-  effects (`cpu` through `System::peek8`), `set_breakpoints`, `line_key(addr) = addr & 0xFF_FFFF`,
-  `SNAPSHOT_EVERY = 100_000`, the PlayStation's events window and search budget, and the sample rate
-  (`CPU_HZ / SAMPLE_TICKS` = 44,061); if `Debuggable` has no sample-rate item yet, add
-  `fn sample_rate(&self) -> u32` with the PlayStation's 44,100 as its default and have the session
-  report it in the JSON its audio call returns.
+- Consumes: `Debuggable` (`crates/necro-vm/src/lib.rs`), `Session<M>`
+  (`crates/necro-vm/src/session.rs`: `audio`/`audio_peaks` step by `M::SAMPLE_CYCLES`, `state()`
+  appends `frontier` and `audiofull`), `tests/common/snapshots.rs`
+  (`seeking_matches_running(make, run_to, cycles)`, `stepping_back_matches_forwards(make, cycles,
+  every)`), `amiga::hunks::Hunks::{parse, runtime(section, address)}`, `Amiga::state_json`.
+- Produces:
 
-- [ ] **Step 1: Failing tests:** `amiga_snapshots.rs` runs the generic checks on `copper.s` and
-  `blitter.s` (a seek equals a forward run; stepping back over a frame matches the forward run).
-  A Rust test of necro-wasm's helper (a plain function `amiga_rom(exe: &[u8]) -> Result<Vec<u8>,
-  String>` in `debugger.rs`, tested in `crates/necro-wasm/tests/` or a `#[cfg(test)]` module) gives
-  the same bytes as `tests/common/amiga.rs`'s `boot_rom`.
+```rust
+// amiga/debuggable.rs
+impl Debuggable for Amiga {
+    const TARGET: &'static str = "amiga";
+    const CODE_STEP: u32 = 2;
+    /// About 14 ms of Amiga time; the events window and the search budget are the PlayStation's.
+    const SNAPSHOT_EVERY: u64 = 100_000;
+    const EVENTS_MAX: u64 = 500_000;
+    const FIND_BUDGET: u64 = crate::timeline::FIND_BUDGET;
+    /// 7,093,790 / 161 = 44,061 samples a second.
+    const SAMPLE_CYCLES: u64 = super::timing::SAMPLE_TICKS;
+    /// The frame buffer, the largest space: 800 x 572 x 2 bytes.
+    const MEMORY_MAX: u32 = (FRAME_W * FRAME_H * 2) as u32;   // 915,200
+    // DESCRIPTION: None (the VS Code debugger is out of scope)
+    fn lanes() -> Vec<Lane> { super::lanes() }
+    /// Only A23-A1 go out.
+    fn line_key(addr: u32) -> u32 { addr & 0xFF_FFFF }
+    /// "cpu" is the 68000's 24-bit space as `System::peek8` sees it (overlay included, no side
+    /// effects); "chip" chip RAM; "rom" the ROM; "custom" the last value written to each register,
+    /// big-endian from `custom[]` (512 bytes); "frame" Denise's frame buffer; "slots" Agnus's slot map.
+    fn spaces() -> &'static [&'static str] { &["cpu", "chip", "rom", "custom", "frame", "slots"] }
+    fn peek(&self, space: &str, a: u32) -> u8;
+    fn state_json(&self, line_of: &dyn Fn(u32) -> Option<(String, u32)>) -> String { Amiga::state_json(self, line_of) }
+    /// The list replaces the breakpoints; nothing is always on (`unmapped` only when asked).
+    fn set_breakpoints(&mut self, list: &[String]) -> Result<(), String>;
+}
+// crates/necro-wasm/src/amiga.rs (re-exported from lib.rs as necro_wasm::{amiga_rom, runtime_addresses})
+/// The stand-in Kickstart, tests/emulator/support/amiga_boot.s (include_str!), assembled for the
+/// 68000 with `exe` as its program.exe: 256 KB.
+pub fn amiga_rom(exe: &[u8]) -> Result<Vec<u8>, String>;
+/// The address the CPU sees for each listing entry (its section and its address in it): for
+/// "amiga", the hunk's load address added (None outside the hunks, e.g. BSS past the file);
+/// for "psx" and "genesis", the address unchanged.
+pub fn runtime_addresses(target: &str, exe: &[u8], entries: &[(usize, u32)]) -> Result<Vec<Option<u32>>, String>;
+```
 
-- [ ] **Step 2: Run, expect failures. Step 3: Implement.** `amiga_rom` assembles
-  `include_str!("../../../tests/emulator/support/amiga_boot.s")` for `68000` with a `MemoryFs`
-  holding `program.exe`. `Debugger.load("amiga", exe, listing, options)`: with `options.rom` use it
-  (and ignore `exe`), else `amiga_rom(exe)`; build the line table from `listing` through
-  `Hunks::parse(exe)?.runtime(entry.address)`; `Debugger.lanes("amiga")`.
+  WASM (`Debugger`, in `debugger.rs`):
+  - `Debugger.load("amiga", exe, listing, options)`: `options.rom` (a Uint8Array, 256 or 512 KB)
+    boots that ROM and ignores `exe`; otherwise `amiga_rom(exe)`. The listing it is given is used as
+    it is: it must already hold runtime addresses (`Debugger.listing`'s).
+  - `Debugger.listing(target, exe, listing) -> Array`: a copy of `listing` with each `address` the
+    runtime one (`runtime_addresses`), entries with no runtime address dropped; for `psx` and
+    `genesis` the same entries. An unknown target throws.
+  - `Debugger.lanes("amiga")`, `Debugger.spaces("amiga")`; `Debugger.describe("amiga")` throws "the
+    VS Code debugger does not describe 'amiga' yet".
+  - Each of `load`, `lanes`, `spaces`, `describe`, `listing` goes through one `match target` with a
+    branch per machine; the unknown-target errors say "the debugger knows psx, genesis and amiga".
+  - `assemble()`'s listing entries gain `section` (`ListingEntry::section`, 0 for single-section
+    targets).
 
-- [ ] **Step 4: Run** `cargo test -p necro-vm --release --test amiga_snapshots` and
-  `cargo test -p necro-wasm`. Expected: PASS. **Step 5: Format and commit:**
-  `git commit -m "Debug Amiga programs through the shared session and the WASM debugger, booting them with the stand-in Kickstart built in the browser"`
+- [ ] **Step 1: Failing tests.**
+  - `amiga/debuggable.rs`'s tests: `every_space_reads_its_memory` (as the Mega Drive's: chip RAM
+    byte at $10 through "cpu" and "chip" once the overlay is off; the ROM's first long through
+    "cpu" with the overlay on and through "rom"; `custom` big-endian: after `sys.custom[0x180 / 2] =
+    0x0F00`, `peek("custom", 0x180) == 0x0F` and `0x181 == 0x00`; "frame" and "slots" bytes; past
+    the end reads 0); `Amiga::MEMORY_MAX == 915_200`; `Amiga::line_key(0xFF_FC_0010) == 0xFC_0010`;
+    `breakpoints_are_replaced_by_the_list` (`["pc:FC0010", "blit"]` gives
+    `[Breakpoint::Pc(0xFC_0010), Breakpoint::Blit]`; `["nonsense"]` is an error and changes
+    nothing).
+  - `crates/necro-vm/tests/amiga_snapshots.rs` (with `mod common;` for `common::snapshots` and
+    `#[path = "common/amiga.rs"] mod amiga_common;` for `boot_rom`/`assemble_amiga`, as Decision 5):
 
-### Task 20: A shared 68000 panel, the Amiga's view and its input
+```rust
+fn rom(name: &str) -> Vec<u8> {
+    boot_rom(&assemble_amiga(&format!("examples/amiga/{name}.s")))
+}
+
+#[test]
+fn seeking_matches_running() {
+    for name in ["copper", "blitter"] {
+        let rom = rom(name);
+        snapshots::seeking_matches_running(
+            || Amiga::new(&rom).unwrap(),
+            400_000,
+            &[0, 99_999, 100_000, 100_001, 284_204, 399_999],
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn stepping_back_over_a_frame_matches_forwards() {
+    let rom = rom("blitter");
+    snapshots::stepping_back_matches_forwards(|| Amiga::new(&rom).unwrap(), 142_102, 2_000);
+}
+```
+
+  - `crates/necro-wasm/tests/amiga.rs`: `the_rom_is_the_one_the_tests_build`: `amiga_rom(&exe)` for
+    `examples/amiga/copper.s` (assembled in the test with `necroassembler::assembler_for("amiga",
+    &StdFs { .. })`) is 256 KB, holds `exe`, and equals the ROM assembled in the test from
+    `tests/emulator/support/amiga_boot.s` read from disk with a `MemoryFs` holding `program.exe`
+    (the same steps as `crates/necro-vm/tests/common/amiga.rs`'s `boot_rom`).
+    `listing_addresses_are_the_hunks_load_addresses`: for `tests/emulator/amiga/sections_test.s`,
+    `runtime_addresses("amiga", &exe, &[(e.section, e.address as u32), ...])` gives, for every entry
+    with bytes, `Hunks::parse(&exe).unwrap().runtime(e.section, e.address as u32)`; for an entry of
+    section 1 at 0, the second hunk's base (not 0, not 0x0100_0000). `runtime_addresses("genesis",
+    &[], &[(0, 0x200)]) == Ok(vec![Some(0x200)])`; `runtime_addresses("nes", ...)` is an error.
+
+- [ ] **Step 2: Run, expect failures.** `cargo test -p necro-vm --lib amiga::debuggable`,
+  `cargo test -p necro-vm --test amiga_snapshots`, `cargo test -p necro-wasm --test amiga`
+
+- [ ] **Step 3: Implement.** `debuggable.rs` as above (`peek` on "cpu" is `self.sys.peek8(a)`, on
+  "custom" `(self.sys.custom[(a as usize / 2) & 0xFF] >> if a & 1 == 0 { 8 } else { 0 }) as u8` for
+  `a < 0x200`, on "rom" `self.sys.rom.get(a)`, on the memories `bytes().get(a)`; 0 otherwise).
+  `crates/necro-wasm/src/amiga.rs` with the two functions (`MemoryFs::insert("program.exe", ..)` and
+  `necroassembler::assembler_for("68000", &fs)?.assemble_source("amiga_boot.s", SRC)`, its
+  diagnostics rendered into the error); `lib.rs` adds `mod amiga; pub use amiga::{amiga_rom,
+  runtime_addresses};` and `section` on each listing entry. In `debugger.rs`: the `amiga` branches,
+  `Debugger::listing` (reads `section` and `address` from each entry, copies the entry with
+  `Reflect::set` of the new `address`), the error texts, and the module doc's example gains:
+
+```js
+//! const r = assemble(source, "amiga", {});
+//! const listing = Debugger.listing("amiga", r.bytes, r.listing); // runtime addresses
+//! const a = Debugger.load("amiga", r.bytes, listing, {});        // or { rom: Uint8Array }
+//! a.audio(0, 161 * 100);          // 44,061 Hz stereo on the Amiga: a sample every 161 cycles
+```
+
+  `Debugger.audio`'s and `audio_peaks`' docs say the rate is the machine's (44,100 Hz on the
+  PlayStation, 7,093,790 / 161 on the Amiga). If `cargo test -p necro-wasm` fails to link the
+  `wasm_bindgen` items natively, the test reaches `amiga.rs` through `#[path =
+  "../src/amiga.rs"] mod amiga;` instead of the crate (it has no `wasm_bindgen` items, so it
+  compiles alone); record which in the test's header comment.
+
+- [ ] **Step 4: Run.** `cargo test -p necro-vm --lib`, `cargo test -p necro-vm --release --test
+  amiga_snapshots`, `cargo test -p necro-wasm`, and `sh tools/build-web.sh` then
+  `node tools/web/run_tests.mjs debugger` (the PlayStation's and the Mega Drive's raw-WASM tests,
+  unchanged: the unknown-target test still finds "nes" in the error). Expected: PASS.
+
+- [ ] **Step 5: Format and commit.**
+  `git commit -m "Debug Amiga programs through the shared session and the WASM debugger, booting them with the stand-in Kickstart built in the browser, with listings at the addresses the 68000 sees"`
+
+### Task 20a: The shared 68000 view and the Amiga's description
 
 **Files:**
-- Create: `web/m68k-panel.js`, `web/amiga-view.js`
-- Modify: `web/md-view.js` (uses `m68k-panel.js`), `web/pad.js` (the Amiga's table), `web/index.html`
-  (Debug for `amiga`), `web/debugger.js` only where the Mega Drive work left a per-target switch
-- Create: `tools/web/tests/amigaview.test.mjs`
+- Create: `web/m68k-view.js`, `web/amiga-view.js`, `tools/web/tests/amigaview.test.mjs`
+- Modify: `web/md-view.js` (its 68000 rows from `m68k-view.js`), `tools/web/tests/mdview.test.mjs`
+  (the pin), `web/pad.js` (`PADS.amiga`), `tools/web/tests/pad.test.mjs`
 
-- [ ] **Step 1: Failing web tests** (`tools/web/tests/amigaview.test.mjs`, in the style of the Mega
-  Drive's `mdview.test.mjs`): `m68k-panel.js` renders the same HTML for a given 68000 state as
-  `md-view.js` did before the move (snapshot a string from the current `md-view.js` first); the Amiga
-  pad table maps arrows and Z to joystick bits 0-4; a pointer-lock mouse move of (+5, -3) with the
-  left button becomes `input(0, 0x0001_FD05)`.
+**Interfaces:**
+- Consumes: the state JSON of Task 18a; `web/tools/amiga/regs.js` `REG_NAMES`,
+  `web/tools/amiga/blitter.js` `mintermExpr`, `web/tools/amiga/paula.js` `PAULA_CLOCK`, `rateFor`.
+- Produces:
 
-- [ ] **Step 2: Run** `node tools/web/run_tests.mjs`, expect failures. **Step 3: Implement.** Move
-  the 68000 panel out of `md-view.js` unchanged; `amiga-view.js` builds the CPU column (the panel,
-  the system box: Paula's INTENA/INTREQ by name, the CIAs' timers and ICR, the overlay, the input)
-  and registers the memory spaces. The mouse: clicking the Display canvas calls
-  `requestPointerLock()`; `mousemove`'s `movementX/Y` (clamped to ±127) and the buttons go to
-  `input(0, ...)`; Escape releases.
+```js
+// web/m68k-view.js — the 68000 as the debugger shows it, for every machine built on it. No DOM.
+export const esc = (s) => ...;                       // as md-view.js's
+export const main = (x) => (x?.file === "main.s" ? x.line : undefined);
+export const changedCell = (name, v, old) => ...;    // as md-view.js's
+/** The 68000's sections of the CPU tab: "68000" (exception, instruction, next, bus, wait, SR) and
+ *  "Registers" (d0-d7, a0-a7, usp, ssp, pc, sr, ird, irc, changed ones lit). `c` is state.cpu. */
+export function m68kSections(c, q);
+/** The instruction's line the strongest, the prefetched one's faintly. */
+export function sourceLines(s);
+export const focusLine = (s) => main(s.cpu.instr) ?? main(s.cpu.next);
 
-- [ ] **Step 4: Run** the web tests and the PlayStation's and Mega Drive's. Expected: PASS.
-  **Step 5: Commit:**
-  `git commit -m "Share the 68000 panel between the Mega Drive and the Amiga, and add the Amiga's CPU column with its joystick and mouse"`
+// web/amiga-view.js — the Amiga as the debugger describes it. No DOM.
+export const KINDS;                       // [kind, label] for every kind of Task 18b and the core's
+export const SAMPLE_RATE = 44061, SAMPLE_CYCLES = 161;
+export function slotName(code);           // Owner::code: 0 free, 1 refresh, 2 disk, 3-6 audio 0-3,
+export function slotColour(code);         //   7-14 sprite 0-7, 15-20 bitplane 1-6, 21 copper,
+                                          //   22 blitter, 23 CPU (as agnus/mod.rs gives them)
+export function copperList(words, base, pc);  // [{ addr, text, here }] for big-endian words
+export function minterm(lf);              // mintermExpr(lf): "AB + aC" for $CA
+export function decodePlanes(chip, pointers, modulos, planes, w, h); // colour indices, Uint8Array w*h
+export function frameToRgba(bytes, w, h, out); // little-endian 0RGB words -> RGBA (x17 per nibble)
+export function paulaHeader(paula);       // "INTENA INTEN VERTB AUD0 · INTREQ VERTB · level 4 · ADKCON 0000"
+export function channelRows(paula);       // per channel: { n, dma, state, lc, len, per, hz, vol, output, pt, left }
+export function systemLines(s);           // the System section's text lines
+export const AMIGA = {
+  target: "amiga", cpu: "68000",
+  spaces: ["cpu", "chip", "rom", "custom", "frame", "slots"],
+  labels: { cpu: "68000 (chip RAM, ROM, custom)", chip: "chip RAM", rom: "ROM", custom: "custom registers (last written)",
+            frame: "frame buffer", slots: "DMA slot map" },
+  spaceAddress: (space) => (space === "cpu" || space === "chip" ? "00020000" : "00000000"), // the ROM loads hunks at $20000
+  kinds: KINDS,
+  alwaysBreak: [],
+  options: () => ({}),
+  startMessage: () => "",
+  cpuSections: (s, p) => [...m68kSections(s.cpu, p?.cpu), { title: "System", html: /* systemLines(s) */ }],
+  sourceLines, focusLine,
+  position: (s) => `frame ${s.frame} · line ${s.scanline}`,
+  hereSkip: ["68k", "bus"],
+  stopWindow: (stop) => /^AUD\d requested/.test(stop.text) ? "amiga-paula"
+    : /^(blit started|copper instruction|line \d)/.test(stop.text) ? "amiga-chipset" : null,
+  padPort: 1,                 // the joystick, in port 2, is Machine::input's port 1
+  padTitle: "Joystick (port 2)",
+  mousePort: 0,               // the mouse, in port 1
+  audio: { sampleRate: SAMPLE_RATE, sampleCycles: SAMPLE_CYCLES },
+};
+// web/pad.js
+PADS.amiga = {
+  buttons: ["Up", "Down", "Left", "Right", "Fire"],   // input.rs: UP 1, DOWN 2, LEFT 4, RIGHT 8, FIRE 16
+  keys: { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", KeyZ: "Fire" },
+  gamepad: ["Fire", null, null, null, null, null, null, null, null, null, null, null, "Up", "Down", "Left", "Right"],
+  never: [],
+  layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"], ["Fire", "FIRE", "Z"]],
+};
+```
 
-### Task 21: The chipset column
+  `systemLines(s)`: `INTENA ... · INTREQ ... · IPL n` (Paula's bits by name), one line per CIA
+  (`CIA-A TA 1234/FFFF running · TB stopped · ICR TA · mask TA FLG · TOD 000123`), `overlay
+  on|off · LED on|off`, `joystick: Up Fire · mouse 12,250 · left · right` (`heldNames(s.pad,
+  "amiga")` for the joystick, the buttons only when pressed), `frame N · line V · h H`, and `halted: ...` when the 68000 is.
+
+- [ ] **Step 1: Pin the Mega Drive's CPU tab.** In `tools/web/tests/mdview.test.mjs`, a test
+  `md view: the CPU tab is pinned` builds one fixed state (a literal object with the Mega Drive's
+  shape: `cpu` with `d`, `a` of 8 hex strings each, `usp`, `ssp`, `pc`, `sr`, `flags`, `ird`, `irc`,
+  `instr: { pc: "000204", text: "moveq #5,d0", file: "main.s", line: 7 }`, `next: { pc: "000206",
+  file: "main.s", line: 8 }`, `bus: "fetch.w 000208 (clock 2 of 4)"`, `wait: null`, `exception:
+  null`; `irq`, `vdp.vint`, `vdp.hint`, `busowner`, `z80`, `pad`, `tmss`, `frame`, `scanline`,
+  `pixel`), a `prev` with `d[0]` different, and asserts
+  `MD.cpuSections(s, prev).map((x) => x.title + "\n" + x.html).join("\n")` equals a string literal,
+  `MD.sourceLines(s)` equals `[[8, "dbg-s1"], [7, "dbg-s4"]]` and `MD.focusLine(s) === 7`. Fill the
+  literal by running the test against the current `md-view.js` (print the actual value once), then
+  run it: PASS before any change.
+
+- [ ] **Step 2: Failing tests.** `tools/web/tests/amigaview.test.mjs`:
+  - `m68kSections(s.cpu, prev.cpu)` for the pinned state gives the first two sections of the
+    pinned `MD.cpuSections` output, character for character.
+  - `slotName(0) === "free"`, `slotName(4) === "audio 1"`, `slotName(15) === "bitplane 1"`,
+    `slotName(23) === "CPU"`; `slotColour` gives 24 distinct colours.
+  - `copperList(new Uint8Array([0x01,0x80,0x0F,0x00, 0x2C,0x07,0xFF,0xFE, 0xFF,0xFF,0xFF,0xFE]),
+    0x1000, 0x1004)` gives texts `["MOVE COLOR00,$0F00", "WAIT $2C,$06", "WAIT $FF,$FE (end)"]`,
+    addresses `[0x1000, 0x1004, 0x1008]` and `here` only on the second; a SKIP
+    (`0x40,0x01,0xFF,0x01`) reads `"SKIP $40,$00"`.
+  - `minterm(0xCA) === "AB + aC"`, `minterm(0xF0) === "A"`, `minterm(0x00) === "0"`.
+  - `decodePlanes`: 2 planes, 16x2, plane 1 rows `$8000, $0001`, plane 2 rows `$C000, $0000`,
+    modulo 0: pixel (0,0) is 3, (1,0) is 2, (2,0) is 0, (15,1) is 1.
+  - `frameToRgba(new Uint8Array([0x00, 0x0F, 0xF0, 0x00]), 2, 1)` gives `[255,0,0,255, 0,255,0,255]`.
+  - `paulaHeader` and `channelRows` on a literal `paula` object (Task 18a's shape):
+    `channelRows(p)[0].hz` is `PAULA_CLOCK.pal / 428` rounded, `dma` true when the channel's `dma`
+    is.
+  - `AMIGA.cpuSections(s, null).map((x) => x.title)` is `["68000", "Registers", "System"]` for a
+    literal Amiga state; the System text contains `"overlay off"` and `"joystick: Up Fire"` for
+    `pad: 17`; `AMIGA.stopWindow({ text: "AUD2 requested" }) === "amiga-paula"`,
+    `AMIGA.stopWindow({ text: "blit started: BLTSIZE ..." }) === "amiga-chipset"`,
+    `AMIGA.stopWindow({ text: "write at 000100" }) === null`.
+  - every kind Task 18b lists, and the core's, is in `KINDS`; no kind twice.
+  - `pad.test.mjs`: `bit("Fire", "amiga") === 16`, `bit("Up", "amiga") === 1`; `heldNames(5,
+    "amiga") === "Up Left"`; `padInput("amiga")` after `key("ArrowRight", true)` and
+    `key("KeyZ", true)` holds `8 | 16`; a gamepad's button 0 is Fire.
+
+- [ ] **Step 3: Run, expect failures.** `sh tools/build-web.sh && node tools/web/run_tests.mjs`
+
+- [ ] **Step 4: Implement.** `m68k-view.js` takes `esc`, `main`, `changedCell` and the 68000 and
+  Registers rows out of `MD.cpuSections` unchanged; `MD.cpuSections` becomes
+  `[...m68kSections(s.cpu, p?.cpu), { title: "System", html: ... }]` and `MD.sourceLines`/`focusLine`
+  are `m68k-view.js`'s. `amiga-view.js` as above, its module comment saying the chipset and Paula
+  panels draw with it. `PADS.amiga` in `pad.js`, whose header comment names the Amiga's joystick.
+
+- [ ] **Step 5: Run** `node tools/web/run_tests.mjs`. Expected: PASS, the pinned MD test unchanged.
+  **Step 6: Commit.**
+  `git commit -m "Share the 68000's view between the Mega Drive and the Amiga, and describe the Amiga to the debugger: its spaces, events, system and joystick"`
+
+### Task 20b: The playground debugs the Amiga: its mode, the joystick's port, listings and the mouse
 
 **Files:**
-- Modify: `web/amiga-view.js`, `tools/web/tests/amigaview.test.mjs`
+- Modify: `web/debugger.js` (`desc.padPort`, `Debugger.listing`, the mouse), `web/app.js`
+  (`MACHINES.amiga`), `web/desk/docks.js` (`MODE_OF`, `DEFAULTS`, `HOME`, `CATEGORY`),
+  `web/panels/{editor,output,registers,memory,stop,find,timeline,pad,tool,reference}.js` (`"amiga"`
+  in `modes`), `web/panels/pad.js` (the title from `desc.padTitle`), `web/index.html` (the Debug
+  button's title)
+- Modify: `tools/web/tests/desk.test.mjs`, `tools/web/tests/session.test.mjs`
 
-- [ ] **Step 1: Failing tests** for the decoders (pure functions exported by `amiga-view.js`):
-  `slotColour(code)` gives each owner its colour and `slotName(code)` its name (codes from Task 6);
-  `copperList(words, pc)` disassembles `[0x0180, 0x0F00, 0x2C07, 0xFFFE, 0xFFFF, 0xFFFE]` as
-  `MOVE COLOR00,$0F00`, `WAIT $2C,$06`, `WAIT $FF,$FE (end)` with the line at `pc` marked;
-  `minterm(0xCA)` gives `"AB + ¬AC"`; `decodePlanes(chip, pointers, modulo, planes, w, h)` gives the
-  colour indices of a known 2-plane 16x2 image; `frameToRgba(frame)` turns 12-bit colours into RGBA.
+**Interfaces:**
+- Consumes: `AMIGA` (Task 20a), `Debugger.listing` (Task 19).
+- Produces, in `createSession`'s returned object:
 
-- [ ] **Step 2: Run, expect failures. Step 3: Implement** the tabs of the spec's table: Display (the
-  frame buffer, the beam marked from `state().beam`), DMA (the `slots` memory as a 227 × 313 image,
-  hover: line, h, owner, and the address the owner used when the state has it), Copper, Blitter,
-  Bitplanes, Sprites, Colours, Audio (four channels: state, period, volume, and a scope of the last
-  samples through the SPU tab's audio path). Hover shows the pixel's position and colour index on
-  Display and Bitplanes.
+```js
+/** The mouse (desc.mousePort): a pointer-lock move and the buttons (bit 0 left, bit 1 right).
+ *  Running, moves are summed and sent once per run chunk, before it runs, as one input of
+ *  dx | dy << 8 | buttons << 16 (each delta clamped to -127..127, the rest carried to the next
+ *  chunk), because the timeline keeps one input per cycle and port. Paused, the sum goes in at the
+ *  cursor, as togglePad's press does, and replaces what was set at that cycle. */
+mouse(dx, dy, buttons),
+/** The mouse's sum not sent yet, for tests: { dx, dy, buttons }. */
+get mousePending(),
+```
 
-- [ ] **Step 4: Run** `node tools/web/run_tests.mjs`. Expected: PASS. Then build the web
-  (`tools/build-web.sh`), open the playground with the `amiga` target and `examples/amiga/copper.s`,
-  press Debug, run to `line:100`, step back, and look at each tab. **Step 5: Commit:**
-  `git commit -m "Add the Amiga's chipset column: the picture, the DMA slot map, the copper list, the blitter, bitplanes, sprites, colours and audio"`
+  and in `web/desk/docks.js`: `MODE_OF.amiga = "amiga"`; `HOME["amiga-chipset"] = "center"`,
+  `HOME["amiga-paula"] = "right"`; `CATEGORY` of both `"machine"`;
+
+```js
+amiga: layout({ left: 0.3, right: 0.26, bottom: 0.28 }, area("editor", "output"), area("amiga-chipset"),
+  area("registers", "amiga-paula", "pad"), area("timeline", "stop", "memory", "find")),
+```
+
+  (`amiga-chipset` and `amiga-paula` are registered in Tasks 21a and 21b; until then the layout test
+  for `amiga` skips kinds not in `PANELS`: see Step 1.)
+
+- [ ] **Step 1: Failing tests.**
+  - `desk.test.mjs`: the known modes are `["edit", "psx", "md", "amiga"]` (lines 72-93: `editor`,
+    `output`, `tool`, `reference` have `["edit", "psx", "md", "amiga"]`; `registers`, `stop`,
+    `find`, `timeline`, `pad`, `memory` have `["psx", "md", "amiga"]`); `docks.MODE_OF` is
+    `{ psx: "psx", genesis: "md", amiga: "amiga" }`; `defaultLayout("amiga")` has `amiga-chipset`
+    alone in the center and `registers`, `amiga-paula`, `pad` on the right. The loop over modes'
+    default layouts checks `amiga` too, with `PANELS[t.kind]` required from Task 21b on (this
+    task's version skips the two kinds not yet registered, and Task 21b removes the skip).
+  - `session.test.mjs`, with `harness("amiga", "examples/amiga/input.s", AMIGA)`:
+    - `session: the Amiga's line breakpoints are at runtime addresses`: `h.s.restart()`, toggle a
+      breakpoint on the line of the program's first instruction (the first `main.s` entry with
+      bytes): the `breakpoints` event gives an address of `$20000` or above (the hunk's load
+      address), and `run()` with flushed frames emits a `stop` with `kind === "breakpoint"` and
+      `text === "breakpoint at " + that address as 6 hex digits` (it stops when the instruction
+      retires).
+    - `session: the joystick is port 1 on the Amiga`: paused, `togglePad("Fire")` makes
+      `JSON.parse(dbg.state()).pad` 16 after a one-cycle step, and `padShown(state)` is 16 at the
+      cursor.
+    - `session: mouse moves are summed into one input per run chunk`: with a `Debugger` whose
+      `load` returns the real session with its `input` wrapped to record `(port, value)` (`lanes`
+      and `listing` passed through): `mouse(5, -3, 1)`,
+      `mouse(10, 0, 1)` before a run's first chunk give exactly one `input(0, 15 | 0xFD << 8 | 1 <<
+      16)`; `mouse(200, 0, 0)` gives `input(0, 127 | 0 << 8)` in one chunk and `input(0, 73)` in the
+      next; nothing is sent in a chunk with no move and no button change.
+    - `session: the Mega Drive and the PlayStation keep their pad on port 0` (their descriptions
+      have no `padPort`).
+  - `session: Debugger.listing leaves the PlayStation's and the Mega Drive's listings alone`: for
+    `examples/psx/interrupts.s`, `Debugger.listing("psx", r.bytes, r.listing)` has the same
+    addresses.
+
+- [ ] **Step 2: Run, expect failures.** `sh tools/build-web.sh && node tools/web/run_tests.mjs`
+
+- [ ] **Step 3: Implement.**
+  - `createSession`: `const runtime = Debugger.listing(target, exe, listing)` once; `lineAddresses`
+    and `Debugger.load(target, exe, runtime, ...)` use it. `const padPort = desc.padPort ?? 0`;
+    `sendPad` and `togglePad` call `dbg.input(padPort, held)`. The mouse: `let mouseSum = { dx: 0,
+    dy: 0, buttons: 0 }, mouseSent = 0, mouseAt = null`; `sendMouse()` before `dbg.run(RUN_CHUNK)`
+    in `tick` (only when `desc.mousePort !== undefined`), clamping and carrying as documented;
+    paused, `mouse()` sums into `mouseAt` (`{ cycle, dx, dy, buttons }`, reset when the cursor
+    moves), calls `dbg.input(desc.mousePort, ...)` and refreshes. `close()` and `start()` clear
+    the sums. The header comment names the mouse.
+  - `app.js`: `import { AMIGA } from "./amiga-view.js"`; `MACHINES = { psx: PSX, genesis: MD,
+    amiga: AMIGA }`.
+  - `docks.js` as above; the panels' `modes`; `panels/pad.js` sets `ctx.setTitle(first.desc.padTitle
+    ?? "Pad 1")` and its comment names the Amiga's joystick.
+  - `index.html`: the Debug button's title says "(PlayStation, Mega Drive and Amiga)".
+
+- [ ] **Step 4: Run** `node tools/web/run_tests.mjs`. Expected: PASS, every PlayStation and Mega Drive
+  web test unchanged. **Step 5: Commit.**
+  `git commit -m "Debug Amiga programs in the playground: their own layout, the joystick on its port, line breakpoints at the loaded addresses, and the mouse sent once per run chunk"`
+
+### Task 21a: The chipset panel
+
+**Files:**
+- Create: `web/panels/amiga-chipset.js`
+- Modify: `web/panels/index.js` (register it), `tools/web/tests/amigaview.test.mjs`,
+  `tools/web/tests/desk.test.mjs` (`PANELS["amiga-chipset"].modes` is `["amiga"]`)
+
+**Interfaces:**
+- Consumes: `amiga-view.js`'s decoders; the session's `mouse()` (Task 20b); `Debugger.memory` on
+  `frame`, `slots`, `chip`; `state()`'s `beam`, `copper`, `blitter`, `denise`.
+- Produces: the panel `{ kind: "amiga-chipset", title: "Chipset", multi: false, modes: ["amiga"],
+  mount }`, in the style of `web/panels/md-vdp.js`: one row of tab buttons, one canvas, a hover line,
+  and the text under it.
+
+  | Tab | Draws (memories read on a full refresh only, and only the open tab's) |
+  |---|---|
+  | Display | `frame` (800 × 572) through `frameToRgba`, the beam marked from `state.beam`; a click takes the pointer (pointer lock) and its moves and buttons go to `session.mouse`; Escape releases it |
+  | DMA | `slots` as a 227 × 313 image coloured by `slotColour`; hover: line, h, `slotName` |
+  | Copper | `copperList` of 256 words of `chip` from `copper.lc1`, the copper's PC marked, `copper.state` and `waiting_for` |
+  | Blitter | `blitter`'s registers, `minterm(lf)`, the mode, `x`/`y` of `width`/`height`, the channel |
+  | Bitplanes | `decodePlanes` of `chip` at `denise.bplpt` with `bpl1mod`/`bpl2mod`, the planes and width from `bplcon0` and `ddf`, through `denise.colors` |
+  | Sprites | the 8 sprites' positions, attach and DMA state, each drawn from `chip` at its `pt` |
+  | Colours | the 32 registers as swatches with their 12-bit values |
+
+  Hover on Display and Bitplanes says the pixel's position and its colour index (Bitplanes) or
+  colour (Display).
+
+- [ ] **Step 1: Failing tests** (`amigaview.test.mjs`, on the pure parts the panel uses, added to
+  `amiga-view.js`): `displayHover(x, y)` maps a canvas pixel to `{ line, x }` (`x` a low-res pixel
+  in DIW units) from the frame's origin (`amiga/timing.rs`'s `FRAME_Y0` = $1A, `FRAME_X0` = $3C):
+  `displayHover(0, 0)` is `{ line: 0x1A, x: 0x3C }`, `displayHover(8, 2)` is `{ line: 0x1B, x:
+  0x40 }` (two rows a line, two high-res columns a low-res pixel); `slotsHover(227 * 44 + 20)` is
+  `{ line: 44, h: 20 }`; `planeWidth(denise)` is 320 for a low-res DDF of $38-$D0 and 640 for
+  high-res $3C-$D4; `PANELS["amiga-chipset"]` exists with
+  `modes` `["amiga"]` and `docks.HOME["amiga-chipset"] === "center"`.
+
+- [ ] **Step 2: Run, expect failures. Step 3: Implement** the panel and register it in
+  `web/panels/index.js` (after `md-vdp`). The pointer lock: `canvas.requestPointerLock()` on a click
+  in the Display tab; `mousemove` while locked calls `S().mouse(e.movementX, e.movementY,
+  buttons)`, `mousedown`/`mouseup` update `buttons` (button 0 → bit 0, button 2 → bit 1) and call it
+  with no move; `pointerlockchange` to unlocked sends buttons 0. The panel's `unmount` releases the
+  lock.
+
+- [ ] **Step 4: Run** `sh tools/build-web.sh && node tools/web/run_tests.mjs`. Expected: PASS. Then
+  in the playground (`web/`, served as for the other machines): target `amiga`,
+  `examples/amiga/copper.s`, Debug, run a few frames, stop, step back a few instructions, and look
+  at each tab; `examples/amiga/input.s`, click the Display, move the mouse: its sprite moves.
+  **Step 5: Commit.**
+  `git commit -m "Add the Amiga's chipset panel: the picture with the beam and the mouse, the DMA slot map, the copper list, the blitter, bitplanes, sprites and colours"`
+
+### Task 21b: The Paula panel
+
+**Files:**
+- Create: `web/panels/amiga-paula.js`
+- Modify: `web/spu-view.js` (`playSamples` and `wavOf` take the rate), `web/panels/psx-spu.js`
+  (unchanged behaviour: it keeps the default rate, 44,100), `web/panels/index.js`,
+  `tools/web/tests/{spuview,amigaview,desk}.test.mjs` (`HOME` and `CATEGORY` for `amiga-paula` came
+  with Task 20b)
+
+**Interfaces:**
+- Consumes: `amiga-view.js`'s `paulaHeader`, `channelRows`, `AMIGA.audio`; the session's
+  `audioRange`, `playback`, `setExtraBreakpoints`; `Debugger.audio`, `Debugger.memory(lc, len * 2,
+  "chip")`.
+- Produces:
+
+```js
+// web/spu-view.js
+export function playSamples(samples, out = globalThis, { loop = false, onended = () => {}, rate = RATE } = {});
+export function wavOf(samples, rate = RATE);
+```
+
+  and the panel `{ kind: "amiga-paula", title: "Paula", multi: false, modes: ["amiga"], mount }`,
+  as `psx-spu.js` is for the SPU:
+  - the header: `paulaHeader(state.paula)` (INTENA and INTREQ by name, the level, ADKCON), and
+    "audio log full" when `state.audiofull`;
+  - ▶ (the selection, or the visible range), ▶| (the cursor to the frontier), ■, loop, WAV: as the
+    SPU panel's, through `sess.audioRange`, `sess.dbg.audio`, `playSamples(..., { rate:
+    AMIGA.audio.sampleRate })` and `wavOf(samples, AMIGA.audio.sampleRate)` (file
+    `paula-<from>-<to>.wav`); the playhead is `sess.playback = { p, from, to, cycle }` with
+    `cycle = from + round(position * sampleRate * sampleCycles)`, capped at `to`;
+  - break on: `AUD0`, `AUD1`, `AUD2`, `AUD3` checkboxes giving `int:AUD0` ... `int:AUD3` through
+    `sess.setExtraBreakpoints` (cleared on unmount);
+  - the four channels, one row each from `channelRows`: DMA on/off, the state machine's state, LC,
+    LEN, PER and its frequency, a volume bar (0-64), the output byte, PT and the words left; under
+    each, a strip of the channel's block (`dbg.memory(lc, len * 2, "chip")` as signed bytes, drawn
+    as a waveform, the playing word marked from PT); a click on the strip opens a memory panel on
+    `chip` at LC (`ctx.open("memory", { space: "chip", addr }, { reuse: true })`);
+  - drawn only while it can be seen, as the SPU panel.
+
+- [ ] **Step 1: Failing tests.**
+  - `spuview.test.mjs`: `wavOf(samples, 44061)` writes 44,061 at byte 24 and 176,244 at byte 28;
+    `wavOf(samples)` still writes 44,100; `playSamples(samples, fake, { rate: 44061 })` on the test's fake context (its
+    `createBuffer` now records its third argument) creates its buffer at 44,061.
+  - `amigaview.test.mjs`: `paulaBreakpoints({ AUD0: true, AUD3: true })` (exported from
+    `amiga-view.js`, the checkbox state to breakpoint strings) is `["int:AUD0", "int:AUD3"]`;
+    `playheadCycle(1000, 3000, 0.01, AMIGA.audio)` is `1000 + Math.round(0.01 * 44061 * 161)`
+    capped at 3000; `blockStrip(bytes, width)` gives per column the min and max signed byte.
+  - `desk.test.mjs`: `PANELS["amiga-paula"].modes` is `["amiga"]`, `docks.HOME["amiga-paula"] ===
+    "right"`, and the `amiga` default layout's kinds are all registered (the skip of Task 20b goes).
+
+- [ ] **Step 2: Run, expect failures. Step 3: Implement** the rate parameter, the panel (registered
+  after `amiga-chipset`), and the three helpers in `amiga-view.js`.
+
+- [ ] **Step 4: Run** `sh tools/build-web.sh && node tools/web/run_tests.mjs`. Expected: PASS, the
+  SPU's tests unchanged. Then in the playground: `examples/amiga/audio.s`, Debug, run 2 seconds,
+  Shift+drag a stretch on the timeline (the Audio lane shows its waveform), ▶ plays it at the
+  Amiga's rate with the playhead moving, WAV saves it; check AUD0 and run: it stops on "AUD0
+  requested" and brings the Paula panel to the front. **Step 5: Commit.**
+  `git commit -m "Add the Amiga's Paula panel: its interrupts, the four channels with their blocks, playing and saving the timeline's selection at Paula's rate, and breaking on the audio interrupts"`
 
 ### Task 22: Web tests through the whole debugger
 
 **Files:**
-- Modify: `tools/web/tests/` (the debugger's end-to-end tests, as the Mega Drive's Task 25 added)
+- Modify: `tools/web/tests/debugger.test.mjs` (raw WASM), `tools/web/tests/session.test.mjs`
+  (through `createSession` and `AMIGA`)
 
-- [ ] **Step 1: Write the tests:** load `examples/amiga/copperlist.s` through the WASM build, run to a
-  `custom:180` breakpoint, step back one instruction, check `state()` (`machine`, `copper.state`) and
-  `events()` (a `copper` lane point), decode a bitplane and the copper list through `amiga-view.js`,
-  replay a recorded joystick press and a mouse move in `examples/amiga/input.s` and check the sprite
-  moved (`state().denise.sprites[2].pos` changes).
+- [ ] **Step 1: Write the tests.**
+  - `debugger.test.mjs`, with `amigaSession(example)` (as `mdSession`: `check("amiga", ...)`, then
+    `necro.Debugger.listing("amiga", r.bytes, r.listing)` and `necro.Debugger.load("amiga", r.bytes,
+    listing, {})`):
+    - `debugger (Amiga): loads, runs to a custom register write, steps back`:
+      `Debugger.lanes("amiga")[0] === "68k"` and it includes `"Paula"` and `"Audio"`;
+      `Debugger.spaces("amiga").join() === "cpu,chip,rom,custom,frame,slots"`; on
+      `examples/amiga/copperlist.s` `set_breakpoints(["custom:180"])`, `run(3_000_000)` stops with
+      kind `breakpoint` and text `COLOR00 (180) written`; `state()` has `machine: "amiga"` and
+      `copper.state` a string;
+      `step_instr(-1)` goes back; `events(back - 2000, back, ["copper", "custom", "slots"], 200)`
+      has a `copper` point; `memory(0, 4, "rom")` is the ROM's first long (`00 08 00 00`).
+    - `debugger (Amiga): every event kind is one the description knows`: `events` over one frame of
+      `copper.s` with every lane: each run's and point's kind is in `AMIGA.kinds` (imported from
+      `web/amiga-view.js`).
+    - `debugger (Amiga): the audio log has a stereo sample every 161 cycles`: after
+      `run(161 * 1000)` on `examples/amiga/audio.s`, `audio(0, 161 * 1000).length === 2000`.
+    - `debugger (Amiga): the joystick and the mouse are recorded and replayed`: on
+      `examples/amiga/input.s`, run to frame 10 (find in the test the first frame at which its main
+      loop reads JOY1DAT, by a `read:DFF00C-DFF00D` breakpoint, and start the inputs after it),
+      `input(1, 8)` (right) and `input(0, 20)` (mouse +20, 0), run 5 frames: the `denise.sprites`
+      positions differ from those of a run with no input at the same cycle; then seek back before
+      the inputs and forward to the same cycle: the same `state()` (`cpu`, `denise.sprites`,
+      `input`) as the live run.
+    - `debugger (Amiga): no VS Code description, listings at the hunks' addresses`:
+      `Debugger.describe("amiga")` throws; every address `Debugger.listing("amiga", ...)` gives for
+      `main.s` is at least `0x20000`; the known-targets test's error names `amiga`.
+  - `session.test.mjs`: `session: the Amiga's session and description` (as the Mega Drive's: run a
+    step, `machine === "amiga"`, `AMIGA.cpuSections(st, null)` titles, `AMIGA.position(st)` starts
+    with `"frame "`); `session: a pc breakpoint on the Amiga stops after the line's instruction`
+    (a line breakpoint in `input.s`'s main loop: the stop's `state.cpu` shows the next
+    instruction running or latched, as on the Mega Drive).
 
-- [ ] **Step 2: Run** `node tools/web/run_tests.mjs`. Expected: PASS, with the PlayStation's and Mega
-  Drive's tests. **Step 3: Commit:**
-  `git commit -m "Test the Amiga debugger end to end in the browser build: breakpoints, stepping back, the copper and input replay"`
+- [ ] **Step 2: Run** `sh tools/build-web.sh && node tools/web/run_tests.mjs`. Expected: PASS, with
+  the PlayStation's and the Mega Drive's tests. **Step 3: Commit.**
+  `git commit -m "Test the Amiga debugger end to end in the browser build: breakpoints, stepping back, the lanes, the audio log and input replay"`
+
+**End of Phase B.** Report to the user: what the debugger shows for the Amiga, how the panels look
+on `copper.s`, `blitter.s`, `audio.s` and `input.s`, and anything the web tests could not reach.
 
 ---
 

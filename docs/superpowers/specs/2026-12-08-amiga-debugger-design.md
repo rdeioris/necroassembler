@@ -11,8 +11,8 @@ who owns every DMA slot, what the copper and the blitter do, when Paula and the 
 interrupts, and it draws the picture pixel by pixel and plays the sound. It steps forwards and
 backwards by a clock or an instruction and jumps to any cycle.
 
-The 68000 is the Mega Drive's bus-cycle-exact core (`crates/necro-vm/src/genesis/m68k/`), reused, not
-copied.
+The 68000 is the Mega Drive's bus-cycle-exact core, reused, not copied: it moves from
+`crates/necro-vm/src/genesis/m68k/` to `crates/necro-vm/src/m68k/`, shared by both machines.
 
 ## Scope of the first milestone
 
@@ -113,9 +113,24 @@ crates/necro-vm/src/amiga/
   input.rs        joystick and mouse
   hunks.rs        the hunks' load addresses, as the ROM computes them, for the source lines
   breakpoint.rs   breakpoint strings
-  state.rs        the state JSON
-  debuggable.rs   impl Debuggable for Amiga (after the merge, see "Order of work")
+  state.rs        the state JSON (the 68000's part from crate::m68k::state)
+  lanes.rs        the Amiga's lanes, in display order
+  debuggable.rs   impl Debuggable for Amiga
 ```
+
+The 68000 is `crates/necro-vm/src/m68k/`, shared with the Mega Drive:
+
+```
+crates/necro-vm/src/m68k/
+  mod.rs, bus.rs, disasm.rs, ea.rs, exceptions.rs, exec/, testbus.rs   the core, moved from genesis/m68k/
+  causes.rs       every wait cause any bus gives the 68000 (the core's, the Mega Drive's, the
+                  Amiga's), as named constants, so a wait can be saved as an index
+  timing.rs       the 68000's own constants (BUS_CYCLE, DTACK_CLOCK, RESET_IDLE, RESET_LINE,
+                  INTERRUPT_CLOCKS), out of genesis/timing.rs
+  state.rs        the 68000's part of the state JSON, the same for both machines
+```
+
+`be16` and `set_be16`, the 68000's big-endian view of a `PagedMem`, are in `crate::mem` for both.
 
 `PagedMem` stays little-endian inside. Amiga memories are bytes in address order, and the bus builds
 68000 words big-endian from them, as the Mega Drive does.
@@ -134,7 +149,8 @@ crates/necro-vm/src/amiga/
 
 - **Contention.** A 68000 access to chip RAM or a custom register needs a free colour clock for its
   data. While a DMA channel owns it, `access` answers `Wait` with the owner as the cause (`bitplane
-  DMA`, `sprite DMA`, `copper`, `blitter`, `audio DMA`, `refresh`). How a 68000 cycle lines up with
+  DMA`, `sprite DMA`, `copper`, `blitter`, `audio DMA`, `refresh`), each a constant of
+  `crate::m68k::causes`, so the `wait` lane and the state name it. How a 68000 cycle lines up with
   even and odd colour clocks is an `ESTIMATE` settled against vAmiga.
 - **No bus request.** The Amiga's DMA never takes the 68000's bus: `bus_requested()` is always false.
 - **CIAs.** A CIA access is a synchronous (6800-style) cycle: it waits for the E clock's phase as the
@@ -235,9 +251,11 @@ Agnus runs once per colour clock (every 2 ticks).
   word). LEN and LC are reloaded and AUDx is raised at each block's start. Volume 0-64. ADKCON's
   attach bits let a channel modulate the next one's volume or period.
 - **Output.** Channels 0 and 3 left, 1 and 2 right, each sample times its volume. `take_sample` gives
-  a stereo sample every 161 ticks (44,061 Hz): the average level of each side over those ticks. The
-  session reports the rate, and the playground plays it through the audio path the PlayStation SPU
-  added. No low-pass or LED filter yet; the LED bit is shown in the state.
+  a stereo sample every 161 ticks (44,061 Hz): the average level of each side over those ticks.
+  `Debuggable::SAMPLE_CYCLES` is 161, so the session's audio log and the Audio lane's peaks follow
+  it, and the Paula panel plays and saves the sound at 44,061 Hz through the audio path the
+  PlayStation SPU added (`web/spu-view.js`'s `playSamples` and `wavOf`, given the rate). No low-pass
+  or LED filter yet; the LED bit is shown in the state.
 
 ## The CIAs
 
@@ -271,34 +289,32 @@ Through `Machine::input`, recorded on the timeline, so rewinding and running aga
 
 ## Lanes
 
-Lanes that exist now (usable before the Mega Drive branch merges):
+The Amiga's lanes (`amiga/lanes.rs`), in display order. Phase A used only the lanes that existed
+before the Mega Drive merge (`68k`, `bus`, `wait`, `exception`, `IRQ`, `slots`, `line`, `Audio`,
+`pad`); the others come with the debugger.
 
 | Lane | Shows |
 |---|---|
 | `68k` | one run per instruction |
 | `bus` | each bus cycle with address, value, open bus and strobe flags |
-| `wait` | why the 68000 waits: the DMA owner, `E clock` |
+| `wait` | why the 68000 waits: the DMA owner, `E clock`, `even cycle` (the real cause, from `m68k::causes`) |
 | `exception` | exceptions taken |
 | `IRQ` | Paula's sources requested and cleared, the level on IPL |
-| `slots` | each colour clock's owner |
+| `slots` | each DMA colour clock's owner; the colour clocks the 68000 took or left free as one run per stretch ("CPU and free") |
+| `copper` | each instruction: "MOVE COLOR00=0F00", "WAIT v=2C h=06", "SKIP v=40 h=00"; a run while a WAIT holds |
+| `blitter` | each blit as a span from BLTSIZE to its last write: "ABCD lf=CA 2x3 asc", "line octant 6 x16" |
+| `custom` | custom register writes by the 68000 or the copper, decoded ("DMACON set DMAEN BPLEN COPEN", "COLOR00 = 0F00 (copper)") |
 | `line` | vertical blank, the display window's lines, the line number |
-| `audio` | the four channels' blocks and state changes |
-| `pad` | joystick and mouse changes, port reads |
-
-Added after the merge:
-
-| Lane | Shows |
-|---|---|
-| `copper` | each instruction: "MOVE COLOR00=0F00", "WAIT v=2C h=07", "SKIP" |
-| `blitter` | each blit as a span: channels, minterm, size, mode |
-| `custom` | custom register writes by the 68000 or the copper, decoded ("DMACON set BPLEN COPEN") |
-| `CIA-A`, `CIA-B` | timer underflows, ICR, port writes, TOD alarms |
+| `Paula` | the four channels' events: each block that starts, DMA on and off, direct-mode words |
+| `Audio` | the sound itself: the min/max waveform the timeline draws from the audio log (as on the PlayStation); no events |
+| `CIA-A`, `CIA-B` | timer underflows, TOD alarms, ICR reads, port and register writes |
+| `pad` | joystick and mouse changes |
 
 ## Breakpoints
 
 | String | Stops when |
 |---|---|
-| `pc:FC0010` | the 68000 starts the instruction there |
+| `pc:FC0010` | the instruction there retires (as on the Mega Drive and the PlayStation) |
 | `read:00DFF006-00DFF007`, `write:...` | the 68000 reads or writes there |
 | `irq:3` | the 68000 takes a level 3 interrupt |
 | `int:VERTB` | Paula's source is requested (any name from the Paula table) |
@@ -307,6 +323,9 @@ Added after the merge:
 | `blit` | a blit starts |
 | `line:44` | the beam reaches line 44 |
 | `unmapped` | an access hits open bus (off by default) |
+
+Nothing is always on. The Paula panel's checkboxes add `int:AUD0` to `int:AUD3`. A halt of the
+68000 (a double bus fault) stops the run with an error, as on the Mega Drive.
 
 ## Snapshots
 
@@ -318,16 +337,27 @@ Added after the merge:
 
 ## WASM API
 
-As for the other machines, with:
+As for the other machines (`crates/necro-wasm/src/debugger.rs`), with:
 
-- `Debugger.load("amiga", exe, listing, {})`, or `{ rom }`.
-- `memory(addr, len, space)`, `space` one of:
-  - `cpu`: the 68000's 24-bit space, as it sees it, overlay included
+- `Debugger.load("amiga", exe, listing, {})`: necro-wasm assembles the ROM around `exe`
+  (`necro_wasm::amiga_rom`); `{ rom }` boots that ROM instead and ignores `exe`. The listing must
+  hold runtime addresses: `Debugger.listing`'s.
+- `Debugger.listing(target, exe, listing)`: the listing with each address the one the CPU sees. For
+  `amiga`, each entry's hunk (`section`, which `assemble()`'s listing entries now carry) and its
+  address in it become the hunk's load address plus that address, as the ROM loads it
+  (`Hunks::runtime`); entries outside the hunks are dropped. For `psx` and `genesis`, the listing
+  as it is. The playground's session uses it for line breakpoints and for `load`.
+- `memory(addr, len, space)`, `space` one of `Debugger.spaces("amiga")`:
+  - `cpu`: the 68000's 24-bit space, as it sees it, overlay included, with no side effects
   - `chip`, `rom`
-  - `custom`: the last value written to every register, with no side effects
-  - `frame`, `slots`
+  - `custom`: the last value written to every register (512 bytes, big-endian), with no side effects
+  - `frame` (800 × 572 little-endian 12-bit colours: the largest space, 915,200 bytes), `slots`
 - `state()`: JSON with `machine: "amiga"`:
-  - the 68000, as on the Mega Drive
+  - `cycle`, `frame` (frames begun), `scanline`, `pixel` (the beam in low-res pixels), and the
+    session's `frontier` and `audiofull`
+  - `cpu`: the 68000 exactly as on the Mega Drive (`crate::m68k::state`): registers, SR and its
+    flags, IRD, IRC, `instr` (pc, text, file, line), `next`, `bus`, `wait`, `exception`; and
+    `halted`
   - the beam: line, position, LOF
   - DMACON decoded, and the current slot's owner
   - the copper: PC, state, what it waits for
@@ -335,33 +365,54 @@ As for the other machines, with:
   - Denise: BPLCON0-2, DIW, DDF, the colours, the sprites
   - Paula: INTENA and INTREQ decoded, the four channels
   - both CIAs: ports, timers, TOD, ICR
-  - the overlay, the input.
-- `Debugger.lanes("amiga")`.
+  - the overlay, the input, and `pad` (the joystick's buttons as a mask, what the playground's pad
+    reads)
+- `audio(from, to)` and `audio_peaks`: 44,061 Hz stereo, a sample every 161 cycles.
+- `input(port, value)`: port 0 the mouse (bits 7-0 dx, 15-8 dy, 16 left, 17 right), port 1 the
+  joystick (bit 0 up, 1 down, 2 left, 3 right, 4 fire).
+- `Debugger.lanes("amiga")`, `Debugger.spaces("amiga")`. `Debugger.describe("amiga")` throws: the
+  VS Code debugger is out of scope.
 
 ## Playground
 
-- The Debug button is enabled for `amiga`; the target picks `web/amiga-view.js`.
-- **CPU column.** The 68000 panel, moved from `md-view.js` into `web/m68k-panel.js` and shared by both
-  views. Then the system (Paula's interrupts, the CIAs, the overlay, the input) and the memory view
-  with the spaces above.
-- **Chipset column.** Always in view, as the GPU and VDP columns are. Tabs:
+- The Debug button is enabled for `amiga` (`web/app.js`'s `MACHINES.amiga`, the description
+  `AMIGA` in `web/amiga-view.js`), and debugging opens the `amiga` mode of the docked playground
+  (`web/desk/docks.js`): the editor and output on the left, the chipset panel in the centre, the
+  CPU, Paula and pad panels on the right, the timeline, stop, memory and find panels at the bottom.
+- **CPU panel** (`registers`). The 68000's sections (instruction, next, bus, wait, SR, the
+  registers) come from `web/m68k-view.js`, which the Mega Drive's description uses too (its output
+  unchanged); the Amiga adds a System section: Paula's INTENA and INTREQ by name and the IPL level,
+  the CIAs' timers, ICR and mask, the overlay and LED, the joystick and the mouse, the beam.
+- **Memory panel** with the spaces above.
+- **Chipset panel** (`amiga-chipset`, in the centre, as the GPU and VDP panels are). Tabs:
 
   | Tab | Shows |
   |---|---|
-  | Display | the frame buffer, with the beam's position marked |
-  | DMA | the slot map coloured by owner; hovering gives line, position, owner and address |
+  | Display | the frame buffer, with the beam's position marked; a click takes the mouse |
+  | DMA | the slot map coloured by owner; hovering gives line, position and owner |
   | Copper | the list disassembled from COP1LC, the copper's PC marked |
   | Blitter | the registers decoded, the minterm as an expression, the blit's progress |
   | Bitplanes | the planes decoded in JS from chip RAM, with the current pointers and modulos |
   | Sprites | the eight sprites, decoded from their data |
   | Colours | the 32 registers |
-  | Audio | the four channels: state, period, volume, a scope |
 
+- **Paula panel** (`amiga-paula`), following the debugger audio approach of the PlayStation's SPU
+  panel: INTENA and INTREQ by name, the level and ADKCON; the four channels (DMA, state, LC, LEN,
+  PER and its frequency, a volume bar, the output, PT and the words left), each with a strip of its
+  block in chip RAM that opens a memory panel there; ▶ plays the timeline's selection (Shift+drag)
+  or the visible range, ▶| from the cursor to the frontier, ■ stops, loop repeats, WAV saves, all
+  at 44,061 Hz, with the playhead on the timeline; break on AUD0-AUD3 checkboxes. The timeline's
+  Audio lane draws the waveform. Stepping makes no sound.
 - **Input.**
   - The joystick: arrows and Z (fire), a gamepad or the on-screen pad, through the table-driven
-    `web/pad.js` the Mega Drive work adds.
-  - The mouse: clicking the Display takes the pointer (pointer lock); its moves and buttons go to
-    port 1; Escape releases it.
+    `web/pad.js` (`PADS.amiga`), sent to the description's `padPort` (1 on the Amiga; the other
+    machines keep port 0).
+  - The mouse: clicking the Display takes the pointer (pointer lock); Escape releases it. Running,
+    its moves are summed and sent once per run chunk to port 0 (the timeline keeps one input per
+    cycle and port), each delta at most ±127 with the rest carried to the next chunk; paused, the
+    sum goes in at the cursor, as a pad press does.
+- **Line breakpoints** use the listing's runtime addresses (`Debugger.listing`), so a line in any
+  hunk breaks where the ROM loaded it.
 
 ## Testing
 
@@ -399,36 +450,29 @@ As for the other machines, with:
     pinned versions. If one cannot, the task stops and reports back before the comparison is built
     around it.
 - **Web.** `tools/web/run_tests.mjs` gets tests that load an Amiga example, run to a breakpoint, step
-  back, check `state()` and `events()`, decode a bitplane, the copper list and the slot map in
-  `amiga-view.js`, and replay a recorded joystick press and mouse move. The PlayStation's and the
-  Mega Drive's web tests keep passing.
+  back, check `state()` and `events()` (every event kind one the description knows), the audio
+  log's rate, decode a bitplane, the copper list and the slot map in `amiga-view.js`, sum mouse
+  moves per run chunk, and replay a recorded joystick press and mouse move. The PlayStation's and
+  the Mega Drive's web tests keep passing, with the Mega Drive's CPU panel pinned unchanged.
 - **Docs.** The README's Debugger section gains the Amiga, and the user-mode entry is noted in the
   Amiga reference data (`tools/docs/data`, rebuilt with `node tools/docs/build.mjs`).
 
 ## Order of work
 
-The Mega Drive branch (`claude/megadrive-debugger-05705d`) is still being implemented on top of the
-68000 and the framework. Until it has merged into master, the Amiga work must not edit:
-
-- `crates/necro-vm/src/genesis/**`
-- the lanes in `crates/necro-vm/src/trace.rs`
-- the shared session, WASM and web framework: `crates/necro-vm/src/session.rs` and
-  `psx/session.rs`, `crates/necro-wasm/src/debugger.rs`, `web/debugger.js`, `web/pad.js`,
-  `web/index.html`, `web/md-view.js`.
-
-So:
-
-1. **Before the merge.** Only new files under `crates/necro-vm/src/amiga/`, `tests/vm/amiga/`,
-   `crates/necro-vm/tests/amiga_*.rs` and the tools, plus `pub mod amiga;` in `lib.rs` and the
-   boot ROM's user-mode entry. The Amiga uses the core as `crate::genesis::m68k` and the Mega Drive's
-   lanes that already exist. The machine runs, is tested and boots every example from Rust tests.
-2. **After the merge**, rebased onto master:
-   1. Move `genesis/m68k/` to `crates/necro-vm/src/m68k/`, with the 68000's own constants
-      (`BUS_CYCLE`, `DTACK_CLOCK`, `RESET_IDLE`, `RESET_LINE`, `INTERRUPT_CLOCKS`) out of
-      `genesis/timing.rs`. The Mega Drive's bus constants (`IACK_VPA_WAIT`) stay there. `genesis/`
-      keeps working through `use crate::m68k`. The 68000's lane docs stop saying "the Mega Drive's".
-      The big-endian helpers are shared.
-   2. Add the Amiga's lanes and their events.
-   3. `impl Debuggable for Amiga`, `load("amiga")` in WASM, the sample rate from the session.
-   4. `web/m68k-panel.js` out of `md-view.js`, then `web/amiga-view.js`.
-   5. The references and the final checks.
+1. **Before the merge (Phase A, done).** Only new files under `crates/necro-vm/src/amiga/`,
+   `tests/vm/amiga/`, `crates/necro-vm/tests/amiga_*.rs` and the tools, plus `pub mod amiga;` in
+   `lib.rs` and the boot ROM's user-mode entry. The Amiga used the core as `crate::genesis::m68k` and
+   the lanes that already existed. The machine runs, is tested and boots every example from Rust
+   tests.
+2. **After the merge (Phase B).** Master, with the Mega Drive debugger and the docked playground, is
+   merged in; Phase B may edit `genesis/**`, `trace.rs`'s lanes, the session, the WASM bindings and
+   the web, keeping every Mega Drive and PlayStation test passing:
+   1. Move `genesis/m68k/` to `crates/necro-vm/src/m68k/`, with the shared wait causes, the 68000's
+      own constants, and its state JSON (the Mega Drive's pinned unchanged); the big-endian helpers
+      are shared.
+   2. The Amiga on the shared core: its real wait causes, `pc:` breakpoints on retire, a halt stops
+      the run; then its lanes and their events.
+   3. `impl Debuggable for Amiga`; `amiga` in the WASM `Debugger`, with `Debugger.listing`.
+   4. `web/m68k-view.js` out of `md-view.js` and `web/amiga-view.js`; the `amiga` mode, the
+      joystick's port and the mouse; the chipset and Paula panels; end-to-end web tests.
+3. **The references and the final checks (Phase C).**
