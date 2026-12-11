@@ -9,13 +9,14 @@
 //!
 //! **The sequencer.** An instruction is the `Next` program (the opcode fetch, then `Decode`) and
 //! the opcode's program, a list of steps from `ops.rs`. Bus steps take a tick each; the steps
-//! between them (computations, skips, the interrupt poll) run at once, at the end of the tick
-//! before. The core's state is therefore the program, the step index and a few latches (`opcode`,
-//! `addr`, `base`, `data`), and a snapshot can be taken between any two cycles.
+//! between them (computations, skips) run at once, at the end of the tick before; the interrupt
+//! poll runs at the start of the tick it comes before (see below). The core's state is therefore
+//! the program, the step index and a few latches (`opcode`, `addr`, `base`, `data`), and a
+//! snapshot can be taken between any two cycles.
 //!
 //! **RDY.** When the bus holds RDY low, a read cycle doesn't happen: `tick` answers `Stalled` with
-//! the address it holds and tries the same cycle on the next tick, with the same address. Write cycles ignore RDY (the
-//! NMOS 6502 finishes them), so a run of writes goes on until the next read.
+//! the address it holds and tries the same cycle on the next tick, with the same address. Write
+//! cycles ignore RDY (the NMOS 6502 finishes them), so a run of writes goes on until the next read.
 //!
 //! **RESET** is a program of 7 cycles: two reads at PC, three dummy stack reads that take S down
 //! by 3, and the vector's two bytes at $FFFC and $FFFD, I set. `new` and `reset` start it.
@@ -24,12 +25,17 @@
 //! timing:
 //! - NMI is edge-triggered: its asserting edge is latched every cycle into `nmi_pending`, which
 //!   stays set until an NMI is taken (or RESET). IRQ is a level, masked by I.
-//! - The lines a tick reads are the ones the chip sampled during the cycle before, so a line the
-//!   bus asserts before tick N is seen by a poll at the end of tick N.
-//! - Each opcode's program polls on the cycle before its last (`Step::Poll`): `irq_pending` takes
-//!   IRQ masked by I as it is then, `nmi_polled` takes the NMI latch. When an instruction ends, an
-//!   interrupt is taken only from those polled flags, NMI first, never from the live latch: an NMI
-//!   edge after the poll waits for the next instruction.
+//! - **The timing model.** A machine ticks its chips after the CPU's access, so the lines the bus
+//!   shows at the top of tick N are the ones it drove during cycle N - 1. `tick` samples both there,
+//!   before anything else: NMI into the edge latch, IRQ into `irq_line`. The CPU's own access in
+//!   tick N can't change what that tick sees.
+//! - **The poll.** The chip looks at the lines during an instruction's second-to-last cycle. Here
+//!   the `Poll` step sits before the last bus step and runs at the top of that last tick, after
+//!   the sampling, so it sees the lines of the second-to-last cycle (and on a tick RDY stalls, it
+//!   runs again on the retry). `irq_pending` takes `irq_line` masked by I as it is then,
+//!   `nmi_polled` takes the NMI latch. When an instruction ends, an interrupt is taken only from
+//!   those polled flags, NMI first, never from the live latch: an NMI edge during the last cycle
+//!   waits for the next instruction.
 //! - The poll sees I before the instruction's last cycle, so CLI, SEI and PLP change what it
 //!   masks one instruction late; RTI pulls P before its poll and acts at once. A taken branch that
 //!   stays in its page doesn't poll on its last cycle (see `ops.rs`).
@@ -129,8 +135,11 @@ impl BusKind {
 /// A cycle's bus access: its kind, its address and the byte read or written.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BusOp {
+    /// What the access was.
     pub kind: BusKind,
+    /// The address on the bus.
     pub addr: u16,
+    /// The byte read or written.
     pub value: u8,
 }
 
@@ -175,12 +184,10 @@ impl Program {
 }
 
 /// A program's steps, or None for an opcode not emulated. All are built once, on first use.
-fn program(p: Program) -> Option<&'static [Step]> {
-    static ALL: OnceLock<Vec<Option<Box<[Step]>>>> = OnceLock::new();
-    ALL.get_or_init(|| {
-        (0..Program::COUNT as u16).map(|i| ops::build(Program::from_index(i)).map(Vec::into_boxed_slice)).collect()
-    })[p.index()]
-    .as_deref()
+fn program(p: Program) -> &'static [Step] {
+    static ALL: OnceLock<Vec<Box<[Step]>>> = OnceLock::new();
+    &ALL.get_or_init(|| (0..Program::COUNT as u16).map(|i| ops::build(Program::from_index(i)).into()).collect())
+        [p.index()]
 }
 
 /// The 6502: its registers, the program it is stepping through and where in it.
@@ -198,6 +205,7 @@ pub struct Mos6502 {
     pub p: u8,
     /// The program counter.
     pub pc: u16,
+    /// The chip: NMOS or the 2A03 (no decimal mode).
     pub variant: Variant,
     /// The constant ANE ($8B) ORs into A. It varies by chip and temperature; the default, $EE, is
     /// the one SingleStepTests' vectors were recorded with (no other value passes them).
@@ -228,6 +236,8 @@ pub struct Mos6502 {
     nmi_polled: bool,
     /// The last poll saw IRQ asserted with I clear.
     irq_pending: bool,
+    /// The IRQ line as this tick sampled it (the previous cycle's).
+    irq_line: bool,
 }
 
 impl Mos6502 {
@@ -257,6 +267,7 @@ impl Mos6502 {
             nmi_pending: false,
             nmi_polled: false,
             irq_pending: false,
+            irq_line: false,
         };
         c.reset();
         c
@@ -275,9 +286,12 @@ impl Mos6502 {
 
     /// Starts the next instruction at `pc`, dropping whatever was running: what a debugger's
     /// "set PC" and a test runner need.
+    /// A latched NMI edge stays latched; what the last poll saw is dropped.
     pub fn set_pc(&mut self, pc: u16) {
         self.pc = pc;
         self.jammed = None;
+        self.irq_pending = false;
+        self.nmi_polled = false;
         self.start(Program::Next);
     }
 
@@ -298,13 +312,21 @@ impl Mos6502 {
             self.nmi_pending = true;
         }
         self.nmi_prev = nmi;
+        self.irq_line = bus.irq();
         if self.jammed.is_some() {
             // a jammed NMOS 6502 keeps reading $FFFF, as SingleStepTests' vectors show
             self.read(bus, 0xFFFF, BusKind::Dummy);
             return Tick::Jammed;
         }
-        self.run_free(bus);
-        let step = self.steps()[self.step as usize];
+        self.run_free();
+        // the poll at the top of an instruction's last tick, again on every stalled retry of it
+        let mut at = self.step as usize;
+        if matches!(self.steps()[at], Step::Poll) {
+            self.poll();
+            at += 1;
+        }
+        let step = self.steps()[at];
+        debug_assert!(step.is_bus(), "a Poll comes right before a bus step");
         if step.is_read() && !bus.rdy() {
             let addr = match step {
                 Step::Read(at, _) => self.address(at),
@@ -313,8 +335,8 @@ impl Mos6502 {
             return Tick::Stalled { addr };
         }
         self.bus_cycle(step, bus);
-        self.step += 1;
-        self.run_free(bus);
+        self.step = at as u8 + 1;
+        self.run_free();
         if self.jammed.is_some() {
             return Tick::Jammed;
         }
@@ -325,7 +347,7 @@ impl Mos6502 {
     }
 
     fn steps(&self) -> &'static [Step] {
-        program(self.prog).expect("a running program exists")
+        program(self.prog)
     }
 
     /// Starts program `p` as a new instruction (or sequence).
@@ -339,8 +361,9 @@ impl Mos6502 {
         self.step = 0;
     }
 
-    /// Runs the steps that take no cycle, up to the next bus step or the program's end.
-    fn run_free(&mut self, bus: &impl Mos6502Bus) {
+    /// Runs the steps that take no cycle, up to the next bus step, the next `Poll` (which `tick`
+    /// runs at the top of the next tick) or the program's end.
+    fn run_free(&mut self) {
         while let Some(&step) = self.steps().get(self.step as usize) {
             match step {
                 Step::Exec(f) => {
@@ -348,27 +371,16 @@ impl Mos6502 {
                     f(self);
                 }
                 Step::SkipIf(cond, n) => self.step += if cond(self) { 1 + n } else { 1 },
-                Step::Poll => {
-                    self.step += 1;
-                    self.poll(bus);
-                }
-                Step::Decode => {
-                    let op = Program::Op(self.opcode);
-                    if program(op).is_none() {
-                        self.jammed = Some(self.opcode);
-                        return;
-                    }
-                    self.enter(op);
-                }
+                Step::Decode => self.enter(Program::Op(self.opcode)),
                 _ => return,
             }
         }
     }
 
-    /// The interrupt poll, on the cycle before an instruction's last: IRQ counts if I is clear
-    /// now, NMI if its edge (latched every cycle in `tick`) came by now.
-    fn poll(&mut self, bus: &impl Mos6502Bus) {
-        self.irq_pending = bus.irq() && self.p & alu::I == 0;
+    /// The interrupt poll, at the top of an instruction's last tick: IRQ counts if the line was
+    /// asserted in the cycle before and I is clear now, NMI if its edge was latched by then.
+    fn poll(&mut self) {
+        self.irq_pending = self.irq_line && self.p & alu::I == 0;
         self.nmi_polled = self.nmi_pending;
     }
 
@@ -484,7 +496,7 @@ impl Component for Mos6502 {
         w.u16(self.prog.index() as u16);
         w.u8(self.step);
         w.u16(self.instr_pc);
-        for b in [self.nmi_prev, self.nmi_pending, self.nmi_polled, self.irq_pending] {
+        for b in [self.nmi_prev, self.nmi_pending, self.nmi_polled, self.irq_pending, self.irq_line] {
             w.bool(b);
         }
     }
@@ -513,6 +525,7 @@ impl Component for Mos6502 {
             &mut self.nmi_pending,
             &mut self.nmi_polled,
             &mut self.irq_pending,
+            &mut self.irq_line,
         ] {
             *b = r.bool();
         }

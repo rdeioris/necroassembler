@@ -153,16 +153,16 @@ use Mode::*;
 /// 2-4 of the opcode.
 const ALU_MODES: [Mode; 8] = [IndX, Zp, Imm, Abs, IndY, ZpX, AbsY, AbsX];
 
-/// The program `p` before sealing, or None for an opcode not emulated (the core jams on it).
-pub(super) fn build(p: Program) -> Option<Vec<Step>> {
+/// The program `p`, sealed (see `seal`). Every opcode has one.
+pub(super) fn build(p: Program) -> Vec<Step> {
     match p {
-        Program::Next => Some(vec![Step::FetchOp, Step::Decode]),
-        Program::Reset => Some(reset()),
-        Program::Irq => Some(interrupt(|c| c.irq_vector())),
-        Program::Nmi => Some(interrupt(nmi_vector)),
+        Program::Next => vec![Step::FetchOp, Step::Decode],
+        Program::Reset => reset(),
+        Program::Irq => interrupt(|c| c.irq_vector()),
+        Program::Nmi => interrupt(nmi_vector),
         // BRK is the interrupt sequence and doesn't poll (see `interrupt`)
         Program::Op(0x00) => opcode(0x00),
-        Program::Op(op) => opcode(op).map(seal),
+        Program::Op(op) => seal(opcode(op)),
     }
 }
 
@@ -187,17 +187,19 @@ fn reset() -> Vec<Step> {
 /// An opcode's cycles after its fetch. The opcode's bits are %aaabbbcc: `cc` picks the column
 /// group, `aaa` (the row) the operation and `bbb` the addressing mode, with the exceptions the
 /// arms before the general ones take.
-fn opcode(op: u8) -> Option<Vec<Step>> {
+fn opcode(op: u8) -> Vec<Step> {
     let row = (op >> 5) as usize;
     let bbb = op >> 2 & 7;
-    Some(match op & 3 {
+    match op & 3 {
         // ORA AND EOR ADC STA LDA CMP SBC
         1 => match (row, ALU_MODES[bbb as usize]) {
             (4, Imm) => read(Imm, nop),
             (4, mode) => write(mode, sta),
             (_, mode) => read(mode, [ora, and, eor, adc, nop, lda, cmp, sbc][row]),
         },
-        // the undocumented twin: the RMW of column 2 combined with the ALU operation of column 1
+        // the undocumented twin: the RMW of column 2 combined with the ALU operation of column 1.
+        // In rows 4 and 5 (the SAX/LAX family, like STX/LDX in column 2) the slots that index with X
+        // elsewhere index with Y: ZpX is zp,Y and AbsX is abs,Y, as the X register is an operand.
         3 => match (row, ALU_MODES[bbb as usize]) {
             (_, Imm) => read(Imm, [anc, anc, alr, arr, ane, lxa, sbx, sbc][row]),
             (4, IndY) => unstable_store(IndY, sha),
@@ -220,6 +222,7 @@ fn opcode(op: u8) -> Option<Vec<Step>> {
             (_, 6) => implied([nop, nop, nop, nop, txs, tsx, nop, nop][row]),
             (4, 7) => unstable_store(AbsY, shx),
             (4 | 5, _) => {
+                // STX and LDX can't index with X: the zp,X and abs,X slots are zp,Y and abs,Y
                 let mode = [Zp, Zp, Zp, Abs, Zp, ZpY, Zp, AbsY][bbb as usize];
                 if row == 4 { write(mode, stx) } else { read(mode, ldx) }
             }
@@ -266,7 +269,7 @@ fn opcode(op: u8) -> Option<Vec<Step>> {
                 }
             }
         },
-    })
+    }
 }
 
 /// The bus steps that leave a mode's effective address in `addr`. With `always`, the indexed
@@ -899,7 +902,7 @@ mod tests {
     #[test]
     fn the_poll_comes_before_the_last_bus_step() {
         for op in (1..=255u8).filter(|op| op & 0x1F != 0x10) {
-            let steps = build(Program::Op(op)).unwrap();
+            let steps = build(Program::Op(op));
             let poll = steps.iter().position(|s| matches!(s, Step::Poll)).unwrap();
             let last = steps.iter().rposition(|s| s.is_bus()).unwrap();
             assert_eq!(poll + 1, last, "opcode {op:02X}");
@@ -909,16 +912,11 @@ mod tests {
     #[test]
     fn brk_and_the_interrupt_sequences_do_not_poll() {
         for p in [Program::Op(0x00), Program::Irq, Program::Nmi, Program::Reset] {
-            assert!(!build(p).unwrap().iter().any(|s| matches!(s, Step::Poll)), "{p:?}");
+            assert!(!build(p).iter().any(|s| matches!(s, Step::Poll)), "{p:?}");
         }
         for p in [Program::Op(0x00), Program::Irq, Program::Nmi, Program::Reset] {
-            assert_eq!(build(p).unwrap().iter().filter(|s| s.is_bus()).count(), 6 + (p != Program::Op(0)) as usize);
+            assert_eq!(build(p).iter().filter(|s| s.is_bus()).count(), 6 + (p != Program::Op(0)) as usize);
         }
-    }
-
-    #[test]
-    fn every_opcode_has_a_program() {
-        assert!((0..=255).all(|op| build(Program::Op(op)).is_some()));
     }
 
     /// The cycles each opcode takes without a page cross or a taken branch (64doc's table; JAM
@@ -937,9 +935,9 @@ mod tests {
             2,6,2,8,3,3,5,5,2,2,2,2,4,4,6,6, 2,5,5,8,4,4,6,6,2,4,2,7,4,4,7,7,
         ];
         for op in 0..=255u8 {
-            let bus = build(Program::Op(op)).unwrap().iter().filter(|s| s.is_bus()).count();
+            let bus = build(Program::Op(op)).iter().filter(|s| s.is_bus()).count();
             let skipped = if op & 0x1F == 0x10 { 2 } else { 0 };
-            let cross = build(Program::Op(op)).unwrap().iter().any(|s| matches!(s, Step::SkipIf(_, 2)));
+            let cross = build(Program::Op(op)).iter().any(|s| matches!(s, Step::SkipIf(_, 2)));
             assert_eq!(1 + bus - skipped - cross as usize, CYCLES[op as usize] as usize, "opcode {op:02X}");
         }
     }

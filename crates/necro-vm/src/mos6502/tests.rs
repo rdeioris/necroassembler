@@ -217,22 +217,59 @@ fn jam_reads_ffff_and_fffe_then_stays_jammed() {
 
 #[test]
 fn nmi_edges_are_latched() {
-    let (mut c, mut bus) = at(0x0200, &[0xEA]);
+    let (mut c, mut bus) = irq_setup(&[0xEA, 0xEA]);
     bus.nmi = true;
     c.tick(&mut bus);
     assert!(c.nmi_pending);
-    // the edge came during the fetch, before NOP's poll (at the end of that cycle): polled
-    assert!(c.nmi_polled);
+    assert!(!c.nmi_polled, "NOP polls at the top of its last tick, not yet");
+    // that poll sees the latch: the NMI follows the NOP
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0200], 0x0400));
 }
 
 #[test]
 fn an_nmi_edge_after_the_poll_waits_for_the_next_instruction() {
-    let (mut c, mut bus) = at(0x0200, &[0xEA, 0xEA]);
-    c.tick(&mut bus);
+    // the edge comes during NOP's last cycle (the lines at the top of tick 3), after its poll
+    let (mut c, mut bus) = irq_setup(&[0xEA; 4]);
+    ticks(&mut c, &mut bus, 2);
     bus.nmi = true;
     c.tick(&mut bus);
     assert!(c.nmi_pending);
-    assert!(!c.nmi_polled, "the edge came on the last cycle, after the poll");
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0201], 0x0400));
+    assert_eq!((bus.mem[0x01FF], bus.mem[0x01FE]), (0x02, 0x02));
+}
+
+#[test]
+fn an_irq_during_the_second_to_last_cycle_is_taken_right_after() {
+    // LDA abs: the IRQ driven during cycle 3 is seen by the poll at the top of tick 4
+    let (mut c, mut bus) = irq_setup(&[0xAD, 0x00, 0x10, 0xEA]);
+    ticks(&mut c, &mut bus, 3);
+    bus.irq = true;
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0200], 0x0300));
+    // driven only from cycle 4, the last: the next instruction runs first
+    let (mut c, mut bus) = irq_setup(&[0xAD, 0x00, 0x10, 0xEA]);
+    assert_eq!(ticks(&mut c, &mut bus, 4)[3], Tick::Retired { pc: 0x0200 });
+    bus.irq = true;
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0203], 0x0300));
+    // driven during cycle 3 and dropped in cycle 4: still taken, the poll saw it
+    let (mut c, mut bus) = irq_setup(&[0xAD, 0x00, 0x10, 0xEA]);
+    ticks(&mut c, &mut bus, 3);
+    bus.irq = true;
+    assert_eq!(c.tick(&mut bus), Tick::Retired { pc: 0x0200 });
+    bus.irq = false;
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![], 0x0300));
+}
+
+#[test]
+fn the_poll_runs_again_while_rdy_holds_the_last_cycle() {
+    // LDA abs held on its last read: an IRQ that comes during the stall is seen by the retried poll
+    let (mut c, mut bus) = irq_setup(&[0xAD, 0x00, 0x10, 0xEA]);
+    ticks(&mut c, &mut bus, 3);
+    bus.rdy = false;
+    assert_eq!(c.tick(&mut bus), Tick::Stalled { addr: 0x1000 });
+    bus.irq = true;
+    c.tick(&mut bus);
+    bus.rdy = true;
+    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0200], 0x0300));
 }
 
 /// The bus log's addresses and directions.
@@ -450,15 +487,6 @@ fn an_nmi_is_taken_once_per_edge() {
 }
 
 #[test]
-fn an_nmi_edge_after_the_poll_is_taken_after_the_next_instruction() {
-    let (mut c, mut bus) = irq_setup(&[0xEA; 4]);
-    c.tick(&mut bus);
-    bus.nmi = true; // seen at the end of NOP's last cycle, after its poll
-    assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0200, 0x0201], 0x0400));
-    assert_eq!((bus.mem[0x01FF], bus.mem[0x01FE]), (0x02, 0x02));
-}
-
-#[test]
 fn an_nmi_by_brks_fifth_cycle_hijacks_it() {
     for (late, vector) in [(false, 0x0400), (true, 0x0300)] {
         let (mut c, mut bus) = irq_setup(&[0x00, 0xFF]);
@@ -527,23 +555,26 @@ fn rti_restores_i_before_its_poll() {
 
 #[test]
 fn a_taken_branch_in_its_page_doesnt_poll_on_its_last_cycle() {
-    // BEQ +0 taken (Z set) without a page cross; IRQ comes on the operand's cycle, after the poll
+    // BEQ +0 taken (Z set) without a page cross. The branch polls at the top of its 2nd tick (the
+    // lines of cycle 1) and not on its 3rd: an IRQ from cycle 2 waits for the next instruction
     let (mut c, mut bus) = irq_setup(&[0xF0, 0x00, 0xEA, 0xEA]);
     c.p |= Z;
-    c.tick(&mut bus);
+    ticks(&mut c, &mut bus, 2);
     bus.irq = true;
     assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0200, 0x0202], 0x0300));
-    // the same branch crossing a page polls before its 4th cycle: taken right after it
+    // the same branch crossing a page polls again at the top of its 4th tick: an IRQ from cycle 3
+    // is taken right after it
     let (mut c, mut bus) = irq_setup(&[]);
     (bus.mem[0x02FD], bus.mem[0x02FE]) = (0xF0, 0x10);
     c.set_pc(0x02FD);
     c.p |= Z;
-    ticks(&mut c, &mut bus, 2);
+    ticks(&mut c, &mut bus, 3);
     bus.irq = true;
     assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x02FD], 0x0300));
     assert_eq!((bus.mem[0x01FF], bus.mem[0x01FE]), (0x03, 0x0F));
-    // and a not-taken branch polls before its last cycle as any instruction
+    // and a not-taken branch polls on its last cycle as any instruction: an IRQ from cycle 1 is taken
     let (mut c, mut bus) = irq_setup(&[0xF0, 0x00, 0xEA]);
+    c.tick(&mut bus);
     bus.irq = true;
     assert_eq!(until_interrupt(&mut c, &mut bus), (vec![0x0200], 0x0300));
 }
