@@ -352,7 +352,10 @@ test("debugger (Amiga): the joystick and the mouse are recorded and replayed", (
   none.run(AT);
   assertEqual(none.cycle(), from + AT, "the same cycle");
   const n = JSON.parse(none.state());
-  assert(JSON.stringify(n.denise.sprites) !== JSON.stringify(l.denise.sprites), "the input moved the sprites");
+  // sprite 0 is the mouse's pointer (+20 counts), sprite 2 the joystick's smiley (2 pixels a frame
+  // for 5 frames: +10); each moves by its own input alone
+  assertEqual(l.denise.sprites[0].hstart - n.denise.sprites[0].hstart, 20, "the mouse's sprite");
+  assertEqual(l.denise.sprites[2].hstart - n.denise.sprites[2].hstart, 10, "the joystick's sprite");
   assertEqual(n.input.joystick, [], "no joystick");
   none.free();
   // replayed: back before the inputs, then forward again from the recording alone

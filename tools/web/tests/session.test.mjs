@@ -320,8 +320,7 @@ test("session: the Amiga's session and description", () => {
   h.flush();
   const st = h.s.state;
   assertEqual(st.machine, "amiga", "machine");
-  const titles = AMIGA.cpuSections(st, null).map((x) => x.title);
-  assert(titles.length > 0 && titles.every((t) => typeof t === "string"), "sections: " + titles);
+  assertEqual(AMIGA.cpuSections(st, null).map((x) => x.title), ["68000", "Registers", "System"], "sections");
   assert(AMIGA.position(st).startsWith("frame "), "position");
   h.s.close();
 });
@@ -339,8 +338,8 @@ test("session: a pc breakpoint on the Amiga stops after the line's instruction",
   assertEqual(stop.text, "breakpoint at " + hex6(address), "where");
   const cpu = h.last("refresh").s.cpu;
   // the stop is after the line's `bsr`: its instruction is done and the subroutine's first one
-  // (wait_frame's) is the one running, as on the Mega Drive
-  assertEqual(cpu.instr?.pc, hex6(h.r.symbols.wait_frame + (address - h.r.symbols.loop)), "wait_frame's first instruction runs");
+  // (wait_frame's, at its symbol plus the hunk's load address $20000) is the one running
+  assertEqual(cpu.instr?.pc, hex6(h.r.symbols.wait_frame + 0x20000), "wait_frame's first instruction runs");
   assert(cpu.instr.line !== line, "not the line's own instruction");
   h.s.close();
 });
