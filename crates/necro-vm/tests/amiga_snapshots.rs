@@ -16,7 +16,7 @@ fn rom(name: &str) -> Vec<u8> {
 
 #[test]
 fn seeking_matches_running() {
-    for name in ["copper", "blitter"] {
+    for name in ["copper", "blitter", "interrupts"] {
         let rom = rom(name);
         snapshots::seeking_matches_running(
             || Amiga::new(&rom).unwrap(),
