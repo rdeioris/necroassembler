@@ -7,7 +7,7 @@ export default {
   kind: "find",
   title: "Find",
   multi: false,
-  modes: ["psx", "md"],
+  modes: ["psx", "md", "amiga"],
   mount(root, ctx) {
     root.classList.add("dbg-panel");
     root.innerHTML = `<div class="dbg-row"><select class="find-kind" aria-label="Event kind"></select>`

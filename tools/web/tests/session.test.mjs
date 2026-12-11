@@ -7,15 +7,16 @@ import { necro, check, test, assert, assertEqual } from "../harness.mjs";
 import { createSession } from "../../../web/debugger.js";
 import { PSX } from "../../../web/psx-view.js";
 import { MD } from "../../../web/md-view.js";
+import { AMIGA } from "../../../web/amiga-view.js";
 import { PADS, bit } from "../../../web/pad.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
-function harness(target, path, desc) {
+function harness(target, path, desc, Debugger = necro.Debugger) {
   const r = check(target, readFileSync(join(root, path), "utf8"));
   const events = [], frames = [];
   const s = createSession({
-    Debugger: necro.Debugger, target, exe: r.bytes, listing: r.listing, desc,
+    Debugger, target, exe: r.bytes, listing: r.listing, desc,
     emit: (ev, arg) => events.push([ev, arg]), frame: (f) => frames.push(f),
   });
   const flush = (max = 1000) => { let n = 0; while (frames.length && n++ < max) frames.shift()(); return n; };
@@ -291,4 +292,102 @@ test("session: a machine that throws while seeking, searching, setting the pad o
   assertEqual(h.last("message").cls, "error", "the refresh after a step");
   delete h.s.dbg.state;
   h.s.close();
+});
+
+const amiga = (Debugger) => harness("amiga", "examples/amiga/input.s", AMIGA, Debugger);
+const hex6 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(6, "0");
+
+test("session: the Amiga's line breakpoints are at runtime addresses", () => {
+  const h = amiga();
+  h.s.restart();
+  const first = h.r.listing.find((e) => e.file === "main.s" && e.length > 0);
+  h.s.toggleBreakpoint(first.line);
+  const [[line, address]] = h.last("breakpoints");
+  assertEqual(line, first.line, "the line");
+  assert(address >= 0x20000, "at the hunk's load address or above: " + address.toString(16));
+  h.s.run();
+  h.flush();
+  const stop = h.last("stop");
+  assertEqual(stop?.kind, "breakpoint", "stopped on it");
+  assertEqual(stop.text, "breakpoint at " + hex6(address), "where");
+  h.s.close();
+});
+
+test("session: the joystick is port 1 on the Amiga", () => {
+  const h = amiga();
+  h.s.restart();
+  h.s.togglePad("Fire");
+  assertEqual(h.s.padShown(h.s.state), 16, "shown at the cursor");
+  h.s.stepCycle(1);
+  h.flush();
+  assertEqual(JSON.parse(h.s.dbg.state()).pad, 16, "the machine holds fire");
+  assert(h.last("message").text.startsWith("Joystick (port 2) from cycle"), "the message: " + h.last("message").text);
+  h.s.close();
+});
+
+test("session: mouse moves are summed into one input per run chunk", () => {
+  const sent = [];
+  const Debugger = {
+    lanes: (t) => necro.Debugger.lanes(t),
+    listing: (t, e, l) => necro.Debugger.listing(t, e, l),
+    load: (...a) => {
+      const d = necro.Debugger.load(...a);
+      const input = d.input.bind(d);
+      d.input = (port, value) => { sent.push([port, value]); input(port, value); };
+      return d;
+    },
+  };
+  const h = amiga(Debugger);
+  h.s.restart();
+  const chunk = () => { sent.length = 0; h.frames.shift()(); return sent.filter((x) => x[0] === 0); };
+  h.s.run();
+  h.s.mouse(5, -3, 1);
+  h.s.mouse(10, 0, 1);
+  assertEqual(h.s.mousePending, { dx: 15, dy: -3, buttons: 1 }, "summed");
+  assertEqual(chunk(), [[0, 15 | 0xFD << 8 | 1 << 16]], "one input for both moves");
+  assertEqual(h.s.mousePending, { dx: 0, dy: 0, buttons: 1 }, "sent");
+  assertEqual(chunk(), [], "nothing moved, the buttons as they were: nothing sent");
+  h.s.mouse(200, 0, 0);
+  assertEqual(chunk(), [[0, 127 | 0 << 8]], "at most 127");
+  assertEqual(chunk(), [[0, 73]], "the rest in the next chunk");
+  assertEqual(chunk(), [], "then nothing");
+  h.s.stop();
+  h.flush();
+  h.s.close();
+});
+
+test("session: paused, the mouse goes in at the cursor and replaces what was set there", () => {
+  const h = amiga();
+  h.s.restart();
+  h.s.mouse(3, 4, 0);
+  h.s.mouse(2, 0, 2);
+  h.s.stepCycle(1);
+  h.flush();
+  const i = JSON.parse(h.s.dbg.state()).input;
+  assertEqual([i.mouse_x, i.mouse_y, i.left, i.right], [5, 4, false, true], "one input of the sum");
+  h.s.close();
+});
+
+test("session: the Mega Drive and the PlayStation keep their pad on port 0", () => {
+  assertEqual([PSX.padPort, MD.padPort, PSX.mousePort, MD.mousePort], [undefined, undefined, undefined, undefined], "no ports");
+  const h = harness("genesis", "examples/genesis/sprites.s", MD);
+  h.s.restart();
+  h.s.togglePad(PADS.genesis.buttons[0]);
+  h.s.stepCycle(1);
+  h.flush();
+  assertEqual(JSON.parse(h.s.dbg.state()).pad, bit(PADS.genesis.buttons[0], "genesis"), "port 0");
+  h.s.close();
+  const p = psx();
+  p.s.restart();
+  p.s.togglePad(PADS.psx.buttons[0]);
+  assertEqual(p.s.padShown(p.s.state), bit(PADS.psx.buttons[0], "psx"), "port 0");
+  p.s.close();
+});
+
+test("session: Debugger.listing leaves the PlayStation's and the Mega Drive's listings alone", () => {
+  for (const [target, path] of [["psx", "examples/psx/interrupts.s"], ["genesis", "examples/genesis/sprites.s"]]) {
+    const r = check(target, readFileSync(join(root, path), "utf8"));
+    const out = necro.Debugger.listing(target, r.bytes, r.listing);
+    assertEqual(out.map((e) => e.address), r.listing.map((e) => e.address), target + ": the same addresses");
+  }
 });

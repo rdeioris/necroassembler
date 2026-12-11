@@ -5,9 +5,10 @@
 // window follows it through the page's bus. What a machine adds is its description (PSX in
 // web/psx-view.js, MD in web/md-view.js).
 //
-// While it runs, port 1's pad follows the keys (web/pad.js), the on-screen pad and any gamepad;
-// each change is recorded at the cycle it reaches the machine, so going back and running again
-// replays it.
+// While it runs, the pad (port 1's on the PlayStation and the Mega Drive, the Amiga's joystick in
+// port 2) follows the keys (web/pad.js), the on-screen pad and any gamepad, and the Amiga's mouse
+// follows the pointer's moves, summed into one input a run chunk; each change is recorded at the
+// cycle it reaches the machine, so going back and running again replays it.
 
 import { padInput, heldNames, bit } from "./pad.js";
 
@@ -66,7 +67,7 @@ export function stoppedText(forward, resume) {
  * A debugging session of one program: the WASM Debugger, the user's breakpoints, running in
  * chunks of RUN_CHUNK cycles a frame, stepping (the steps asked for before a frame are applied
  * together, with one refresh, so a held key can't pile redraws up), search, the timeline's view,
- * port 1's pad, the audio, the timeline's selection and the sound playing. No DOM: what changes is
+ * the pad and the mouse, the audio, the timeline's selection and the sound playing. No DOM: what changes is
  * announced with emit(event, value):
  *   "refresh"     { s, prev, light }  the machine's state after anything moved it (light while running)
  *   "message"     { text, cls }       the status line; "" clears it
@@ -79,7 +80,10 @@ export function stoppedText(forward, resume) {
  * on the next animation frame; `gamepads()` lists the connected gamepads.
  */
 export function createSession({ Debugger, target, exe, listing, desc, emit, frame, gamepads = () => [], options = {} }) {
-  const lineAddr = lineAddresses(listing);
+  // the listing at the addresses the CPU sees (an Amiga program's hunks are where the ROM put them)
+  const runtime = Debugger.listing(target, exe, listing);
+  const lineAddr = lineAddresses(runtime);
+  const padPort = desc.padPort ?? 0;
   const breakpoints = new Map(); // line -> address
   const lanes = Debugger.lanes(target);
   const pad = padInput(target);
@@ -93,6 +97,9 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   // a tick of a run that ended (run, stop and run again before a frame) does nothing
   let generation = 0;
   let note = { text: "", cls: "" };
+  // the mouse (desc.mousePort): the moves not sent yet and the buttons, the buttons last sent, and
+  // paused, what was set at the cursor ({ cycle, dx, dy, buttons }) until the cursor moves
+  let mouseSum = { dx: 0, dy: 0, buttons: 0 }, mouseSent = 0, mouseAt = null;
 
   function message(text, cls = "") {
     note = { text, cls };
@@ -130,6 +137,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     queued.length = 0;
     lastSearch = null;
     padAt = null;
+    clearMouse();
     dbg?.free();
     dbg = null;
     prev = null; // a load that fails leaves nothing of the program before
@@ -137,7 +145,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     setSelection(null);
     setPlayback(null);
     emit("running", false);
-    dbg = Debugger.load(target, exe, listing, desc.options(opts));
+    dbg = Debugger.load(target, exe, runtime, desc.options(opts));
     applyBreakpoints();
     message(desc.startMessage(opts));
     refresh();
@@ -173,12 +181,54 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     const held = pad.held(gamepads());
     if (held === lastHeld) return;
     lastHeld = held;
-    dbg.input(0, held);
+    dbg.input(padPort, held);
+  }
+
+  const clamp = (v) => Math.max(-127, Math.min(127, v));
+  const mouseValue = (dx, dy, buttons) => (dx & 0xFF) | (dy & 0xFF) << 8 | buttons << 16;
+
+  function clearMouse() {
+    mouseSum = { dx: 0, dy: 0, buttons: 0 };
+    mouseSent = 0;
+    mouseAt = null;
+  }
+
+  // While running, the mouse's moves since the last chunk go in as one input before the next (the
+  // timeline keeps one input per cycle and port): each delta at most 127 either way, the rest left
+  // for the chunk after. Nothing goes in when nothing moved and the buttons are as they were.
+  function sendMouse() {
+    const { dx, dy, buttons } = mouseSum;
+    if (dx === 0 && dy === 0 && buttons === mouseSent) return;
+    const sx = clamp(dx), sy = clamp(dy);
+    mouseSum = { dx: dx - sx, dy: dy - sy, buttons };
+    mouseSent = buttons;
+    dbg.input(desc.mousePort, mouseValue(sx, sy, buttons));
+  }
+
+  /** The mouse: a move and the buttons (bit 0 left, bit 1 right). Running, summed and sent before
+   * the next run chunk; paused, summed at the cursor and set there, replacing what was. */
+  function mouse(dx, dy, buttons) {
+    if (desc.mousePort === undefined || !dbg) return;
+    if (running) {
+      mouseSum = { dx: mouseSum.dx + dx, dy: mouseSum.dy + dy, buttons };
+      return;
+    }
+    const c = dbg.cycle();
+    const at = mouseAt?.cycle === c ? mouseAt : { cycle: c, dx: 0, dy: 0, buttons };
+    mouseAt = { cycle: c, dx: clamp(at.dx + dx), dy: clamp(at.dy + dy), buttons };
+    dbg.input(desc.mousePort, mouseValue(mouseAt.dx, mouseAt.dy, buttons));
+    message(`Mouse at cycle ${c.toLocaleString()}: moved ${mouseAt.dx},${mouseAt.dy}${buttons & 1 ? " · left" : ""}${buttons & 2 ? " · right" : ""}. What was recorded after it is gone.`);
+    refresh();
   }
 
   function run() {
     if (running || !dbg) return;
     lastHeld = pad.held(gamepads());
+    // the mouse's buttons where the run starts (set at the cursor, or as the machine holds them),
+    // so a run sends them only when they change
+    if (mouseAt && mouseAt.cycle === prev?.cycle) mouseSent = mouseAt.buttons;
+    else if (prev?.input) mouseSent = (prev.input.left ? 1 : 0) | (prev.input.right ? 2 : 0);
+    mouseSum = { dx: 0, dy: 0, buttons: mouseSent };
     running = true;
     const mine = ++generation;
     emit("running", true);
@@ -187,6 +237,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
       if (mine !== generation || !running || !dbg) return;
       try {
         sendPad();
+        if (desc.mousePort !== undefined) sendMouse();
         const r = JSON.parse(dbg.run(RUN_CHUNK));
         if (r.stop) {
           stop();
@@ -279,9 +330,9 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     if (!dbg) return;
     const c = dbg.cycle();
     const held = (padAt?.cycle === c ? padAt.held : JSON.parse(dbg.state()).pad) ^ bit(name, target);
-    dbg.input(0, held);
+    dbg.input(padPort, held);
     padAt = { cycle: c, held };
-    message(`Pad 1 from cycle ${c.toLocaleString()} on: ${heldNames(held, target)} held. What was recorded after it is gone.`);
+    message(`${desc.padTitle ?? "Pad 1"} from cycle ${c.toLocaleString()} on: ${heldNames(held, target)} held. What was recorded after it is gone.`);
     refresh();
   }
 
@@ -317,6 +368,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     queued.length = 0;
     tempLine = null;
     pad.release();
+    clearMouse();
     dbg?.free();
     dbg = null;
     setPlayback(null);
@@ -337,8 +389,10 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     set playback(v) { setPlayback(v); },
     get breakpoints() { return sorted(); },
     get options() { return opts; },
+    /** The mouse's sum not sent yet, for tests: { dx, dy, buttons }. */
+    get mousePending() { return { ...mouseSum }; },
     restart, run, stop, toggleRun, runToLine, toggleBreakpoint, setExtraBreakpoints,
-    find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), audio, audioRange, refresh, close,
+    find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), mouse: guarded(mouse), audio, audioRange, refresh, close,
     padShown: (s) => (padAt?.cycle === s.cycle ? padAt.held : s.pad),
     stepInstr: (n) => step((d) => d.step_instr(n)),
     stepCycle: (n) => step((d) => d.step_cycle(n)),

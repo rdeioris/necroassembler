@@ -1,6 +1,7 @@
-// Port 1's pad (web/pad.js knows the PlayStation's and the Mega Drive's): while running, the keys,
-// a gamepad or a click held on a button press it; paused, a click holds or lets go of a button from
-// the cursor on.
+// The pad: port 1's on the PlayStation and the Mega Drive, the Amiga's joystick in port 2 (web/pad.js
+// knows all three; the tab is titled after the machine's desc.padTitle). While running, the keys, a
+// gamepad or a click held on a button press it; paused, a click holds or lets go of a button from the
+// cursor on.
 
 import { padHtml, drawPad } from "../pad.js";
 
@@ -8,7 +9,7 @@ export default {
   kind: "pad",
   title: "Pad 1",
   multi: false,
-  modes: ["psx", "md"],
+  modes: ["psx", "md", "amiga"],
   mount(root, ctx) {
     root.classList.add("dbg-panel");
     const first = ctx.session();
@@ -17,6 +18,7 @@ export default {
       return { state: () => ({}) };
     }
     const kind = first.target;
+    ctx.setTitle(first.desc.padTitle ?? "Pad 1");
     root.innerHTML = `<p class="t-dim">keys and gamepads while running · paused, a click holds or lets go from the cursor on</p>`
       + `<div class="dbg-pad">${padHtml(kind)}</div>`;
     const el = root.querySelector(".dbg-pad");

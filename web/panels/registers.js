@@ -5,7 +5,7 @@ export default {
   kind: "registers",
   title: "CPU",
   multi: false,
-  modes: ["psx", "md"],
+  modes: ["psx", "md", "amiga"],
   mount(root, ctx) {
     root.classList.add("dbg-panel");
     const S = ctx.session();

@@ -8,14 +8,16 @@ export const AREAS = ["left", "center", "right", "bottom"];
 /** The area a kind opens in when the current layout doesn't place it. */
 export const HOME = {
   editor: "left", output: "left",
-  "psx-gpu": "center", "md-vdp": "center",
+  "psx-gpu": "center", "md-vdp": "center", "amiga-chipset": "center",
   registers: "right", "psx-gte": "right", "psx-spu": "right", pad: "right", tool: "right", reference: "right",
+  "amiga-paula": "right",
   timeline: "bottom", memory: "bottom", stop: "bottom", find: "bottom",
 };
 /** The colour family of a kind's tab. */
 export const CATEGORY = {
   editor: "code", output: "code",
   "psx-gpu": "machine", "psx-gte": "machine", "psx-spu": "machine", "md-vdp": "machine", pad: "machine",
+  "amiga-chipset": "machine", "amiga-paula": "machine",
   registers: "inspect", memory: "inspect", stop: "inspect", find: "inspect", timeline: "inspect",
   tool: "inspect", reference: "inspect",
 };
@@ -30,7 +32,7 @@ export const SPLITTER = 6;
 export const LAYOUT_VERSION = 2;
 
 /** The mode the debugger of each target uses. */
-export const MODE_OF = { psx: "psx", genesis: "md" };
+export const MODE_OF = { psx: "psx", genesis: "md", amiga: "amiga" };
 
 const tab = (kind) => ({ kind, state: {}, detached: false });
 const area = (...kinds) => ({ tabs: kinds.map(tab), selected: 0 });
@@ -44,6 +46,8 @@ export const DEFAULTS = {
     area("registers", "psx-gte", "psx-spu", "pad"), area("timeline", "stop", "memory", "find")),
   md: layout({ left: 0.3, right: 0.26, bottom: 0.28 }, area("editor", "output"), area("md-vdp"),
     area("registers", "pad"), area("timeline", "stop", "memory", "find")),
+  amiga: layout({ left: 0.3, right: 0.26, bottom: 0.28 }, area("editor", "output"), area("amiga-chipset"),
+    area("registers", "amiga-paula", "pad"), area("timeline", "stop", "memory", "find")),
 };
 
 /** A copy of a mode's default layout (editing's for a mode it doesn't know). */
