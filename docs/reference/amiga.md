@@ -440,6 +440,17 @@ A program that drives the hardware directly usually: opens graphics.library (Ope
 
 Either enable VERTB (INTENA bit 5) and use the level 3 interrupt (vector $6C, which also serves the copper and the blitter: check INTREQR and acknowledge in INTREQ), or poll the beam: `.w: move.l VPOSR(a6),d0`, `and.l #$1FF00,d0`, `cmp.l #$12C00,d0` (line $12C), `bne.s .w`.
 
+### The Amiga in the debugger
+
+For the Amiga, the playground's Debug button runs the program on a cycle-level A500 (OCS, PAL, 512 KB of chip RAM): the 68000, Agnus (the DMA slots, the copper, the blitter), Denise, Paula and the two CIAs. No Kickstart is shipped or loaded: the machine boots the project's stand-in ROM (tests/emulator/support/amiga_boot.s), which loads the program's hunks and jumps to the first, so a program that calls exec.library or graphics.library finds no operating system.
+
+- **Timeline.** The lanes are the 68000, the bus, its waits and exceptions, the interrupts (Paula's sources requested and cleared, and the level on the 68000's IPL), the DMA slots by owner, the copper (its instructions and its WAITs while they hold), the blitter (one run per blit), the custom register writes, the line (vblank, display window and other lines), Paula (blocks, DMA on and off, direct-mode words), the Audio waveform, CIA-A and CIA-B (port writes, timer underflows, TOD alarms, ICR reads) and the input.
+- **CPU tab.** The 68000's instruction, bus and wait, its registers, and a System section: INTENA and INTREQ by name and the IPL level, the CIAs' timers, ICR and mask, the overlay and the LED, the joystick and the mouse, the beam.
+- **Chipset panel.** Tabs: Display (the picture, with the beam's position marked), DMA (the slot map coloured by owner), Copper (the list from COP1LC, the copper's PC marked), Blitter (the registers decoded, the minterm as an expression, the blit's progress), Bitplanes, Sprites (the eight, decoded from their data) and Colours (the 32 registers).
+- **Paula panel.** INTENA, INTREQ, the level and ADKCON; the four channels (DMA, state, LC, LEN, PER and its frequency, the volume, the output, PT and the words left), each with a strip of its block in chip RAM that opens a memory view there. ▶ plays the timeline's selection (Shift+drag) or the visible range, ▶| plays from the cursor to the frontier, WAV saves, all at Paula's rate of 44,061 Hz; the AUD0-AUD3 checkboxes break on the audio interrupts. The audio log holds up to 10 minutes; stepping makes no sound.
+- **Input.** A joystick in port 2 answers to the arrow keys and Z (fire), a gamepad and the Joystick tab's buttons; a mouse in port 1 follows the pointer once a click on the Display takes it (Escape releases it). Both are recorded and replayed as the PlayStation's pad is.
+- **Search.** The search's kinds include the copper's MOVE, WAIT and SKIP, blits, custom register writes, Paula's events, the CIAs' events, the IPL level and display window lines.
+
 ## Motorola 68000 — CPU
 
 16/32-bit CPU with eight 32-bit data registers, eight 32-bit address registers (A7 is the stack pointer), a 24-bit address bus (16 MiB) and a 16-bit data bus; big-endian. Instructions are one to five 16-bit words and must be at even addresses, as must word and long data. A bus access takes 4 clocks, and most of an instruction's time is bus accesses, so the time depends on the addressing modes.

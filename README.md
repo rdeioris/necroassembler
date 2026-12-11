@@ -234,6 +234,22 @@ The Mega Drive's 68000 is also checked against SingleStepTests' vectors, which a
 `cargo test -p necro-vm --release --test m68k_vectors -- --nocapture` runs them (it skips when they
 are missing; `M68K_ONLY=MOVE.w,LEA` runs only those files, `M68K_SHOW=5` prints five failures per file).
 
+For the Amiga (`amiga`), **Debug** runs the program on a cycle-level A500 (OCS, PAL): the 68000,
+Agnus with its DMA slots, the copper and the blitter, Denise, Paula and the two CIAs. No Kickstart
+is shipped or loaded: it boots the project's stand-in ROM (`tests/emulator/support/amiga_boot.s`),
+which loads the program's hunks and jumps to the first. The CPU tab adds a System section (INTENA
+and INTREQ, the IPL level, the CIAs, the joystick and the mouse, the beam). The Chipset panel's
+tabs are Display (the picture with the beam marked), DMA (the slot map by owner), Copper (the list,
+its PC marked), Blitter, Bitplanes, Sprites and Colours. The Paula panel shows the interrupts and
+the four channels, each with a strip of its block in chip RAM; it plays the timeline's selection
+or the visible range at 44,061 Hz, saves it as WAV and breaks on AUD0-AUD3. The timeline's lanes
+are the 68000, the bus, its waits and exceptions, the interrupts and the IPL level, the DMA slots,
+the copper, the blitter, custom register writes, the line (vblank and display window lines), Paula,
+the Audio waveform, CIA-A, CIA-B and the input. A joystick in port 2 answers to the arrow keys and Z
+(fire), a gamepad and the Joystick tab; a mouse in port 1 follows the pointer once a click on the
+Display takes it. Both are recorded and replayed as on the PlayStation; `examples/amiga/input.s`
+moves a sprite with each.
+
 ## Hardware reference
 
 [docs/reference](docs/reference/README.md) has one document per target: the hardware, its memory
