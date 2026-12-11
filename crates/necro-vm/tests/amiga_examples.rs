@@ -16,9 +16,10 @@ use necro_vm::{fnv64, Machine, Reader, Trace, Writer, FNV_START};
 /// their picture (and sound) with the 68000 alone.
 #[rustfmt::skip]
 const EXAMPLES: &[(&str, u64, u64, Option<u64>)] = &[
-    ("audio",      5,  0x20691019823AD6A5, Some(0x04C5BB89B62EFD39)),
+    ("audio",      5,  0x20691019823AD6A5, Some(0x7EEBCDF273EEB78E)),
     ("blitter",    10, 0x74C3B1CB071A79AD, None), // the display comes on in frame 6
-    ("copper",     14, 0x51610FD24C617375, Some(0xB05EF601B3AD81EB)), // in frame 10: the drums are made first
+    ("bounce",     5,  0x1531FB99BD935DE5, None),
+    ("copper",     14, 0x51610FD24C617375, Some(0x2939DD9AC4D62596)), // in frame 10: the drums are made first
     ("copperlist", 5,  0xB7D8AF281B873CFD, None),
     ("dma",        5,  0xD56F99D70A368275, None),
     ("input",      5,  0xA4339341528FB53D, None),
