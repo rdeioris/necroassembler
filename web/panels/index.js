@@ -14,9 +14,10 @@ import psxGte from "./psx-gte.js";
 import psxSpu from "./psx-spu.js";
 import mdVdp from "./md-vdp.js";
 import amigaChipset from "./amiga-chipset.js";
+import amigaPaula from "./amiga-paula.js";
 import tool from "./tool.js";
 import reference from "./reference.js";
 
 export const PANELS = Object.fromEntries(
-  [editor, output, registers, memory, stop, find, timeline, pad, psxGpu, psxGte, psxSpu, mdVdp, amigaChipset, tool, reference].map((p) => [p.kind, p]),
+  [editor, output, registers, memory, stop, find, timeline, pad, psxGpu, psxGte, psxSpu, mdVdp, amigaChipset, amigaPaula, tool, reference].map((p) => [p.kind, p]),
 );

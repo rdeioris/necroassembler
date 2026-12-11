@@ -60,7 +60,7 @@ function fakeAudio() {
   Object.assign(a, {
     resume: () => Promise.resolve(),
     close() { a.state = "closed"; a.closed++; return Promise.resolve(); },
-    createBuffer: (ch, n) => ({ n, data: [new Float32Array(n), new Float32Array(n)], getChannelData(k) { return this.data[k]; } }),
+    createBuffer: (ch, n, rate) => ({ n, rate, data: [new Float32Array(n), new Float32Array(n)], getChannelData(k) { return this.data[k]; } }),
     createBufferSource: () => (a.source = { connect() {}, start() {}, stop() { a.source.onended?.(); } }),
     destination: {},
   });
@@ -87,4 +87,17 @@ test("spu view: playing reports its position, wraps it when looping, and ends on
   assertEqual(q.position(), 0.5, "wrapped");
   q.stop();
   assertEqual(q.position(), null, "stopped");
+});
+
+test("spu view: a WAV and playing at another rate (Paula's 44,061 Hz)", () => {
+  const samples = new Int16Array([1, -1, 2, -2]);
+  const dv = new DataView(wavOf(samples, 44061).buffer);
+  assertEqual([dv.getUint32(24, true), dv.getUint32(28, true)], [44061, 176244], "rate and byte rate");
+  assertEqual(new DataView(wavOf(samples).buffer).getUint32(24, true), 44100, "the default rate");
+  const ctx = fakeAudio(), p = playSamples(samples, ctx, { rate: 44061 });
+  assertEqual(ctx.source.buffer.rate, 44061, "the buffer's rate");
+  p.stop();
+  const c2 = fakeAudio();
+  playSamples(samples, c2).stop();
+  assertEqual(c2.source.buffer.rate, 44100, "the default buffer rate");
 });

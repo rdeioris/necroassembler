@@ -82,18 +82,15 @@ test("desk: every panel is registered under its kind and has what a tab needs", 
     assertEqual(PANELS[kind].multi, true, kind + " can be opened more than once");
     assertEqual(PANELS[kind].modes, ["edit", "psx", "md", "amiga"], kind + " in every mode");
   }
-  // amiga-paula is registered with its window (Task 21b): until then the Amiga's default layout
-  // names it without a panel
-  const pending = new Set(["amiga-paula"]);
   for (const mode of ["edit", "psx", "md", "amiga"]) {
     for (const t of docks.compactOrder(docks.defaultLayout(mode))) {
-      if (mode === "amiga" && pending.has(t.kind) && !PANELS[t.kind]) continue;
       assert(PANELS[t.kind], `${mode} layout: ${t.kind}`);
       assert(PANELS[t.kind].modes.includes(mode), `${mode} layout: ${t.kind} belongs to the mode`);
     }
   }
   assertEqual(PANELS["md-vdp"].modes, ["md"], "the VDP for the Mega Drive");
   assertEqual(PANELS["amiga-chipset"].modes, ["amiga"], "the chipset for the Amiga");
+  assertEqual(PANELS["amiga-paula"].modes, ["amiga"], "Paula for the Amiga");
   assertEqual(PANELS.memory.multi, true, "memory can be opened more than once");
   for (const kind of ["registers", "stop", "find", "timeline", "pad", "memory"]) assertEqual(PANELS[kind].modes, ["psx", "md", "amiga"], kind + " when debugging");
   for (const kind of ["psx-gpu", "psx-gte", "psx-spu"]) assertEqual(PANELS[kind].modes, ["psx"], kind + " for the PlayStation");

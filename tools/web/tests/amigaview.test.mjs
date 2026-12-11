@@ -6,7 +6,7 @@ import { m68kSections } from "../../../web/m68k-view.js";
 import {
   AMIGA, KINDS, SAMPLE_RATE, SAMPLE_CYCLES, slotName, slotColour, copperList, minterm, decodePlanes, frameToRgba,
   paulaHeader, channelRows, systemLines, displayHover, slotsHover, planeWidth, beamPixel, spriteData, spritePixels,
-  blitterLines, copperStatus, colourTable, planePalette, ehb,
+  blitterLines, copperStatus, colourTable, planePalette, ehb, paulaBreakpoints, playheadCycle, blockStrip,
 } from "../../../web/amiga-view.js";
 import { PANELS } from "../../../web/panels/index.js";
 import * as docks from "../../../web/desk/docks.js";
@@ -317,4 +317,93 @@ test("amiga chipset panel: a click on the Display does nothing with no debugger 
     mounted.unmount();
   }
   ac.abort();
+});
+
+test("amiga view: the Paula panel's breakpoints, playhead and block strip", () => {
+  assertEqual(paulaBreakpoints({ AUD0: true, AUD3: true }), ["int:AUD0", "int:AUD3"], "checked channels");
+  assertEqual(paulaBreakpoints({ AUD1: false }), [], "none checked");
+  assertEqual(playheadCycle(1000, 3000, 0.01, AMIGA.audio), Math.min(3000, 1000 + Math.round(0.01 * 44061 * 161)), "capped");
+  assertEqual(playheadCycle(1000, 1e9, 0.01, AMIGA.audio), 1000 + Math.round(0.01 * 44061 * 161), "a second's hundredth in");
+  assertEqual(playheadCycle(1000, 3000, null, AMIGA.audio), null, "ended");
+  const bytes = new Uint8Array([0x10, 0xF0, 0x7F, 0x80, 0x00, 0x01, 0xFF, 0x02]);
+  assertEqual(Array.from(blockStrip(bytes, 4)), [-16, 16, -128, 127, 0, 1, -1, 2], "min and max signed byte per column");
+  assertEqual(Array.from(blockStrip(new Uint8Array([0x05, 0xFB]), 4)), [5, 5, 5, 5, -5, -5, -5, -5], "fewer bytes than columns");
+  assertEqual(Array.from(blockStrip(new Uint8Array(0), 2)), [0, 0, 0, 0], "no block");
+});
+
+test("amiga view: the Paula panel is registered for the Amiga, on the right", () => {
+  assertEqual(PANELS["amiga-paula"]?.modes, ["amiga"], "modes");
+  assertEqual(PANELS["amiga-paula"].title, "Paula", "title");
+  assertEqual(PANELS["amiga-paula"].multi, false, "one");
+  assertEqual(docks.HOME["amiga-paula"], "right", "home");
+});
+
+// A stand-in page for the Paula panel: elements by id or selector, each keeping its listeners.
+function paulaPage(audioContexts) {
+  const el = (extra = {}) => {
+    const on = {};
+    return {
+      addEventListener: (type, fn) => { (on[type] ??= []).push(fn); },
+      fire: (type) => { for (const fn of on[type] ?? []) fn({}); },
+      classList: { add() {}, toggle() {} }, dataset: {}, checked: false, textContent: "", innerHTML: "", ...extra,
+    };
+  };
+  const view = {
+    AudioContext: class {
+      constructor(o) { audioContexts.push(this); this.rate = o.sampleRate; this.currentTime = 0; this.state = "running"; this.destination = {}; }
+      resume() { return Promise.resolve(); }
+      close() { return Promise.resolve(); }
+      createBuffer(ch, n, rate) { return { rate, getChannelData: () => new Float32Array(n) }; }
+      createBufferSource() { return { connect() {}, start() {}, stop() {} }; }
+    },
+  };
+  const ids = new Map(), boxes = ["AUD0", "AUD1", "AUD2", "AUD3"].map((n) => el({ dataset: { bp: n } }));
+  const chans = [0, 1, 2, 3].map(() => {
+    const strokes = [];
+    const g = { fillRect: (...a) => strokes.push(a) };
+    const ch = el({ row: el(), canvas: el({ width: 512, height: 28, getContext: () => g, strokes }) });
+    ch.row.parentElement = ch;
+    ch.querySelector = (s) => (s === ".row" ? ch.row : ch.canvas);
+    return ch;
+  });
+  const root = el({
+    ownerDocument: { defaultView: view },
+    offsetParent: {},
+    querySelector: (sel) => { if (!ids.has(sel)) ids.set(sel, el()); return ids.get(sel); },
+    querySelectorAll: (sel) => (sel === "[data-bp]" ? boxes : chans),
+  });
+  return { root, boxes, chans, id: (x) => root.querySelector("#" + x) };
+}
+
+test("amiga paula panel: break on the audio interrupts, a channel's strip, playing at Paula's rate", () => {
+  const contexts = [], page = paulaPage(contexts), ac = new AbortController();
+  const set = [], opened = [], reads = [];
+  const session = {
+    state: { ...AMIGA_STATE, audiofull: false },
+    dbg: {
+      memory: (a, n, space) => { reads.push([a, n, space]); return new Uint8Array(n).fill(0x40); },
+      audio: () => new Int16Array(200),
+    },
+    audioRange: () => [1000, 5000],
+    playback: null,
+    setExtraBreakpoints: (l) => set.push(l),
+  };
+  const handlers = {};
+  const ctx = { state: {}, signal: ac.signal, session: () => session, on: (ev, fn) => { handlers[ev] = fn; },
+    open: (...a) => opened.push(a), app: { toast() {} } };
+  const mounted = PANELS["amiga-paula"].mount(page.root, ctx);
+  assertEqual(page.id("dbgpaulahead").textContent, paulaHeader(PAULA), "the header");
+  assertEqual(reads, [[0x257C4, 32, "chip"]], "the playing channel's block: LEN words from LC");
+  assert(page.chans[0].row.innerHTML.includes("LC 0257C4"), "channel 0's row");
+  page.boxes[0].checked = page.boxes[2].checked = true;
+  page.boxes[2].fire("change");
+  assertEqual(set, [["int:AUD0", "int:AUD2"]], "the checked interrupts");
+  page.chans[0].canvas.fire("click");
+  assertEqual(opened, [["memory", { space: "chip", addr: 0x257C4 }, { reuse: true }]], "a click opens chip RAM at LC");
+  page.id("dbgpaulaplay").fire("click");
+  assertEqual(contexts.map((c) => c.rate), [44061], "played at Paula's rate");
+  assertEqual([session.playback.from, session.playback.to, session.playback.cycle()], [1000, 5000, 1000], "the playhead");
+  ac.abort();
+  mounted.unmount();
+  assertEqual(set.at(-1), [], "unmounting clears its breakpoints");
 });

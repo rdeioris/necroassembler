@@ -240,6 +240,31 @@ export function channelRows(paula) {
   }));
 }
 
+/** The Paula panel's "break on" checkboxes ({ AUD0: true, ... }) as breakpoints: `int:AUDn`. */
+export const paulaBreakpoints = (checked) => ["AUD0", "AUD1", "AUD2", "AUD3"].filter((n) => checked[n]).map((n) => "int:" + n);
+
+/** The playhead's cycle (web/spu-view.js's, shared with the SPU): playheadCycle(from, to, position, AMIGA.audio). */
+export { playheadCycle } from "./spu-view.js";
+
+/** A channel's block (bytes, Paula's signed samples) as `width` columns: [min, max, min, max, ...]
+ *  of the signed bytes each column covers (a byte spans columns when there are fewer bytes). */
+export function blockStrip(bytes, width) {
+  const out = new Int8Array(width * 2), n = bytes.length;
+  if (!n) return out;
+  for (let c = 0; c < width; c++) {
+    const a = Math.floor((c * n) / width), b = Math.max(a + 1, Math.floor(((c + 1) * n) / width));
+    let lo = 127, hi = -128;
+    for (let k = a; k < b; k++) {
+      const v = (bytes[k] << 24) >> 24;
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    out[c * 2] = lo;
+    out[c * 2 + 1] = hi;
+  }
+  return out;
+}
+
 const timer = (name, t) => (t.running ? `${name} ${t.count}/${t.latch} running${t.oneshot ? " one-shot" : ""}` : `${name} stopped`);
 const ciaLine = (name, c) =>
   `${name} ${timer("TA", c.ta)} · ${timer("TB", c.tb)} · ICR ${c.icr.join(" ") || "-"} · mask ${c.mask.join(" ") || "-"} · TOD ${c.tod}`;
