@@ -5,6 +5,7 @@ import init, { assemble, targets, mnemonics, symbols, Debugger } from "./pkg/nec
 import { createSession } from "./debugger.js";
 import { PSX, loadBios } from "./psx-view.js";
 import { MD } from "./md-view.js";
+import { SMS, menuOptions } from "./sms-view.js";
 import { NES } from "./nes-view.js";
 import { A26 } from "./a26-view.js";
 import { APPLE2 } from "./apple2-view.js";
@@ -66,7 +67,7 @@ const app = {
   referenceIndex: () => (refIndex ??= fetch("reference/index.json").then((r) => (r.ok ? r.json() : null)).catch(() => null)),
 };
 // the cycle-level debugger (web/debugger.js): one session at a time, its panels in web/panels/
-const MACHINES = { psx: PSX, genesis: MD, nes: NES, atari2600: A26, apple2: APPLE2, c64: C64 };
+const MACHINES = { psx: PSX, genesis: MD, sms: SMS, nes: NES, atari2600: A26, apple2: APPLE2, c64: C64 };
 let session = null;
 let bios; // OpenBIOS (web/bios), looked for the first time the PlayStation is debugged; null if missing
 // The real ROMs a machine can boot with (its description's romFiles, in web/roms: the Apple II's
@@ -82,6 +83,21 @@ async function loadRoms(files) {
     } catch { /* not there */ }
   }));
   return Object.keys(found).length ? found : null;
+}
+// The Master System's Debug menu: the options its ROM's header asks for (Debugger.sms_defaults)
+// and those changed in the menu since Debug was pressed
+let smsDefaults = null, smsChosen = {};
+/** Sets the Master System's options in the Debug menu, the impossible ones (PAL and FM on the Game
+ *  Gear) disabled; the options to load with. */
+function showSmsOptions() {
+  const { options, disabled } = menuOptions(smsDefaults, smsChosen);
+  $("dbgmodel").value = options.model;
+  $("dbgvideo").value = options.video;
+  $("dbgregion").value = options.region;
+  $("dbgfm").checked = options.fm;
+  $("dbgvideo").querySelector('option[value="pal"]').disabled = disabled.pal;
+  $("dbgfm").disabled = disabled.fm;
+  return options;
 }
 function panelContext({ id, kind, state, signal, setTitle, close }) {
   return {
@@ -539,14 +555,21 @@ async function startDebugging() {
     const useBios = target === "psx" && !!bios && localStorage.getItem("necro.openbios") === "1";
     const found = roms[target] ?? null;
     const useRoms = !!found && localStorage.getItem("necro.realroms." + target) === "1";
+    let options = { bios, useBios, roms: found, useRoms };
+    if (target === "sms") {
+      smsDefaults = JSON.parse(Debugger.sms_defaults(lastResult.bytes));
+      smsChosen = {};
+      options = showSmsOptions();
+    }
     session = createSession({
       Debugger, target, exe: lastResult.bytes, listing: lastResult.listing, desc,
       emit: (event, value) => bus.emit(event, value),
       frame: nextFrame,
       gamepads: () => (navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : []),
-      options: { bios, useBios, roms: found, useRoms },
+      options,
     });
     $("dbgbioslabel").hidden = target !== "psx";
+    $("dbgsmsopts").hidden = target !== "sms";
     $("dbgbios").disabled = !bios;
     $("dbgbios").checked = useBios;
     $("dbgbioslabel").title = bios
@@ -623,6 +646,13 @@ $("dbgfwdi").onclick = () => session?.stepInstr(1);
 $("dbgrun").onclick = () => session?.toggleRun();
 $("dbgcursor").onclick = () => session?.runToLine(editor.caretLine());
 $("dbgclose").onclick = stopDebugging;
+for (const [id, key] of [["dbgmodel", "model"], ["dbgvideo", "video"], ["dbgregion", "region"], ["dbgfm", "fm"]]) {
+  $(id).onchange = (e) => {
+    if (!session || session.target !== "sms") return;
+    smsChosen[key] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
+    session.restart(showSmsOptions());
+  };
+}
 $("dbgbios").onchange = () => {
   localStorage.setItem("necro.openbios", $("dbgbios").checked ? "1" : "0");
   session?.restart({ ...session.options, useBios: $("dbgbios").checked });

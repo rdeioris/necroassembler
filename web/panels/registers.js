@@ -6,7 +6,7 @@ export default {
   kind: "registers",
   title: "CPU",
   multi: false,
-  modes: ["psx", "md", "nes", "a26", "apple2", "c64"],
+  modes: ["psx", "md", "sms", "nes", "a26", "apple2", "c64"],
   mount(root, ctx) {
     root.classList.add("dbg-panel");
     const S = ctx.session();

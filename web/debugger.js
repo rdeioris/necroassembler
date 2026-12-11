@@ -5,11 +5,11 @@
 // window follows it through the page's bus. What a machine adds is its description (PSX in
 // web/psx-view.js, MD in web/md-view.js).
 //
-// While it runs, port 1's pad follows the keys (web/pad.js), the on-screen pad and any gamepad;
-// each change is recorded at the cycle it reaches the machine, so going back and running again
-// replays it.
+// While it runs, port 1's pad follows the keys (web/pad.js), the on-screen pad and any gamepad (and
+// a second pad its own keys and the second gamepad, on a machine with one); each change is
+// recorded at the cycle it reaches the machine, so going back and running again replays it.
 
-import { padInput, heldNames, bit } from "./pad.js";
+import { padInput, heldNames, bit, portsOf, heldOf } from "./pad.js";
 import { rangeOf, playRange, audioOf } from "./audio.js";
 import { EVENTS_MAX } from "./timeline-view.js";
 
@@ -127,11 +127,12 @@ export function describedAudio(Debugger, target) {
  * The audio is played as the VM's description of the machine says (`Debugger.describe`'s
  * `audio`: cycles per sample and rate), at the state's `audiorate` when it has one, through
  * web/audio.js.
- * `desc` is the machine's description (PSX in psx-view.js, MD in md-view.js, NES in nes-view.js;
- * `desc.padOf(s)`, when it has one, reads port 1's buttons from a state whose `pad` isn't them;
- * `desc.runChunk`, when it has one, is the cycles a frame while running, RUN_CHUNK otherwise;
- * `desc.keyOf(e, down)`, on a machine with a keyboard, the inputs a key event types, which
- * typeKeys sends);
+ * `desc` is the machine's description (PSX in psx-view.js, MD in md-view.js, SMS in sms-view.js,
+ * NES in nes-view.js; `desc.padOf(s)`, when it has one, reads port 1's buttons from a state whose
+ * `pad` isn't them; `desc.padKind(state)`, when it has one, names web/pad.js's table for the
+ * machine loaded, the Game Gear's or the Master System's; `desc.runChunk`, when it has one, is the
+ * cycles a frame while running, RUN_CHUNK otherwise; `desc.keyOf(e, down)`, on a machine with a
+ * keyboard, the inputs a key event types, which typeKeys sends);
  * `frame(fn)` calls fn on the next animation frame; `gamepads()` lists the connected gamepads.
  */
 export function createSession({ Debugger, target, exe, listing, desc, emit, frame, gamepads = () => [], options = {} }) {
@@ -145,9 +146,9 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   const descAudio = describedAudio(Debugger, target);
   const sampling = () => audioOf(descAudio, prev);
   const eventsMax = describedEventsMax(Debugger, target);
-  const pad = padInput(target);
-  // port 1's buttons in a state: its `pad`, or where the description says they are
-  const padOf = (s) => desc.padOf?.(s) ?? s.pad;
+  let pad = padInput(target);
+  // pad 1's (or pad 2's) buttons in a state: where the description says they are, or its `pad`
+  const padOf = (s, which = 1) => (which === 1 && desc.padOf ? desc.padOf(s) : heldOf(s.pad, pad.kind, which));
   const runChunk = desc.runChunk ?? RUN_CHUNK;
   // what setInput sent paused, by port: { cycle, value }, shown until the cursor moves
   const inputAt = new Map();
@@ -160,9 +161,11 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   const keysDown = new Map();
   const queued = [];
   let dbg = null, running = false, prev = null, tempLine = null, lastSearch = null, padAt = null;
+  // what was last sent to each input port while running
+  let lastSent = new Map();
   // the breakpoints windows add (the SPU's boxes, the Z80's lines...), by window
   const extra = new Map();
-  let view = [0, 20_000], opts = options, lastHeld = 0, framePending = false;
+  let view = [0, 20_000], opts = options, framePending = false;
   // the timeline's selection [from, to] (cycles) or null, and the sound playing ({ from, to,
   // cycle() } from play(), cycle() the playhead or null once it ended) or null
   let selection = null, playback = null;
@@ -221,6 +224,8 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     applyBreakpoints();
     message(desc.startMessage(opts));
     refresh();
+    const kind = desc.padKind?.(prev) ?? target;
+    if (kind !== pad.kind) pad = padInput(kind);
   }
 
   function restart(newOptions = opts) {
@@ -246,19 +251,26 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     });
   }
 
+  // What the pads hold, as the machine's input ports take it: [[port, value]].
+  const padPorts = () => {
+    const gps = gamepads();
+    return portsOf(pad.held(gps), pad.held2(gps), pad.kind);
+  };
+
   // While running, port 1's buttons follow the keys, the on-screen pad and any gamepad: a change
   // in what they hold is sent, so a run from an earlier cycle replays what was recorded until
   // something is pressed or let go.
   function sendPad() {
-    const held = pad.held(gamepads());
-    if (held === lastHeld) return;
-    lastHeld = held;
-    dbg.input(0, held);
+    for (const [port, v] of padPorts()) {
+      if (lastSent.get(port) === v) continue;
+      lastSent.set(port, v);
+      dbg.input(port, v);
+    }
   }
 
   function run() {
     if (running || !dbg) return;
-    lastHeld = pad.held(gamepads());
+    lastSent = new Map(padPorts());
     running = true;
     const mine = ++generation;
     emit("running", true);
@@ -358,14 +370,21 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
 
   // Paused, a click on the on-screen pad toggles that button from the cursor on, and what was
   // recorded after the cursor is gone. The machine only takes it on its next cycle, so until the
-  // cursor moves, what is shown is what was set here.
-  function togglePad(name) {
+  // cursor moves, what is shown is what was set here. `which` is 2 for a second pad's button.
+  function togglePad(name, which = 1) {
     if (!dbg) return;
-    const c = dbg.cycle();
-    const held = (padAt?.cycle === c ? padAt.held : padOf(JSON.parse(dbg.state()))) ^ bit(name, target);
-    dbg.input(0, held);
-    padAt = { cycle: c, held };
-    message(`Pad 1 from cycle ${c.toLocaleString()} on: ${heldNames(held, target)} held. What was recorded after it is gone.`);
+    const c = dbg.cycle(), kind = pad.kind;
+    const was = padAt?.cycle === c ? padAt : (() => {
+      const s = JSON.parse(dbg.state());
+      return { held: padOf(s, 1), held2: padOf(s, 2) };
+    })();
+    const now = { cycle: c, held: was.held, held2: was.held2 };
+    if (which === 2) now.held2 ^= bit(name, kind);
+    else now.held ^= bit(name, kind);
+    for (const [port, v] of portsOf(now.held, now.held2, kind)) dbg.input(port, v);
+    padAt = now;
+    const held = which === 2 ? now.held2 : now.held;
+    message(`Pad ${which} from cycle ${c.toLocaleString()} on: ${heldNames(held, kind)} held. What was recorded after it is gone.`);
     refresh();
   }
 
@@ -493,7 +512,11 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   }
 
   const api = {
-    target, desc, lanes, pad, eventsMax,
+    target, desc, lanes, eventsMax,
+    /** The pads' keys and on-screen buttons (web/pad.js's padInput, for the machine loaded). */
+    get pad() { return pad; },
+    /** web/pad.js's table for the machine loaded: the target, or the Game Gear's ("gg"). */
+    get padKind() { return pad.kind; },
     /** `{ cycles, rate }`: the audio log of this run (web/audio.js's audioOf), null without one. */
     get sampling() { return sampling(); },
     /** True while the timeline is being dragged: the keys pressed then (Shift, to select) don't
@@ -515,7 +538,8 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     get options() { return opts; },
     restart, run, stop, toggleRun, runToLine, toggleBreakpoint, setExtraBreakpoints,
     find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), audio, audioRange, play, refresh, close,
-    padShown: (s) => (padAt?.cycle === s.cycle ? padAt.held : padOf(s)),
+    /** What pad 1 (or pad 2) holds at state `s`: what a click set there, or the machine's. */
+    padShown: (s, which = 1) => (padAt?.cycle === s.cycle ? (which === 2 ? padAt.held2 : padAt.held) : padOf(s, which)),
     setInput: guarded(setInput),
     typeKeys, keyDown, keyUp, takesCtrl, releaseKeys,
     /** Port `port`'s value for the state `s`, as the state gives it (`value`) or as setInput

@@ -69,34 +69,35 @@ test("desk: every panel is registered under its kind and has what a tab needs", 
     assert(typeof p.title === "string" && p.title, kind + ": a title");
     assert(typeof p.mount === "function", kind + ": mount");
     assert(Array.isArray(p.modes) && p.modes.length, kind + ": modes");
-    assert(p.modes.every((m) => ["edit", "psx", "md", "nes", "a26", "apple2", "c64"].includes(m)), kind + ": known modes");
+    assert(p.modes.every((m) => ["edit", "psx", "md", "sms", "nes", "a26", "apple2", "c64"].includes(m)), kind + ": known modes");
     assert(docks.HOME[kind], kind + ": a home area");
     assert(docks.CATEGORY[kind], kind + ": a category");
   }
   for (const kind of ["editor", "output"]) {
     assertEqual(PANELS[kind].closable, false, kind + " can't be closed");
-    assertEqual(PANELS[kind].modes, ["edit", "psx", "md", "nes", "a26", "apple2", "c64"], kind + " in every mode");
+    assertEqual(PANELS[kind].modes, ["edit", "psx", "md", "sms", "nes", "a26", "apple2", "c64"], kind + " in every mode");
   }
   for (const kind of ["tool", "reference"]) {
     assert(PANELS[kind], kind + " is registered");
     assertEqual(PANELS[kind].multi, true, kind + " can be opened more than once");
-    assertEqual(PANELS[kind].modes, ["edit", "psx", "md", "nes", "a26", "apple2", "c64"], kind + " in every mode");
+    assertEqual(PANELS[kind].modes, ["edit", "psx", "md", "sms", "nes", "a26", "apple2", "c64"], kind + " in every mode");
   }
-  for (const mode of ["edit", "psx", "md", "nes", "a26", "apple2", "c64"]) {
+  for (const mode of ["edit", "psx", "md", "sms", "nes", "a26", "apple2", "c64"]) {
     for (const t of docks.compactOrder(docks.defaultLayout(mode))) {
       assert(PANELS[t.kind], `${mode} layout: ${t.kind}`);
       assert(PANELS[t.kind].modes.includes(mode), `${mode} layout: ${t.kind} belongs to the mode`);
     }
   }
   assertEqual(PANELS["md-vdp"].modes, ["md"], "the VDP for the Mega Drive");
+  for (const kind of ["sms-vdp", "sms-z80", "sms-sound"]) assertEqual(PANELS[kind].modes, ["sms"], kind + " for the Master System");
   for (const kind of ["nes-ppu", "nes-apu"]) assertEqual(PANELS[kind].modes, ["nes"], kind + " for the NES");
   for (const kind of ["a26-tia", "a26-audio"]) assertEqual(PANELS[kind].modes, ["a26"], kind + " for the 2600");
   for (const kind of ["apple2-video", "apple2-speaker"]) assertEqual(PANELS[kind].modes, ["apple2"], kind + " for the Apple II");
   for (const kind of ["c64-vic", "c64-sid", "c64-cia"]) assertEqual(PANELS[kind].modes, ["c64"], kind + " for the C64");
   assertEqual(PANELS.keyboard.modes, ["apple2", "c64"], "the keyboard on the machines that have one");
   assertEqual(PANELS.memory.multi, true, "memory can be opened more than once");
-  for (const kind of ["registers", "stop", "find", "timeline"]) assertEqual(PANELS[kind].modes, ["psx", "md", "nes", "a26", "apple2", "c64"], kind + " when debugging");
-  assertEqual(PANELS.pad.modes, ["psx", "md", "nes", "a26", "c64"], "the pad on the machines that have one");
+  for (const kind of ["registers", "stop", "find", "timeline"]) assertEqual(PANELS[kind].modes, ["psx", "md", "sms", "nes", "a26", "apple2", "c64"], kind + " when debugging");
+  assertEqual(PANELS.pad.modes, ["psx", "md", "sms", "nes", "a26", "c64"], "the pad on the machines that have one");
   for (const kind of ["psx-gpu", "psx-gte", "psx-spu"]) assertEqual(PANELS[kind].modes, ["psx"], kind + " for the PlayStation");
   assert(!PANELS["legacy-debugger"], "the old debugger window is gone");
 });
@@ -889,7 +890,7 @@ test("docks: the defaults are version 2 layouts, and a copy is handed out", () =
   assertEqual(psx.floating, [], "nothing floats");
   psx.areas.left.tabs.pop();
   assertEqual(kinds(docks.defaultLayout("psx"), "left"), ["editor", "output"], "a copy: the default is untouched");
-  assertEqual(docks.MODE_OF, { psx: "psx", genesis: "md", nes: "nes", atari2600: "a26", apple2: "apple2", c64: "c64" }, "MODE_OF");
+  assertEqual(docks.MODE_OF, { psx: "psx", genesis: "md", sms: "sms", nes: "nes", atari2600: "a26", apple2: "apple2", c64: "c64" }, "MODE_OF");
 });
 
 test("docks: every kind has a home area and a category", () => {

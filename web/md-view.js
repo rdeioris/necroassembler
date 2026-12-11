@@ -264,13 +264,14 @@ const Z80_ADDRS = new Set(["bc", "de", "hl", "ix", "iy", "sp", "pc", "memptr"]);
  *  flags, IM, the enables and the INT line, and the disassembly `lines` ({ pc, bytes, text }, as
  *  the WASM `z80_dasm` gives them) with the instruction running marked and the addresses in
  *  `bps` (numbers) shown as breakpoints. `z` and `p` are the Z80's state now and before;
- *  `codeBank`, when given, the bank the code comes from, shown beside the disassembly. */
-export function z80Html(z, p, lines, bps, codeBank) {
+ *  `codeBank`, when given, the bank the code comes from, shown beside the disassembly. `more`,
+ *  when given, the rows ([name, text]) after the bus's, in place of the Mega Drive's bank window. */
+export function z80Html(z, p, lines, bps, codeBank, more) {
   const row = (name, text) => `<tr><td class="stage">${name}</td><td>${esc(text)}</td></tr>`;
   const bank = parseInt(z.bank, 16);
   const head = [
     row("instruction", z.instr?.text ?? "—"), row("next", z.next?.text ?? "—"), row("bus", z80Bus(z)),
-    row("bank", `$8000-$FFFF shows the 68000's ${hex(bank, 6)}-${hex(bank + 0x7FFF, 6)}`),
+    ...(more ?? [["bank", `$8000-$FFFF shows the 68000's ${hex(bank, 6)}-${hex(bank + 0x7FFF, 6)}`]]).map(([n, t]) => row(n, t)),
   ];
   const regs = Z80_REGS.map(([name, k]) => {
     const v = z[k], lit = p && p[k] !== v ? "chg" : "";
@@ -439,7 +440,8 @@ export const breakList = (menu, breaks) => menu.filter((m) => m.id in breaks).ma
  *  `{ list(), breaks() }`: the breakpoints, and the choices to keep in a layout. */
 export function bindBreakMenu(el, menu, saved, onChange, signal) {
   const breaks = Object.fromEntries(Object.entries(saved ?? {}).filter(([id]) => menu.some((m) => m.id === id)));
-  const args = Object.fromEntries(menu.map((m) => [m.id, breaks[m.id] ?? m.args?.[0][0] ?? ""]));
+  // a choice that needs an argument starts at its first
+  const args = Object.fromEntries(menu.map((m) => [m.id, breaks[m.id] ?? m.args?.[0]?.[0] ?? ""]));
   for (const m of menu) {
     el.querySelector(`[data-break="${m.id}"]`).checked = m.id in breaks;
     if (m.args) el.querySelector(`[data-arg="${m.id}"]`).value = args[m.id];

@@ -8,8 +8,9 @@ export const AREAS = ["left", "center", "right", "bottom"];
 /** The area a kind opens in when the current layout doesn't place it. */
 export const HOME = {
   editor: "left", output: "left",
-  "psx-gpu": "center", "md-vdp": "center", "nes-ppu": "center", "a26-tia": "center", "apple2-video": "center", "c64-vic": "center",
+  "psx-gpu": "center", "md-vdp": "center", "sms-vdp": "center", "nes-ppu": "center", "a26-tia": "center", "apple2-video": "center", "c64-vic": "center",
   registers: "right", "psx-gte": "right", "psx-spu": "right", "md-z80": "right", "md-sound": "right",
+  "sms-z80": "right", "sms-sound": "right",
   "nes-apu": "right", "a26-audio": "right", "apple2-speaker": "right", keyboard: "right",
   "c64-sid": "right", "c64-cia": "right",
   pad: "right", tool: "right", reference: "right",
@@ -19,7 +20,7 @@ export const HOME = {
 export const CATEGORY = {
   editor: "code", output: "code",
   "psx-gpu": "machine", "psx-gte": "machine", "psx-spu": "machine", "md-vdp": "machine", "md-z80": "machine",
-  "md-sound": "machine", "nes-ppu": "machine", "nes-apu": "machine", "a26-tia": "machine", "a26-audio": "machine",
+  "md-sound": "machine", "sms-vdp": "machine", "sms-z80": "machine", "sms-sound": "machine", "nes-ppu": "machine", "nes-apu": "machine", "a26-tia": "machine", "a26-audio": "machine",
   "apple2-video": "machine", "apple2-speaker": "machine", keyboard: "machine", "c64-vic": "machine",
   "c64-sid": "machine", "c64-cia": "machine", pad: "machine",
   registers: "inspect", memory: "inspect", stop: "inspect", find: "inspect", timeline: "inspect",
@@ -36,7 +37,7 @@ export const SPLITTER = 6;
 export const LAYOUT_VERSION = 2;
 
 /** The mode the debugger of each target uses. */
-export const MODE_OF = { psx: "psx", genesis: "md", nes: "nes", atari2600: "a26", apple2: "apple2", c64: "c64" };
+export const MODE_OF = { psx: "psx", genesis: "md", sms: "sms", nes: "nes", atari2600: "a26", apple2: "apple2", c64: "c64" };
 
 const tab = (kind) => ({ kind, state: {}, detached: false });
 const area = (...kinds) => ({ tabs: kinds.map(tab), selected: 0 });
@@ -50,6 +51,8 @@ export const DEFAULTS = {
     area("registers", "psx-gte", "psx-spu", "pad"), area("timeline", "stop", "memory", "find")),
   md: layout({ left: 0.3, right: 0.26, bottom: 0.28 }, area("editor", "output"), area("md-vdp"),
     area("registers", "md-z80", "md-sound", "pad"), area("timeline", "stop", "memory", "find")),
+  sms: layout({ left: 0.3, right: 0.26, bottom: 0.28 }, area("editor", "output"), area("sms-vdp"),
+    area("registers", "sms-z80", "sms-sound", "pad"), area("timeline", "stop", "memory", "find")),
   nes: layout({ left: 0.3, right: 0.26, bottom: 0.28 }, area("editor", "output"), area("nes-ppu"),
     area("registers", "nes-apu", "pad"), area("timeline", "stop", "memory", "find")),
   a26: layout({ left: 0.3, right: 0.3, bottom: 0.28 }, area("editor", "output"), area("a26-tia"),

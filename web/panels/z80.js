@@ -2,7 +2,8 @@
 // registers with the alternate set, I, R, IM, the enables, MEMPTR and the INT line, and a
 // disassembly around the PC read from the Z80's space (the WASM `z80_dasm`, the machine's own
 // disassembler) with the line running marked. A click on a line sets or clears a `z80pc`
-// breakpoint there, Step Z80 runs until the next Z80 instruction retires (a one-shot `z80step`),
+// breakpoint there (the view's form), Step Z80 runs until the next Z80 instruction retires (a
+// one-shot `z80step`),
 // and an address opens the memory window on the Z80's space. "break on" offers the machine's Z80
 // breakpoints. The breakpoints are this window's: kept in its layout, gone when it closes. While
 // the Z80 is held in reset or another CPU holds its bus, Step Z80 says that the run goes on until
@@ -11,9 +12,13 @@
 //
 // What differs between machines is the window's view, given to z80Window: `path`, the state path
 // of the Z80's object (the Mega Drive's `z80`); `space`, the memory space to disassemble from and
-// open (`z80`); and `bank`, when given, the state path of the bank the code comes from, shown
-// beside the disassembly. The default export is the Mega Drive's window (MD.z80View), whose kind
-// "md-z80" layouts and breakpoint owners keep.
+// open (`z80`); `bank`, when given, the state path of the bank the code comes from, shown
+// beside the disassembly; `pcBreak` and `stepBreak`, the machine's forms of a line's breakpoint
+// and of Step Z80's (the Mega Drive's `z80pc:` and `z80step`, the Master System's `pc:` and
+// `step`); and `head(z)`, when given, the rows under the bus's ([name, text]: the Master System's
+// code source) in place of the Mega Drive's bank window. The default export is the Mega Drive's
+// window (MD.z80View), whose kind "md-z80" layouts and breakpoint owners keep; web/sms-view.js's
+// SMS.z80View is the Master System's.
 
 import { MD, z80Html, dasmAround, hex, breakMenuHtml, bindBreakMenu } from "../md-view.js";
 
@@ -31,8 +36,9 @@ export function stepTitle(z) {
 const at = (o, path) => String(path).split(".").reduce((v, k) => (v === null || v === undefined ? undefined : v[k]), o);
 
 /** The Z80 window of a machine: `kind` (also the owner of its breakpoints), the desk `modes` it
- *  opens in, the view (`path`, `space`, optional `bank`, as above) and the "break on" menu. */
-export function z80Window({ kind, modes, path, space, bank = null, breakMenu }) {
+ *  opens in, the view (`path`, `space`, optional `bank`, `pcBreak`, `stepBreak` and `head`, as
+ *  above) and the "break on" menu. */
+export function z80Window({ kind, modes, path, space, bank = null, pcBreak = "z80pc:", stepBreak = "z80step", head = null, breakMenu }) {
   return {
     kind,
     title: "Z80",
@@ -45,15 +51,15 @@ export function z80Window({ kind, modes, path, space, bank = null, breakMenu }) 
       const $ = (id) => root.querySelector("#" + id);
       const body = $("dbgz80body");
       const S = () => ctx.session();
-      // z80pc breakpoints (4 hex digits), the menu's, Step Z80's one-shot
+      // line breakpoints (4 hex digits), the menu's, Step Z80's one-shot
       const bps = new Set(Array.isArray(ctx.state.bps) ? ctx.state.bps : []);
       let stepping = false, last = null;
       const menu = bindBreakMenu($("dbgz80break"), breakMenu, ctx.state.breaks, () => apply(), ctx.signal);
 
       const list = () => [
         ...menu.list(),
-        ...[...bps].map((a) => "z80pc:" + a),
-        ...(stepping ? ["z80step"] : []),
+        ...[...bps].map((a) => pcBreak + a),
+        ...(stepping ? [stepBreak] : []),
       ];
       const apply = () => S()?.setExtraBreakpoints(list(), kind);
 
@@ -66,7 +72,7 @@ export function z80Window({ kind, modes, path, space, bank = null, breakMenu }) 
         $("dbgz80step").title = stepTitle(z);
         const lines = dasmAround((a, n) => (n > 0 ? JSON.parse(dbg.z80_dasm(a, n, space)) : []), pc, BEFORE, LINES);
         const codeBank = bank === null ? undefined : at(s, bank);
-        body.innerHTML = z80Html(z, at(prev, path), lines, new Set([...bps].map((a) => parseInt(a, 16))), codeBank);
+        body.innerHTML = z80Html(z, at(prev, path), lines, new Set([...bps].map((a) => parseInt(a, 16))), codeBank, head?.(z));
       }
       const redraw = () => { if (last) draw(last.s, last.prev); };
 

@@ -1,7 +1,10 @@
 // Port 1's digital pad in the debugger: the keyboard, a gamepad and the on-screen buttons all
 // press it. The buttons are a mask, 1 = pressed, in the machine's own order: one table per
 // machine gives its buttons, keys, gamepad mapping and on-screen layout, and every function takes
-// the machine (`kind`, "psx" when left out) last.
+// the machine (`kind`, "psx" when left out) last. A machine whose buttons reach it on more than
+// one input port (the Master System's pad on port 0, Pause and Reset on port 2) says so in its
+// table's `ports`; one with a second pad (`pad2`) has it on the keyboard's second mapping and the
+// second gamepad, pad 1 then taking the first gamepad only.
 
 export const PADS = {
   // the PlayStation's digital pad: 16 bits in the order the pad sends them
@@ -75,10 +78,64 @@ export const PADS = {
     never: [],
     layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"], ["Fire", "FIRE", "Ctrl"]],
   },
+  // the Master System's pad (bits 0-5 of port 0 as crates/necro-vm/src/sms/io.rs takes them) and
+  // the console's Pause and Reset buttons (port 2's bits 0 and 1), as one mask
+  sms: {
+    buttons: ["Up", "Down", "Left", "Right", "1", "2", "Pause", "Reset"],
+    keys: { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
+      KeyZ: "1", KeyX: "2", Enter: "Pause", Backspace: "Reset" },
+    gamepad: ["1", "2", null, null, null, null, null, null, "Reset", "Pause", null, null,
+      "Up", "Down", "Left", "Right"],
+    never: [],
+    layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"],
+      ["1", "1", "Z"], ["2", "2", "X"], ["Pause", "Pause", "Enter"], ["Reset", "Reset", "⌫"]],
+    // [port, the mask's bits it takes, shifted down by]
+    ports: [[0, 0x3F, 0], [2, 0xC0, 6]],
+    // pad 2, on port 1: the same six buttons
+    pad2: {
+      port: 1, mask: 0x3F,
+      keys: { KeyI: "Up", KeyK: "Down", KeyJ: "Left", KeyL: "Right", KeyN: "1", KeyM: "2" },
+      layout: [["Up", "↑", "I"], ["Left", "←", "J"], ["Down", "↓", "K"], ["Right", "→", "L"], ["1", "1", "N"], ["2", "2", "M"]],
+    },
+  },
+  // the Game Gear: the same pad, Start for Pause (port 2's bit 0), no Reset and no second pad
+  gg: {
+    buttons: ["Up", "Down", "Left", "Right", "1", "2", "Start"],
+    keys: { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
+      KeyZ: "1", KeyX: "2", Enter: "Start" },
+    gamepad: ["1", "2", null, null, null, null, null, null, null, "Start", null, null,
+      "Up", "Down", "Left", "Right"],
+    never: [],
+    layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"],
+      ["1", "1", "Z"], ["2", "2", "X"], ["Start", "Start", "Enter"]],
+    ports: [[0, 0x3F, 0], [2, 0x40, 6]],
+  },
 };
 
 /** The bit of switch `label` of a machine's console switches (`PADS[kind].switches`). */
 export const switchBit = (label, kind) => PADS[kind]?.switches?.list.find(([l]) => l === label)?.[1] ?? 0;
+
+/** What pad 1's mask `held` (and pad 2's `held2`, for a machine that has one) send to the
+ *  machine: [[port, value]], one for each of its input ports (port 0 and the whole mask on a
+ *  machine with one). */
+export function portsOf(held, held2 = 0, kind = "psx") {
+  const pad = PADS[kind];
+  const out = (pad?.ports ?? [[0, 0xFFFFFFFF, 0]]).map(([port, mask, shift]) => [port, ((held & mask) >>> shift) >>> 0]);
+  if (pad?.pad2) out.push([pad.pad2.port, held2 & pad.pad2.mask]);
+  return out;
+}
+
+/** The mask of pad 1 (`which` 1) or pad 2 a machine's state holds: its `pad` (a number), or the
+ *  Master System's `{ pads, pause, reset, start }`. */
+export function heldOf(statePad, kind = "psx", which = 1) {
+  if (typeof statePad !== "object" || statePad === null) return which === 1 ? Number(statePad) || 0 : 0;
+  if (which === 2) return Number(statePad.pads?.[1]) || 0;
+  let m = Number(statePad.pads?.[0]) || 0;
+  if (kind === "gg") return m | (statePad.start ? bit("Start", kind) : 0);
+  if (statePad.pause) m |= bit("Pause", kind);
+  if (statePad.reset) m |= bit("Reset", kind);
+  return m;
+}
 
 /** The PlayStation's buttons and keys, as the module exported them before it knew other pads. */
 export const BUTTONS = PADS.psx.buttons;
@@ -107,8 +164,10 @@ export function heldNames(mask, kind = "psx") {
   return PADS[kind].buttons.filter((_, i) => mask & (1 << i)).join(" ") || "none";
 }
 
-export function padHtml(kind = "psx") {
-  return PADS[kind].layout.map(([b, label, key]) =>
+/** The on-screen pad's buttons: pad 1's, or (`which` 2) the second pad's, for a machine with one. */
+export function padHtml(kind = "psx", which = 1) {
+  const layout = which === 2 ? PADS[kind].pad2?.layout ?? [] : PADS[kind].layout;
+  return layout.map(([b, label, key]) =>
     `<button type="button" data-button="${b}" title="${b} (key ${key})">${label}</button>`).join("");
 }
 
@@ -119,30 +178,46 @@ export function drawPad(el, mask, kind = "psx") {
   }
 }
 
-// Tracks the keys and on-screen buttons held; `held()` adds the gamepads'.
+// Tracks the keys and on-screen buttons held; `held()` adds the gamepads'. With a second pad,
+// `held2()` is its mask: its keys, its on-screen buttons and the second gamepad, while `held()`
+// takes the first gamepad only.
 export function padInput(kind = "psx") {
-  const keymap = PADS[kind]?.keys ?? {}; // a machine without a pad (the Apple II) takes no key
-  let keys = 0, mouse = 0;
+  const keymap = PADS[kind]?.keys ?? {}, pad2 = PADS[kind]?.pad2; // a machine without a pad (the Apple II) takes no key
+  let keys = 0, mouse = 0, keys2 = 0, mouse2 = 0;
+  const set = (m, b, down) => (down ? m | bit(b, kind) : m & ~bit(b, kind));
   return {
-    /** Whether the key `code` is one of the pad's. */
-    has: (code) => code in keymap,
+    kind,
+    /** Whether the key `code` is one of the pad's (or pad 2's). */
+    has: (code) => code in keymap || !!pad2?.keys[code],
     key(code, down) {
       const b = keymap[code];
-      if (!b) return false;
-      keys = down ? keys | bit(b, kind) : keys & ~bit(b, kind);
+      if (b) {
+        keys = set(keys, b, down);
+        return true;
+      }
+      const b2 = pad2?.keys[code];
+      if (!b2) return false;
+      keys2 = set(keys2, b2, down);
       return true;
     },
-    mouse(name, down) {
-      mouse = down ? mouse | bit(name, kind) : mouse & ~bit(name, kind);
+    mouse(name, down, which = 1) {
+      if (which === 2) mouse2 = set(mouse2, name, down);
+      else mouse = set(mouse, name, down);
     },
     release() {
       keys = 0;
       mouse = 0;
+      keys2 = 0;
+      mouse2 = 0;
     },
     held(gamepads = []) {
       let m = keys | mouse;
-      for (const gp of gamepads) m |= gamepadButtons(gp, kind);
+      for (const gp of pad2 ? gamepads.slice(0, 1) : gamepads) m |= gamepadButtons(gp, kind);
       return m;
+    },
+    held2(gamepads = []) {
+      if (!pad2) return 0;
+      return (keys2 | mouse2 | gamepadButtons(gamepads[1], kind)) & pad2.mask;
     },
   };
 }
