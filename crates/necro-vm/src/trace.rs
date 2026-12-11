@@ -48,6 +48,18 @@ pub enum Lane {
     Ym,
     /// The SN76489 PSG.
     Psg,
+    /// The Amiga's copper: its instructions, and its WAITs while they hold.
+    Copper,
+    /// The Amiga's blitter: one run per blit.
+    Blitter,
+    /// The Amiga's custom registers: one point per write.
+    Custom,
+    /// Paula's audio channels: blocks, DMA on and off, direct-mode words.
+    Paula,
+    /// The Amiga's CIA-A (level 2: timers, TOD, the overlay, the LED, the fire buttons).
+    CiaA,
+    /// The Amiga's CIA-B (level 6: timers, TOD, the disk lines).
+    CiaB,
 }
 
 impl Lane {
@@ -83,6 +95,12 @@ impl Lane {
             Lane::Z80 => "Z80".into(),
             Lane::Ym => "YM".into(),
             Lane::Psg => "PSG".into(),
+            Lane::Copper => "copper".into(),
+            Lane::Blitter => "blitter".into(),
+            Lane::Custom => "custom".into(),
+            Lane::Paula => "Paula".into(),
+            Lane::CiaA => "CIA-A".into(),
+            Lane::CiaB => "CIA-B".into(),
         }
     }
     /// The lane of `lanes` called `s`.

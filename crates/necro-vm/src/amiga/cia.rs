@@ -51,6 +51,9 @@ pub struct Cia {
     /// What drives port A's and port B's pins from outside.
     pub pins_a: u8,
     pub pins_b: u8,
+    /// Not saved: the ICR bits the timers and TOD raised since the bus last took them, for the
+    /// CIA lanes.
+    pub events: u8,
 }
 
 impl Default for Cia {
@@ -77,6 +80,7 @@ impl Default for Cia {
             // and the fire buttons are released
             pins_a: 0xFF,
             pins_b: 0xFF,
+            events: 0,
         }
     }
 }
@@ -105,6 +109,7 @@ impl Cia {
             if counts {
                 if self.tb == 0 {
                     self.icr |= 2;
+                    self.events |= 2;
                     self.tb = self.tb_latch;
                     if self.crb & 0x08 != 0 {
                         self.crb &= !1;
@@ -119,6 +124,7 @@ impl Cia {
     fn count_a(&mut self) -> bool {
         if self.ta == 0 {
             self.icr |= 1;
+            self.events |= 1;
             self.ta = self.ta_latch;
             if self.cra & 0x08 != 0 {
                 self.cra &= !1;
@@ -139,6 +145,7 @@ impl Cia {
         self.tod = self.tod.wrapping_add(1) & 0xFF_FFFF;
         if self.tod == self.alarm {
             self.icr |= 4;
+            self.events |= 4;
         }
     }
 
@@ -315,6 +322,7 @@ impl Component for Cia {
         self.mask = r.u8();
         self.pins_a = r.u8();
         self.pins_b = r.u8();
+        self.events = 0;
     }
 }
 

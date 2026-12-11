@@ -2,10 +2,11 @@
 //! low-res pixel the beam is at (`frame`, `scanline`, `pixel`), the 68000 (`cpu`, the shape the
 //! Mega Drive gives too: `crate::m68k::state`), the text of a halt (`halted`), the beam, DMACON by
 //! name and the owner of the current colour clock, the copper (its PC, state and the position a
-//! WAIT waits for), the blitter (registers decoded, progress and the channel it runs next), Denise (BPLCON0-2 decoded,
-//! the display window, the fetch window, the 32 colours, the 8 sprites), Paula (INTENA and INTREQ
-//! by name, the 4 audio channels), both CIAs (ports, timers, TOD, ICR and mask), the overlay, the
-//! controllers, and the joystick's mask as a number (`pad`, what the session's pad reads).
+//! WAIT waits for), the blitter (registers decoded, progress and the channel it runs next),
+//! Denise (BPLCON0-2 decoded, the display window, the fetch window, the 32 colours, the 8
+//! sprites), Paula (INTENA and INTREQ by name, the 4 audio channels), both CIAs (ports, timers,
+//! TOD, ICR and mask), the overlay, the controllers, and the joystick's mask as a number (`pad`,
+//! what the session's pad reads).
 //!
 //! Every 68000 address is 24 bits, written as 6 hex digits; chip RAM pointers (19 bits) too.
 
@@ -49,13 +50,13 @@ fn bits(v: u32, names: &[&str]) -> String {
 }
 
 /// DMACON(R)'s bits by number.
-const DMACON_NAMES: [&str; 15] = [
+pub(super) const DMACON_NAMES: [&str; 15] = [
     "AUD0EN", "AUD1EN", "AUD2EN", "AUD3EN", "DSKEN", "SPREN", "BLTEN", "COPEN", "BPLEN", "DMAEN", "BLTPRI", "", "",
     "BZERO", "BBUSY",
 ];
 
 /// The 8520's interrupt sources (ICR and its mask) by bit.
-const ICR_NAMES: [&str; 5] = ["TA", "TB", "ALRM", "SP", "FLG"];
+pub(super) const ICR_NAMES: [&str; 5] = ["TA", "TB", "ALRM", "SP", "FLG"];
 
 fn copper_json(m: &Amiga) -> String {
     let c = &m.sys.agnus.copper;

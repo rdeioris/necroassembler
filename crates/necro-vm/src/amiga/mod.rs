@@ -12,13 +12,16 @@ pub mod custom;
 pub mod denise;
 pub mod hunks;
 pub mod input;
+pub mod lanes;
 pub mod paula;
 pub mod state;
 pub mod timing;
 
 pub use self::breakpoint::Breakpoint;
 pub use self::bus::{Happened, System};
+pub use self::lanes::lanes;
 
+use self::agnus::blitter::blit_text;
 use self::paula::int::NAMES;
 use self::timing::SAMPLE_TICKS;
 use crate::m68k::M68k;
@@ -47,6 +50,9 @@ pub struct Amiga {
     /// Input changes since the last tick, for the pad lane: not saved. At most `PAD_NOTES`: a
     /// host that sends input without ticking keeps only the latest.
     pad_notes: Vec<String>,
+    /// The tick the running blit's BLTSIZE was written on, the key of its run on the blitter
+    /// lane: not saved (a restore starts the run again).
+    blit_from: u64,
 }
 
 impl Amiga {
@@ -65,6 +71,7 @@ impl Amiga {
             stop: None,
             sample: None,
             pad_notes: vec![],
+            blit_from: 0,
         })
     }
 
@@ -78,6 +85,21 @@ impl Amiga {
             for name in NAMES.iter().enumerate().filter(|(i, _)| bits >> i & 1 != 0).map(|(_, n)| n) {
                 trace.point(Lane::Irq, cycle, "int", || format!("{name} {what}"));
             }
+        }
+    }
+
+    /// The lanes the 68000's clock may add to: a point on the custom lane for a register written
+    /// on this tick (by the 68000 or the copper), and the blit's run, from its BLTSIZE write to
+    /// its last D write.
+    fn trace_writes(&self, trace: &mut Trace, cycle: u64) {
+        let h = &self.sys.happened;
+        if let Some(w) = h.custom_write {
+            trace.point(Lane::Custom, cycle, "custom", || w.text());
+        }
+        let b = &self.sys.agnus.blitter;
+        if b.busy || h.dma_write.is_some() {
+            let size = (b.height & 0x3FF) << 6 | b.width & 63;
+            trace.span(Lane::Blitter, cycle, "blit", self.blit_from, || blit_text(b.con0, b.con1, size));
         }
     }
 
@@ -111,6 +133,12 @@ impl Machine for Amiga {
         self.cpu.tick(&mut self.sys, trace, c);
         self.sys.trace_slot(trace);
         self.int_points(trace, c);
+        if self.sys.happened.blit.is_some() {
+            self.blit_from = c;
+        }
+        if trace.enabled {
+            self.trace_writes(trace, c);
+        }
         // the tick the 68000 halts (a double bus fault) stops the run; later ticks do nothing
         if let Some(why) = &self.cpu.halted {
             self.stop = Some(Stop::Error(why.clone()));
@@ -164,6 +192,7 @@ impl Machine for Amiga {
         self.sys.restore(r);
         self.stop = None;
         self.sample = None;
+        self.blit_from = self.cycle;
     }
 
     /// Chip RAM, Agnus's slot map, then Denise's frame buffer.
@@ -296,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn each_cck_is_one_run_on_the_slots_lane_with_the_68000s_free_cycles_as_cpu() {
+    fn the_slots_lane_has_one_run_per_dma_cck_and_one_per_stretch_the_68000_shares() {
         // SSP 80000h, PC FC0010h: clear OVL, then read chip RAM forever
         let mut rom = vec![0u8; 256 * 1024];
         rom[0..8].copy_from_slice(&[0, 8, 0, 0, 0, 0xFC, 0, 0x10]);
@@ -315,7 +344,9 @@ mod tests {
         }
         let slots: Vec<_> = t.runs.iter().filter(|r| r.lane == Lane::Slots).collect();
         assert!(slots.iter().all(|r| r.from % 2 == 0), "a run starts with its CCK");
-        assert!(slots.iter().any(|r| r.text == "CPU"));
+        assert!(slots.iter().any(|r| r.kind == "cpu" && r.text == "CPU and free" && r.to - r.from + 1 > 2));
+        assert!(slots.iter().filter(|r| r.kind == "dma").all(|r| r.to - r.from + 1 == 2), "a DMA CCK is a run");
+        assert!(slots.len() < 1000 / 4, "{} runs in 1000 CCKs", slots.len());
         let cpu = (0..SLOT_MAP).filter(|&i| m.sys.agnus.slots.read8(i) == Owner::Cpu.code()).count();
         assert!(cpu > 50, "{cpu} CCKs of the 68000's in the slot map");
     }
@@ -363,6 +394,41 @@ handler:
         move.w  #$0008,$DFF09C          ; clear PORTS
         rte
 ";
+
+    /// Clears OVL, starts CIA-A's timer A one-shot with a latch of 5, and reads the ICR until it
+    /// reads a request.
+    const CIA_ROM: &str = "
+        .org    $FC0000, $FFFFFF
+        dc.l    $80000, reset
+reset:  move.b  #3,$BFE201              ; OVL and LED are outputs
+        move.b  #2,$BFE001              ; OVL = 0, LED off
+        move.b  #5,$BFE401              ; timer A: 5 E clocks
+        move.b  #0,$BFE501
+        move.b  #$19,$BFEE01            ; CRA: load, one-shot, start
+.poll:  move.b  $BFED01,d0
+        beq.s   .poll
+.done:  bra.s   .done
+";
+
+    #[test]
+    fn the_cia_lanes_show_port_writes_underflows_and_icr_reads() {
+        let mut m = Amiga::new(&assemble_rom(CIA_ROM)).unwrap();
+        let mut t = Trace::on();
+        for _ in 0..2000 {
+            m.tick(&mut t);
+        }
+        let points = |lane| t.points.iter().filter(move |p| p.lane == lane);
+        let find = |text: &str| points(Lane::CiaA).find(|p| p.text == text).map(|p| p.cycle);
+        let pra = points(Lane::CiaA).find(|p| p.kind == "port").expect("a port write");
+        assert_eq!(pra.text, "PRA = 02 (OVL off, LED off)");
+        let start = find("CRA = 19").expect("CRA written");
+        let underflow = find("timer A underflow").expect("an underflow");
+        assert!(underflow > start && underflow - start < 100, "{start} -> {underflow}");
+        let read = find("ICR read: TA").expect("the ICR read with TA");
+        assert!(read > underflow);
+        assert!(points(Lane::CiaA).any(|p| p.text == "ICR read: none"), "read before the underflow");
+        assert_eq!(points(Lane::CiaB).count(), 0, "CIA-B is not touched");
+    }
 
     #[test]
     fn a_cia_timer_interrupts_the_68000_at_level_2() {

@@ -18,6 +18,7 @@
 //! After a WAIT matches the copper's next fetch comes `COPPER_WAKE` CCKs later. COPJMP1 and
 //! COPJMP2 restart it at COP1LC or COP2LC, and so does the start of every frame, at COP1LC.
 
+use super::super::custom;
 use super::super::set_half;
 use super::super::timing::{CHIP_MASK, COPPER_WAKE};
 use crate::mem::be16;
@@ -168,6 +169,29 @@ impl Copper {
     }
 }
 
+/// An instruction as the copper lane names it: "MOVE COLOR00=0F00", "WAIT v=2C h=06",
+/// "WAIT v=2C h=06 blitter" (BFD clear), "SKIP v=40 h=00". The masks follow as "mask v=.. h=.."
+/// when they leave out a bit the position has.
+pub fn copper_text(ir1: u16, ir2: u16) -> String {
+    if ir1 & 1 == 0 {
+        let reg = ir1 & 0x1FE;
+        return match custom::reg(reg) {
+            Some(r) => format!("MOVE {}={ir2:04X}", r.name),
+            None => format!("MOVE {reg:03X}={ir2:04X}"),
+        };
+    }
+    let op = if ir2 & 1 == 0 { "WAIT" } else { "SKIP" };
+    let mut s = format!("{op} v={:02X} h={:02X}", ir1 >> 8, ir1 & 0xFE);
+    let (vm, hm) = (0x80 | (ir2 >> 8 & 0x7F), ir2 & 0xFE);
+    if ir1 >> 8 & !vm != 0 || ir1 & 0xFE & !hm != 0 {
+        s += &format!(" mask v={vm:02X} h={hm:02X}");
+    }
+    if ir2 & 0x8000 == 0 {
+        s += " blitter";
+    }
+    s
+}
+
 impl Component for Copper {
     fn save(&self, w: &mut Writer) {
         w.u32(self.lc1);
@@ -211,6 +235,15 @@ mod tests {
         // BFD clear: the blitter must be finished too
         assert!(!Copper::matches(0x2D, 0x00, 0x2C41, 0x7FFE, true));
         assert!(Copper::matches(0x2D, 0x00, 0x2C41, 0xFFFE, true));
+    }
+
+    #[test]
+    fn the_copper_lane_names_moves_waits_and_skips() {
+        assert_eq!(copper_text(0x0180, 0x0F00), "MOVE COLOR00=0F00");
+        assert_eq!(copper_text(0x2C07, 0xFFFE), "WAIT v=2C h=06");
+        assert_eq!(copper_text(0x2C07, 0x7FFE), "WAIT v=2C h=06 blitter");
+        assert_eq!(copper_text(0x4001, 0xFF01), "SKIP v=40 h=00");
+        assert_eq!(copper_text(0x0F41, 0x8F00), "WAIT v=0F h=40 mask v=8F h=00", "every 16th line");
     }
 
     #[test]

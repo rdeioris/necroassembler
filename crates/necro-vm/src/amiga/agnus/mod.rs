@@ -36,7 +36,7 @@ pub mod sprites;
 
 use super::paula::int;
 use super::timing::{
-    AUDIO_SLOTS, CCKS_PER_LINE, DISK_SLOTS, LINES_LONG, LINES_SHORT, REFRESH_SLOTS, SLOT_MAP, VBLANK_LINES,
+    AUDIO_SLOTS, CCKS_PER_LINE, CHIP_MASK, DISK_SLOTS, LINES_LONG, LINES_SHORT, REFRESH_SLOTS, SLOT_MAP, VBLANK_LINES,
 };
 use crate::{Component, PagedMem, Reader, Writer};
 use bitplanes::Bitplanes;
@@ -193,6 +193,9 @@ pub struct Events {
     pub copper_fetch: Option<u32>,
     /// The copper's MOVE: the custom register and the value, for the bus to write.
     pub copper_move: Option<(u16, u16)>,
+    /// The copper ran an instruction (a MOVE written, a WAIT armed, a SKIP decided; not one a
+    /// SKIP skipped) on this CCK, its last: the address of its first word, IR1 and IR2.
+    pub copper_done: Option<(u32, u16, u16)>,
 }
 
 pub struct Agnus {
@@ -269,10 +272,15 @@ impl Agnus {
                 events.spr = Some((n, reg, word));
             }
             Owner::Copper => {
-                if self.copper.state == CopState::Fetch1 {
-                    events.copper_fetch = Some(self.copper.pc);
+                let c = &mut self.copper;
+                if c.state == CopState::Fetch1 {
+                    events.copper_fetch = Some(c.pc);
                 }
-                events.copper_move = self.copper.cycle(chip, self.v, self.h, self.blitter.busy);
+                let runs = c.state == CopState::Fetch2 && !c.skip;
+                events.copper_move = c.cycle(chip, self.v, self.h, self.blitter.busy);
+                if runs {
+                    events.copper_done = Some((c.pc.wrapping_sub(4) & CHIP_MASK, c.ir1, c.ir2));
+                }
             }
             Owner::Blitter => {
                 if self.blitter.cycle_with(chip, &mut events.dma_write) {

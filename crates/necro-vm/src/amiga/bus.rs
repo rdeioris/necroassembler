@@ -24,13 +24,15 @@
 //! lines up with the CCKs is an ESTIMATE (vAmiga, Task 24). The ROM and addresses nothing answers
 //! never wait.
 
-use super::agnus::{Agnus, Events, Owner};
-use super::cia::Cia;
+use super::agnus::copper::{copper_text, CopState};
+use super::agnus::{dmacon, Agnus, Events, Owner};
+use super::cia::{Cia, PRA, PRB};
 use super::custom::{self, Dir};
 use super::denise::Denise;
 use super::input::Input;
-use super::paula::Paula;
-use super::timing::{CHIP_RAM, E_DIV, E_MIN_WAIT, E_SYNC, TICKS_PER_CCK};
+use super::paula::{int, Paula};
+use super::state::{DMACON_NAMES, ICR_NAMES};
+use super::timing::{CHIP_MASK, CHIP_RAM, E_DIV, E_MIN_WAIT, E_SYNC, TICKS_PER_CCK};
 use crate::m68k::bus::{Access, CpuBus, Kind, Reply};
 use crate::m68k::causes::{
     AUDIO_DMA, BITPLANE_DMA, BLITTER, CHIP_REFRESH, COPPER, DISK_DMA, EVEN_CYCLE, E_CLOCK, SPRITE_DMA,
@@ -43,10 +45,61 @@ use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 pub struct CustomWrite {
     /// The register's offset from $DFF000 (even, $000-$1FE).
     pub offset: u16,
+    /// The value written.
     pub value: u16,
     /// Written by a copper MOVE, not the 68000.
     pub by_copper: bool,
 }
+
+/// BPLCON0's flags by bit number (the plane count, bits 14-12, aside).
+const BPLCON0_BITS: [(u16, &str); 8] =
+    [(15, "HIRES"), (11, "HAM"), (10, "DBLPF"), (9, "COLOR"), (8, "GAUD"), (3, "LPEN"), (2, "LACE"), (1, "ERSY")];
+
+/// The names of the bits of `v` set, from the highest: `names[i]` is bit i's (an empty name is
+/// skipped).
+fn bit_names(v: u16, names: &[&str]) -> String {
+    let set = (0..names.len()).rev().filter(|&i| v >> i & 1 != 0 && !names[i].is_empty());
+    set.map(|i| names[i]).collect::<Vec<_>>().join(" ")
+}
+
+impl CustomWrite {
+    /// The write as the custom lane names it: DMACON, INTENA and INTREQ by bit
+    /// ("DMACON set DMAEN BPLEN COPEN"), BPLCON0 decoded ("BPLCON0 = 1200 (1 plane, COLOR)"),
+    /// any other register "COLOR00 = 0F00"; " (copper)" follows a copper MOVE's.
+    pub fn text(&self) -> String {
+        let name = custom::reg(self.offset).map_or("?", |r| r.name);
+        let v = self.value;
+        let set = if v & 0x8000 != 0 { "set" } else { "clear" };
+        let mut intena = int::NAMES.to_vec();
+        intena.push("INTEN");
+        let s = match self.offset {
+            0x096 => format!("{name} {set} {}", bit_names(v & dmacon::WRITABLE, &DMACON_NAMES)),
+            0x09A => format!("{name} {set} {}", bit_names(v, &intena)),
+            0x09C => format!("{name} {set} {}", bit_names(v, &int::NAMES)),
+            0x100 => {
+                let planes = match v >> 12 & 7 {
+                    1 => "1 plane".to_string(),
+                    n => format!("{n} planes"),
+                };
+                let flags = BPLCON0_BITS.iter().filter(|(b, _)| v >> b & 1 != 0).map(|(_, n)| format!(", {n}"));
+                format!("{name} = {v:04X} ({planes}{})", flags.collect::<String>())
+            }
+            _ => format!("{name} = {v:04X}"),
+        };
+        let s = s.trim_end().to_string();
+        if self.by_copper {
+            s + " (copper)"
+        } else {
+            s
+        }
+    }
+}
+
+/// The CIA registers' names (A11-A8).
+const CIA_REGS: [&str; 16] = [
+    "PRA", "PRB", "DDRA", "DDRB", "TALO", "TAHI", "TBLO", "TBHI", "TODLO", "TODMID", "TODHI", "unused", "SDR", "ICR",
+    "CRA", "CRB",
+];
 
 /// What the last tick did that breakpoints look at.
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
@@ -57,10 +110,11 @@ pub struct Happened {
     pub write: Option<(u32, u32)>,
     /// An access nothing answered properly, described.
     pub unmapped: Option<String>,
-    /// A custom register written: its offset, the value and the writer. One field is enough because at most one custom
-    /// write happens per tick: the copper writes only on its own (even) CCK, which the 68000
-    /// cannot take, and the 68000 is answered only on the first tick of a CCK; the blitter writes
-    /// chip RAM, never a custom register. Keep it that way, or make this a list.
+    /// A custom register written: its offset, the value and the writer. One field is enough
+    /// because at most one custom write happens per tick: the copper writes only on its own
+    /// (even) CCK, which the 68000 cannot take, and the 68000 is answered only on the first tick
+    /// of a CCK; the blitter writes chip RAM, never a custom register. Keep it that way, or make
+    /// this a list.
     pub custom_write: Option<CustomWrite>,
     /// Paula's sources requested (INTREQ bits that went from clear to set).
     pub int_set: u16,
@@ -150,8 +204,9 @@ impl System {
     /// goes to Denise's BPLxDAT, and whose audio slot's word to Paula's channel, whose state
     /// machines then run; Denise, one pixel a tick after Agnus (and after the copper's
     /// MOVE, which it sees on the tick it lands); and Paula, which takes the
-    /// CIAs' /IRQ lines. The line is traced on every tick; the slot's owner is traced by
-    /// `trace_slot`, after the 68000's clock, which may take a free CCK.
+    /// CIAs' /IRQ lines. The line is traced on every tick, and so is a copper WAIT that holds;
+    /// the copper's instructions and the CIAs' timer underflows and alarms are points. The slot's
+    /// owner is traced by `trace_slot`, after the 68000's clock, which may take a free CCK.
     pub fn chipset(&mut self, trace: &mut Trace) {
         let before = self.paula.intreq;
         // the 68000 was waiting for the chip bus on the last tick; cleared here so that a wait an
@@ -164,6 +219,14 @@ impl System {
         if self.cycle % TICKS_PER_CCK == 0 {
             let mut ev = Events::default();
             self.agnus.cck(cpu_wants, self.paula.audio_wants(), &mut self.chip, &mut ev);
+            if let Some((_, ir1, ir2)) = ev.copper_done {
+                let kind = match (ir1 & 1, ir2 & 1) {
+                    (0, _) => "MOVE",
+                    (_, 0) => "WAIT",
+                    _ => "SKIP",
+                };
+                trace.point(Lane::Copper, self.cycle, kind, || copper_text(ir1, ir2));
+            }
             self.paula.request(ev.request);
             self.happened.int_requested |= ev.request;
             // an audio slot's word goes straight to Paula's latch, not through `custom[]`
@@ -198,35 +261,111 @@ impl System {
         self.denise.tick(a.v, a.h, self.cycle % TICKS_PER_CCK != 0, a.lof);
         let (c, a) = (self.cycle, &self.agnus);
         trace.span(Lane::Line, c, Agnus::line_kind(a.v), a.v as u64, || format!("line {}", a.v));
+        if trace.enabled && a.copper.state == CopState::Waiting {
+            let (at, ir1, ir2) = (a.copper.pc.wrapping_sub(4) & CHIP_MASK, a.copper.ir1, a.copper.ir2);
+            trace.span(Lane::Copper, c, "waiting", at as u64, || copper_text(ir1, ir2));
+        }
+        if self.cia_a.events | self.cia_b.events != 0 {
+            self.cia_events(trace);
+        }
         self.cia_a.pins_a = self.input.fire_bits();
         self.paula.tick(self.cia_a.irq(), self.cia_b.irq());
         self.int_changed(before);
     }
 
+    /// The CIAs' timer underflows and TOD alarms since the last tick, as points on their lanes.
+    #[cold]
+    fn cia_events(&mut self, trace: &mut Trace) {
+        for (lane, cia) in [(Lane::CiaA, &mut self.cia_a), (Lane::CiaB, &mut self.cia_b)] {
+            let ev = std::mem::take(&mut cia.events);
+            for (bit, kind, text) in [
+                (1, "underflow", "timer A underflow"),
+                (2, "underflow", "timer B underflow"),
+                (4, "alarm", "TOD alarm"),
+            ] {
+                if ev & bit != 0 {
+                    trace.point(lane, self.cycle, kind, || text.into());
+                }
+            }
+        }
+    }
+
     /// Paula's channels for this CCK, after Agnus's audio slot: their state machines, the AUDx
-    /// requests, and a point on the audio lane for each block that starts.
+    /// requests, and points on the Paula lane for each block that starts, each channel whose DMA
+    /// went on or off and each direct-mode word written since the last CCK.
     fn audio(&mut self, trace: &mut Trace) {
         let mut req = 0;
         self.paula.audio_cck(self.agnus.dmacon, &mut req);
         self.paula.request(req);
         self.happened.int_requested |= req;
-        let blocks = std::mem::take(&mut self.paula.blocks);
-        for n in (0..4).filter(|n| blocks >> n & 1 != 0) {
-            let c = &self.paula.ch[n];
-            let words = if c.len == 0 { 0x1_0000 } else { c.len as u32 };
-            trace.point(Lane::Audio, self.cycle, "block", || {
-                format!("ch{n} block {:06X}, {words} words, period {}", c.pt, c.per)
-            });
+        let p = &mut self.paula;
+        let blocks = std::mem::take(&mut p.blocks);
+        let (on, off) = (std::mem::take(&mut p.dma_on), std::mem::take(&mut p.dma_off));
+        let direct = std::mem::take(&mut p.direct);
+        if !trace.enabled {
+            return;
+        }
+        let c = self.cycle;
+        for n in 0..4 {
+            if off >> n & 1 != 0 {
+                trace.point(Lane::Paula, c, "off", || format!("ch{n} off"));
+            }
+            if on >> n & 1 != 0 {
+                trace.point(Lane::Paula, c, "on", || format!("ch{n} on"));
+            }
+            if let Some(w) = direct[n] {
+                trace.point(Lane::Paula, c, "dat", || format!("ch{n} AUD{n}DAT {w:04X}"));
+            }
+            if blocks >> n & 1 != 0 {
+                let ch = &p.ch[n];
+                let words = if ch.len == 0 { 0x1_0000 } else { ch.len as u32 };
+                trace.point(Lane::Paula, c, "block", || {
+                    format!("ch{n} block {:06X}, {words} words, period {}", ch.pt, ch.per)
+                });
+            }
         }
     }
 
-    /// The CCK's owner on the slots lane, once the 68000 has had its clock: one run a CCK.
+    /// The CCK's owner on the slots lane, once the 68000 has had its clock: one run for each CCK
+    /// a DMA channel has, one for each stretch of CCKs the 68000 took or left free between them.
     pub fn trace_slot(&self, trace: &mut Trace) {
-        let o = self.agnus.owner;
-        // TODO(Task 18): while the 68000 is busy its CCKs alternate with free ones, so this makes
-        // one heap-allocated run per CCK, which adds up over a long traced replay: consider
-        // coalescing them (one run for a stretch of the line, say) when the lanes are reworked
-        trace.span(Lane::Slots, self.cycle, "slot", o.code() as u64, || o.name());
+        match self.agnus.owner {
+            Owner::Free | Owner::Cpu => trace.span(Lane::Slots, self.cycle, "cpu", u64::MAX, || "CPU and free".into()),
+            o => trace.span(Lane::Slots, self.cycle, "dma", self.cycle / TICKS_PER_CCK, || o.name()),
+        }
+    }
+
+    /// A CIA access the 68000 makes, on the CIA lanes: an ICR read, with the requests it reads
+    /// (and clears); a port write, decoded for CIA-A's PRA; any other register written.
+    fn trace_cia(&self, trace: &mut Trace, addr: u32, byte: bool, kind: Kind, value: u16) {
+        let reg = cia_reg(addr);
+        let (hi, lo) = Self::cia_sides(addr, byte);
+        let w = if byte { (value & 0xFF) * 0x101 } else { value };
+        for (side, lane, cia, v) in
+            [(hi, Lane::CiaB, &self.cia_b, (w >> 8) as u8), (lo, Lane::CiaA, &self.cia_a, w as u8)]
+        {
+            if !side {
+                continue;
+            }
+            let name = CIA_REGS[reg as usize];
+            match kind {
+                Kind::Write if reg == PRA && lane == Lane::CiaA => {
+                    let ovl = if v & 1 != 0 { "on" } else { "off" };
+                    let led = if v & 2 != 0 { "off" } else { "on" };
+                    trace.point(lane, self.cycle, "port", || format!("PRA = {v:02X} (OVL {ovl}, LED {led})"));
+                }
+                Kind::Write if reg == PRA || reg == PRB => {
+                    trace.point(lane, self.cycle, "port", || format!("{name} = {v:02X}"))
+                }
+                Kind::Write => trace.point(lane, self.cycle, "reg", || format!("{name} = {v:02X}")),
+                _ if reg == 0xD => {
+                    let r = cia.peek(reg) as u16 & 0x1F;
+                    let names = if r == 0 { "none".to_string() } else { bit_names(r, &ICR_NAMES) };
+                    trace.point(lane, self.cycle, "icr", || format!("ICR read: {names}"));
+                }
+                _ => {}
+            }
+        }
     }
 
     /// The access goes over the chip bus: chip RAM (not the ROM the overlay shows there to reads)
@@ -433,7 +572,11 @@ impl System {
                     self.happened.int_requested |= v & 0x3FFF;
                 }
             }
-            0x096 => self.agnus.write_dmacon(v),
+            0x096 => {
+                let before = self.agnus.dmacon;
+                self.agnus.write_dmacon(v);
+                self.paula.dma_changed(before, self.agnus.dmacon);
+            }
             0x02A => self.agnus.write_vposw(v),
             0x02E => self.agnus.copper.danger = v & 2 != 0, // COPCON: CDANG
             0x080..=0x087 => self.agnus.copper.write_lc((offset - 0x080) as u8 / 4 + 1, offset & 2 != 0, v),
@@ -489,7 +632,14 @@ impl System {
             0x034 => self.input.potgo = v,
             0x036 => self.input.joytest(v),
             // AUDxLCH, AUDxLCL, AUDxLEN, AUDxPER, AUDxVOL, AUDxDAT: 16 bytes a channel
-            0x0A0..=0x0DF => self.paula.write_audio((offset - 0x0A0) as usize / 16, (offset & 15) / 2, v),
+            0x0A0..=0x0DF => {
+                let (n, reg) = ((offset - 0x0A0) as usize / 16, (offset & 15) / 2);
+                self.paula.write_audio(n, reg, v);
+                let on = self.agnus.dmacon & dmacon::DMAEN != 0 && self.agnus.dmacon >> n & 1 != 0;
+                if reg == 5 && !on {
+                    self.paula.direct[n] = Some(v);
+                }
+            }
             _ => {}
         }
         self.int_changed(before);
@@ -497,7 +647,7 @@ impl System {
 }
 
 impl CpuBus for System {
-    fn access(&mut self, a: &Access, _trace: &mut Trace, _cycle: u64) -> Reply {
+    fn access(&mut self, a: &Access, trace: &mut Trace, _cycle: u64) -> Reply {
         let addr = a.addr & 0xFF_FFFF;
         if a.kind == Kind::Iack || matches!(addr, 0xA0_0000..=0xBF_FFFF) {
             // the 68000's bus cycle is asynchronous: the CIA answers on the E clock, and so does
@@ -507,6 +657,9 @@ impl CpuBus for System {
                 return Reply::Wait(E_CLOCK);
             }
             self.cia_since = None;
+            if trace.enabled && a.kind != Kind::Iack {
+                self.trace_cia(trace, addr, a.byte, a.kind, a.value);
+            }
         } else if self.on_chip_bus(addr, a.kind) {
             if let Some(cause) = self.chip_bus_busy() {
                 if cause == BLITTER && self.cycle % TICKS_PER_CCK == 0 {
@@ -733,6 +886,18 @@ mod tests {
     }
 
     #[test]
+    fn the_custom_lane_decodes_dmacon_intena_intreq_and_bplcon0() {
+        let text = |offset, value, by_copper| CustomWrite { offset, value, by_copper }.text();
+        assert_eq!(text(0x096, 0x8380, false), "DMACON set DMAEN BPLEN COPEN");
+        assert_eq!(text(0x096, 0x7FFF, false).split(' ').count(), 2 + 11, "the writable bits only");
+        assert_eq!(text(0x09A, 0xC020, false), "INTENA set INTEN VERTB");
+        assert_eq!(text(0x09C, 0x0020, true), "INTREQ clear VERTB (copper)");
+        assert_eq!(text(0x100, 0x1200, true), "BPLCON0 = 1200 (1 plane, COLOR) (copper)");
+        assert_eq!(text(0x100, 0xD204, false), "BPLCON0 = D204 (5 planes, HIRES, COLOR, LACE)");
+        assert_eq!(text(0x180, 0x0F00, true), "COLOR00 = 0F00 (copper)");
+    }
+
+    #[test]
     fn agnus_is_saved_and_restored_and_traced() {
         let mut sys = System::new(&rom());
         sys.agnus.write_dmacon(0x8210);
@@ -756,7 +921,7 @@ mod tests {
         let slots = texts(Lane::Slots);
         assert_eq!(
             &slots[..4],
-            &["refresh", "free", "refresh", "free"],
+            &["refresh", "CPU and free", "refresh", "CPU and free"],
             "the beam starts at h = 0: the first CCK is h = 1"
         );
         let refresh = t.runs.iter().find(|r| r.lane == Lane::Slots && r.text == "refresh").unwrap();
@@ -1167,7 +1332,18 @@ mod tests {
         assert_eq!(fetched, [0x0F, 227 + 0x0F, 2 * 227 + 0x0F], "one word a line, in channel 1's slot");
         assert_eq!((sys.paula.ch[1].pt, sys.paula.ch[1].dat), (0x12006, 0x0506));
         assert_eq!(sys.paula.intreq, int::AUD1, "the block started");
-        let points: Vec<_> = t.points.iter().filter(|p| p.lane == Lane::Audio).map(|p| p.text.clone()).collect();
-        assert_eq!(points, ["ch1 block 012000, 4 words, period 428"]);
+        let points: Vec<_> = t.points.iter().filter(|p| p.lane == Lane::Paula).map(|p| p.text.clone()).collect();
+        assert_eq!(points, ["ch1 on", "ch1 block 012000, 4 words, period 428"]);
+        assert!(!t.points.iter().any(|p| p.lane == Lane::Audio), "the Audio lane is the waveform");
+        // its DMA off, then a word written by the 68000: direct mode
+        sys.write_custom(0x096, 0x0002, false);
+        sys.write_custom(0x0BA, 0x7F80, false);
+        let mut t = Trace::on();
+        for c in 2 * 227 * 3..2 * 227 * 3 + 2 {
+            sys.cycle = c;
+            sys.chipset(&mut t);
+        }
+        let points: Vec<_> = t.points.iter().map(|p| (p.lane, p.kind, p.text.as_str())).collect();
+        assert_eq!(points, [(Lane::Paula, "off", "ch1 off"), (Lane::Paula, "dat", "ch1 AUD1DAT 7F80")]);
     }
 }

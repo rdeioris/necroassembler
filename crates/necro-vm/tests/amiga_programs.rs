@@ -574,3 +574,60 @@ fn breakpoints_stop_on_paula_sources_copper_fetches_blits_and_lines() {
     assert!(s.contains(r#""busy":true"#) && s.contains(r#""use":"D""#), "{s}");
     assert!(s.contains(r#""channel":"D""#) || s.contains(r#""channel":"-""#), "{s}");
 }
+
+#[test]
+fn the_lanes_show_the_copper_the_custom_registers_and_paula() {
+    use necro_vm::amiga::timing::TICKS_PER_FRAME;
+    use necro_vm::Lane;
+    let mut m = run_frames("examples/amiga/copperlist.s", 2);
+    let mut t = Trace::on();
+    for _ in 0..TICKS_PER_FRAME {
+        m.tick(&mut t);
+    }
+    let points = |t: &Trace, lane| t.points.iter().filter(|p| p.lane == lane).cloned().collect::<Vec<_>>();
+    let copper = points(&t, Lane::Copper);
+    assert!(copper.iter().any(|p| p.kind == "MOVE" && p.text.starts_with("MOVE COLOR00=")), "{copper:?}");
+    assert!(copper.iter().any(|p| p.kind == "WAIT"), "{copper:?}");
+    assert!(t.runs.iter().any(|r| r.lane == Lane::Copper && r.kind == "waiting"));
+    let custom = points(&t, Lane::Custom);
+    assert!(custom.iter().any(|p| p.text.starts_with("COLOR00 = ") && p.text.ends_with(" (copper)")), "{custom:?}");
+
+    let mut m = Amiga::new(&boot_rom(&assemble_amiga("examples/amiga/audio.s"))).unwrap();
+    let mut t = Trace::on();
+    for _ in 0..3 * TICKS_PER_FRAME {
+        m.tick(&mut t);
+    }
+    let paula = points(&t, Lane::Paula);
+    assert!(paula.iter().any(|p| p.kind == "block" && p.text.starts_with("ch0 block ")), "{paula:?}");
+    assert!(paula.iter().any(|p| p.kind == "on" && p.text == "ch0 on"), "{paula:?}");
+    assert!(!t.points.iter().any(|p| p.lane == Lane::Audio) && !t.runs.iter().any(|r| r.lane == Lane::Audio));
+}
+
+#[test]
+fn a_blit_is_one_run_on_the_blitter_lane_from_bltsize_to_its_last_d_write() {
+    use necro_vm::Lane;
+    let mut m = Amiga::new(&boot_rom(&assemble_amiga("examples/amiga/blitter.s"))).unwrap();
+    let mut t = Trace::on();
+    let (mut started, mut last_d) = (None, None);
+    for _ in 0..necro_vm::amiga::timing::TICKS_PER_FRAME * 10 {
+        let c = m.cycle();
+        m.tick(&mut t);
+        assert_eq!(m.halted(), None);
+        if m.sys.happened.blit.is_some() {
+            started = Some(c);
+        }
+        if m.sys.happened.dma_write.is_some() {
+            last_d = Some(c);
+        }
+        if started.is_some() && !m.sys.agnus.blitter.busy {
+            break;
+        }
+    }
+    let blits: Vec<_> = t.runs.iter().filter(|r| r.lane == Lane::Blitter).collect();
+    assert_eq!(blits.len(), 1, "{blits:?}");
+    let b = blits[0];
+    assert_eq!((b.kind, b.text.as_str()), ("blit", "D lf=00 20x768 asc"), "the clear");
+    assert_eq!((Some(b.from), Some(b.to)), (started, last_d));
+    let bltsize = t.points.iter().find(|p| p.lane == Lane::Custom && p.text.starts_with("BLTSIZE = ")).unwrap();
+    assert_eq!(bltsize.cycle, b.from);
+}

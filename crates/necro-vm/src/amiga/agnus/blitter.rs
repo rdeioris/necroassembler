@@ -99,6 +99,39 @@ pub const SIGN: u16 = 1 << 6;
 /// HRM gives only the total, eight ticks a pixel (vAmiga, Task 24).
 pub const LINE_PATTERN: &str = "C-D-";
 
+/// A blit as the blitter lane names it, from BLTCON0, BLTCON1 and BLTSIZE:
+/// "ABCD lf=CA 2x3 asc", "AD lf=F0 20x768 desc fill incl", "line octant 3 x16". An area blit's
+/// shifts follow as "ash=N", "bsh=N" when they are not 0.
+pub fn blit_text(con0: u16, con1: u16, size: u16) -> String {
+    let height = match size >> 6 {
+        0 => 1024,
+        h => h,
+    };
+    if con1 & LINE != 0 {
+        return format!("line octant {} x{height}", con1 >> 2 & 7);
+    }
+    let width = match size & 63 {
+        0 => 64,
+        w => w,
+    };
+    let chans: String = "ABCD".chars().enumerate().filter(|(i, _)| con0 >> (11 - i) & 1 != 0).map(|(_, c)| c).collect();
+    let chans = if chans.is_empty() { "-".to_string() } else { chans };
+    let dir = if con1 & DESC != 0 { "desc" } else { "asc" };
+    let mut s = format!("{chans} lf={:02X} {width}x{height} {dir}", con0 & 0xFF);
+    for (name, shift) in [("ash", con0 >> 12), ("bsh", con1 >> 12)] {
+        if shift != 0 {
+            s += &format!(" {name}={shift}");
+        }
+    }
+    if con1 & (IFE | EFE) != 0 {
+        s += if con1 & IFE != 0 { " fill incl" } else { " fill excl" };
+        if con1 & FCI != 0 {
+            s += " FCI";
+        }
+    }
+    s
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blitter {
     pub con0: u16,
@@ -588,6 +621,14 @@ mod tests {
     use super::*;
     use crate::amiga::paula::int;
     use crate::amiga::timing::{CHIP_RAM, REFRESH_SLOTS};
+
+    #[test]
+    fn the_blitter_lane_names_area_blits_and_lines() {
+        assert_eq!(blit_text(0x0FCA, 0x0000, 3 << 6 | 2), "ABCD lf=CA 2x3 asc");
+        assert_eq!(blit_text(0x09F0, 0x000A, 768 << 6 | 20), "AD lf=F0 20x768 desc fill incl");
+        assert_eq!(blit_text(0x0BCA, 0x0001 | 6 << 2, 16 << 6 | 2), "line octant 6 x16");
+        assert_eq!(blit_text(0x0100, 0, 0), "D lf=00 64x1024 asc", "0 is 64 words, 1024 rows");
+    }
 
     /// The minterm one bit at a time: bit n of D is bit `a << 2 | b << 1 | c` of LF.
     fn reference(lf: u8, a: u16, b: u16, c: u16) -> u16 {

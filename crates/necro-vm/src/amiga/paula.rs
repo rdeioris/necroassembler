@@ -221,8 +221,14 @@ pub struct Paula {
     acc: (i32, i32),
     phase: u8,
     /// Not saved: the channels whose pointer was loaded from AUDxLC on this colour clock (a
-    /// block started), for the audio lane. The bus takes it.
+    /// block started), for the Paula lane. The bus takes it.
     pub blocks: u8,
+    /// Not saved, for the Paula lane, taken by the bus: the channels whose DMA a DMACON write
+    /// turned on and off (`dma_changed`), and the words written to AUDxDAT with the channel's DMA
+    /// off (direct mode).
+    pub dma_on: u8,
+    pub dma_off: u8,
+    pub direct: [Option<u16>; 4],
 }
 
 /// `old` with `v` written the set/clear way.
@@ -290,6 +296,15 @@ impl Paula {
     /// The level on the 68000's IPL lines.
     pub fn ipl(&self) -> u8 {
         self.ipl_seen
+    }
+
+    /// Notes, for the Paula lane, the channels a DMACON write (from `before` to `after`) turned
+    /// on or off: a channel's DMA is on with DMAEN and its AUDxEN.
+    pub fn dma_changed(&mut self, before: u16, after: u16) {
+        let on = |d: u16| if d & DMAEN != 0 { (d & 15) as u8 } else { 0 };
+        let (was, now) = (on(before), on(after));
+        self.dma_on |= now & !was;
+        self.dma_off |= was & !now;
     }
 
     /// An ADKCON write, the set/clear way.
@@ -486,6 +501,7 @@ impl Component for Paula {
         self.acc = (r.u32() as i32, r.u32() as i32);
         self.phase = r.u8();
         self.blocks = 0;
+        (self.dma_on, self.dma_off, self.direct) = (0, 0, [None; 4]);
     }
 }
 
