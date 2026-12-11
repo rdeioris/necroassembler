@@ -34,6 +34,57 @@ pub const SAMPLE_TICKS: u32 = 72;
 /// notes).
 pub const PSG_DIVIDER: u32 = 16;
 
+// ---------------------------------------------------------------- the beam
+//
+// `pixel` counts the 342 pixels of a pass of the VDP's 9-bit pixel counter from the one where the
+// H counter reads $00, the first pixel of the active display (msvdp.txt: "active display" is H
+// counter $00-$7F), so pixels 0-255 are the active display's. The pixel counter (whose top 8 bits
+// are the H counter) counts $000-$127, then jumps to $1D2 and counts to $1FF (msvdp.txt's H counter
+// ranges, $00-$93 then $E9-$FF). msvdp.txt's horizontal segments, in pixels, from pixel 0:
+
+/// The active display: H counter $00-$7F.
+pub const ACTIVE_PIXELS: u16 = 256;
+/// The right border, $80-$87 (15 pixels), the right blanking, $87-$8B (8), the horizontal sync,
+/// $8B-$ED (26), the left blanking, $ED-$EE (2), the colour burst, $EE-$F5 (14), the left
+/// blanking again, $F5-$F9 (8), and the left border, $F9-$FF (13).
+pub const RIGHT_BORDER_PIXELS: u16 = 15;
+pub const RIGHT_BLANK_PIXELS: u16 = 8;
+pub const HSYNC_PIXELS: u16 = 26;
+pub const LEFT_BLANK_PIXELS: u16 = 2 + 14 + 8;
+pub const LEFT_BORDER_PIXELS: u16 = 13;
+/// Where the pixel counter jumps: after $127 (H counter $93) comes $1D2 (H counter $E9).
+pub const PIXEL_COUNTER_LAST: u16 = 0x127;
+pub const PIXEL_COUNTER_JUMP: u16 = 0x1D2;
+/// The pixel the line starts at: the line number (and the V counter) steps here, so a line is its
+/// left border, its active display, its right border and the horizontal blanking and sync.
+/// ESTIMATE: msvdp.txt says the V counter increments "at the end of each scanline" but has no
+/// information on where events happen within one; the left border's first pixel (H counter $F9)
+/// keeps a line's visible pixels together, as the Mega Drive's VDP does here (genesis/timing.rs's
+/// LINE_START_PIXEL). Task 26 checks it against MAME.
+pub const LINE_START_PIXEL: u16 = PIXELS_PER_LINE as u16 - LEFT_BORDER_PIXELS;
+
+// The vertical layout, from msvdp.txt's table: the active display, the bottom border, the bottom
+// blanking (3 lines), the vertical sync (3), the top blanking (13) and the top border, in lines.
+
+/// NTSC: 192 lines (24 + 3 + 3 + 13 + 27), 224 (8 + 3 + 3 + 13 + 11). 240 lines don't work on an
+/// NTSC console (msvdp.txt: the picture rolls; it gives no border or blanking): ESTIMATE 0 + 3 + 3 +
+/// 13 + 3, the blanking and sync kept and the top border what's left of 262.
+pub const LAYOUT_NTSC: [[u16; 6]; 3] = [[192, 24, 3, 3, 13, 27], [224, 8, 3, 3, 13, 11], [240, 0, 3, 3, 13, 3]];
+/// PAL: 192 lines (48 + 3 + 3 + 13 + 54), 224 (32 + 3 + 3 + 13 + 38), 240 (24 + 3 + 3 + 13 + 30).
+pub const LAYOUT_PAL: [[u16; 6]; 3] = [[192, 48, 3, 3, 13, 54], [224, 32, 3, 3, 13, 38], [240, 24, 3, 3, 13, 30]];
+
+/// The V counter's sequences (msvdp.txt), as the value the count runs to from $00 (past $FF it
+/// wraps to $00 in 8 bits) and the value it jumps to after it, for 192, 224 and 240 lines.
+/// NTSC: $00-$DA then $D5-$FF; $00-$EA then $E5-$FF; $00-$FF then $00-$05 (msvdp.txt writes $06,
+/// one line more than the 262: the count of lines wins).
+pub const VCOUNT_NTSC: [(u16, u16); 3] = [(0xDA, 0xD5), (0xEA, 0xE5), (0x105, 0x106)];
+/// PAL: $00-$F2 then $BA-$FF; $00-$FF, $00-$02 then $CA-$FF; $00-$FF, $00-$0A then $D2-$FF.
+pub const VCOUNT_PAL: [(u16, u16); 3] = [(0xF2, 0xBA), (0x102, 0xCA), (0x10A, 0xD2)];
+
+/// The H counter's value before TH first rises (the port reads the latch only, msvdp.txt).
+/// ESTIMATE: nothing documents it; 0.
+pub const H_LATCH_START: u8 = 0;
+
 /// The status register's bits 4-0 until a legacy mode's sprites set them (the fifth sprite's
 /// number). ESTIMATE: msvdp.txt says the Master System's VDPs leave them as garbage; $1F (the last
 /// sprite number, what a TMS9918 leaves after a line without a fifth sprite) is a choice, for Task

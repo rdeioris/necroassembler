@@ -99,7 +99,7 @@ fn ports() {
         let regs: Vec<u8> = (0x0A..0x10).map(got).collect();
         let want = if gg { vec![0x7F, 0xFF, 0x00, 0xFF, 0x00, 0xFF] } else { vec![0xFF; 6] };
         assert_eq!(regs, want, "{opts:?}: in $01-$06");
-        assert_eq!(m.sys.io.h_latched, !japan, "{opts:?}: TH rose on an export console only");
+        assert_eq!(m.sys.vdp.h_latch.is_some(), !japan, "{opts:?}: TH rose on an export console only");
     }
 }
 
@@ -158,5 +158,45 @@ fn vdp_ports() {
             assert_eq!(at(&picked), [0x3F, 0x15, 0x2A, 0x12, 0, 0x34, 0x0F, 0, 0x01], "{opts:?}");
         }
         assert_eq!(m.sys.vdp.regs[10], 0x34, "{opts:?}: register 10 written");
+    }
+}
+
+#[test]
+fn vdp_counters() {
+    use necro_vm::sms::timing::{lines, LINE_START_PIXEL, PIXELS_PER_LINE};
+    use necro_vm::sms::vdp::counters::{h_counter, v_counter};
+    let mut cases = models().to_vec();
+    cases.push(Options { video: Video::Pal, ..models()[0] });
+    cases.push(Options { video: Video::Pal, ..models()[1] });
+    for opts in cases {
+        let m = run("tests/vm/sms/vdp_counters.s", opts, 8);
+        assert_eq!(result(&m), PASS, "{opts:?}: unfinished");
+        let n = lines(opts.video) as usize;
+        let ram = m.sys.ram.bytes();
+        for (at, height) in [(0x100, 192), (0x300, 224), (0x500, 240)] {
+            let height = if opts.model == Model::Sms1 { 192 } else { height };
+            // from line 65, the one after the V counter's $40, round the frame
+            let want: Vec<u8> = (0..313).map(|k| v_counter(((65 + k) % n) as u16, height, opts.video)).collect();
+            assert_eq!(ram[at..at + 313], want[..], "{opts:?}: {height} lines");
+        }
+        // the samples: 156 pixels apart, from a start the program's timing sets; the H counters fix
+        // it to a pixel pair, and the V counters read 35 T-states (52 or 53 pixels) after each latch
+        let samples: Vec<(u8, u8)> = (0..16).map(|k| (ram[0x700 + 2 * k], ram[0x701 + 2 * k])).collect();
+        let ppl = PIXELS_PER_LINE as usize;
+        // a position counts pixels from line 0's start
+        let pixel = |pos: usize| ((pos + LINE_START_PIXEL as usize) % ppl) as u16;
+        let line = |pos: usize| ((pos / ppl) % n) as u16;
+        let fits: Vec<usize> = (0..ppl * n)
+            .filter(|&x0| {
+                samples.iter().enumerate().all(|(k, &(h, v))| {
+                    let at = x0 + 156 * k;
+                    h_counter(pixel(at)) == h && [52, 53].iter().any(|d| v_counter(line(at + d), 192, opts.video) == v)
+                })
+            })
+            .collect();
+        assert!(!fits.is_empty(), "{opts:?}: {samples:02X?} fit no start");
+        assert!(fits.len() <= 2, "{opts:?}: a pixel pair: {fits:?}");
+        assert!(fits.iter().all(|&x| line(x) == 65), "{opts:?}: the first latch is on line 65: {fits:?}");
+        assert!(samples.iter().any(|s| s.0 >= 0xE9), "{opts:?}: past the H counter's jump");
     }
 }

@@ -23,8 +23,8 @@
 //!
 //! The I/O ports are decoded by `decode_port`, as the spec's table says per model. Port $3E is
 //! kept (above), the I/O chip's ports $3F, $DC and $DD and the Game Gear's $00-$06 are `io.rs`'s.
-//! The VDP's data and control ports are the VDP's (`vdp/mod.rs`); the counters, the PSG and the FM
-//! unit read $FF and ignore writes until their tasks. A port that is write-only or has nothing behind it reads $FF and is an `unmapped` access:
+//! The VDP's data and control ports and its counters are the VDP's (`vdp/mod.rs`; the H counter
+//! reads as TH last latched it); the PSG and the FM unit ignore writes until their tasks. A port that is write-only or has nothing behind it reads $FF and is an `unmapped` access:
 //! $00-$3F (SMS Power's IOPortMap: $FF on the Master System II, open bus on the first Master
 //! System, $FF here too), the Game Gear's $07-$3F, and on the Game Gear $C0-$FF but for $C0/$DC
 //! and $C1/$DD (SMS Power's PeripheralPorts: in Game Gear mode $DC and $DD mirror only at $C0 and
@@ -264,8 +264,8 @@ impl System {
         self.opts.model == Model::Gg || self.memctl & 0x04 == 0
     }
 
-    /// A read of I/O port `port`, decoded as `p`. The VDP's ports are `Side::io_read`'s; the
-    /// counters and the FM unit's control register read $FF until their tasks.
+    /// A read of I/O port `port`, decoded as `p`. The VDP's data and control ports are
+    /// `Side::io_read`'s; the FM unit's control register reads $FF until its task.
     pub fn port_read(&mut self, port: u8, p: Port) -> u8 {
         let nothing = |why: &str| Some(format!("in ${port:02X}: nothing: {why}"));
         let (v, unmapped) = match p {
@@ -279,7 +279,9 @@ impl System {
             Port::Gg(0) => (self.io.read_gg_start(&self.opts), None),
             Port::Gg(6) => (self.io.stereo, None),
             Port::Gg(n) => (self.io.serial[n as usize - 1], None),
-            Port::VCounter | Port::HCounter | Port::VdpData | Port::VdpCtrl | Port::FmCtrl => (0xFF, None),
+            Port::VCounter => (self.vdp.v_counter(), None),
+            Port::HCounter => (self.vdp.h_latched(), None),
+            Port::VdpData | Port::VdpCtrl | Port::FmCtrl => (0xFF, None),
         };
         if unmapped.is_some() {
             self.happened.unmapped = unmapped;
@@ -306,10 +308,9 @@ impl System {
         false
     }
 
-    /// TH rose: the VDP latches its H counter. A stub until the VDP's counters (Task 9): the latch
-    /// is only noted (`Io::h_latched`).
+    /// TH rose: the VDP latches its H counter.
     pub fn latch_h(&mut self) {
-        self.io.h_latched = true;
+        self.vdp.latch_h();
     }
 }
 
@@ -764,7 +765,7 @@ mod tests {
         side.io_write(0x3F, 0xF5);
         side.io_read(0xDD);
         side.io_read(0xDC);
-        assert!(s.io.h_latched);
+        assert_eq!(s.vdp.h_latch, Some(s.vdp.h_counter()));
         let pad: Vec<&str> = t.points.iter().filter(|p| p.lane == Lane::Pad).map(|p| p.text.as_str()).collect();
         assert_eq!(
             pad,

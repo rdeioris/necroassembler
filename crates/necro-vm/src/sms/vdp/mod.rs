@@ -19,12 +19,27 @@
 //!   until something sets them). A read clears bits 7-5 and the line interrupt pending flag.
 //! - Reading the status or the data port, and writing the data port, clears the command latch.
 //!
+//! - **The beam** (`counters.rs`): the VDP counts master clocks, 15 a tick, and steps a pixel every
+//!   10, so 1.5 pixels a tick, the remainder kept (`mclk`); a line is 342 pixels, 228 ticks. A
+//!   line starts (`line` steps, and the V counter with it) at `timing::LINE_START_PIXEL`, the left
+//!   border's first pixel; `pixel` counts from the active display's first. The beam starts so that
+//!   line 0 starts in the first tick (`Vdp::new`): every line starts in a tick 228 × its number
+//!   after a frame's start, and a frame's first tick is a multiple of the frame's ticks.
+//!
 //! Accesses take effect at once (the access slots come with Task 11). Port accesses and register
 //! writes are points on the `VDP` lane, decoded ("reg 1 = E2h: display on, frame int on, 8x16
-//! sprites").
+//! sprites"). The `line` lane has a run for each part of each line: the left border, the active
+//! display, the right border and the horizontal blanking of an active line; the border, blanking or
+//! sync lines with their blanking; each with the line number and the V counter.
 
+pub mod counters;
+
+use self::counters::{h_counter, height, line_kind, segment, v_counter, LineKind};
 use super::options::{Model, Options};
-use super::timing::STATUS_LOW_START;
+use super::timing::{
+    lines, H_LATCH_START, LINE_START_PIXEL, MCLK_PER_PIXEL, MCLK_PER_TICK, PIXELS_PER_LINE, STATUS_LOW_START,
+    TICKS_PER_LINE,
+};
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 pub const VRAM_SIZE: usize = 16 * 1024;
@@ -68,6 +83,14 @@ pub struct Vdp {
     pub cram_latch: u8,
     /// The status: bits 7-5 the flags, bits 4-0 the fifth sprite field.
     pub status: u8,
+    /// The beam: the line (0 the first active one), the pixel (0-341, 0 the first active one) and
+    /// the master clocks spent in it (0-10: at 10 the pixel is done and the next is entered with
+    /// the next master clock).
+    pub line: u16,
+    pub pixel: u16,
+    pub mclk: u8,
+    /// The H counter as TH last latched it; none before the first latch.
+    pub h_latch: Option<u8>,
     /// The register the last control port write set, for `Happened::vdp_reg`: the machine takes it
     /// at the end of the tick, so it isn't saved.
     pub last_reg: Option<u8>,
@@ -86,8 +109,89 @@ impl Vdp {
             buffer: 0,
             cram_latch: 0,
             status: STATUS_LOW_START,
+            // the pixel before line 0's first, spent: line 0 starts with the first master clock
+            line: lines(opts.video) as u16 - 1,
+            pixel: LINE_START_PIXEL - 1,
+            mclk: MCLK_PER_PIXEL as u8,
+            h_latch: None,
             last_reg: None,
         }
+    }
+
+    /// The active display's lines now.
+    pub fn height(&self) -> u16 {
+        height(self.opts.model, self.regs[0], self.regs[1])
+    }
+
+    /// The V counter now.
+    pub fn v_counter(&self) -> u8 {
+        v_counter(self.line, self.height(), self.opts.video)
+    }
+
+    /// The H counter now (the running one: port $7F reads `h_latched`).
+    pub fn h_counter(&self) -> u8 {
+        h_counter(self.pixel)
+    }
+
+    /// What port $7F reads: the H counter as TH last latched it.
+    pub fn h_latched(&self) -> u8 {
+        self.h_latch.unwrap_or(H_LATCH_START)
+    }
+
+    /// TH rose: the H counter is latched.
+    pub fn latch_h(&mut self) {
+        self.h_latch = Some(self.h_counter());
+    }
+
+    /// One tick: 15 master clocks.
+    pub fn tick(&mut self, trace: &mut Trace, cycle: u64) {
+        let mut left = MCLK_PER_TICK as u8;
+        while left > 0 {
+            if self.mclk == MCLK_PER_PIXEL as u8 {
+                self.mclk = 0;
+                self.next_pixel();
+            }
+            let step = (MCLK_PER_PIXEL as u8 - self.mclk).min(left);
+            self.mclk += step;
+            left -= step;
+        }
+        if trace.enabled {
+            self.trace_line(trace, cycle);
+        }
+    }
+
+    /// Enters the next pixel.
+    fn next_pixel(&mut self) {
+        self.pixel += 1;
+        if self.pixel == PIXELS_PER_LINE as u16 {
+            self.pixel = 0;
+        }
+        if self.pixel == LINE_START_PIXEL {
+            self.line += 1;
+            if self.line == lines(self.opts.video) as u16 {
+                self.line = 0;
+            }
+        }
+    }
+
+    /// The `line` lane: a run for each part of the line.
+    fn trace_line(&self, trace: &mut Trace, cycle: u64) {
+        let height = self.height();
+        let kind = line_kind(self.line, height, self.opts.video);
+        let seg = segment(self.pixel);
+        let (run, what) = match (kind, seg) {
+            (LineKind::Active, 0) => ("border", "left border"),
+            (LineKind::Active, 1) => ("active", "active display"),
+            (LineKind::Active, 2) => ("border", "right border"),
+            (_, 3) => ("blank", "horizontal blanking"),
+            (LineKind::BottomBorder | LineKind::TopBorder, _) => ("border", kind.name()),
+            (LineKind::Sync, _) => ("sync", kind.name()),
+            _ => ("blank", kind.name()),
+        };
+        // every line starts in a tick 228 × its number from the start
+        let key = cycle / TICKS_PER_LINE as u64 * 4 + seg as u64;
+        let (line, v) = (self.line, self.v_counter());
+        trace.span(Lane::Line, cycle, run, key, || format!("line {line} (V {v:02X}h): {what}"));
     }
 
     fn gg(&self) -> bool {
@@ -278,6 +382,11 @@ impl Component for Vdp {
         w.u8(self.buffer);
         w.u8(self.cram_latch);
         w.u8(self.status);
+        w.u16(self.line);
+        w.u16(self.pixel);
+        w.u8(self.mclk);
+        w.bool(self.h_latch.is_some());
+        w.u8(self.h_latched());
     }
 
     /// Takes the model from `opts`, set before: CRAM is sized for it.
@@ -292,12 +401,19 @@ impl Component for Vdp {
         self.buffer = r.u8();
         self.cram_latch = r.u8();
         self.status = r.u8();
+        self.line = r.u16();
+        self.pixel = r.u16();
+        self.mclk = r.u8();
+        let latched = r.bool();
+        let h = r.u8();
+        self.h_latch = latched.then_some(h);
         self.last_reg = None;
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::options::Video;
     use super::*;
 
     fn vdp(model: Model) -> Vdp {
@@ -469,6 +585,85 @@ mod tests {
     }
 
     #[test]
+    fn the_beam_steps_a_pixel_and_a_half_a_tick_and_lines_start_every_228() {
+        for video in [Video::Ntsc, Video::Pal] {
+            let mut v = Vdp::new(Options { video, ..Options::default() });
+            let mut t = Trace::default();
+            let lines = lines(video) as u64;
+            let mut starts = vec![];
+            let mut before = v.line;
+            for c in 0..lines * 228 + 1 {
+                v.tick(&mut t, c);
+                if v.line != before {
+                    starts.push((c, v.line));
+                    before = v.line;
+                }
+            }
+            assert_eq!(starts.len() as u64, lines + 1);
+            for (k, &(c, line)) in starts.iter().enumerate() {
+                assert_eq!((c, line as u64), (k as u64 * 228, k as u64 % lines), "{video:?}");
+            }
+            // 3 pixels every 2 ticks: from line 0's start (pixel 329, mid-tick 0)
+            let mut v = Vdp::new(Options { video, ..Options::default() });
+            let pixels: Vec<(u16, u8)> = (0..4)
+                .map(|c| {
+                    v.tick(&mut t, c);
+                    (v.pixel, v.mclk)
+                })
+                .collect();
+            assert_eq!(pixels, [(330, 5), (331, 10), (333, 5), (334, 10)]);
+        }
+    }
+
+    #[test]
+    fn the_h_latch_and_the_v_counter() {
+        let mut v = vdp(Model::Sms2);
+        let mut t = Trace::default();
+        assert_eq!(v.h_latched(), H_LATCH_START);
+        // 101 ticks enter the pixels that start in their 1515 master clocks: 152 from 329, so 138
+        for c in 0..101 {
+            v.tick(&mut t, c);
+        }
+        assert_eq!((v.line, v.pixel), (0, 138));
+        v.latch_h();
+        assert_eq!(v.h_latched(), 69);
+        for c in 101..1000 {
+            v.tick(&mut t, c);
+        }
+        assert_eq!(v.h_latched(), 69, "held");
+        // line 218 ($DA), then $D5 on NTSC 192
+        while v.line != 219 {
+            v.tick(&mut t, 0);
+        }
+        assert_eq!(v.v_counter(), 0xD5);
+        v.regs[0] = 0x06;
+        v.regs[1] = 0x10;
+        assert_eq!(v.v_counter(), 0xDB, "224 lines: no jump yet");
+    }
+
+    #[test]
+    fn the_line_lane() {
+        let mut v = vdp(Model::Sms2);
+        let mut t = Trace::on();
+        for c in 0..228 * 2 {
+            v.tick(&mut t, c);
+        }
+        let runs: Vec<(u64, u64, &str, &str)> =
+            t.runs.iter().filter(|r| r.lane == Lane::Line).map(|r| (r.from, r.to, r.kind, r.text.as_str())).collect();
+        assert_eq!(
+            runs[..5],
+            [
+                (0, 7, "border", "line 0 (V 00h): left border"),
+                (8, 178, "active", "line 0 (V 00h): active display"),
+                (179, 188, "border", "line 0 (V 00h): right border"),
+                (189, 227, "blank", "line 0 (V 00h): horizontal blanking"),
+                (228, 235, "border", "line 1 (V 01h): left border"),
+            ]
+        );
+        assert_eq!(runs.len(), 8);
+    }
+
+    #[test]
     fn save_and_restore_mid_command() {
         let mut a = vdp(Model::Gg);
         let mut t = Trace::default();
@@ -477,6 +672,10 @@ mod tests {
         a.write_ctrl(0x99, &mut t, 0);
         a.regs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
         a.status = 0xA3;
+        for _ in 0..1001 {
+            a.tick(&mut t, 0);
+        }
+        a.latch_h();
         let mut w = Writer::new();
         a.save(&mut w);
         // restored into a Master System's VDP set to the Game Gear: CRAM resized
@@ -490,5 +689,7 @@ mod tests {
             (b.regs, b.latch, b.addr, b.code, b.buffer, b.cram_latch, b.status),
             (a.regs, true, a.addr, CODE_CRAM, 0x56, 0x56, 0xA3)
         );
+        assert_eq!((b.line, b.pixel, b.mclk, b.h_latch), (a.line, a.pixel, a.mclk, a.h_latch));
+        assert_eq!(a.mclk, 5, "mid-pixel");
     }
 }

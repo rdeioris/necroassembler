@@ -3,8 +3,8 @@
 //! YM2413 FM unit. One timeline cycle (a tick) is one Z80 T-state (`timing.rs`).
 //!
 //! The machine owns the Z80 (`crate::z80`, unchanged) and the system (`bus.rs`: the ROM, the RAM,
-//! the I/O port decoding) and ticks them once a cycle: the VDP, then the sound chips, then the Z80
-//! (the VDP and the sound come with their tasks; the order is the spec's). After the tick the
+//! the I/O port decoding, the VDP) and ticks them once a cycle: the VDP, then the sound chips, then
+//! the Z80 (the sound comes with its task; the order is the spec's). After the tick the
 //! breakpoints look at what it did.
 //!
 //! ## Start
@@ -211,7 +211,8 @@ impl Machine for Sms {
         if pause {
             trace.point(Lane::Irq, self.cycle, "nmi", || "NMI pulled: Pause pressed".into());
         }
-        // the VDP, then the sound chips (their tasks), then the Z80
+        // the VDP, then the sound chips (their task), then the Z80
+        self.sys.vdp.tick(trace, self.cycle);
         self.z80_tick(trace);
         self.cycle += 1;
         if let Some(why) = self.breakpoints.iter().find_map(|b| b.hit(self)) {
@@ -350,7 +351,7 @@ mod tests {
         );
         assert!(bus.contains(&"write $C100 = 01 (RAM)"), "{bus:?}");
         assert!(bus.iter().any(|s| s.starts_with("out $BE = ") && s.ends_with("(VDP data)")), "{bus:?}");
-        assert!(bus.contains(&"in $7E = FF (V counter/PSG)"), "{bus:?}");
+        assert!(bus.contains(&"in $7E = 00 (V counter/PSG)"), "{bus:?}");
         assert!(bus.contains(&"write $DFF1 = C1 (RAM)"), "EX (SP),HL at SP $DFF0: {bus:?}");
     }
 
@@ -525,9 +526,11 @@ mod tests {
         for model in Model::ALL {
             let mut a = Sms::new(&rom, Options { model, ..Options::default() }).unwrap();
             let mut t = Trace::default();
-            while !a.sys.vdp.latch || a.cycle() < 300 {
+            while !a.sys.vdp.latch || a.cycle() < 300 || a.sys.vdp.mclk != 5 {
                 a.tick(&mut t);
             }
+            // mid-pixel, mid-command, with the H counter latched
+            a.sys.latch_h();
             assert!(a.sys.vdp.cram.bytes().iter().any(|&b| b != 0) || a.sys.vdp.vram.bytes().iter().any(|&b| b != 0));
             replay(&mut a, &rom);
         }

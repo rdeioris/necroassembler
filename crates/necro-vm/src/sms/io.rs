@@ -28,7 +28,7 @@
 //! TH going from low to high latches the VDP's H counter (a light gun pulls it; a program can too,
 //! through an output). The line is the output level where TH is an output on an export console,
 //! high otherwise (the pull-up; a Japanese console's TH output drives nothing), and the latch is
-//! taken on its rising edge (`System::latch_h`; the VDP's counters come with Task 9).
+//! taken on its rising edge (`System::latch_h`, the VDP's H latch).
 //!
 //! **Port $3E bit 2** disables the I/O chip on the Master System: $DC and $DD read $FF (smstech:
 //! $FF on the Master System II; the first Master System gives open bus, here $FF too) and the read
@@ -69,9 +69,6 @@ pub struct Io {
     pub serial: [u8; 5],
     /// The Game Gear's stereo register $06.
     pub stereo: u8,
-    /// The H counter was latched (TH rose) since the VDP last looked: the VDP's latch comes with
-    /// Task 9, which takes it from here.
-    pub h_latched: bool,
     /// `pads` and `console` as last put on the `pad` lane.
     seen: [u8; 3],
 }
@@ -94,15 +91,7 @@ pub fn buttons_text(pad: u8) -> String {
 
 impl Io {
     pub fn new() -> Io {
-        Io {
-            pads: [0; 2],
-            console: 0,
-            ctl: 0xFF,
-            serial: SERIAL_START,
-            stereo: STEREO_START,
-            h_latched: false,
-            seen: [0; 3],
-        }
+        Io { pads: [0; 2], console: 0, ctl: 0xFF, serial: SERIAL_START, stereo: STEREO_START, seen: [0; 3] }
     }
 
     /// A pin's output level, if port $3F makes it an output: `pin` 0 port A TR, 1 port A TH,
@@ -191,11 +180,7 @@ impl Io {
         let before = self.th_lines(opts);
         self.ctl = v;
         let after = self.th_lines(opts);
-        let rose = before.iter().zip(after).any(|(b, a)| !b && a);
-        if rose {
-            self.h_latched = true;
-        }
-        rose
+        before.iter().zip(after).any(|(b, a)| !b && a)
     }
 
     /// The Pause button pulls NMI (not on the Game Gear).
@@ -278,7 +263,6 @@ impl Component for Io {
         w.u8(self.ctl);
         w.bytes(&self.serial);
         w.u8(self.stereo);
-        w.bool(self.h_latched);
         w.bytes(&self.seen);
     }
 
@@ -288,7 +272,6 @@ impl Component for Io {
         self.ctl = r.u8();
         self.serial.copy_from_slice(r.bytes());
         self.stereo = r.u8();
-        self.h_latched = r.bool();
         self.seen.copy_from_slice(r.bytes());
     }
 }
@@ -379,10 +362,7 @@ mod tests {
         let ex = opts(Model::Sms2, Region::Export);
         assert!(!io.write_ctl(0xF5, &ex), "inputs (high) to outputs high: no edge");
         assert!(!io.write_ctl(0x55, &ex), "falling");
-        assert!(!io.h_latched);
         assert!(io.write_ctl(0x75, &ex), "port A's TH back high");
-        assert!(io.h_latched);
-        io.h_latched = false;
         io.write_ctl(0x55, &ex);
         assert!(io.write_ctl(0xFF, &ex), "an output low turned input: the pull-up raises it");
         let jp = opts(Model::Sms1, Region::Japan);
@@ -446,7 +426,7 @@ mod tests {
         a.input(2, 1);
         a.changes(&SMS1);
         a.input(0, 7);
-        (a.ctl, a.serial, a.stereo, a.h_latched) = (0x55, [1, 2, 3, 4, 5], 0x0F, true);
+        (a.ctl, a.serial, a.stereo) = (0x55, [1, 2, 3, 4, 5], 0x0F);
         let mut w = Writer::new();
         a.save(&mut w);
         let mut b = Io::new();
