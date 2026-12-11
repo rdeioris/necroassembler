@@ -59,6 +59,72 @@
 //!
 //! ESTIMATE: both start at 0 at power on, the tremolo at the start of its 0 level's hold (the
 //! measurements can't place the LFO against a key on).
+//!
+//! # Rhythm
+//!
+//! With $0E bit 5 channels 7-9 play the rhythm patches ([`patches::RHYTHM`]) as five sounds
+//! (the manual; Vermaelen, rhythm.md, 2018, and the noise note results/lfsr/lfsr.txt with its 2020
+//! update):
+//!
+//! | sound | slot | operator | key | volume |
+//! |---|---|---|---|---|
+//! | bass drum (BD) | 15 | channel 7's modulator and carrier, a normal 2-operator voice | $0E bit 4 | $36 bits 3-0 |
+//! | hi-hat (HH) | 13 | channel 8's modulator | $0E bit 0 | $37 bits 7-4 |
+//! | snare drum (SD) | 16 | channel 8's carrier | $0E bit 3 | $37 bits 3-0 |
+//! | tom-tom (TOM) | 14 | channel 9's modulator | $0E bit 2 | $38 bits 7-4 |
+//! | top cymbal (TCY) | 17 | channel 9's carrier | $0E bit 1 | $38 bits 3-0 |
+//!
+//! A sound's key is its $0E bit or its channel's $20 key bit ("as-if the corresponding bits are
+//! OR'ed together"). The four single-operator sounds act as carriers: their volume × 8 is their
+//! attenuation and their output is a carrier's, at a phase position made from phase bits of
+//! channel 8's modulator (`m`, the hi-hat's) and channel 9's carrier (`c`, the top cymbal's),
+//! bits of their 10-bit positions, and the noise bit `n`:
+//!
+//! - `r = (m2 ^ m7) | (m3 ^ c5) | (c3 ^ c5)`;
+//! - HH: `r << 9 | (r ^ n ? $D0 : $34)`;
+//! - SD: `m8 << 9 | (m8 ^ n) << 8` (+0, +max, −max or −0);
+//! - TCY: `r << 9 | $100` (±max);
+//! - TOM: its own phase, unmodulated.
+//!
+//! The noise is a 23-bit LFSR of the polynomial x^23 + x^9 + 1, stepping once a slot (18 times a
+//! sample): the hi-hat (slot 13) reads its bit 0, and the snare (slot 16) the bit 3 steps later.
+//!
+//! Each rhythm sound reaches the DAC twice a sample (the manual: "the same percussion sounds are
+//! output twice"); rhythm.md's table places them: HH, TOM and BD again in slots 0-2 of the next
+//! sample and SD and TCY in slots 6-7, the value repeated, not recomputed; slots 8 and 12 output
+//! +0. So a rhythm sound counts twice in [`Ym2413::output`], 6 dB above a melodic channel.
+//!
+//! ESTIMATE: which `r` of the 16 the measurements allow (this one makes HH and TCY match the
+//! published die-derived formula); the snare's `m8` from the hi-hat's phase (the notes left open
+//! whether it is channel 8's modulator's or carrier's); the noise read before the slot's step; the
+//! LFSR's power-on value (1: the notes don't know it, only that it isn't 0); the bass drum's
+//! modulator not releasing at key off (it is a modulator), the hi-hat and tom releasing (they act
+//! as carriers); the repeated outputs in the next sample's early slots being whatever those slots
+//! last computed, also just after rhythm mode is switched off; and what happens to the sounds when
+//! rhythm mode is switched (nothing here: the slots carry on with the patches the mode gives).
+//!
+//! # The test register ($0F)
+//!
+//! From the findings published for the VRC VII's identical register (Silicon Pr0n, the YM2413
+//! section) and the MSX tests that confirmed them on a YM2413 (openMSX issue 581):
+//!
+//! - bit 0: the envelope's output is 0 (loudest); the envelope still runs and still mutes;
+//! - bit 1: the tremolo and vibrato counts are reset and held at 0;
+//! - bit 2: the phase is reset before each step, so it holds the step itself (how the 4-bit PCM
+//!   trick plays through an F-number);
+//! - bit 3: the envelope doesn't step.
+//!
+//! Not implemented: the VRC VII's external envelope clock and LFO dividers bypassed with bit 3
+//! (not seen on a YM2413), bits 4-7 (no documented effect), and bit 1's effect on the noise.
+//! ESTIMATE: bit 1 takes hold at the sample's end, bit 2 at the slot's step.
+//!
+//! # Output
+//!
+//! [`Ym2413::output`] is the last sample's sum of the 18 slots' DAC values (−256 to 255 each, the
+//! 9-bit DAC's levels with −0 as −1): 18 times its average level, at most ±4608. [`Ym2413::output_parts`]
+//! splits it into the melody and the rhythm (the chip's MO and RO pins). [`Ym2413::take_sample`] is
+//! the DAC's average over the ticks since the last take, on the same scale (each slot's value held
+//! for its 4 ticks), for a mixer whose samples aren't aligned with the chip's.
 pub mod patches;
 pub mod slot;
 
@@ -95,8 +161,48 @@ pub fn am_level(pos: u8) -> u8 {
 /// The 9 channels' bits in the key edges (bit n channel n + 1).
 pub const KEY_CHANNELS: u16 = 0x1FF;
 
-/// The rhythm sounds in the order of $0E's bits 4 to 0.
+/// The rhythm sounds in the order of $0E's bits 4 to 0; in the key edges, bits 9-13 in this order.
 pub const RHYTHM_NAMES: [&str; 5] = ["BD", "SD", "TOM", "TCY", "HH"];
+
+/// The rhythm channels' names in rhythm mode (channels 7-9).
+pub const RHYTHM_CHANNELS: [&str; 3] = ["bass drum", "hi-hat / snare drum", "tom-tom / top cymbal"];
+
+/// The noise LFSR's power-on value (ESTIMATE: not documented, only that it isn't 0).
+pub const NOISE_START: u32 = 1;
+
+/// One step of the noise: the 23-bit LFSR of x^23 + x^9 + 1, shifting right, its new bit 22 the
+/// XOR of bits 0 and 14.
+pub fn noise_step(n: u32) -> u32 {
+    let bit = (n ^ n >> 14) & 1;
+    (n >> 1 | bit << 22) & 0x7F_FFFF
+}
+
+/// The rhythm sound (an index into [`RHYTHM_NAMES`]) a slot plays in rhythm mode: BD is channel
+/// 7's carrier (its modulator is BD's too, no sound of its own), HH channel 8's modulator, SD its
+/// carrier, TOM channel 9's modulator, TCY its carrier.
+pub fn rhythm_sound(ch: usize, car: bool) -> Option<usize> {
+    match (ch, car) {
+        (6, true) => Some(0),
+        (7, false) => Some(4),
+        (7, true) => Some(1),
+        (8, false) => Some(2),
+        (8, true) => Some(3),
+        _ => None,
+    }
+}
+
+/// The slots that output a rhythm sound again, and the operator (channel × 2 + carrier) whose
+/// last output they repeat: HH, TOM and BD in slots 0-2, SD and TCY in 6-7.
+fn repeat_of(slot: u8) -> Option<usize> {
+    match slot {
+        0 => Some(7 * 2),
+        1 => Some(8 * 2),
+        2 => Some(6 * 2 + 1),
+        6 => Some(7 * 2 + 1),
+        7 => Some(8 * 2 + 1),
+        _ => None,
+    }
+}
 
 /// One operator's state, for the debugger.
 #[derive(Clone, Debug, PartialEq)]
@@ -168,9 +274,17 @@ pub struct Ym2413 {
     key_off_edges: u16,
     /// Each channel's last carrier output.
     ch_out: [i16; 9],
-    /// The DAC values of the sample in progress, summed, and the last sample's sum.
-    acc: i32,
-    out: i32,
+    /// The DAC values of the sample in progress, summed (the melody, the rhythm), and the last
+    /// sample's sums.
+    acc: [i32; 2],
+    out: [i32; 2],
+    /// The noise LFSR, 23 bits.
+    pub noise: u32,
+    /// The DAC's value now, and its values summed over the ticks since the last take, with the
+    /// ticks counted.
+    dac: i16,
+    tick_sum: i64,
+    tick_count: u32,
 }
 
 impl Default for Ym2413 {
@@ -190,8 +304,12 @@ impl Default for Ym2413 {
             key_on_edges: 0,
             key_off_edges: 0,
             ch_out: [0; 9],
-            acc: 0,
-            out: 0,
+            acc: [0; 2],
+            out: [0; 2],
+            noise: NOISE_START,
+            dac: 0,
+            tick_sum: 0,
+            tick_count: 0,
         }
     }
 }
@@ -275,8 +393,31 @@ impl Ym2413 {
         self.regs[..8].try_into().unwrap()
     }
 
-    /// The patch channel `ch` plays.
+    /// Whether rhythm mode is on ($0E bit 5).
+    pub fn rhythm(&self) -> bool {
+        self.regs[0x0E] & 0x20 != 0
+    }
+
+    /// Whether channel `ch` (0-8) plays rhythm sounds now: channels 7-9 in rhythm mode.
+    pub fn is_rhythm(&self, ch: usize) -> bool {
+        ch >= 6 && self.rhythm()
+    }
+
+    /// The key channel `ch`'s operator latches: its channel's key bit, or in rhythm mode also its
+    /// sound's $0E bit (BD's for both of channel 7's operators).
+    pub fn slot_key(&self, ch: usize, car: bool) -> bool {
+        if !self.is_rhythm(ch) {
+            return self.key_bit(ch);
+        }
+        let sound = if ch == 6 { 0 } else { rhythm_sound(ch, car).unwrap() };
+        self.key_bit(ch) || self.regs[0x0E] >> (4 - sound) & 1 != 0
+    }
+
+    /// The patch channel `ch` plays: in rhythm mode channels 7-9 play the rhythm patches.
     pub fn patch(&self, ch: usize) -> [u8; 8] {
+        if self.is_rhythm(ch) {
+            return patches::RHYTHM[ch - 6];
+        }
         match self.instrument(ch) {
             0 => self.user_patch(),
             i => patches::INSTRUMENTS[i as usize - 1],
@@ -309,14 +450,17 @@ impl Ym2413 {
             rks: slot::rks(op.ksr, self.block(ch), self.fnum(ch)),
             sustained: op.sustained,
             sus: self.sustain(ch),
-            releases: car,
+            releases: car || self.is_rhythm(ch) && ch != 6,
         }
     }
 
-    /// The operator's own attenuation: a modulator's 2·TL, a carrier's 8·volume.
+    /// The operator's own attenuation: a modulator's 2·TL, a carrier's 8·volume; in rhythm mode
+    /// the hi-hat and the tom take 8 × their volume nibble ($37 and $38 bits 7-4).
     fn own_attenuation(&self, ch: usize, car: bool, op: &Operator) -> u8 {
         if car {
             8 * self.volume(ch)
+        } else if self.is_rhythm(ch) && ch != 6 {
+            8 * (self.regs[0x30 + ch] >> 4)
         } else {
             2 * op.tl
         }
@@ -334,15 +478,40 @@ impl Ym2413 {
 
     /// The key edges of the sample in progress (from its first slot; after the sample's last slot,
     /// the whole sample's until the next sample's first slot runs): the channels keyed on and those
-    /// keyed off, bit n channel n + 1, each seen as its carrier's slot latched the key.
+    /// keyed off, bit n channel n + 1, each seen as its carrier's slot latched the key; in rhythm
+    /// mode channels 7-9 give none and bits 9-13 are BD, SD, TOM, TCY and HH, seen at their slots.
     pub fn key_edges(&self) -> (u16, u16) {
         (self.key_on_edges, self.key_off_edges)
     }
 
     /// The sum of the 18 slots' DAC values (−256 to 255 each) over the last sample: the chip's
-    /// output, 18 times its average level. It changes at a sample's end.
+    /// output, 18 times its average level, rhythm sounds counted twice. It changes at a sample's
+    /// end.
     pub fn output(&self) -> i32 {
-        self.out
+        self.out[0] + self.out[1]
+    }
+
+    /// [`Ym2413::output`] as the melody's and the rhythm's parts.
+    pub fn output_parts(&self) -> (i32, i32) {
+        (self.out[0], self.out[1])
+    }
+
+    /// The DAC's average over the ticks since the last take, × 18 (the scale of
+    /// [`Ym2413::output`]); the DAC's value × 18 if no tick has run since. The sum starts again.
+    pub fn take_sample(&mut self) -> i32 {
+        let avg = if self.tick_count == 0 {
+            self.dac as i32 * 18
+        } else {
+            (self.tick_sum * 18 / self.tick_count as i64) as i32
+        };
+        self.tick_sum = 0;
+        self.tick_count = 0;
+        avg
+    }
+
+    /// The noise bit now.
+    pub fn noise_bit(&self) -> u32 {
+        self.noise & 1
     }
 
     /// Channel `ch`'s last carrier output (−256 to 255).
@@ -364,7 +533,7 @@ impl Ym2413 {
         let instrument = self.instrument(ch);
         ChannelInfo {
             instrument,
-            name: patches::NAMES[instrument as usize],
+            name: if self.is_rhythm(ch) { RHYTHM_CHANNELS[ch - 6] } else { patches::NAMES[instrument as usize] },
             volume: self.volume(ch),
             fnum: self.fnum(ch),
             block: self.block(ch),
@@ -459,8 +628,17 @@ impl Ym2413 {
         slot::phase_increment(fnum, self.block(ch), op.mul, pm)
     }
 
+    /// The rhythm phase bits' `r`: from the hi-hat's (channel 8's modulator's) position bits 2, 3
+    /// and 7 and the top cymbal's (channel 9's carrier's) bits 3 and 5.
+    fn rhythm_bit(&self) -> u32 {
+        let (m, c) = (self.slots[7 * 2].phase10(), self.slots[8 * 2 + 1].phase10());
+        let b = |v: u32, n: u32| v >> n & 1;
+        (b(m, 2) ^ b(m, 7)) | (b(m, 3) ^ b(c, 5)) | (b(c, 3) ^ b(c, 5))
+    }
+
     /// Run pipeline slot `slot`: its operator latches its key, its envelope steps, it computes its
-    /// output (into the DAC if it is a carrier), and its phase advances by a sample's step.
+    /// output (a carrier's or a rhythm sound's into the DAC, with a rhythm sound repeated in the
+    /// early slots), its phase advances by a sample's step, and the noise steps.
     fn step_slot(&mut self, slot: u8) {
         if slot == 0 {
             self.key_on_edges = 0;
@@ -469,9 +647,17 @@ impl Ym2413 {
         let (ch, car) = Self::slot_order(slot);
         let i = ch * 2 + car as usize;
         let op = self.operator(ch, car);
-        match self.slots[i].clock_key(self.key_bit(ch)) {
-            Some(true) if car => self.key_on_edges |= 1 << ch,
-            Some(false) if car => self.key_off_edges |= 1 << ch,
+        let rhythm = self.is_rhythm(ch);
+        let sound = if rhythm { rhythm_sound(ch, car) } else { None };
+        let edge_bit = match sound {
+            Some(k) => Some(9 + k),
+            None if car && !rhythm => Some(ch),
+            None => None,
+        };
+        let key = self.slot_key(ch, car);
+        match (self.slots[i].clock_key(key), edge_bit) {
+            (Some(true), Some(b)) => self.key_on_edges |= 1 << b,
+            (Some(false), Some(b)) => self.key_off_edges |= 1 << b,
             _ => {}
         }
         let env = self.envelope(ch, car);
@@ -479,26 +665,63 @@ impl Ym2413 {
         let att = self.attenuation(ch, car);
         let s = self.slots[i];
         let p = s.phase10() as i32;
-        let out = if car {
-            let m = self.slots[ch * 2].prev as i32;
-            slot::carrier_output(p + 2 * m, op.half_sine, att, s.muted())
-        } else {
-            slot::modulator_output(p + slot::feedback(s.out, s.prev, op.fb), op.half_sine, att, s.muted())
+        let n = self.noise_bit() as i32;
+        let out = match (sound, car) {
+            // the hi-hat, the snare, the tom and the top cymbal: carriers at their own positions
+            (Some(4), _) => {
+                let r = self.rhythm_bit() as i32;
+                slot::carrier_output(r << 9 | if r ^ n != 0 { 0xD0 } else { 0x34 }, op.half_sine, att, s.muted())
+            }
+            (Some(1), _) => {
+                let m8 = (self.slots[7 * 2].phase10() >> 8 & 1) as i32;
+                slot::carrier_output(m8 << 9 | (m8 ^ n) << 8, op.half_sine, att, s.muted())
+            }
+            (Some(2), _) => slot::carrier_output(p, op.half_sine, att, s.muted()),
+            (Some(3), _) => slot::carrier_output((self.rhythm_bit() as i32) << 9 | 0x100, op.half_sine, att, s.muted()),
+            (_, true) => {
+                let m = self.slots[ch * 2].prev as i32;
+                slot::carrier_output(p + 2 * m, op.half_sine, att, s.muted())
+            }
+            (_, false) => {
+                slot::modulator_output(p + slot::feedback(s.out, s.prev, op.fb), op.half_sine, att, s.muted())
+            }
         };
         self.slots[i].push(out);
-        if car {
+        if car && !rhythm {
             self.ch_out[ch] = out;
-            self.acc += out as i32;
+        }
+        // the DAC: a melodic carrier, a rhythm sound, or a rhythm sound's repeat
+        self.dac = 0;
+        if sound.is_some() {
+            self.dac = out;
+            self.acc[1] += out as i32;
+        } else if car && !rhythm {
+            self.dac = out;
+            self.acc[0] += out as i32;
+        } else if let Some(r) = repeat_of(slot).filter(|_| self.rhythm()) {
+            self.dac = self.slots[r].out;
+            self.acc[1] += self.dac as i32;
         }
         let inc = self.phase_increment(ch, car);
+        if self.regs[0x0F] & 4 != 0 {
+            self.slots[i].phase = 0;
+        }
         self.slots[i].step_phase(inc);
+        self.noise = noise_step(self.noise);
     }
 
     /// A sample's end: its output is the DAC's sum, the global counter and the LFO count.
     fn end_sample(&mut self) {
         self.out = self.acc;
-        self.acc = 0;
+        self.acc = [0; 2];
         self.counter = self.counter.wrapping_add(1);
+        if self.regs[0x0F] & 2 != 0 {
+            // the test register's bit 1: the LFO's counts reset and held
+            self.vib = 0;
+            self.am_div = 0;
+            self.am_pos = 0;
+            return;
+        }
         self.vib = (self.vib + 1) & 0x1FFF;
         self.am_div += 1;
         if self.am_div == AM_DIVIDER {
@@ -511,18 +734,20 @@ impl Ym2413 {
     pub fn tick(&mut self) -> bool {
         self.since_write = self.since_write.saturating_add(1);
         self.prescale += 1;
-        if self.prescale < SLOT_TICKS {
-            return false;
+        let mut ended = false;
+        if self.prescale == SLOT_TICKS {
+            self.prescale = 0;
+            self.step_slot(self.slot);
+            self.slot += 1;
+            if self.slot == SLOTS {
+                self.slot = 0;
+                self.end_sample();
+                ended = true;
+            }
         }
-        self.prescale = 0;
-        self.step_slot(self.slot);
-        self.slot += 1;
-        if self.slot == SLOTS {
-            self.slot = 0;
-            self.end_sample();
-            return true;
-        }
-        false
+        self.tick_sum += self.dac as i64;
+        self.tick_count += 1;
+        ended
     }
 }
 
@@ -546,8 +771,13 @@ impl Component for Ym2413 {
         for o in self.ch_out {
             w.u16(o as u16);
         }
-        w.u32(self.acc as u32);
-        w.u32(self.out as u32);
+        for v in self.acc.iter().chain(&self.out) {
+            w.u32(*v as u32);
+        }
+        w.u32(self.noise);
+        w.u16(self.dac as u16);
+        w.u64(self.tick_sum as u64);
+        w.u32(self.tick_count);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -569,8 +799,13 @@ impl Component for Ym2413 {
         for o in self.ch_out.iter_mut() {
             *o = r.u16() as i16;
         }
-        self.acc = r.u32() as i32;
-        self.out = r.u32() as i32;
+        for v in self.acc.iter_mut().chain(self.out.iter_mut()) {
+            *v = r.u32() as i32;
+        }
+        self.noise = r.u32();
+        self.dac = r.u16() as i16;
+        self.tick_sum = r.u64() as i64;
+        self.tick_count = r.u32();
     }
 }
 
@@ -928,5 +1163,191 @@ mod tests {
         assert_eq!(note_name(277.2), "C#4");
         assert_eq!(note_name(0.0), "");
         assert_eq!(y.user_instrument()[1], patches::Operator::default());
+    }
+
+    /// The manual's recommended rhythm frequencies ($16-$18, $26-$28), the volumes loudest.
+    fn rhythm_setup(y: &mut Ym2413) {
+        for (r, v) in [(0x16, 0x20), (0x17, 0x50), (0x18, 0xC0), (0x26, 0x05), (0x27, 0x05), (0x28, 0x01)] {
+            set(y, r, v);
+        }
+        for r in 0x36..=0x38 {
+            set(y, r, 0x00);
+        }
+    }
+
+    #[test]
+    fn each_rhythm_key_sounds_and_counts_as_an_edge() {
+        for (k, name) in RHYTHM_NAMES.iter().enumerate() {
+            let mut y = Ym2413::default();
+            rhythm_setup(&mut y);
+            set(&mut y, 0x0E, 0x20 | 0x10 >> k);
+            let mut edges = 0;
+            let mut parts = vec![];
+            for _ in 0..400 {
+                samples(&mut y, 1);
+                edges |= y.key_edges().0;
+                parts.push(y.output_parts());
+            }
+            assert_eq!(edges, 1 << (9 + k), "{name}'s edge");
+            assert!(parts.iter().any(|p| p.1 != 0), "{name} sounds");
+            assert!(parts.iter().all(|p| p.0 == 0), "{name}: no melody");
+        }
+        // without rhythm mode the bits do nothing
+        let mut y = Ym2413::default();
+        rhythm_setup(&mut y);
+        set(&mut y, 0x0E, 0x1F);
+        let out = outputs(&mut y, 200);
+        assert!(out.iter().all(|&o| o == 0));
+        assert_eq!(y.key_edges(), (0, 0));
+    }
+
+    #[test]
+    fn a_rhythm_key_is_also_its_channels_key_bit() {
+        // the snare through $27's key bit, with $0E's bits clear
+        let mut y = Ym2413::default();
+        rhythm_setup(&mut y);
+        set(&mut y, 0x0E, 0x20);
+        set(&mut y, 0x27, 0x15);
+        let mut edges = 0;
+        for _ in 0..100 {
+            samples(&mut y, 1);
+            edges |= y.key_edges().0;
+        }
+        assert_eq!(edges, 1 << 10 | 1 << 13, "SD and HH, channel 8's two sounds");
+    }
+
+    #[test]
+    fn a_rhythm_sound_reaches_the_dac_twice_a_sample() {
+        // the tom alone: computed at slot 14, repeated at slot 1 of the next sample
+        let mut y = Ym2413::default();
+        rhythm_setup(&mut y);
+        set(&mut y, 0x0E, 0x24);
+        let mut tom = vec![0i32];
+        let mut sums = vec![];
+        for _ in 0..300 {
+            samples(&mut y, 1);
+            tom.push(y.slots[8 * 2].out as i32);
+            sums.push(y.output_parts().1);
+        }
+        for k in 0..300 {
+            assert_eq!(sums[k], tom[k] + tom[k + 1], "sample {k}");
+        }
+        assert!(tom.iter().any(|&t| t > 100), "it's loud");
+    }
+
+    #[test]
+    fn the_melody_is_the_sum_of_the_carriers() {
+        let mut y = Ym2413::default();
+        sine(&mut y);
+        set(&mut y, 0x31, 0x04);
+        set(&mut y, 0x11, 0x80);
+        set(&mut y, 0x20, 0x1F);
+        set(&mut y, 0x21, 0x1D);
+        for _ in 0..100 {
+            samples(&mut y, 1);
+            assert_eq!(y.output(), y.channel_output(0) as i32 + y.channel_output(1) as i32);
+        }
+        assert_ne!(y.channel_output(1), 0);
+    }
+
+    #[test]
+    fn take_sample_averages_the_dac_over_the_ticks() {
+        // channel 1's carrier alone (slot 3): its value is on the DAC for 4 of the sample's 72
+        // ticks, so the average × 18 is that value
+        let mut y = Ym2413::default();
+        sine(&mut y);
+        set(&mut y, 0x20, 0x1F);
+        y.take_sample();
+        for _ in 0..50 {
+            samples(&mut y, 1);
+            assert_eq!(y.take_sample(), y.output());
+        }
+        assert_eq!(y.take_sample(), y.dac as i32 * 18, "no tick since");
+    }
+
+    #[test]
+    fn the_noise_is_the_23_bit_lfsr_stepping_every_slot() {
+        // x^23 + x^9 + 1 is maximal: 2^23 − 1 steps
+        let mut n = NOISE_START;
+        let mut steps = 0u32;
+        loop {
+            n = noise_step(n);
+            steps += 1;
+            if n == NOISE_START {
+                break;
+            }
+        }
+        assert_eq!(steps, (1 << 23) - 1);
+        let mut y = Ym2413::default();
+        samples(&mut y, 1);
+        assert_eq!(y.noise, (0..18).fold(NOISE_START, |n, _| noise_step(n)));
+    }
+
+    #[test]
+    fn the_test_register_holds_the_phase_lfo_and_envelope() {
+        let mut y = Ym2413::default();
+        sine(&mut y);
+        set(&mut y, 0x20, 0x1F);
+        set(&mut y, 0x0F, 0x04);
+        samples(&mut y, 5);
+        assert_eq!(y.slots[1].phase, 32768, "bit 2: the phase is its step");
+        set(&mut y, 0x0F, 0x02);
+        samples(&mut y, 100);
+        assert_eq!((y.am_pos, y.vib), (0, 0), "bit 1: the LFO held");
+        set(&mut y, 0x0F, 0x00);
+        samples(&mut y, 100);
+        assert_eq!((y.am_pos, y.vib), (1, 100));
+        // bit 3: an attack frozen
+        let mut y = Ym2413::default();
+        sine(&mut y);
+        set(&mut y, 0x05, 0x80); // carrier AR 8: rate 35 at block 7, about 400 samples to 0
+        set(&mut y, 0x20, 0x1F);
+        samples(&mut y, 150);
+        let level = y.slots[1].level;
+        assert!(level > 0 && level < 127, "{level}");
+        set(&mut y, 0x0F, 0x08);
+        samples(&mut y, 3000);
+        assert_eq!(y.slots[1].level, level);
+    }
+
+    #[test]
+    fn a_save_mid_sample_replays_the_same_samples() {
+        let mut y = Ym2413::default();
+        sine(&mut y);
+        set(&mut y, 0x04, 0xF4);
+        set(&mut y, 0x03, 0x05);
+        set(&mut y, 0x20, 0x1F);
+        set(&mut y, 0x31, 0x55);
+        set(&mut y, 0x21, 0x17);
+        rhythm_setup(&mut y);
+        set(&mut y, 0x0E, 0x3F);
+        for _ in 0..12_345 {
+            y.tick();
+        }
+        assert_ne!(y.prescale, 0);
+        assert_ne!(y.slot, 0, "mid-sample");
+        let mut w = Writer::new();
+        y.save(&mut w);
+        let mut z = Ym2413::default();
+        let mut r = Reader::new(&w.buf);
+        z.restore(&mut r);
+        assert!(r.done());
+        assert_eq!(y, z);
+        let run = |y: &mut Ym2413| {
+            let mut out = vec![];
+            for t in 0..200 * SAMPLE_TICKS {
+                if t == 3000 {
+                    set(y, 0x0E, 0x21);
+                }
+                if y.tick() {
+                    out.push((y.output_parts(), y.key_edges(), y.take_sample()));
+                }
+            }
+            out
+        };
+        let (a, b) = (run(&mut y), run(&mut z));
+        assert!(a.iter().any(|s| s.0 .1 != 0));
+        assert_eq!(a, b);
+        assert_eq!(y, z);
     }
 }

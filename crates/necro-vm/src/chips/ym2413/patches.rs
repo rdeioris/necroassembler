@@ -158,7 +158,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "this table gives CD808AE9, not MAME's 6F582D01: some byte or the file's layout differs; the comparison with MAME settles it"]
+    // this table gives CD808AE9: some byte or the file's layout differs; the comparison with MAME
+    // settles it
+    #[ignore = "the table's CRC is CD808AE9, not MAME's 6F582D01"]
     fn the_rom_image_has_mames_crc() {
         let rom = rom_image();
         assert_eq!(rom.len(), 0x90);
