@@ -15,9 +15,15 @@
 //! clock; a first line "# first instruction starts at cycle N" says when reset ended), then work
 //! RAM, VRAM, CRAM, VSRAM and the frame buffer to DIR as ram.bin, vram.bin, cram.bin, vsram.bin
 //! and frame.bin (320x240 big-endian words: bits 8-0 BBBGGGRRR, bits 10-9 the shade).
+//!
+//!     necro-vm nes ROM.NES [--frames N] [--dump-frame OUT.PPM] [--ram FILE]
+//!
+//! Runs the NES from power-on until the PPU has begun N frames (default 2), then writes the frame
+//! buffer as a PPM (the 2C02's colours from `nes::palette`) and the 2 KB of RAM.
 
 use necro_vm::genesis::timing::{LINES, MCLK_PER_CPU, MCLK_PER_LINE};
 use necro_vm::genesis::Genesis;
+use necro_vm::nes::Nes;
 use necro_vm::psx::symbols::Symbols;
 use necro_vm::psx::{Bios, Psx};
 use necro_vm::{Machine, Trace};
@@ -95,8 +101,44 @@ fn genesis(args: &[String]) {
     }
 }
 
+fn nes(args: &[String]) {
+    const USAGE: &str = "usage: necro-vm nes ROM.NES [--frames N] [--dump-frame OUT.PPM] [--ram FILE]";
+    let Some(rom) = args.first() else { fail(USAGE) };
+    let opt = options(&args[1..]);
+    let rom = std::fs::read(rom).unwrap_or_else(|e| fail(&format!("{rom}: {e}")));
+    let frames: u64 =
+        opt.get("frames").map(|c| c.parse().unwrap_or_else(|_| fail("--frames: not a number"))).unwrap_or(2);
+    let mut nes = Nes::new(&rom).unwrap_or_else(|e| fail(&e));
+    let mut trace = Trace::default();
+    while nes.bus.ppu.frame_count < frames {
+        nes.tick(&mut trace);
+        if let Some(why) = nes.halted() {
+            eprintln!("necro-vm: stopped at cycle {}: {why}", nes.cycle());
+            break;
+        }
+    }
+    if let Some(p) = opt.get("dump-frame") {
+        std::fs::write(p, nes_ppm(nes.bus.ppu.frame.bytes())).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("ram") {
+        std::fs::write(p, nes.bus.ram.bytes()).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+}
+
+/// The NES's frame buffer (256x240 little-endian pixels) as a PPM.
+fn nes_ppm(fb: &[u8]) -> Vec<u8> {
+    let mut out = b"P6 256 240 255\n".to_vec();
+    for w in fb.chunks(2) {
+        out.extend(necro_vm::nes::palette::rgb(u16::from_le_bytes([w[0], w[1]])));
+    }
+    out
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("nes") {
+        return nes(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("--target") {
         match args.get(1).map(String::as_str) {
             Some("genesis") => return genesis(&args[2..]),

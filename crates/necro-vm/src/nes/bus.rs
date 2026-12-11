@@ -61,10 +61,14 @@ impl Bus {
         }
     }
 
-    /// The chips' share of the CPU cycle that just ran: the PPU's three dots, then the APU.
+    /// The chips' share of the CPU cycle that just ran: the PPU's three dots, then the APU. The NMI
+    /// line the CPU sees next is the PPU's after the first dot (see `ppu`'s module doc).
     pub fn after_cpu(&mut self) {
-        for _ in 0..DOTS_PER_CPU {
+        for dot in 0..DOTS_PER_CPU {
             self.ppu.step(&mut self.cart);
+            if dot == 0 {
+                self.ppu.sample_nmi();
+            }
         }
         self.apu.tick();
         self.cycle += 1;
@@ -170,9 +174,10 @@ mod tests {
     fn the_ppu_registers_are_mirrored_every_8_bytes() {
         let mut b = bus();
         b.write(0x3FFB, 0x12);
-        assert_eq!(b.ppu.peek(3, &b.cart), 0x12, "$3FFB is OAMADDR");
-        b.write(0x2008, 0x34);
-        assert_eq!(b.ppu.peek(0, &b.cart), 0x34, "$2008 is PPUCTRL");
+        assert_eq!(b.ppu.oam_addr, 0x12, "$3FFB is OAMADDR");
+        b.write(0x200C, 0x34);
+        assert_eq!(b.ppu.oam.read8(0x12), 0x34, "$200C is OAMDATA");
+        assert_eq!(b.read(0x2FF3), 0x34, "$2FF3 is OAMADDR, write-only: the PPU's I/O latch");
     }
 
     #[test]

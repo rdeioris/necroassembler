@@ -31,3 +31,23 @@ fn every_example_loads_and_runs_a_frame() {
         }
     }
 }
+
+/// Runs `name` until the PPU begins frame `frames`; the hash of the frame buffer then (the frame
+/// drawn last, as palette indices and emphasis).
+fn frame_hash(name: &str, frames: u64) -> u64 {
+    let rom = assemble_for("nes", &format!("examples/nes/{name}"));
+    let mut nes = Nes::new(&rom).unwrap();
+    let mut t = Trace::default();
+    while nes.bus.ppu.frame_count < frames {
+        nes.tick(&mut t);
+        assert!(nes.take_stop().is_none(), "{name} stopped at cycle {}", nes.cycle());
+    }
+    necro_vm::fnv64(necro_vm::FNV_START, nes.bus.ppu.frame.bytes())
+}
+
+/// video.s draws its title screen: checked by eye, 2026-12-11 (`necro-vm nes video.nes --frames 10
+/// --dump-frame video.ppm`): the text in its four palettes, the swatches, the grass and the bricks.
+#[test]
+fn video_draws_its_title_screen() {
+    assert_eq!(frame_hash("video.s", 10), 17901576315934228038);
+}
