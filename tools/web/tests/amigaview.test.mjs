@@ -1,12 +1,15 @@
 // web/m68k-view.js and web/amiga-view.js: the 68000 shared with the Mega Drive, and the Amiga's
 // description: DMA slots, the copper list, minterms, bitplanes, the frame buffer, Paula, the
 // System section and the windows a stop is about.
-import { test, assertEqual } from "../harness.mjs";
+import { test, assert, assertEqual } from "../harness.mjs";
 import { m68kSections } from "../../../web/m68k-view.js";
 import {
   AMIGA, KINDS, SAMPLE_RATE, SAMPLE_CYCLES, slotName, slotColour, copperList, minterm, decodePlanes, frameToRgba,
-  paulaHeader, channelRows, systemLines,
+  paulaHeader, channelRows, systemLines, displayHover, slotsHover, planeWidth, beamPixel, spriteData, spritePixels,
+  blitterLines, copperStatus, colourTable,
 } from "../../../web/amiga-view.js";
+import { PANELS } from "../../../web/panels/index.js";
+import * as docks from "../../../web/desk/docks.js";
 import { PAULA_CLOCK } from "../../../web/tools/amiga/paula.js";
 import { PINNED, PINNED_PREV, PINNED_68000, PINNED_REGISTERS } from "./fixtures-md.mjs";
 
@@ -141,4 +144,123 @@ test("amiga view: the search's event kinds", () => {
   ];
   assertEqual(want.filter((k) => !kinds.includes(k)).join(), "", "every kind");
   assertEqual(new Set(kinds).size, kinds.length, "no kind twice");
+});
+
+const denise = (strt, stop, hires) => ({ bplcon0: { hires }, ddf: { strt, stop } });
+
+test("amiga view: the chipset panel's pixels: the display, the slot map, the planes' width", () => {
+  assertEqual(displayHover(0, 0), { line: 0x1A, x: 0x3C }, "the frame's origin");
+  assertEqual(displayHover(8, 2), { line: 0x1B, x: 0x40 }, "two rows a line, two high-res columns a low-res pixel");
+  assertEqual(slotsHover(227 * 44 + 20), { line: 44, h: 20 }, "227 CCKs a line");
+  assertEqual(planeWidth(denise("0038", "00D0", false)), 320, "low-res $38-$D0");
+  assertEqual(planeWidth(denise("003C", "00D4", true)), 640, "high-res $3C-$D4");
+  assertEqual(planeWidth(denise("00D0", "0038", false)), 0, "stop before start: nothing");
+  assertEqual(beamPixel({ v: 0x1B, h: 0x20 }), { x: 8, y: 2 }, "the beam: CCK h is low-res pixel 2h");
+});
+
+test("amiga view: the chipset panel is registered for the Amiga, in the centre", () => {
+  assertEqual(PANELS["amiga-chipset"]?.modes, ["amiga"], "modes");
+  assertEqual(PANELS["amiga-chipset"].title, "Chipset", "title");
+  assertEqual(docks.HOME["amiga-chipset"], "center", "home");
+});
+
+const sprite = (over = {}) => ({ pt: "001000", vstart: 0x40, vstop: 0x50, dma: "control", ...over });
+
+test("amiga view: where a sprite's data is, from its pointer and its DMA state", () => {
+  assertEqual(spriteData(sprite(), 0x10), { addr: 0x1004, rows: 16 }, "before its control words");
+  assertEqual(spriteData(sprite({ dma: "waiting" }), 0x30), { addr: 0x1000, rows: 16 }, "control words read");
+  assertEqual(spriteData(sprite({ dma: "data", pt: "001010" }), 0x44), { addr: 0x1000, rows: 16 }, "four rows in");
+  assertEqual(spriteData(sprite({ pt: "001040" }), 0x60), { addr: 0x1000, rows: 16 }, "shown, at the next control words");
+  assertEqual(spriteData(sprite({ dma: "done", pt: "001044" }), 0x60), { addr: 0x1000, rows: 16 }, "after the end");
+  assertEqual(spriteData(sprite({ vstart: 0x50, vstop: 0x40 }), 0x10).rows, 0, "no lines");
+  const chip = new Uint8Array(0x20);
+  chip.set([0x80, 0x01, 0xC0, 0x00], 4); // row 0: DATA $8001, DATB $C000
+  const px = spritePixels(chip, 4, 1);
+  assertEqual([px[0], px[1], px[2], px[15]].join(), "3,2,0,1", "DATA the low bit, DATB the high");
+});
+
+test("amiga view: the blitter's and the copper's text", () => {
+  const b = {
+    bltcon0: "09F0", bltcon1: "0000", ash: 0, bsh: 0, use: "AD", minterm: "F0", mode: "area", desc: false, fill: "none", fci: false,
+    afwm: "FFFF", alwm: "FFFF", pt: ["001000", "000000", "000000", "002000"], mod: [0, 0, 0, 0], dat: ["0000", "0000", "0000"],
+    width: 20, height: 200, busy: true, starting: false, zero: true, line_mode: false, x: 3, y: 10, channel: "A",
+  };
+  const t = blitterLines(b).join("\n");
+  assert(t.includes("minterm $F0 = A"), "the minterm: " + t);
+  assert(t.includes("word 3 of 20, row 10 of 200"), "the position: " + t);
+  assert(t.includes("channel A"), "the channel");
+  assert(t.includes("area"), "the mode");
+  assert(t.includes("D: pointer 002000 · modulo 0\n"), "D has no data register: " + t);
+  assertEqual(copperStatus({ state: "stopped", waiting_for: null, lc1: "001000", lc2: "000000", pc: "001008", ir1: "0180", ir2: "0F00" }),
+    "stopped · PC 001008 · COP1LC 001000 · COP2LC 000000 · IR $0180,$0F00", "stopped");
+  const w = copperStatus({ state: "waiting", waiting_for: { v: 44, h: 6, vmask: "FF", hmask: "FE", blitter: true }, lc1: "001000", lc2: "000000", pc: "001008", ir1: "2C07", ir2: "7FFE" });
+  assert(w.includes("waiting for line $2C h $06 and the blitter"), w);
+  assertEqual([...colourTable(["F80", "00F"]).slice(0, 6)].join(), "255,136,0,0,0,255", "12-bit colours, each component times 17");
+});
+
+// A stand-in page for the chipset panel's pointer lock: elements keep their listeners, the canvas
+// takes the pointer when asked, and animation frames run when the test says.
+function lockPage() {
+  const frames = [];
+  const listeners = (o) => {
+    const on = {};
+    o.addEventListener = (type, fn) => { (on[type] ??= []).push(fn); };
+    o.fire = (type, e = {}) => { for (const fn of on[type] ?? []) fn({ preventDefault() {}, ...e }); };
+    return o;
+  };
+  const view = { ImageData: class {}, requestAnimationFrame: (fn) => frames.push(fn), cancelAnimationFrame() {} };
+  const doc = listeners({ defaultView: view, pointerLockElement: null });
+  doc.exitPointerLock = () => { doc.pointerLockElement = null; doc.fire("pointerlockchange"); };
+  const found = new Map();
+  const element = () => listeners({
+    ownerDocument: doc, hidden: false, style: {}, dataset: {}, textContent: "", innerHTML: "",
+    classList: { add() {}, toggle() {} }, getContext: () => ({}),
+    querySelector(sel) {
+      if (!found.has(sel)) found.set(sel, element());
+      return found.get(sel);
+    },
+    querySelectorAll: () => [],
+  });
+  const root = element();
+  return { root, doc, frames, canvas: () => root.querySelector("#dbgamcanvas") };
+}
+
+test("amiga chipset panel: a click on the Display takes the pointer, whose moves and buttons are the mouse", () => {
+  const page = lockPage(), calls = [], ac = new AbortController();
+  const session = { dbg: {}, state: null, mouse: (...a) => calls.push(a) };
+  const ctx = { state: {}, signal: ac.signal, session: () => session, on() {} };
+  const mounted = PANELS["amiga-chipset"].mount(page.root, ctx);
+  const canvas = page.canvas();
+  canvas.requestPointerLock = () => { page.doc.pointerLockElement = canvas; page.doc.fire("pointerlockchange"); };
+  canvas.fire("mousedown", { button: 0 });
+  assertEqual(calls, [], "not locked: a button is not the Amiga's");
+  canvas.fire("click");
+  assertEqual(page.doc.pointerLockElement === canvas, true, "locked");
+  canvas.fire("mousedown", { button: 0 });
+  canvas.fire("mousemove", { movementX: 5, movementY: -2 });
+  canvas.fire("mousemove", { movementX: 1, movementY: 0 });
+  assertEqual(calls, [[0, 0, 1]], "the left button at once, the moves kept for the frame");
+  page.frames.shift()();
+  canvas.fire("mousedown", { button: 2 });
+  canvas.fire("mouseup", { button: 0 });
+  assertEqual(calls.slice(1), [[6, -2, 1], [0, 0, 3], [0, 0, 2]], "the moves summed; the right button bit 1");
+  page.doc.exitPointerLock(); // Escape
+  assertEqual(calls.at(-1), [0, 0, 0], "giving the pointer back lets go of the buttons");
+  assertEqual(mounted.state(), { tab: "display" }, "state");
+  ac.abort();
+  mounted.unmount();
+  assertEqual(calls.length, 5, "nothing more on unmount");
+});
+
+test("amiga chipset panel: only the Display takes the pointer", () => {
+  const page = lockPage(), ac = new AbortController();
+  const ctx = { state: { tab: "dma" }, signal: ac.signal, session: () => ({ dbg: {}, state: null, mouse() {} }), on() {} };
+  const mounted = PANELS["amiga-chipset"].mount(page.root, ctx);
+  let asked = false;
+  page.canvas().requestPointerLock = () => { asked = true; };
+  page.canvas().fire("click");
+  assertEqual(asked, false, "the DMA tab");
+  assertEqual(mounted.state(), { tab: "dma" }, "the tab kept");
+  ac.abort();
+  mounted.unmount();
 });

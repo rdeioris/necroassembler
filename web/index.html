@@ -146,6 +146,13 @@
   #dbgmdsprites { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:8em; overflow:auto; }
   #dbgmdsprites[hidden], #dbgmdpal[hidden] { display:none; }
   #dbgmdvdplines { margin:4px 0 0; white-space:pre; font-size:11px; }
+  /* the Amiga's chipset (web/panels/amiga-chipset.js) */
+  #dbgamview canvas { width:100%; max-height:60vh; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  #dbgamview canvas[hidden], #dbgamlegend[hidden] { display:none; }
+  #dbgamlegend { display:flex; flex-wrap:wrap; gap:2px 10px; margin:4px 0 2px; color:var(--dim); font-size:11px; }
+  #dbgamlegend i { display:inline-block; width:10px; height:8px; margin-right:4px; vertical-align:-1px; }
+  #dbgamtext { margin:4px 0 0; white-space:pre; font-size:11px; }
+  #dbgamtext .now { color:var(--warn); }
   h3.tabs button { font:inherit; background:none; border:0; color:var(--dim); cursor:pointer; padding:0 8px 0 0; }
   h3.tabs button.on { color:var(--bone); text-decoration:underline; }
   /* the editor's tints: the machine's lines and the breakpoints */

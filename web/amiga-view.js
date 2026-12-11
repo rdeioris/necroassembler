@@ -118,6 +118,101 @@ export function frameToRgba(bytes, w, h, out = new Uint8ClampedArray(w * h * 4))
   return out;
 }
 
+/** The frame buffer (amiga/timing.rs): 800 x 572 pixels, two high-res columns a low-res pixel and
+ *  two rows a line, from low-res pixel FRAME_X0 (DIW units) and line FRAME_Y0. */
+export const FRAME_W = 800, FRAME_H = 572, FRAME_X0 = 0x3C, FRAME_Y0 = 0x1A;
+/** The slot map: one byte a CCK, 227 a line, 313 lines. */
+export const SLOTS_W = 227, SLOTS_H = 313;
+
+/** The line and low-res pixel (DIW units) a pixel of the frame buffer shows. */
+export const displayHover = (x, y) => ({ line: FRAME_Y0 + (y >> 1), x: FRAME_X0 + (x >> 1) });
+
+/** The frame buffer's pixel the beam (`state.beam`: line v, CCK h) is at: CCK h is low-res pixel 2h. */
+export const beamPixel = (beam) => ({ x: (2 * beam.h - FRAME_X0) * 2, y: (beam.v - FRAME_Y0) * 2 });
+
+/** The line and CCK of byte `i` of the slot map. */
+export const slotsHover = (i) => ({ line: Math.floor(i / SLOTS_W), h: i % SLOTS_W });
+
+/** The playfield's width in pixels from the fetch window (DDFSTRT, DDFSTOP): a low-res unit of 8
+ *  CCKs fetches 16 pixels a plane, a high-res one of 4 CCKs 16 high-res pixels; the fetch runs
+ *  one low-res unit (two high-res units) past DDFSTOP. */
+export function planeWidth(denise) {
+  const strt = num(denise.ddf.strt), stop = num(denise.ddf.stop);
+  if (stop < strt) return 0;
+  return denise.bplcon0.hires ? (((stop - strt) >> 2) + 2) * 16 : (((stop - strt) >> 3) + 1) * 16;
+}
+
+/** Where sprite `sp`'s data words (DATA, DATB a row) are in chip RAM with the beam on line `v`,
+ *  from its pointer and DMA state, and how many rows it has (VSTOP - VSTART): before its control
+ *  words are read the pointer is at them; waiting, at the first row; fetching, rows already read
+ *  past it; after VSTOP, at the next control words; done, past the closing pair. */
+export function spriteData(sp, v) {
+  const pt = num(sp.pt), rows = sp.vstop > sp.vstart ? Math.min(sp.vstop - sp.vstart, SLOTS_H) : 0;
+  let addr;
+  if (sp.dma === "waiting") addr = pt;
+  else if (sp.dma === "data") addr = pt - 4 * Math.max(0, v - sp.vstart);
+  else if (sp.dma === "done") addr = pt - 4 - 4 * rows;
+  else addr = v >= sp.vstop && rows ? pt - 4 * rows : pt + 4;
+  return { addr: addr & 0x7FFFE, rows };
+}
+
+/** A sprite's `rows` rows from `addr` in chip RAM as colour indices 0-3 (DATA the low bit, DATB
+ *  the high), 16 a row. `out` is reused when big enough. */
+export function spritePixels(chip, addr, rows, out) {
+  const px = out && out.length >= rows * 16 ? out : new Uint8Array(rows * 16), n = chip.length;
+  for (let r = 0; r < rows; r++) {
+    const at = addr + r * 4;
+    const a = (chip[at % n] << 8) | chip[(at + 1) % n], b = (chip[(at + 2) % n] << 8) | chip[(at + 3) % n];
+    for (let x = 0; x < 16; x++) px[r * 16 + x] = ((a >> (15 - x)) & 1) | (((b >> (15 - x)) & 1) << 1);
+  }
+  return px;
+}
+
+/** The Blitter tab's text: the control words, the mode, the masks, the channels, the size and how
+ *  far the blit has gone. */
+export function blitterLines(b) {
+  const lf = num(b.minterm);
+  const mode = b.mode === "line"
+    ? `line mode, octant ${b.octant}${b.sing === true ? ", one dot a line" : ""}${b.sign === true ? ", sign set" : ""}`
+    : `area mode, ${b.desc ? "descending" : "ascending"}, fill ${b.fill}${b.fci ? ", FCI 1" : ""}`;
+  const lines = [
+    `BLTCON0 $${b.bltcon0} · BLTCON1 $${b.bltcon1} · ASH ${b.ash} · BSH ${b.bsh} · uses ${b.use || "-"} · minterm $${hex(lf, 2)} = ${minterm(lf)}`,
+    `${mode} · AFWM $${b.afwm} · ALWM $${b.alwm}`,
+    ...["A", "B", "C", "D"].map((c, i) => `${c}: pointer ${b.pt[i]} · modulo ${b.mod[i]}${b.dat[i] === undefined ? "" : ` · data $${b.dat[i]}`}${b.use.includes(c) ? "" : " (off)"}`),
+    `size ${b.width} words x ${b.height} rows`,
+  ];
+  if (b.busy) {
+    lines.push(`busy${b.starting ? ", starting" : ""} · word ${b.x} of ${b.width}, row ${b.y} of ${b.height}`
+      + `${b.channel ? ` · channel ${b.channel}` : ""}`);
+  } else lines.push("idle");
+  lines.push(`zero flag ${b.zero ? "set" : "clear"}`);
+  return lines;
+}
+
+/** The Copper tab's status line: the state, what a WAIT waits for, the PC, both lists, IR1 and IR2. */
+export function copperStatus(c) {
+  let t = c.state;
+  const w = c.waiting_for;
+  if (w) {
+    t += ` for line $${hex(w.v, 2)} h $${hex(w.h, 2)}`;
+    if (w.vmask !== "FF" || w.hmask !== "FE") t += ` (masks $${w.vmask},$${w.hmask})`;
+    if (w.blitter) t += " and the blitter";
+  }
+  t += ` · PC ${c.pc} · COP1LC ${c.lc1} · COP2LC ${c.lc2} · IR $${c.ir1},$${c.ir2}`;
+  if (c.skip === true) t += " · skipping";
+  if (c.danger === true) t += " · CDANG";
+  return t;
+}
+
+/** The colour registers (12-bit hex strings) as RGB, each component times 17. */
+export function colourTable(colors, out = new Uint8Array(colors.length * 3)) {
+  colors.forEach((h, i) => {
+    const v = num(h);
+    out[i * 3] = ((v >> 8) & 15) * 17; out[i * 3 + 1] = ((v >> 4) & 15) * 17; out[i * 3 + 2] = (v & 15) * 17;
+  });
+  return out;
+}
+
 const intena = (p) => [...(p.intena.inten ? ["INTEN"] : []), ...p.intena.bits].join(" ") || "-";
 const intreq = (p) => p.intreq.bits.join(" ") || "-";
 
