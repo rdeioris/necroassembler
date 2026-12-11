@@ -259,7 +259,16 @@
           "*.6502.inc",
           "*.nes.s",
           "*.nes.asm",
-          "*.nes.inc"
+          "*.nes.inc",
+          "*.atari2600.s",
+          "*.atari2600.asm",
+          "*.atari2600.inc",
+          "*.apple2.s",
+          "*.apple2.asm",
+          "*.apple2.inc",
+          "*.c64.s",
+          "*.c64.asm",
+          "*.c64.inc"
         ],
         "configuration": "./language-configuration/6502.json"
       },

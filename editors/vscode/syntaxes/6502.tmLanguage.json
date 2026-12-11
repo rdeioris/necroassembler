@@ -32,7 +32,7 @@
       }
     },
     {
-      "match": "^\\s*((?:[A-Za-z_?@]|\\.(?=[A-Za-z_]))[\\w.@?$]*|\\d+)(:+)\\s*(?:(?:((?:\\.[A-Za-z_][\\w.]*|(?i:endrepeat|endmacro|include|elseif|ifndef|incbin|incdir|repeat|align|endif|ifdef|macro|defb|defm|defs|defw|elif|else|endm|endr|even|rept|end|equ|org|set|db|dd|dq|ds|dw|if)))(?![\\w.@?$'/])|((?i:(?:ADC|AND|ASL|BCC|BCS|BEQ|BIT|BMI|BNE|BPL|BRK|BVC|BVS|CLC|CLD|CLI|CLV|CMP|CPX|CPY|DEC|DEX|DEY|EOR|INC|INX|INY|JMP|JSR|LDA|LDX|LDY|LSR|NOP|ORA|PHA|PHP|PLA|PLP|ROL|ROR|RTI|RTS|SBC|SEC|SED|SEI|STA|STX|STY|TAX|TAY|TSX|TXA|TXS|TYA)(?:\\.[A-Za-z0-9]+)?))(?![\\w.@?$'/])|((?:[A-Za-z_?@]|\\.(?=[A-Za-z_]))[\\w.@?$]*)))?\\s*",
+      "match": "^\\s*((?:[A-Za-z_?@]|\\.(?=[A-Za-z_]))[\\w.@?$]*|\\d+)(:+)\\s*(?:(?:((?:\\.[A-Za-z_][\\w.]*|(?i:endrepeat|endmacro|include|elseif|ifndef|incbin|incdir|repeat|align|endif|ifdef|macro|defb|defm|defs|defw|elif|else|endm|endr|even|rept|end|equ|org|set|db|dd|dq|ds|dw|if)))(?![\\w.@?$'/])|((?i:(?:ADC|ALR|ANC|AND|ANE|ARR|ASL|BCC|BCS|BEQ|BIT|BMI|BNE|BPL|BRK|BVC|BVS|CLC|CLD|CLI|CLV|CMP|CPX|CPY|DCP|DEC|DEX|DEY|EOR|INC|INX|INY|ISC|JAM|JMP|JSR|LAS|LAX|LDA|LDX|LDY|LSR|LXA|NOP|ORA|PHA|PHP|PLA|PLP|RLA|ROL|ROR|RRA|RTI|RTS|SAX|SBC|SBX|SEC|SED|SEI|SHA|SHX|SHY|SLO|SRE|STA|STX|STY|TAS|TAX|TAY|TSX|TXA|TXS|TYA)(?:\\.[A-Za-z0-9]+)?))(?![\\w.@?$'/])|((?:[A-Za-z_?@]|\\.(?=[A-Za-z_]))[\\w.@?$]*)))?\\s*",
       "captures": {
         "1": {
           "name": "entity.name.function.label.necro"
@@ -52,7 +52,7 @@
       }
     },
     {
-      "match": "^\\s*(?:((?:\\.[A-Za-z_][\\w.]*|(?i:endrepeat|endmacro|include|elseif|ifndef|incbin|incdir|repeat|align|endif|ifdef|macro|defb|defm|defs|defw|elif|else|endm|endr|even|rept|end|equ|org|set|db|dd|dq|ds|dw|if)))(?![\\w.@?$'/])|((?i:(?:ADC|AND|ASL|BCC|BCS|BEQ|BIT|BMI|BNE|BPL|BRK|BVC|BVS|CLC|CLD|CLI|CLV|CMP|CPX|CPY|DEC|DEX|DEY|EOR|INC|INX|INY|JMP|JSR|LDA|LDX|LDY|LSR|NOP|ORA|PHA|PHP|PLA|PLP|ROL|ROR|RTI|RTS|SBC|SEC|SED|SEI|STA|STX|STY|TAX|TAY|TSX|TXA|TXS|TYA)(?:\\.[A-Za-z0-9]+)?))(?![\\w.@?$'/])|((?:[A-Za-z_?@]|\\.(?=[A-Za-z_]))[\\w.@?$]*))\\s*",
+      "match": "^\\s*(?:((?:\\.[A-Za-z_][\\w.]*|(?i:endrepeat|endmacro|include|elseif|ifndef|incbin|incdir|repeat|align|endif|ifdef|macro|defb|defm|defs|defw|elif|else|endm|endr|even|rept|end|equ|org|set|db|dd|dq|ds|dw|if)))(?![\\w.@?$'/])|((?i:(?:ADC|ALR|ANC|AND|ANE|ARR|ASL|BCC|BCS|BEQ|BIT|BMI|BNE|BPL|BRK|BVC|BVS|CLC|CLD|CLI|CLV|CMP|CPX|CPY|DCP|DEC|DEX|DEY|EOR|INC|INX|INY|ISC|JAM|JMP|JSR|LAS|LAX|LDA|LDX|LDY|LSR|LXA|NOP|ORA|PHA|PHP|PLA|PLP|RLA|ROL|ROR|RRA|RTI|RTS|SAX|SBC|SBX|SEC|SED|SEI|SHA|SHX|SHY|SLO|SRE|STA|STX|STY|TAS|TAX|TAY|TSX|TXA|TXS|TYA)(?:\\.[A-Za-z0-9]+)?))(?![\\w.@?$'/])|((?:[A-Za-z_?@]|\\.(?=[A-Za-z_]))[\\w.@?$]*))\\s*",
       "captures": {
         "1": {
           "name": "keyword.control.directive.necro"
@@ -74,7 +74,7 @@
       }
     },
     {
-      "match": "(?<![\\w.$@?])((?i:TRI_LINEAR|DMC_START|NOISE_VOL|PPUSCROLL|PPUSTATUS|SQ1_SWEEP|SQ2_SWEEP|DMC_FREQ|NOISE_HI|NOISE_LO|DMC_LEN|DMC_RAW|OAMADDR|OAMDATA|PPUADDR|PPUCTRL|PPUDATA|PPUMASK|SND_CHN|SQ1_VOL|SQ2_VOL|OAMDMA|SQ1_HI|SQ1_LO|SQ2_HI|SQ2_LO|TRI_HI|TRI_LO|JOY1|JOY2))(?![\\w.$@?'])",
+      "match": "(?<![\\w.$@?])((?i:TRI_LINEAR|DMC_START|NOISE_VOL|PPUSCROLL|PPUSTATUS|SQ1_SWEEP|SQ2_SWEEP|DMC_FREQ|NOISE_HI|NOISE_LO|DMC_LEN|DMC_RAW|KBDSTRB|OAMADDR|OAMDATA|PPUADDR|PPUCTRL|PPUDATA|PPUMASK|SND_CHN|SQ1_VOL|SQ2_VOL|TAPEOUT|ATDCY1|ATDCY2|ATDCY3|BGCOL0|BGCOL1|BGCOL2|BGCOL3|C2DDRA|C2DDRB|CI2CRA|CI2CRB|CI2ICR|CI2PRA|CI2PRB|CI2SDR|CIACRA|CIACRB|CIAICR|CIAPRA|CIAPRB|CIASDR|CIDDRA|CIDDRB|CLRAN0|CLRAN1|CLRAN2|CLRAN3|COLUBK|COLUP0|COLUP1|COLUPF|CTRLPF|CXBLPF|CXM0FB|CXM1FB|CXP0FB|CXP1FB|CXPPMM|EXTCOL|FREHI1|FREHI2|FREHI3|FRELO1|FRELO2|FRELO3|IRQMSK|LOWSCR|MIXCLR|MIXSET|NUSIZ0|NUSIZ1|OAMDMA|PADDL0|PADDL1|PADDL2|PADDL3|RANDOM|RASTER|RESMP0|RESMP1|SCROLX|SCROLY|SETAN0|SETAN1|SETAN2|SETAN3|SIGVOL|SP0COL|SP1COL|SP2COL|SP3COL|SP4COL|SP5COL|SP6COL|SP7COL|SPBGCL|SPBGPR|SPSPCL|SQ1_HI|SQ1_LO|SQ2_HI|SQ2_LO|STROBE|SUREL1|SUREL2|SUREL3|SWACNT|SWBCNT|T1024T|TAPEIN|TI2AHI|TI2ALO|TI2BHI|TI2BLO|TIM64T|TIMAHI|TIMALO|TIMBHI|TIMBLO|TIMINT|TO2HRS|TO2MIN|TO2SEC|TO2TEN|TODHRS|TODMIN|TODSEC|TODTEN|TRI_HI|TRI_LO|TXTCLR|TXTSET|VBLANK|VCREG1|VCREG2|VCREG3|VDELBL|VDELP0|VDELP1|VICIRQ|XXPAND|YXPAND|AUDC0|AUDC1|AUDF0|AUDF1|AUDV0|AUDV1|BUTN0|BUTN1|BUTN2|CBINV|CUTHI|CUTLO|CXCLR|CXM0P|CXM1P|D6510|ENABL|ENAM0|ENAM1|HIRES|HISCR|HMCLR|HMOVE|INPT0|INPT1|INPT2|INPT3|INPT4|INPT5|INTIM|LORES|LPENX|LPENY|MSIGX|NMINV|PTRIG|PWHI1|PWHI2|PWHI3|PWLO1|PWLO2|PWLO3|R6510|REFP0|REFP1|RESBL|RESM0|RESM1|RESON|RESP0|RESP1|RSYNC|SPENA|SPMC0|SPMC1|SWCHA|SWCHB|TIM1T|TIM8T|VMCSB|VSYNC|WSYNC|CINV|ENV3|GRP0|GRP1|HMBL|HMM0|HMM1|HMP0|HMP1|JOY1|JOY2|POTX|POTY|SP0X|SP0Y|SP1X|SP1Y|SP2X|SP2Y|SP3X|SP3Y|SP4X|SP4Y|SP5X|SP5Y|SP6X|SP6Y|SP7X|SP7Y|SPKR|SPMC|KBD|PF0|PF1|PF2))(?![\\w.$@?'])",
       "captures": {
         "1": {
           "name": "support.constant.hardware.necro"

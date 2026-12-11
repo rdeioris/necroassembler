@@ -241,7 +241,7 @@ function setView(v) {
 }
 
 function download() {
-  const ext = { gameboy: "gb", nes: "nes", sms: "sms", genesis: "md", amiga: "exe", gba: "gba", psx: "exe", gamecube: "dol", dos: "com", snes: "sfc", saturn: "bin" }[$("target").value] || "bin";
+  const ext = { gameboy: "gb", nes: "nes", atari2600: "a26", apple2: "bin", c64: "prg", sms: "sms", genesis: "md", amiga: "exe", gba: "gba", psx: "exe", gamecube: "dol", dos: "com", snes: "sfc", saturn: "bin" }[$("target").value] || "bin";
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([last]));
   a.download = `program.${ext}`;
