@@ -26,17 +26,26 @@
 //!
 //! **The inputs** (`keyboard`): port 0 joystick 2, port 1 a key event, port 2 joystick 1.
 //!
-//! The debugger's side (lanes, breakpoints, state, description) comes with the VIC-II and SID.
+//! **The debugger** (`lanes`, `breakpoint`, `state`, `debuggable`): the 6502's lanes and breakpoints
+//! and the chips' own. What the chips did in a tick is only worked out when the trace records or a
+//! chip breakpoint is set, so a run with neither costs the emulation alone.
 
+pub mod breakpoint;
 pub mod bus;
 pub mod cia;
+pub mod debuggable;
 pub mod keyboard;
+pub mod lanes;
 pub mod sid;
+pub mod state;
 pub mod stub;
 pub mod timing;
 pub mod vic;
 
+use self::breakpoint::Breakpoint;
 pub use self::bus::Bus;
+pub use self::lanes::lanes;
+use self::lanes::{Before, Happened};
 use crate::mos6502::debug::{trace_cycle, CommonBreak};
 use crate::mos6502::{Mos6502, Tick, Variant};
 use crate::{Component, Machine, PagedMem, Reader, Stop, Trace, Writer};
@@ -56,8 +65,11 @@ pub struct Roms<'a> {
 pub struct C64 {
     pub cpu: Mos6502,
     pub bus: Bus,
-    /// The 6502's breakpoints (`jam` always among them); settings, not machine state.
+    /// The breakpoints, settings rather than machine state, in two lists as the NES's: the 6502's
+    /// (`jam` always among them) and the chips' (`set_breakpoints` fills both), so that a tick with
+    /// no chip breakpoint and no trace needn't work out what the chips did.
     pub common: Vec<CommonBreak>,
+    pub chips: Vec<Breakpoint>,
     /// What the last tick's CPU cycle did.
     pub last_tick: Tick,
     /// The program's load address, length and start.
@@ -119,6 +131,7 @@ impl C64 {
             cpu: Mos6502::new(Variant::Nmos),
             bus,
             common: vec![CommonBreak::Jam],
+            chips: vec![],
             last_tick: Tick::Busy,
             load,
             length: body.len() as u16,
@@ -152,6 +165,9 @@ impl Machine for C64 {
             return;
         }
         let cycle = self.bus.cycle;
+        // what the chips did is only worked out for the trace or a chip breakpoint
+        let watch = trace.enabled || !self.chips.is_empty();
+        let before = watch.then(|| Before::of(&self.bus));
         self.bus.before_cpu();
         let tick = self.cpu.tick(&mut self.bus);
         self.last_tick = tick;
@@ -163,7 +179,13 @@ impl Machine for C64 {
         self.bus.after_cpu();
         let bus = &self.bus;
         trace_cycle(trace, cycle, &self.cpu, tick, bus.vic.stall_cause(), &|a| bus.peek_at(a));
-        if let Some(why) = self.common.iter().find_map(|b| b.hit(&self.cpu, tick)) {
+        let mut why = self.common.iter().find_map(|b| b.hit(&self.cpu, tick));
+        if let Some(before) = before {
+            let happened = Happened::of(&before, &self.cpu, &self.bus);
+            lanes::trace(trace, cycle, self, &before, &happened);
+            why = why.or_else(|| self.chips.iter().find_map(|b| b.hit(self, tick, &happened)));
+        }
+        if let Some(why) = why {
             self.stop = Some(Stop::Breakpoint(why));
         }
         if let (Some(op), Tick::Jammed) = (self.cpu.jammed, tick) {

@@ -72,6 +72,16 @@ pub enum Lane {
     Switches,
     /// The Apple II's speaker toggles.
     Speaker,
+    /// The C64's VIC-II: its register accesses, decoded, and its interrupts.
+    Vic,
+    /// The VIC-II's DMA: the badlines' and the sprites' fetch windows, BA low.
+    VicDma,
+    /// The C64's CIA 1: register accesses, timer underflows, its interrupt.
+    Cia1,
+    /// The C64's CIA 2, the same.
+    Cia2,
+    /// The C64's SID: register accesses, decoded, and the gates.
+    Sid,
 }
 
 impl Lane {
@@ -119,6 +129,11 @@ impl Lane {
             Lane::TiaAudio => "TIA audio".into(),
             Lane::Switches => "switches".into(),
             Lane::Speaker => "speaker".into(),
+            Lane::Vic => "VIC-II".into(),
+            Lane::VicDma => "VIC DMA".into(),
+            Lane::Cia1 => "CIA 1".into(),
+            Lane::Cia2 => "CIA 2".into(),
+            Lane::Sid => "SID".into(),
         }
     }
     /// The lane of `lanes` called `s`.
