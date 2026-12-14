@@ -2,7 +2,7 @@
 // sound playing, the cursor and the frontier,
 // drawn on a 2D context; shared by the playground and the VS Code extension's Machine panel.
 
-import { drawPeaks } from "./spu-view.js";
+import { drawPeaks } from "./audio.js";
 
 /** The widest view the timeline draws (necro_vm::session::EVENTS_MAX). */
 export const EVENTS_MAX = 500_000;

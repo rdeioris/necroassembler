@@ -1,19 +1,31 @@
-// The Machine panel's webview script: the playground's GPU and SPU views (one tab each), port 1's
-// pad and the timeline, drawn from the snapshots the extension sends. It keeps no machine of its
-// own: it says what it wants on every refresh ("want"), and asks the extension to seek, press the
-// pad's buttons and play the audio. See protocol.mjs for the messages.
+// The Machine panel's webview script: the playground's views, one tab each (the PlayStation's GPU
+// and SPU, the Mega Drive's VDP, Z80 and Sound windows), port 1's pad and the timeline, drawn from
+// the snapshots the extension sends. It keeps no machine of its own: it says what it wants on
+// every refresh ("want"), and asks the extension to seek, press the pad's buttons, set a view's
+// breakpoints and play the audio. See protocol.mjs for the messages.
 //
-// The build copies this file, protocol.mjs (as protocol.js), the views from web/ and the panels'
-// web/panels/psx-gpu.js and psx-spu.js (into lib/views/panels/) into the extension's lib/views/,
-// the page's <base href>.
+// The sound plays at the rate of the description's `audio` entry, through web/audio.js.
+//
+// The build copies this file, protocol.mjs (as protocol.js), the views from web/ (md-view.js
+// among them) and the playground's windows web/panels/psx-gpu.js, psx-spu.js, md-vdp.js, md-z80.js
+// and md-sound.js (into lib/views/panels/) into the extension's lib/views/, the page's <base href>.
 
 import { mountGpuView } from "./gpu-view.js";
-import { mountSpuView, playSamples, RATE, SAMPLE_CYCLES } from "./spu-view.js";
+import { mountSpuView } from "./spu-view.js";
+import { playSamples, playheadAt } from "./audio.js";
 import { html as gpuHtml } from "./panels/psx-gpu.js";
 import { html as spuHtml } from "./panels/psx-spu.js";
+import mdVdp from "./panels/md-vdp.js";
+import mdZ80 from "./panels/md-z80.js";
+import mdSound from "./panels/md-sound.js";
 import { padHtml, drawPad, padInput, heldNames, bit } from "./pad.js";
 import { LANE_H, LABEL_W, RULER_H, laneH, drawTimeline, cycleAt } from "./timeline-view.js";
-import { wantFor, zoomView, followCursor, memoryProxy, ALWAYS_SHOWN } from "./protocol.js";
+import { wantFor, zoomView, followCursor, memoryProxy, fetched, viewSession, mountWebPanel, ALWAYS_SHOWN } from "./protocol.js";
+
+/** The playground's windows a view shows (each in the page's section of the same id), and the
+ *  tabs' names where the view's own, upper-cased, won't do. */
+const WEB_PANELS = { vdp: mdVdp, z80: mdZ80, sound: mdSound };
+const TITLES = { sound: "Sound" };
 
 const vscode = acquireVsCodeApi();
 const $ = (id) => document.getElementById(id);
@@ -22,12 +34,23 @@ $("gpu").innerHTML = gpuHtml;
 $("dbgspu").innerHTML = spuHtml;
 const canvas = $("timeline"), tip = $("tip");
 
-let description = null, lanes = [], tab = null;
-let snap = null, running = false, ended = false;
+let description = null, lanes = [], tab = null, target = "psx";
+let snap = null, prevState = null, running = false, ended = false;
 let view = [0, 20_000], hits = [], drag = null, playing = null, audioCtx = null, note = "";
 // the timeline's selection [from, to] (what ▶ plays), and the range asked to play (its playhead)
 let selection = null, asked = null, headFrame = 0;
 let gpuView = null, spuView = null, mounted = null;
+// the playground's windows mounted (by view), and the session they see: the panel's snapshots
+let webPanels = {}, playLoop = false;
+const webSession = viewSession({
+  snapshot: () => snap,
+  description: () => description,
+  running: () => running,
+  post: (m) => post(m),
+  play: (which, loop) => play(which, loop),
+  stop: () => stopPlaying(),
+  playing: () => !!(playing || audioCtx),
+});
 
 const post = (m) => { if (!ended) vscode.postMessage(m); };
 const has = (v) => !!description?.views?.includes(v);
@@ -45,12 +68,17 @@ function want() {
 
 function init(msg) {
   gpuView?.clear();
+  for (const p of Object.values(webPanels)) p.unmount();
+  webPanels = {};
   mounted?.abort();
   mounted = new AbortController();
   const signal = mounted.signal;
   description = msg.description;
+  target = msg.target || description?.machine || "psx";
+  pad = padInput(target);
   lanes = msg.lanes || [];
   snap = null;
+  prevState = null;
   running = false;
   ended = false;
   note = "";
@@ -64,7 +92,7 @@ function init(msg) {
   const tabs = (description.views || []).filter((v) => !ALWAYS_SHOWN.includes(v) && $(v));
   $("tabs").replaceChildren(...tabs.map((v) => {
     const b = document.createElement("button");
-    b.textContent = v.toUpperCase();
+    b.textContent = TITLES[v] ?? v.toUpperCase();
     b.dataset.tab = v;
     b.addEventListener("click", () => select(v), { signal });
     return b;
@@ -73,7 +101,8 @@ function init(msg) {
   gpuView = has("gpu") ? mountGpuView($, signal) : null;
   spuView = has("spu") ? mountSpuView($, signal, { onBreakpoints() {}, onPlay: (which) => play(which), onStop: stopPlaying, onMemory() {} }) : null;
   $("dbggpumode").addEventListener("change", draw, { signal });
-  $("dbgpad").innerHTML = has("pad") ? padHtml() : "";
+  for (const v of tabs) if (WEB_PANELS[v]) webPanels[v] = mountWebPanel(WEB_PANELS[v], $(v), { session: webSession, signal });
+  $("dbgpad").innerHTML = has("pad") ? padHtml(target) : "";
   $("dbgpad").previousElementSibling.hidden = !has("pad");
   $("timelinebox").hidden = !has("timeline");
   showTab();
@@ -106,8 +135,11 @@ function status() {
 
 function onSnapshot(msg) {
   const was = running, before = snap?.state.cycle;
+  // the state before the cursor last moved: the windows light what changed since
+  if (msg.snapshot.state.cycle !== before) prevState = snap?.state ?? null;
   snap = msg.snapshot;
   running = !!msg.running;
+  if (running !== was) for (const p of Object.values(webPanels)) p.emit("running", running);
   if (running && !was) lastHeld = pad.held(gamepads());
   if (!running && was) pad.release();
   let v = view;
@@ -139,13 +171,14 @@ function onSnapshot(msg) {
 
 function draw() {
   if (!snap) return;
-  const s = snap.state, dbg = memoryProxy(snap, description);
-  // a view draws once the snapshot carries the memory the description gives it
-  const fetched = (v) => !!(description.memories?.[v] && snap.memories?.[v]);
+  const s = snap.state, dbg = memoryProxy(snap);
+  // a view draws once the snapshot carries the memories the description gives it
+  const ready = (v) => !!description.memories?.[v] && fetched(snap, description, v);
   status();
-  if (tab === "gpu" && gpuView && s.gpu && fetched("gpu")) gpuView.draw(s, dbg);
-  if (tab === "spu" && spuView && s.spu && fetched("spu")) spuView.draw(s, dbg);
-  if (has("pad")) drawPad($("dbgpad"), padAt?.cycle === s.cycle ? padAt.held : Number(s.pad));
+  if (tab === "gpu" && gpuView && s.gpu && ready("gpu")) gpuView.draw(s, dbg);
+  if (tab === "spu" && spuView && s.spu && ready("spu")) spuView.draw(s, dbg);
+  if (webPanels[tab] && fetched(snap, description, tab)) webPanels[tab].emit("refresh", { s, prev: prevState, light: false });
+  if (has("pad")) drawPad($("dbgpad"), padAt?.cycle === s.cycle ? padAt.held : Number(s.pad), target);
   drawTl();
 }
 
@@ -164,8 +197,7 @@ function drawTl() {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   const tl = snap.timeline;
   const peaks = tl.from === view[0] && tl.to === view[1] ? tl.peaks : null;
-  const t = playing?.position() ?? null;
-  const playhead = t === null || !asked ? null : Math.min(asked[1], asked[0] + Math.round(t * RATE * SAMPLE_CYCLES));
+  const playhead = playing && description?.audio ? playheadAt(asked, playing.position(), description.audio) : null;
   hits = drawTimeline(g, W, H, { view, lanes, state: snap.state, events: tl.events, peaks, selection, playhead });
 }
 
@@ -187,17 +219,21 @@ function followPlayhead() {
   headFrame = requestAnimationFrame(tick);
 }
 
-function play(which) {
+/** Asks for the sound of `which` ("view": the selection or the visible range; "cursor": from the
+ *  cursor on), to play once or `loop`ing; false when there is nothing recorded there. */
+function play(which, loop = spuView?.loop() ?? false) {
   stopPlaying();
-  if (!snap) return;
+  if (!snap || !description?.audio) return false;
   const s = snap.state;
   const [a, b] = which === "view" ? selection ?? view : [s.cycle, s.frontier];
-  if (Math.min(b, s.frontier) <= a) return;
+  if (Math.min(b, s.frontier) <= a) return false;
   asked = [a, Math.min(b, s.frontier)];
+  playLoop = loop;
   // the samples come back later, outside this click: open the output now, while it is a user
   // gesture, or the webview's autoplay policy keeps it silent
-  audioCtx = new AudioContext({ sampleRate: RATE });
+  audioCtx = new AudioContext({ sampleRate: description.audio.rate });
   post({ type: "play", from: a, to: Math.min(b, s.frontier) });
+  return true;
 }
 
 function end() {
@@ -220,7 +256,7 @@ window.addEventListener("message", (e) => {
     const ctx = audioCtx;
     audioCtx = null;
     if (ctx && msg.samples.length) {
-      playing = playSamples(msg.samples, ctx, { loop: spuView?.loop() ?? false, onended: () => drawTl() });
+      playing = playSamples(msg.samples, description.audio.rate, ctx, { loop: playLoop, onended: () => drawTl() });
       followPlayhead();
     }
   } else if (msg.type === "ended") end();
@@ -231,7 +267,7 @@ vscode.postMessage({ type: "ready" });
 // The pad. While running, port 1's buttons follow the keys, the on-screen pad and any gamepad: a
 // change in what they hold is sent. Paused, a click on the on-screen pad toggles that button from
 // the cursor on, and what was recorded after the cursor is gone.
-const pad = padInput();
+let pad = padInput();
 // the webview's permissions policy may deny the Gamepad API
 const gamepads = () => {
   try {
@@ -258,10 +294,10 @@ requestAnimationFrame(poll);
 let padAt = null;
 function togglePad(name) {
   const s = snap.state, c = s.cycle;
-  const held = (padAt?.cycle === c ? padAt.held : Number(s.pad)) ^ bit(name);
+  const held = (padAt?.cycle === c ? padAt.held : Number(s.pad)) ^ bit(name, target);
   post({ type: "buttons", buttons: held });
   padAt = { cycle: c, held };
-  note = `Pad 1 from cycle ${c.toLocaleString()} on: ${heldNames(held)} held. What was recorded after it is gone.`;
+  note = `Pad 1 from cycle ${c.toLocaleString()} on: ${heldNames(held, target)} held. What was recorded after it is gone.`;
   draw();
 }
 
@@ -400,6 +436,7 @@ window.addEventListener("mouseup", (e) => {
 });
 window.addEventListener("resize", () => {
   if (!description) return;
+  webPanels[tab]?.resized();
   drawTl();
   want();
 });

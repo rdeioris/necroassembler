@@ -204,11 +204,11 @@ test("debugger: runs back to the previous breakpoint, and describes the machine"
   assertEqual(desc.views, ["gpu", "spu", "pad", "timeline"]);
   assertEqual(desc.memories.gpu, ["vram", 1048576]);
   assert(desc.breakpoints.some((b) => b.id === "unmapped" && b.default), "unmapped on by default");
-  for (const t of ["genesis", "nes"]) {
-    let threw = false;
-    try { necro.Debugger.describe(t); } catch { threw = true; }
-    assert(threw, `${t}: no description throws`);
-  }
+  assertEqual(desc.audio, { cycles: 768, rate: 44100 }, "the SPU's audio log");
+  assertEqual(JSON.parse(necro.Debugger.describe("genesis")).audio, { cycles: 144, rate: 53267 }, "the YM2612's");
+  let threw = false;
+  try { necro.Debugger.describe("nes"); } catch { threw = true; }
+  assert(threw, "nes: no description throws");
   d.free();
 });
 

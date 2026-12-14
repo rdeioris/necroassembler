@@ -1,12 +1,13 @@
 // The timeline: every lane of the machine over the session's view of cycles, the cursor and the
 // furthest cycle reached. The wheel zooms around the pointer; dragging the lanes scrolls; dragging
 // the ruler scrubs (one seek a frame at most); a click seeks. Shift+drag on the lanes selects a range
-// (what the SPU window's ▶ plays and saves), Shift+click drops it. While sound plays, a playhead
+// (what a sound window's ▶ plays and saves, web/audio.js), Shift+click drops it. While sound plays, a playhead
 // shows where it was made. The pointer is captured on the canvas, so a drag goes on outside the
 // window.
 
 import { LANE_H, LABEL_W, RULER_H, drawTimeline as paint, cycleAt as cycleAtView } from "../timeline-view.js";
 import { zoom } from "../debugger.js";
+import { selectionOf } from "../audio.js";
 
 export default {
   kind: "timeline",
@@ -102,7 +103,7 @@ export default {
         if (Math.abs(e.clientX - drag.x) > 3) drag.moved = true;
         if (!drag.moved) return;
         const c = recorded(e.clientX);
-        sess.selection = [Math.min(drag.select, c), Math.max(drag.select, c)];
+        sess.selection = selectionOf(drag.select, c);
         if (!sess.running) draw();
       } else if (drag) {
         const dx = e.clientX - drag.x;

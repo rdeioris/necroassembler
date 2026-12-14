@@ -210,29 +210,50 @@ and a VDP with the timing of its access slots. The editor tints the line of the 
 strongly and the one already prefetched faintly; the CPU tab shows the instruction with its bus
 cycle and what the 68000 waits for, D0-D7, A0-A7, USP, SSP, SR with its flags, IRD and IRC, the
 system's lines (the interrupt level, the bus owner, the Z80's bus, reset and bank, the pad, TMSS),
-and Memory tabs show memory (the 68000's space, VRAM, CRAM, VSRAM, the Z80's RAM and the frame
-buffer). The VDP panel switches between views over one canvas: Display, with the beam's line and pixel marked;
-Plane A, Plane B and the window, unscrolled; Sprites, outlined over the display and listed in link
-order; the 2048 tiles in a chosen palette; and CRAM. Hovering shows the pixel with the tile, palette
-and priority of the plane or sprite it comes from, and resizing the tab enlarges the view. Under
-it are the 24 registers decoded, the command latch, the FIFO's entries and the DMA in progress. The
-timeline's lanes are the 68000, the bus (with its owner: the 68000 or a VDP DMA), its waits and
-exceptions, interrupts, VDP commands and register writes, the access slots, the FIFO, DMA, the line
-(active, hblank, vblank), the Z80, the YM2612, the PSG and the pad. Its 3-button pad answers to the
-arrow keys, Z X C (A, B, C) and Enter (Start), a gamepad and the Pad 1 tab's buttons, recorded
-and replayed as on the PlayStation; `examples/genesis/input.s` lights a label per button. The Z80
-and the sound chips record what the 68000 gives them (bus requests, resets, banks, register writes)
-but don't run or play yet. A TAS instruction's write is lost, as on the console. The breakpoints
-`unmapped` and `tmss` (the VDP touched before TMSS is unlocked) are always on. The machine is
-checked by its own tests and by the test programs in `tests/vm/genesis`, and against MAME and
-BlastEm 1.0 with `tools/vm/compare.py --target genesis`, which compares the instructions executed,
-the cycles they took, work RAM, VRAM, CRAM and VSRAM, and with `--picture` MAME's picture; the
-timings no Sega document gives (DRAM refresh, the V counter's step) are measured against BlastEm.
+and Memory tabs show memory (the 68000's space, VRAM, CRAM, VSRAM, the Z80's 64 KB as it sees
+them and the frame buffer). The VDP panel switches between views over one canvas: Display, with the beam's line
+and pixel marked; Plane A, Plane B and the window, unscrolled; Sprites, outlined over the display
+and listed in link order; the 2048 tiles in a chosen palette; and CRAM. Hovering shows the pixel
+with the tile, palette and priority of the plane or sprite it comes from, and resizing the tab
+enlarges the view. Under it are the 24 registers decoded, the command latch, the FIFO's entries and
+the DMA in progress. The Z80 tab shows the Z80's instruction, whether it runs, is halted, waits
+for the 68000's bus or is stopped by the bus request or held in reset, its registers with the
+alternate set, I, R, IM, the interrupt enables, MEMPTR and the INT line, and 24 lines of disassembly
+around the PC with the current one marked: a click on a line sets or clears a `z80pc` breakpoint,
+**Step Z80** runs until the next Z80 instruction retires (while the Z80 is held in reset or the
+68000 holds its bus, until it runs again: the button's tooltip says so), an address opens a Memory
+tab there, and "break on" adds `z80int` and `z80bank`. The Sound tab shows the YM2612's LFO,
+its timers with their counters, channel 3's mode, the DAC and the busy flag; a row per channel with
+its algorithm drawn as a small diagram (the carriers filled), feedback, pan, note and Hz, AMS and
+FMS, and each operator's key, envelope phase and level as a bar; the DAC; and the PSG's three tones
+(period, Hz, volume) and its noise (white or periodic, rate, volume). Silent channels and operators
+are dimmed. Its ▶, ▶|, ■, loop and WAV play and save the sound as the PlayStation's SPU tab does
+(Shift+drag on the timeline selects it), at the YM2612's 53,267 Hz, and its "break on" adds `ymkey`
+(any channel or one) and `ymtimer` (A, B or both). The timeline's lanes are the 68000, the bus (with
+its owner: the 68000 or a VDP DMA), its waits and exceptions, interrupts, VDP commands and register
+writes, the access slots, the FIFO, DMA, the line (active, hblank, vblank), the Z80, the YM2612, the
+PSG, an Audio lane with the YM2612's and the PSG's output, and the pad. Its 3-button pad answers to
+the arrow keys, Z X C (A, B, C) and Enter (Start), a gamepad and the Pad 1 tab's buttons,
+recorded and replayed as on the PlayStation; `examples/genesis/input.s` lights a label per button.
+The Z80 runs T-state by T-state, with the 68000's bus shared through its bank window, and the YM2612
+and the PSG play, mixed at the YM2612's 53,267 Hz; [the Mega Drive
+reference](docs/reference/genesis.md) describes them, the timings still estimated and every
+breakpoint. A TAS instruction's write is lost, as on the console. The breakpoints `unmapped` and
+`tmss` (the VDP touched before TMSS is unlocked) are always on. The machine is checked by its own
+tests and by the test programs in `tests/vm/genesis`, and against MAME and BlastEm 1.0 with
+`tools/vm/compare.py --target genesis`, which compares the instructions executed, the cycles they
+took, work RAM, VRAM, CRAM and VSRAM, with `--picture` MAME's picture, and with `--wav` both
+references' sound; the timings no Sega document gives (DRAM refresh, the V counter's step) are
+measured against BlastEm.
 
 The Mega Drive's 68000 is also checked against SingleStepTests' vectors, which are never committed:
 `python3 tools/vm/fetch-68000-tests.py` downloads them into `target/68000-tests`, and
 `cargo test -p necro-vm --release --test m68k_vectors -- --nocapture` runs them (it skips when they
 are missing; `M68K_ONLY=MOVE.w,LEA` runs only those files, `M68K_SHOW=5` prints five failures per file).
+Its Z80 is checked the same way: `python3 tools/vm/fetch-z80-tests.py` downloads SingleStepTests' Z80
+vectors into `target/z80-tests` and zexdoc and zexall into `target/zex`, and
+`cargo test -p necro-vm --release --test z80_vectors --test z80_zex -- --nocapture` runs them
+(`Z80_ONLY=00,ed_b0` runs only those files, `Z80_SHOW=5` prints five failures per file).
 
 The NES (`nes`), the Atari 2600 (`atari2600`), the Apple II+ (`apple2`) and the PAL Commodore 64
 (`c64`) run on one 6502 core, exact to the cycle and with the undocumented opcodes, checked against

@@ -334,13 +334,13 @@ test("worker: an in-process engine that panics reports it, ends the session and 
 });
 
 /** An adapter on an in-process engine; `req(command, args)` resolves with the response. */
-async function adapter() {
+async function adapter(target = "psx") {
   const { Adapter } = await import(dap("adapter.mjs"));
   const { newLocalSession } = await import(dap("client.mjs"));
   const out = [];
   const waiters = [];
   const send = (m) => { out.push(m); waiters.splice(0).forEach((w) => w()); };
-  const a = new Adapter({ client: await newLocalSession(), send, description: JSON.parse(host.necro.Debugger.describe("psx")) });
+  const a = new Adapter({ client: await newLocalSession(), send, description: JSON.parse(host.necro.Debugger.describe(target)) });
   let seq = 1;
   const req = async (command, args = {}) => {
     const s = seq++;
@@ -530,9 +530,9 @@ test("engine: a snapshot carries the state, the views' memories and a timeline w
   const lanes = s.lanes();
   assert(lanes.includes("Audio"), `lanes ${lanes}`);
   const snap = s.snapshot({ views: ["gpu", "spu", "pad"], timeline: { from: 0, to: 2000, width: 100, lanes } });
-  assertEqual(snap.memories.gpu.length, 1024 * 1024);
+  assertEqual(snap.memories.vram.length, 1024 * 1024, "the GPU's VRAM, by its space");
   assertEqual(snap.memories.spu.length, 512 * 1024);
-  assert(!("pad" in snap.memories), "a view without a memory gets none");
+  assertEqual(Object.keys(snap.memories).length, 2, "a view without a memory gets none");
   assert(Array.isArray(snap.timeline.events.runs), "events");
   assertEqual(snap.timeline.peaks.length, 100 * 4);
   assertEqual(snap.state.cycle, s.status().cycle);
@@ -583,6 +583,246 @@ test("engine: a seek during Step Over ends it, and is the only stop", async () =
   assertEqual(later.at(-1).reason, "goto");
   assertEqual(s.status().cycle, 7);
   assert(!later.some((x) => x.reason === "pause"), "no pause stop");
+});
+
+// ---------------------------------------------------------------- the Mega Drive
+
+const MD_FIXTURE = join(here, "fixtures", "calls.genesis.s");
+const mdLines = readFileSync(MD_FIXTURE, "utf8").split(/\r?\n/);
+const mdAt = (marker) => mdLines.findIndex((l) => l.includes("@" + marker + " ") || l.endsWith("@" + marker)) + 1;
+
+function mdEngine() {
+  const e = engine();
+  return { ...e, launch: (args = {}) => e.s.launch({ program: MD_FIXTURE, stopOnEntry: true, ...args }) };
+}
+
+test("engine (Mega Drive): launch describes it, keeps the target and stops on the first instruction", async () => {
+  const { s, stops, top, launch } = mdEngine();
+  const { description, target } = await launch();
+  assertEqual(description.machine, "genesis");
+  assertEqual(target, "genesis");
+  assertEqual(stops().map((x) => x.reason), ["entry"]);
+  assert(top() && top().line > 0 && top().file === MD_FIXTURE, `past the reset, on a line: ${JSON.stringify(top())}`);
+  assertEqual(s.lanes()[0], "68k", "the target's lanes");
+});
+
+test("engine (Mega Drive): a breakpoint stops on its line, the scopes are the description's", async () => {
+  const { s, stops, top, launch } = mdEngine();
+  await launch();
+  s.setFilters({ filters: ["unmapped", "tmss"] });
+  s.setBreakpoints({ file: MD_FIXTURE, lines: [mdAt("after")] });
+  await s.continue();
+  assertEqual(stops().at(-1).reason, "breakpoint");
+  assertEqual(top().line, mdAt("after"), "the instruction that retired is the top frame");
+  assertEqual(top().name.split(" ")[0], "retired");
+  const scopes = s.scopes();
+  assertEqual(scopes.map((x) => x.name), ["68000", "Status", "VDP", "Z80", "YM2612", "PSG", "Pad"]);
+  const cpu = s.variables({ ref: scopes[0].ref });
+  const d = s.variables({ ref: cpu.find((v) => v.name === "d").ref });
+  assertEqual(d[1].value, "0000002A", "d1 = 21 doubled");
+  assertEqual(d[2].value, "0000002A", "copied into d2");
+  const ym = s.variables({ ref: scopes.find((x) => x.name === "YM2612").ref }).map((v) => v.name);
+  assert(ym.includes("channels") && ym.includes("timers"), `the YM2612's members: ${ym}`);
+  const psg = s.variables({ ref: scopes.find((x) => x.name === "PSG").ref }).map((v) => v.name);
+  assert(psg.includes("tones") && psg.includes("noise"), `the PSG's members: ${psg}`);
+  assertEqual(s.variables({ ref: scopes.find((x) => x.name === "Pad").ref }).map((v) => v.name), ["pad"]);
+});
+
+test("engine (Mega Drive): step over a bsr lands after it; step out returns to the caller", async () => {
+  const { s, top, launch } = mdEngine();
+  await launch();
+  s.setBreakpoints({ file: MD_FIXTURE, lines: [mdAt("call")] });
+  await s.continue();
+  assertEqual(top().line, mdAt("call"), "at the bsr");
+  s.setBreakpoints({ file: MD_FIXTURE, lines: [] });
+  await s.next();
+  assertEqual(top().line, mdAt("after"), "over the call");
+
+  const b = mdEngine();
+  await b.launch();
+  b.s.setBreakpoints({ file: MD_FIXTURE, lines: [mdAt("double")] });
+  await b.s.continue();
+  assertEqual(b.top().line, mdAt("double"), "in the callee");
+  b.s.setBreakpoints({ file: MD_FIXTURE, lines: [] });
+  await b.s.stepOut();
+  assertEqual(b.top().line, mdAt("after"), "back in the caller, after the call");
+  b.s.stepIn();
+  assertEqual(b.top().line, mdAt("loop"), "step in: the next instruction");
+});
+
+test("engine (Mega Drive): Step Out stopped on the rts lands after the call", async () => {
+  const { s, top, launch } = mdEngine();
+  await launch();
+  s.setBreakpoints({ file: MD_FIXTURE, lines: [mdAt("return")] });
+  await s.continue();
+  assertEqual(top().line, mdAt("return"), "the rts has run");
+  s.setBreakpoints({ file: MD_FIXTURE, lines: [] });
+  const t0 = Date.now();
+  await s.stepOut();
+  assertEqual(top().line, mdAt("after"), "the caller's next instruction, not its caller's return");
+  assert(Date.now() - t0 < 1000, `promptly: ${Date.now() - t0} ms`);
+});
+
+test("engine (Mega Drive): Step Over on a branch to itself is one step", async () => {
+  const { s, top, stops, launch } = mdEngine();
+  await launch();
+  s.setBreakpoints({ file: MD_FIXTURE, lines: [mdAt("loop")] });
+  await s.continue();
+  assertEqual(top().line, mdAt("loop"));
+  const cycle = s.status().cycle, t0 = Date.now();
+  await s.next();
+  assert(Date.now() - t0 < 1000, `promptly: ${Date.now() - t0} ms`);
+  assertEqual(stops().at(-1).reason, "step");
+  assertEqual(top().line, mdAt("loop"), "still the loop");
+  assert(s.status().cycle - cycle < 100, `one instruction: ${s.status().cycle - cycle} cycles`);
+});
+
+test("engine (Mega Drive): a Step Out that never returns runs like Continue, and Pause stops it", async () => {
+  const { s, stops, events, launch } = mdEngine();
+  await launch();
+  s.setBreakpoints({ file: MD_FIXTURE, lines: [mdAt("loop")] });
+  await s.continue();
+  s.setBreakpoints({ file: MD_FIXTURE, lines: [] });
+  const n = events.length;
+  const out = s.stepOut(); // the main loop returns nowhere
+  await sleep(100);
+  s.pause();
+  await out;
+  assertEqual(stops().at(-1).reason, "pause");
+  assert(events.slice(n).some((e) => e.event === "status"), "status while it runs");
+  assertEqual(s.temp.length, 0, "the return breakpoint is gone");
+});
+
+test("engine: the PlayStation's entry stop stays at cycle 0", async () => {
+  const { s, stops } = engine();
+  await s.launch({ program: FIXTURE, stopOnEntry: true });
+  assertEqual(stops().map((x) => x.reason), ["entry"]);
+  assertEqual(s.status().cycle, 0);
+});
+
+test("engine (Mega Drive): the snapshot carries the VDP's memories and the Z80's disassembly; hovers read big-endian", async () => {
+  const { s, launch } = mdEngine();
+  await launch();
+  const snap = s.snapshot({ views: ["vdp", "z80", "sound"], timeline: null });
+  assertEqual(Object.keys(snap.memories).sort(), ["cram", "frame", "vram", "vsram"]);
+  assertEqual([snap.memories.vram.length, snap.memories.cram.length, snap.memories.vsram.length, snap.memories.frame.length], [65536, 128, 80, 153600]);
+  const lines = snap.disassembly.z80;
+  assertEqual(lines.length, 24);
+  assertEqual(lines[0].pc, snap.state.z80.instr.pc, "at reset nothing comes before the PC");
+  assertEqual(Object.keys(s.snapshot({ views: ["sound"] }).disassembly).length, 0, "only the view that asks for it");
+  const r = host.prepare({ program: MD_FIXTURE });
+  const h = s.evaluate({ expression: "double" });
+  const addr = r.symbols.double >>> 0;
+  // double: move.l d0,d1 ($2200) then add.l d1,d1 ($D281)
+  assert(h.result.endsWith(": 2200D281"), h.result);
+  assertEqual(h.memoryReference, addr.toString(16).toUpperCase().padStart(8, "0"));
+});
+
+test("engine (Mega Drive): the panel's breakpoints are armed with the others, by view", async () => {
+  const calls = [];
+  const { s } = wrapped(spy(calls));
+  await s.launch({ program: MD_FIXTURE, stopOnEntry: true });
+  s.setPanelBreakpoints({ owner: "md-z80", list: ["z80pc:0038", "z80int"] });
+  s.setPanelBreakpoints({ owner: "md-sound", list: ["ymtimer:A"] });
+  assert(["z80pc:0038", "z80int", "ymtimer:A"].every((b) => calls.at(-1).includes(b)), `${calls.at(-1)}`);
+  s.setPanelBreakpoints({ owner: "md-z80", list: [] });
+  assert(!calls.at(-1).includes("z80int") && calls.at(-1).includes("ymtimer:A"), `${calls.at(-1)}`);
+  let err = "";
+  try { s.setPanelBreakpoints({ owner: "md-z80", list: ["nonsense"] }); } catch (e) { err = String(e); }
+  assert(err.includes("nonsense"), err);
+  s.setPanelBreakpoints({ owner: null });
+  assert(!calls.at(-1).includes("ymtimer:A"), "the panel closed: none of its breakpoints");
+});
+
+test("adapter (Mega Drive): launch, the description's filters, scopes, and a step over a bsr", async () => {
+  const { a, req, event, out } = await adapter("genesis");
+  const caps = await req("initialize", { adapterID: "necro", linesStartAt1: true });
+  const ids = caps.exceptionBreakpointFilters.map((f) => f.filter);
+  for (const id of ["unmapped", "tmss", "irq", "vdpreg", "dma", "z80pc", "z80int", "z80bank", "ymkey", "ymtimer"]) assert(ids.includes(id), `${id} in ${ids}`);
+  assert(caps.exceptionBreakpointFilters.find((f) => f.filter === "z80pc").supportsCondition, "z80pc takes an address");
+  const launching = req("launch", { program: MD_FIXTURE, stopOnEntry: true });
+  await req("setBreakpoints", { source: { path: MD_FIXTURE }, breakpoints: [{ line: mdAt("call") }] });
+  await req("setExceptionBreakpoints", { filters: ["unmapped", "tmss"] });
+  await req("configurationDone");
+  await launching;
+  assertEqual(a.target, "genesis", "the launch's target is kept");
+  await event("stopped");
+  let n = out.length;
+  await req("continue", { threadId: 1 });
+  assertEqual((await event("stopped", n)).body.reason, "breakpoint");
+  let { stackFrames } = await req("stackTrace", { threadId: 1 });
+  assertEqual(stackFrames[0].line, mdAt("call"));
+  const { scopes } = await req("scopes", { frameId: 0 });
+  assertEqual(scopes.map((x) => x.name), ["68000", "Status", "VDP", "Z80", "YM2612", "PSG", "Pad"]);
+  const { variables } = await req("variables", { variablesReference: scopes[0].variablesReference });
+  assert(variables.some((v) => v.name === "sr") && variables.some((v) => v.name === "retired"), JSON.stringify(variables.map((v) => v.name)));
+  await req("setBreakpoints", { source: { path: MD_FIXTURE }, breakpoints: [] });
+  n = out.length;
+  await req("next", { threadId: 1 });
+  assertEqual((await event("stopped", n)).body.reason, "step");
+  ({ stackFrames } = await req("stackTrace", { threadId: 1 }));
+  assertEqual(stackFrames[0].line, mdAt("after"), "after the bsr");
+});
+
+test("adapter: a target the debugger does not describe answers the launch with an error", async () => {
+  const { Adapter } = await import(dap("adapter.mjs"));
+  const { describeTarget } = await import(dap("session.mjs"));
+  let err = "";
+  try { describeTarget(host.necro, "nes"); } catch (e) { err = e.message; }
+  assertEqual(err, "the VS Code debugger does not describe 'nes' yet");
+  // a description without what the adapter needs is no TypeError either
+  const partial = { Debugger: { describe: () => JSON.stringify({ audio: { cycles: 1, rate: 1 } }) } };
+  err = "";
+  try { describeTarget(partial, "x"); } catch (e) { err = e.message; }
+  assertEqual(err, "the VS Code debugger does not describe 'x' yet");
+  for (const opts of [{ error: "the VS Code debugger does not describe 'nes' yet" }, { description: { audio: {} } }]) {
+    const out = [];
+    const client = { onEvent() {}, close() {}, call: async (m) => { if (m === "launch") throw new Error("the VS Code debugger does not describe 'nes' yet"); } };
+    const a = new Adapter({ client, send: (m) => out.push(m), ...opts });
+    await a.handle({ seq: 1, type: "request", command: "initialize", arguments: {} });
+    const init = out.find((m) => m.command === "initialize");
+    assert(init.success && init.body.exceptionBreakpointFilters.length === 0, JSON.stringify(init));
+    await a.handle({ seq: 2, type: "request", command: "launch", arguments: { program: MD_FIXTURE } });
+    const launch = out.find((m) => m.command === "launch");
+    assertEqual(launch.success, false);
+    assertEqual(launch.message, "the VS Code debugger does not describe 'nes' yet");
+  }
+});
+
+test("necro-dap: --target without a description answers the launch with a DAP error", async () => {
+  const { spawn } = await import("node:child_process");
+  const p = spawn(process.execPath, [join(root, "editors", "vscode", "dap", "necro-dap.mjs"), "--target", "nes"], { stdio: ["pipe", "pipe", "inherit"] });
+  let buf = Buffer.alloc(0);
+  const msgs = [];
+  let wake = () => {};
+  p.stdout.on("data", (d) => {
+    buf = Buffer.concat([buf, d]);
+    for (;;) {
+      const h = buf.indexOf("\r\n\r\n");
+      if (h < 0) break;
+      const len = Number(/Content-Length: (\d+)/i.exec(buf.subarray(0, h).toString())[1]);
+      if (buf.length < h + 4 + len) break;
+      msgs.push(JSON.parse(buf.subarray(h + 4, h + 4 + len).toString()));
+      buf = buf.subarray(h + 4 + len);
+      wake();
+    }
+  });
+  const send = (seq, command, args) => {
+    const body = JSON.stringify({ seq, type: "request", command, arguments: args });
+    p.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+  };
+  const until = async (pred) => { for (;;) { const m = msgs.find(pred); if (m) return m; await new Promise((r) => (wake = r)); } };
+  try {
+    send(1, "initialize", { adapterID: "necro", linesStartAt1: true });
+    const init = await until((m) => m.request_seq === 1);
+    assertEqual(init.success, true);
+    send(2, "launch", { program: FIXTURE });
+    const launch = await until((m) => m.request_seq === 2);
+    assertEqual(launch.success, false);
+    assertEqual(launch.message, "the VS Code debugger does not describe 'nes' yet");
+  } finally {
+    p.kill();
+  }
 });
 
 const failed = await runTests();

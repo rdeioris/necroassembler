@@ -9,13 +9,15 @@ export const AREAS = ["left", "center", "right", "bottom"];
 export const HOME = {
   editor: "left", output: "left",
   "psx-gpu": "center", "md-vdp": "center",
-  registers: "right", "psx-gte": "right", "psx-spu": "right", pad: "right", tool: "right", reference: "right",
+  registers: "right", "psx-gte": "right", "psx-spu": "right", "md-z80": "right", "md-sound": "right",
+  pad: "right", tool: "right", reference: "right",
   timeline: "bottom", memory: "bottom", stop: "bottom", find: "bottom",
 };
 /** The colour family of a kind's tab. */
 export const CATEGORY = {
   editor: "code", output: "code",
-  "psx-gpu": "machine", "psx-gte": "machine", "psx-spu": "machine", "md-vdp": "machine", pad: "machine",
+  "psx-gpu": "machine", "psx-gte": "machine", "psx-spu": "machine", "md-vdp": "machine", "md-z80": "machine",
+  "md-sound": "machine", pad: "machine",
   registers: "inspect", memory: "inspect", stop: "inspect", find: "inspect", timeline: "inspect",
   tool: "inspect", reference: "inspect",
 };
@@ -43,7 +45,7 @@ export const DEFAULTS = {
   psx: layout({ left: 0.3, right: 0.26, bottom: 0.28 }, area("editor", "output"), area("psx-gpu"),
     area("registers", "psx-gte", "psx-spu", "pad"), area("timeline", "stop", "memory", "find")),
   md: layout({ left: 0.3, right: 0.26, bottom: 0.28 }, area("editor", "output"), area("md-vdp"),
-    area("registers", "pad"), area("timeline", "stop", "memory", "find")),
+    area("registers", "md-z80", "md-sound", "pad"), area("timeline", "stop", "memory", "find")),
 };
 
 /** A copy of a mode's default layout (editing's for a mode it doesn't know). */

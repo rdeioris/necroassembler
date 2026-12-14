@@ -861,7 +861,7 @@ test("docks: the defaults are version 2 layouts, and a copy is handed out", () =
   assertEqual(kinds(psx, "bottom"), ["timeline", "stop", "memory", "find"], "psx bottom");
   const md = docks.defaultLayout("md");
   assertEqual(kinds(md, "center"), ["md-vdp"], "md center");
-  assertEqual(kinds(md, "right"), ["registers", "pad"], "md right");
+  assertEqual(kinds(md, "right"), ["registers", "md-z80", "md-sound", "pad"], "md right");
   const edit = docks.defaultLayout("edit");
   assertEqual(edit.sizes, { left: 0.5, right: 0.3, bottom: 0.3 }, "edit sizes");
   assertEqual([kinds(edit, "left"), kinds(edit, "center"), kinds(edit, "right"), kinds(edit, "bottom")],

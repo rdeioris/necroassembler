@@ -8,13 +8,15 @@
 //! of RAM. With --wav, the SPU's samples (one every 768 cycles) go to a 16-bit stereo 44 100 Hz
 //! WAV file. Stops early, with the reason on stderr, if the machine halts.
 //!
-//!     necro-vm --target genesis ROM.BIN [--frames N] [--trace FILE] [--dump DIR]
+//!     necro-vm --target genesis ROM.BIN [--frames N] [--trace FILE] [--dump DIR] [--wav FILE]
 //!
 //! Runs the Mega Drive from reset for N frames of time (default 2; a frame is 262 lines of 3420
 //! master clocks) and writes "cycle pc" for every instruction that finishes (the cycle of its last
 //! clock; a first line "# first instruction starts at cycle N" says when reset ended), then work
 //! RAM, VRAM, CRAM, VSRAM and the frame buffer to DIR as ram.bin, vram.bin, cram.bin, vsram.bin
-//! and frame.bin (320x240 big-endian words: bits 8-0 BBBGGGRRR, bits 10-9 the shade).
+//! and frame.bin (320x240 big-endian words: bits 8-0 BBBGGGRRR, bits 10-9 the shade). With
+//! --wav, the mix (one sample every 144 68000 clocks, the YM2612's rate) goes to a 16-bit stereo
+//! WAV file at 53 267 Hz.
 //!
 //!     necro-vm nes ROM.NES [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--wav FILE]
 //!
@@ -87,7 +89,8 @@ fn genesis_cycles(frames: u64) -> u64 {
 }
 
 fn genesis(args: &[String]) {
-    const USAGE: &str = "usage: necro-vm --target genesis ROM.BIN [--frames N] [--trace FILE] [--dump DIR]";
+    const USAGE: &str =
+        "usage: necro-vm --target genesis ROM.BIN [--frames N] [--trace FILE] [--dump DIR] [--wav FILE]";
     let Some(rom) = args.first() else { fail(USAGE) };
     let opt = options(&args[1..]);
     let rom = std::fs::read(rom).unwrap_or_else(|e| fail(&format!("{rom}: {e}")));
@@ -99,8 +102,12 @@ fn genesis(args: &[String]) {
     let mut trace = Trace::default();
     let cycles = genesis_cycles(frames);
     let mut started = false;
+    let mut audio = Vec::new();
     while g.cycle() < cycles {
         g.tick(&mut trace);
+        if let Some((l, r)) = g.take_sample() {
+            audio.extend([l, r]);
+        }
         if !started && g.cpu.opcode().is_some() {
             started = true;
             if let Some(out) = out.as_mut() {
@@ -127,6 +134,10 @@ fn genesis(args: &[String]) {
             let p = std::path::Path::new(dir).join(format!("{name}.bin"));
             std::fs::write(&p, mem.bytes()).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
         }
+    }
+    if let Some(p) = opt.get("wav") {
+        let rate = necro_vm::genesis::sound::SAMPLE_HZ.round() as u32;
+        std::fs::write(p, wav(&audio, rate)).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
     }
 }
 
@@ -377,7 +388,7 @@ fn main() {
     }
 }
 
-/// A 16-bit stereo 44 100 Hz WAV file of interleaved left, right samples.
+/// A 16-bit stereo WAV file of interleaved left, right samples at `rate` Hz.
 fn wav(samples: &[i16], rate: u32) -> Vec<u8> {
     let data = samples.len() as u32 * 2;
     let mut w = Vec::with_capacity(44 + data as usize);
@@ -422,5 +433,8 @@ mod tests {
         assert_eq!(&w[36..40], b"data");
         assert_eq!(u32::from_le_bytes(w[40..44].try_into().unwrap()), 8);
         assert_eq!(&w[44..], &[1, 0, 0xFF, 0xFF, 0x34, 0x12, 0, 0]);
+        let w = wav(&[], 53_267);
+        assert_eq!(u32::from_le_bytes(w[24..28].try_into().unwrap()), 53_267, "the Mega Drive's rate");
+        assert_eq!(u32::from_le_bytes(w[28..32].try_into().unwrap()), 53_267 * 4);
     }
 }

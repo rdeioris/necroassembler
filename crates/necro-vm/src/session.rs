@@ -301,6 +301,8 @@ mod tests {
         assert!(back.contains("\"kind\":\"breakpoint\"") && back.contains("80010008"), "{back}");
         assert_eq!(s.step_cycle(0), hit);
         assert!(Psx::DESCRIPTION.unwrap().contains("\"machine\":\"psx\""));
+        let audio = format!(r#""audio":{{"cycles":{},"rate":44100}}"#, Psx::SAMPLE_CYCLES);
+        assert!(Psx::DESCRIPTION.unwrap().contains(&audio), "the SPU's 44,100 Hz, a sample every 768 cycles");
     }
 
     #[test]

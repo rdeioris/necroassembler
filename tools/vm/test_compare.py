@@ -129,6 +129,46 @@ class Correlation(unittest.TestCase):
         self.assertEqual(compare.correlation([0] * 100, self.SINE[:100]), (0.0, 0))
 
 
+class GenesisAudio(unittest.TestCase):
+    def test_a_recording_from_its_first_sound_with_its_constant_taken_away(self):
+        # a constant 250 (MAME's silence), then a square about it
+        x = [250] * 50 + [250 + 1000, 250 - 1000] * 20
+        y = compare.from_first_sound(x)
+        self.assertEqual(len(y), 40)
+        self.assertEqual(y[:2], [1000, -1000])
+        self.assertEqual(compare.from_first_sound([7] * 30), [])
+        # a step to another constant first (BlastEm's), small beside the sound: not the sound
+        x = [0] * 10 + [437] * 10 + [437 + 3000, 437 - 3000] * 20
+        self.assertEqual(compare.from_first_sound(x)[:2], [3000, -3000])
+
+    def test_blastems_raw_recording_at_48_khz_to_44_1(self):
+        import array
+        import tempfile
+        frames = [(k, -k) for k in range(480)]   # 10 ms at 48 kHz, left k, right -k
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "a.raw")
+            with open(p, "wb") as f:
+                f.write(array.array("h", [v for fr in frames for v in fr]).tobytes())
+            left = compare.raw_left(p)
+            self.assertEqual(len(left), 441)
+            self.assertEqual(left[:3], [0, 1, 2])
+            self.assertEqual(left[-1], 440 * 48000 // 44100)
+            self.assertEqual(len(compare.raw_left(p, seconds=0.005)), 220, "only as much as asked for")
+
+    def test_the_two_references_audio_is_reported_and_never_fails(self):
+        import random
+        rng = random.Random(1)
+        noise = [0] + [rng.choice([-8000, 8000]) for _ in range(4000)]     # one lag only
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            compare.report_genesis_audio([0] * 100 + noise, {"MAME": [251] * 30 + [251 + v // 2 for v in noise],
+                                                             "BlastEm": []})
+        text = out.getvalue()
+        self.assertIn("MAME: 1.00 at lag 0", text)
+        self.assertIn("level 0.50 of necro-vm's", text)
+        self.assertIn("BlastEm: no audio", text)
+
+
 class Genesis(unittest.TestCase):
     def test_mame_trace_with_six_digit_pcs(self):
         lines = ["1234", "000200: move.w  #$2700, sr", "1250 000204: nop", "junk"]
@@ -229,6 +269,16 @@ class GenesisVerdicts(unittest.TestCase):
         for (name, program), (at, pc, why) in compare.KNOWN_GENESIS_TRACE_DIFFERENCES.items():
             self.assertIn(name, ("MAME", "BlastEm"))
             self.assertTrue(program.endswith(".s") and at >= 0 and 0 <= pc < 1 << 24 and why)
+
+    def test_every_known_memory_difference_names_a_program_its_words_and_why(self):
+        mems = [m for m, _ in compare.GENESIS_MEMORIES]
+        for known in (compare.KNOWN_GENESIS_MAME_DIFFERENCES, compare.KNOWN_GENESIS_BLASTEM_DIFFERENCES):
+            for program, mem, ranges, count, why in known:
+                self.assertTrue(os.path.exists(os.path.join(compare.ROOT, "tests", "vm", "genesis", program)), program)
+                self.assertIn(mem, mems)
+                self.assertTrue(ranges and all(s < e for s, e in ranges) and why, program)
+                words = sum((e - s + 1) // 2 for s, e in ranges)
+                self.assertTrue(0 < count <= words, f"{program}: {count} words in {words}")
 
     def test_the_verdict_says_where_the_traces_part(self):
         vm = [(n, pc) for n, pc in enumerate([0x200, 0x202, 0x204, 0x206])]
