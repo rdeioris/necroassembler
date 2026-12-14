@@ -31,21 +31,25 @@ pub const CPU_PER_FRAME: u64 = 29_781;
 /// 29,658. With the PPU 31 dots in, a read in cycle 27,384 is the first to see line 241 dot 1, and
 /// a write in cycle 29,658 the first after line 261 dot 1: both figures exactly. The page doesn't say
 /// whether its cycles count RESET's seven, nor how the CPU and PPU clocks are aligned within a cycle
-/// ("PPU frame timing" studies one of the alignments). MAME 0.276 doesn't settle it: its first vertical
-/// blank comes about 2,500 cycles later than the wiki's (tests/vm/nes/power.s).
+/// ("PPU frame timing" studies one of the alignments). Neither reference settles it
+/// (tests/vm/nes/power.s): MAME 0.276's first vertical blank comes about 2,500 cycles later than the
+/// wiki's; Mesen2 2.1.1 starts its PPU 27 dots behind this one (line 0 dot 25 at the first
+/// instruction, here dot 52), so its flag first reads set about 9 cycles after the wiki's figure.
 pub const POWER_ON_DOT: u32 = 31;
 
 /// The PPU's I/O latch (its open bus) forgets a bit this many CPU cycles after the bit was last
 /// driven. ESTIMATE: the NESdev wiki's "PPU registers" says a bit "decays after 3ms to 30ms, faster
-/// when the PPU is warm"; this takes the cold PPU's 30 ms of CPU cycles, for every bit.
+/// when the PPU is warm"; this takes the cold PPU's 30 ms of CPU cycles, for every bit. No test
+/// program measures it (neither MAME nor Mesen2 has been compared).
 pub const PPU_OPEN_BUS_DECAY: u64 = CPU_HZ * 3 / 100;
 
 /// The APU's "get" cycles (the first half of an APU cycle, two CPU cycles) are the CPU cycles with
 /// this parity, counted from power-on; the "put" cycles (the second half) the others. DMA reads on
 /// get cycles and writes on put cycles; the pulses' timers count on get cycles.
-/// ESTIMATE: the NESdev wiki's "DMA" says the CPU and the APU power up in either of the two
-/// alignments at random; this picks the one with gets on even cycles. MAME 0.276 has no get/put
-/// cycles to compare with (tests/vm/nes/oamdma.s, frameirq.s, dmcdma.s).
+/// The NESdev wiki's "DMA" says the CPU and the APU power up in either of the two alignments at
+/// random; this picks the one with gets on even cycles, checked against Mesen2 2.1.1, which powers
+/// up in the same one (tests/vm/nes/oamdma.s: 513 and 514 cycles; dmcdma.s; frameirq.s). MAME 0.276
+/// has no get/put cycles to compare with.
 pub const GET_PARITY: u64 = 0;
 
 /// A $4017 write restarts the frame counter (its cycle 0) this many CPU cycles after the write's
@@ -79,22 +83,25 @@ pub const DMC_RATES: [u16; 16] = [428, 380, 340, 320, 286, 254, 226, 214, 190, 1
 
 /// A load DMA (the DMC's first fetch after a $4015 write starts a sample with the buffer empty)
 /// halts the CPU from the first get cycle at least this many CPU cycles after the write's cycle.
-/// ESTIMATE: the wiki's "DMA" gives the halt as the 3rd or 4th CPU cycle after the write ("during
-/// the 2nd APU cycle after the write"); this is the first get cycle from write + 3. MAME 0.276 has no
-/// DMC stalls (tests/vm/nes/dmcdma.s measures 3 cycles a load, 4 a reload, as the wiki gives).
+/// The wiki's "DMA" gives the halt as the 3rd or 4th CPU cycle after the write ("during the 2nd APU
+/// cycle after the write"); this is the first get cycle from write + 3. Checked against Mesen2 2.1.1
+/// (tests/vm/nes/dmcdma.s: 3 cycles a load at both parities, 4 a reload); MAME 0.276 has no DMC
+/// stalls.
 pub const DMC_LOAD_DELAY: u64 = 3;
 
 /// A reload DMA (the DMC's fetch after its output unit empties the buffer) halts the CPU from the
-/// first put cycle at least this many CPU cycles after the cycle the buffer empties. ESTIMATE: the
-/// wiki says a reload halts on a put cycle, without its latency from the emptying; this takes the
-/// first put cycle after it.
+/// first put cycle at least this many CPU cycles after the cycle the buffer empties. The wiki says a
+/// reload halts on a put cycle, without its latency from the emptying; this takes the first put
+/// cycle after it. Checked against Mesen2 2.1.1 (tests/vm/nes/dmcdma.s: 17 bytes cost 3 + 16 x 4).
 pub const DMC_RELOAD_DELAY: u64 = 1;
 
 /// Sprite 0 hit's flag sets this many dots after the dot whose pixel hit (pixel x is drawn on dot
 /// x + 1, so the flag sets on dot x + 2). ESTIMATE: the wiki's "PPU rendering" says only that a hit
-/// is "treated as starting at cycle 2" (x = 0); the same one-dot lag is assumed for every x. MAME
-/// 0.276 doesn't settle it: it sets the flag once a line, at the same time for every x
-/// (tests/vm/nes/sprite0.s).
+/// is "treated as starting at cycle 2" (x = 0); the same one-dot lag is assumed for every x. Neither
+/// reference settles it (tests/vm/nes/sprite0.s): MAME 0.276 sets the flag once a line, at the same
+/// time for every x; Mesen2 2.1.1's comes a dot earlier, as if on the pixel's own dot x + 1 (its
+/// read a cycle earlier for x = 40, the same for 41 and 42), which would put x = 0's at cycle 1,
+/// against the wiki.
 pub const SPRITE0_HIT_LAG: u8 = 1;
 // the flag counts down from the lag on the dots after the pixel's: 0 would never set it
 const _: () = assert!(SPRITE0_HIT_LAG >= 1);
@@ -107,6 +114,6 @@ pub const SAMPLE_RATE: u32 = 44_744;
 /// The pre-render line's dot whose rendering state decides an odd frame's skipped dot: with
 /// rendering on at this dot of an odd frame, the line ends after dot 339 (the wiki's "PPU frame
 /// timing": "(339,261)" jumps to "(0,0)"). ESTIMATE: the wiki doesn't say on which dot the enable
-/// is looked at; the dot the jump happens on. MAME 0.276 agrees on the skip itself (tests/vm/nes/
-/// oddframe.s), which doesn't look at the dot.
+/// is looked at; the dot the jump happens on. MAME 0.276 and Mesen2 2.1.1 agree on the skip itself
+/// (tests/vm/nes/oddframe.s), which doesn't look at the dot.
 pub const ODD_FRAME_SKIP_DOT: u16 = 339;

@@ -23,8 +23,8 @@ MAME's mixer (`-wavwrite`, with `-samplerate 44100`; it writes the WAV with `-so
 output device needed). The normalised cross-correlation of the two left channels at the best lag
 within +-4096 samples (at most half the recording) is printed, for information only.
 
---target genesis compares the Mega Drive with MAME and BlastEm, --target nes the NES with MAME:
-see their sections below.
+--target genesis compares the Mega Drive with MAME and BlastEm, --target nes the NES with MAME or
+(--ref mesen) Mesen2: see their sections below.
 """
 
 import argparse
@@ -321,6 +321,8 @@ def parse_args(argv=None):
                     "temporary directory)")
     ap.add_argument("--keep", help="genesis, nes: work in this directory and keep it (the ROM, the dumps, the "
                     "scripts)")
+    ap.add_argument("--ref", choices=["mame", "mesen"], default="mame", help="nes: the reference emulator, MAME "
+                    "(the default) or Mesen2")
     ap.add_argument("program")
     args = ap.parse_args(argv)
     if args.frames is None:
@@ -984,6 +986,11 @@ def genesis_main(args):
 # and so does a side that didn't finish. An example's differences are reported. --picture compares
 # the last frame (MAME's snapshot with necro-vm's --dump-frame, colour for colour as for the Mega
 # Drive: MAME's palette is not necro-vm's); --wav correlates the two sides' audio. Both are reports.
+#
+# --ref mesen runs Mesen2 instead (tools/vm/nes_mesen.lua under its test runner, through the image's
+# `mesen` wrapper): cycle-accurate where MAME is line-granular, it is the reference for the timings
+# in crates/necro-vm/src/nes/timing.rs. Its test runner has no audio, so --wav only reports that;
+# --picture compares its last frame (Mesen2's palette, colour for colour again).
 
 NES_FRAMES = 1200
 NES_DONE = 0x7FF
@@ -1017,10 +1024,11 @@ KNOWN_NES_MAME_DIFFERENCES = [
     ("overflow.s", [(0x300, 0x309)], 9,
      "MAME 0.276 sets sprite overflow 185 cycles (555 dots) later, at the start of line 101; the wiki's \"PPU "
      "sprite evaluation\" sets it during line 99's evaluation (dots 65-256), here on dot 130"),
-    ("frameirq.s", [(0x300, 0x312)], 5,
+    ("frameirq.s", [(0x300, 0x312)], 3,
      "MAME 0.276's frame IRQ flag reads set 29830 cycles after the $4017 write, whatever the write's parity; here "
-     "29832 or 29833: the reset 3 or 4 cycles after the write (the wiki's \"APU Frame Counter\"), the flag at "
-     "29828 of the sequence (APU cycle 14914), seen by the next cycle's read"),
+     "29832 after a write on a get cycle, 29831 on a put cycle: the reset on the first get cycle 3 or more cycles "
+     "after the write (the wiki's \"APU Frame Counter\"), the flag on 29828 of the sequence (APU cycle 14914), "
+     "seen by that cycle's read (as Mesen2 2.1.1 has it)"),
     ("oamdma.s", [(0x312, 0x31B)], 1,
      "MAME 0.276's OAM DMA takes 513 cycles at either parity; the wiki's \"DMA\": 513 or 514, with an alignment "
      "cycle when the first get would fall on a put cycle (514 here for the odd write)"),
@@ -1030,6 +1038,22 @@ KNOWN_NES_MAME_DIFFERENCES = [
     ("oddframe.s", [(0x300, 0x309)], 1,
      "the reference poll whose read lands a dot before the flag rises: here the flag doesn't rise that frame and "
      "the poll goes round a frame more (race.s's case); MAME 0.276 has no race"),
+]
+
+
+# The same for Mesen2 (--ref mesen; the version in tools/docker/Dockerfile).
+KNOWN_NES_MESEN_DIFFERENCES = [
+    ("power.s", [(0x7F5, 0x7F6)], 1,
+     "the first $2002 read: Mesen2 2.1.1 has $00; the wiki's \"PPU power up state\": \"+0+x xxxx\", the vertical "
+     "blank and overflow flags often set ($A0 here)"),
+    ("power.s", [(0x7F7, 0x7FA)], 2,
+     "the first vertical blank: Mesen2 2.1.1's PPU starts 27 dots behind this one (on line 0 dot 25 at the first "
+     "instruction, here dot 52), so its flag reads set a poll later (2278 polls of 12 cycles to 2277; the second "
+     "count a poll less); the wiki's \"around 27384\" is followed (timing::POWER_ON_DOT)"),
+    ("sprite0.s", [(0x300, 0x31B)], 1,
+     "Mesen2 2.1.1's sprite 0 hit comes a dot earlier than this one's (as if on the pixel's own dot x + 1, not "
+     "x + 2): read a cycle earlier for X = 40 only; the wiki's \"PPU OAM\" (hits \"act as if the image starts at cycle 2\") is "
+     "followed (timing::SPRITE0_HIT_LAG)"),
 ]
 
 
@@ -1072,9 +1096,66 @@ def nes_finished(ram):
     return len(ram) > NES_DONE and ram[NES_DONE] == 0xA5
 
 
+def mesen_script(template, frames, out, picture=""):
+    """tools/vm/nes_mesen.lua with its placeholders filled in."""
+    return template.replace("{FRAMES}", str(frames)).replace("{OUT}", out).replace("{PICTURE}", picture)
+
+
+def mesen_command(lua, rom, frames):
+    """The image's `mesen` wrapper running Mesen2's test runner on `rom` with `lua`, its timeout (in seconds of
+    wall clock) a generous bound for `frames` frames."""
+    return ["mesen", "--testRunner", f"--timeout={frames // 30 + 120}", lua, rom]
+
+
+def nes_mame(args, rom, tmp):
+    """Runs MAME; returns the RAM dump's path, the picture (rows of (r, g, b)) or None, and the WAV's path."""
+    mame_ram, mame_wav, snap = (os.path.join(tmp, n) for n in ("mame.bin", "mame.wav", "snap"))
+    lua = os.path.join(tmp, "nes.lua")
+    script = open(os.path.join(HERE, "nes_mame.lua")).read()
+    open(lua, "w").write(script.replace("{FRAMES}", str(args.frames)).replace("{OUT}", mame_ram)
+                         .replace("{SNAPSHOT}", "true" if args.picture else "false"))
+    sound = ["-wavwrite", mame_wav, "-samplerate", "44100"] if args.wav else []
+    subprocess.run(["mame", "nes", "-cart", rom, "-video", "none", "-sound", "none", *sound, "-nothrottle",
+                    "-skip_gameinfo", "-seconds_to_run", str(args.frames // 60 + 30), "-snapshot_directory",
+                    snap, "-autoboot_script", lua], capture_output=True, text=True, timeout=1800)
+    if not os.path.exists(mame_ram):
+        print("MAME wrote no RAM: check tools/vm/nes_mame.lua with `mame nes -cart ROM -autoboot_script`")
+        return None, None, None
+    picture = None
+    if args.picture:
+        shots = sorted(os.path.join(dp, f) for dp, _, fs in os.walk(snap) for f in fs if f.endswith(".png"))
+        if shots:
+            picture = png_read(shots[-1])[2]
+        else:
+            print("picture: MAME wrote no snapshot")
+    return mame_ram, picture, mame_wav if args.wav else None
+
+
+def nes_mesen(args, rom, tmp):
+    """Runs Mesen2's test runner; returns the RAM dump's path, the picture or None, and no WAV (the test runner
+    runs without audio)."""
+    ram, ppm = os.path.join(tmp, "mesen.bin"), os.path.join(tmp, "mesen.ppm")
+    lua = os.path.join(tmp, "nes_mesen.lua")
+    open(lua, "w").write(mesen_script(open(os.path.join(HERE, "nes_mesen.lua")).read(), args.frames, ram,
+                                      ppm if args.picture else ""))
+    r = subprocess.run(mesen_command(lua, rom, args.frames), capture_output=True, text=True, timeout=1800)
+    if not os.path.exists(ram):
+        print(f"Mesen2 wrote no RAM (exit {r.returncode}): check tools/vm/nes_mesen.lua with `mesen --testRunner "
+              f"LUA ROM`\n{r.stdout}{r.stderr}".rstrip())
+        return None, None, None
+    if args.wav:
+        print("audio: Mesen2's test runner runs without audio (no WAV to compare)")
+    picture = ppm_read(ppm)[2] if args.picture and os.path.exists(ppm) else None
+    if args.picture and picture is None:
+        print("picture: Mesen2 wrote no frame")
+    return ram, picture, None
+
+
 def nes_main(args):
     program = os.path.basename(args.program)
     strict = "tests/vm/" in os.path.abspath(args.program).replace("\\", "/")
+    name, known, reference = {"mame": ("MAME", KNOWN_NES_MAME_DIFFERENCES, nes_mame),
+                              "mesen": ("Mesen2", KNOWN_NES_MESEN_DIFFERENCES, nes_mesen)}[args.ref]
     if args.keep:
         os.makedirs(args.keep, exist_ok=True)
     with (contextlib.nullcontext(args.keep) if args.keep else tempfile.TemporaryDirectory()) as tmp:
@@ -1092,56 +1173,43 @@ def nes_main(args):
         if r.stderr:
             print(r.stderr.strip())
 
-        mame_ram, mame_wav, snap = (os.path.join(tmp, n) for n in ("mame.bin", "mame.wav", "snap"))
-        lua = os.path.join(tmp, "nes.lua")
-        script = open(os.path.join(HERE, "nes_mame.lua")).read()
-        open(lua, "w").write(script.replace("{FRAMES}", str(args.frames)).replace("{OUT}", mame_ram)
-                             .replace("{SNAPSHOT}", "true" if args.picture else "false"))
-        sound = ["-wavwrite", mame_wav, "-samplerate", "44100"] if args.wav else []
-        subprocess.run(["mame", "nes", "-cart", rom, "-video", "none", "-sound", "none", *sound, "-nothrottle",
-                        "-skip_gameinfo", "-seconds_to_run", str(args.frames // 60 + 30), "-snapshot_directory",
-                        snap, "-autoboot_script", lua], capture_output=True, text=True, timeout=1800)
-        if not os.path.exists(mame_ram):
-            print("MAME wrote no RAM: check tools/vm/nes_mame.lua with `mame nes -cart ROM -autoboot_script`")
+        ref_ram, theirs, ref_wav = reference(args, rom, tmp)
+        if ref_ram is None:
             return 1
 
-        a, b = open(vm_ram, "rb").read(), open(mame_ram, "rb").read()
+        a, b = open(vm_ram, "rb").read(), open(ref_ram, "rb").read()
         ok = True
         if strict:
-            for name, ram in (("necro-vm", a), ("MAME", b)):
+            for side, ram in (("necro-vm", a), (name, b)):
                 if not nes_finished(ram):
-                    print(f"{name}: the program didn't finish in {args.frames} frames ($07FF is not A5)")
+                    print(f"{side}: the program didn't finish in {args.frames} frames ($07FF is not A5)")
                     ok = False
-        entries = [(ranges, count, why) for p, ranges, count, why in KNOWN_NES_MAME_DIFFERENCES if p == program]
-        diffs, held = known_words(byte_differences(a, b), entries, 0, "known MAME difference (not a failure)",
-                                  "known MAME difference changed", unit="byte")
+        entries = [(ranges, count, why) for p, ranges, count, why in known if p == program]
+        diffs, held = known_words(byte_differences(a, b), entries, 0, f"known {name} difference (not a failure)",
+                                  f"known {name} difference changed", unit="byte")
         ok = ok and held
         if diffs:
-            print(f"RAM differs in {len(diffs)} bytes (necro-vm/MAME):")
+            print(f"RAM differs in {len(diffs)} bytes (necro-vm/{name}):")
             print("\n".join(nes_report(a, b, diffs)))
             ok = ok and not strict
         else:
             print("RAM matches")
 
-        if args.picture:
+        if theirs is not None:
             out = args.out or tmp
             os.makedirs(out, exist_ok=True)
-            shots = sorted(os.path.join(dp, f) for dp, _, fs in os.walk(snap) for f in fs if f.endswith(".png"))
-            if not shots:
-                print("picture: MAME wrote no snapshot")
-            else:
-                w, h, theirs = png_read(shots[-1])
-                _, _, ours = ppm_read(vm_ppm)
-                ours = [row[:w] for row in ours[:h]]
-                theirs = [row[:len(ours[0])] for row in theirs[:len(ours)]]
-                n, diff = compare_pictures(ours, theirs)
-                png_write(os.path.join(out, "necro-vm.png"), ours)
-                png_write(os.path.join(out, "mame.png"), theirs)
-                png_write(os.path.join(out, "difference.png"), diff)
-                print(f"picture: {n} of {len(ours) * len(ours[0])} pixels differ from MAME's {w}x{h} snapshot "
-                      f"(report only; PNGs in {out})")
-        if args.wav:
-            report_audio(vm_wav, mame_wav)
+            h, w = len(theirs), len(theirs[0])
+            _, _, ours = ppm_read(vm_ppm)
+            ours = [row[:w] for row in ours[:h]]
+            theirs = [row[:len(ours[0])] for row in theirs[:len(ours)]]
+            n, diff = compare_pictures(ours, theirs)
+            png_write(os.path.join(out, "necro-vm.png"), ours)
+            png_write(os.path.join(out, f"{args.ref}.png"), theirs)
+            png_write(os.path.join(out, "difference.png"), diff)
+            print(f"picture: {n} of {len(ours) * len(ours[0])} pixels differ from {name}'s {w}x{h} frame "
+                  f"(report only; PNGs in {out})")
+        if ref_wav:
+            report_audio(vm_wav, ref_wav)
     return 0 if ok else 1
 
 

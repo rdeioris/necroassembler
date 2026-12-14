@@ -316,10 +316,31 @@ class Nes(unittest.TestCase):
         self.assertEqual(out.getvalue(), "said: 2 bytes: why\n")
 
     def test_every_known_nes_difference_names_a_program_and_ram(self):
-        for program, ranges, count, why in compare.KNOWN_NES_MAME_DIFFERENCES:
+        for program, ranges, count, why in compare.KNOWN_NES_MAME_DIFFERENCES + compare.KNOWN_NES_MESEN_DIFFERENCES:
             self.assertTrue(program.endswith(".s") and count > 0 and why)
             self.assertTrue(all(0 <= s < e <= 0x800 for s, e in ranges))
             self.assertLessEqual(count, sum(e - s for s, e in ranges))
+
+    def test_the_reference_is_mame_unless_mesen_is_asked_for(self):
+        base = ["--necro", "n", "--vm", "v", "--target", "nes", "p.s"]
+        self.assertEqual(compare.parse_args(base).ref, "mame")
+        self.assertEqual(compare.parse_args(base + ["--ref", "mesen"]).ref, "mesen")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            compare.parse_args(base + ["--ref", "nestopia"])
+
+    def test_the_mesen_script_has_its_placeholders_filled(self):
+        with open(os.path.join(compare.HERE, "nes_mesen.lua")) as f:
+            template = f.read()
+        script = compare.mesen_script(template, 1200, "/w/mesen.bin", "/w/mesen.ppm")
+        self.assertNotRegex(script, r"\{(FRAMES|OUT|PICTURE)\}")
+        self.assertIn("frameCount < 1200", script)
+        self.assertIn('io.open("/w/mesen.bin", "wb")', script)
+        self.assertIn('if "/w/mesen.ppm" ~= ""', script)
+        self.assertIn('if "" ~= ""', compare.mesen_script(template, 5, "o"))
+
+    def test_the_mesen_command_runs_the_test_runner_with_a_timeout(self):
+        cmd = compare.mesen_command("/w/s.lua", "/w/p.nes", 1200)
+        self.assertEqual(cmd, ["mesen", "--testRunner", "--timeout=160", "/w/s.lua", "/w/p.nes"])
 
 if __name__ == "__main__":
     unittest.main()
