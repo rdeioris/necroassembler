@@ -121,6 +121,44 @@ fn hmove_moves_by_hmp0_with_the_comb() {
 }
 
 #[test]
+fn an_hmclr_mid_hmove_leaves_the_latch_set_and_the_player_drifting() {
+    // P0 at 57, HMP0 = $70 (7 left), HMOVE in cycle 0; then HMCLR in cycle 15 (clock 48): the
+    // counter has passed 8 (HMCLR's 0) on clock 37, so P0's latch never matches again
+    let mut b = Beam::new();
+    b.write(reg::COLUP0, 0x1E);
+    b.write(reg::GRP0, 0xFF);
+    b.write(reg::HMP0, 0x70);
+    b.run_to_cycle(39);
+    b.write(reg::RESP0, 0);
+    b.run_to_cycle(0);
+    b.write(reg::HMOVE, 0);
+    let line = b.tia.line;
+    b.run_to_cycle(15);
+    b.write(reg::HMCLR, 0);
+    for _ in 0..5 {
+        b.next_line();
+    }
+    let at = |b: &Beam, l: u16| b.pixels(l, 0x1E)[0];
+    // the HMOVE's line: 17 extra clocks before HBLANK ends on clock 76 (and the comb's 8 right)
+    assert_eq!(at(&b, line), 57 + 8 - 17);
+    // then 17 a line, every 4 clocks of HBLANK, until the next HMOVE
+    for l in line + 1..line + 3 {
+        assert_eq!(at(&b, l), (at(&b, l - 1) + WIDTH - 17) % WIDTH, "line {l}");
+    }
+    assert!(b.tia.objects[0].moving && !b.tia.objects[1].moving);
+    // an HMOVE with HMP0 = 0 matches on clock 37 and stops it
+    b.run_to_cycle(0);
+    b.write(reg::HMOVE, 0);
+    let line = b.tia.line;
+    b.next_line();
+    b.next_line();
+    b.next_line();
+    assert_eq!(at(&b, line + 1), at(&b, line));
+    assert_eq!(at(&b, line + 2), at(&b, line));
+    assert!(!b.tia.objects[0].moving && b.tia.hmove_clock.is_none());
+}
+
+#[test]
 fn a_late_hmove_on_cycle_73_moves_8_more_without_the_comb() {
     // Towers: an HMOVE at cycle 74 (written in cycle 73) moves 8 + value pixels left, no comb
     for (hm, dx) in [(0x00u8, 8i32), (0x30, 11), (0x80, 0), (0x70, 15)] {

@@ -1,5 +1,6 @@
 //! The TIA (after the Stella Programmer's Guide and Andrew Towers' "Atari 2600 TIA Hardware
-//! Notes"): the picture, the collisions, the fire buttons and WSYNC; the sound is `audio.rs`. It counts colour clocks, three per CPU cycle, 228 a line (`timing`).
+//! Notes"): the picture, the collisions, the fire buttons and WSYNC; the sound is `audio.rs`. It
+//! counts colour clocks, three per CPU cycle, 228 a line (`timing`).
 //!
 //! **The line.** The horizontal sync counter's 57 counts of 4 clocks make the line; here the clock
 //! is counted directly (`hclock`, 0-227). HBLANK covers clocks 0-67 (0-75 after an HMOVE), pixels
@@ -219,9 +220,12 @@ impl Tia {
                 }
             }
             reg::RSYNC => {
-                // ESTIMATE: Towers says RSYNC resets the horizontal sync counter, without the
-                // clocks; here the line ends where the write takes effect, between two CPU cycles,
-                // so the CPU stays aligned with the line (the usual clear loop writes RSYNC).
+                // ESTIMATE: Towers says the horizontal sync counter resets a full H@1-H@2 cycle, 4
+                // clocks, after the strobe. Not followed: 4 clocks isn't a whole CPU cycle, so from
+                // then on every line would start inside a CPU cycle, and every program that clears
+                // the TIA with the usual loop (which strobes RSYNC) would have its objects a pixel or
+                // two off. Here the line ends where the write takes effect, between two CPU cycles,
+                // so the CPU stays aligned with the line.
                 self.end_line();
             }
             0x10..=0x14 => {
@@ -264,31 +268,37 @@ impl Tia {
         self.line = 0;
     }
 
-    /// HMOVE's compare on this clock, if one is due: the extra clock each object gets.
+    /// HMOVE's extra clocks on this clock: each object whose latch is still set gets one every 4
+    /// clocks. The latches clear only when the ripple counter matches their HMxx value
+    /// (`timing::HMOVE_COMPARES`): one whose HMxx changed to a value the counter has already passed
+    /// stays set after the counter stops, on the following lines too, until the next HMOVE.
     fn hmove_pulses(&mut self) -> [bool; 5] {
         let mut pulse = [false; 5];
         let Some(t) = self.hmove_clock else { return pulse };
+        let mut next = t + 1;
         if t >= HMOVE_FIRST_COMPARE && (t - HMOVE_FIRST_COMPARE).is_multiple_of(HMOVE_COMPARE_EVERY) {
             let i = (t - HMOVE_FIRST_COMPARE) / HMOVE_COMPARE_EVERY;
-            let counter = 15 - i;
             for (o, p) in pulse.iter_mut().enumerate() {
-                // the comparator matches the value with D7 inverted, counting 15 - (value ^ 8)
-                let target = (self.regs[(reg::HMP0 as usize) + o] >> 4) ^ 7;
                 let obj = &mut self.objects[o];
-                if obj.moving && counter == target {
-                    obj.moving = false;
+                if i < HMOVE_COMPARES {
+                    // the comparator matches the value with D7 inverted, counting 15 - (value ^ 8)
+                    let target = (self.regs[(reg::HMP0 as usize) + o] >> 4) ^ 7;
+                    if obj.moving && 15 - i == target {
+                        obj.moving = false;
+                    }
                 }
                 *p = obj.moving;
             }
-            if i + 1 == HMOVE_COMPARES {
+            if !pulse.contains(&true) {
                 self.hmove_clock = None;
-                for o in &mut self.objects {
-                    o.moving = false;
-                }
                 return pulse;
             }
+            if i >= HMOVE_COMPARES {
+                // the counter has stopped: stay on its last state, a pulse every 4 clocks
+                next = t + 1 - HMOVE_COMPARE_EVERY;
+            }
         }
-        self.hmove_clock = Some(t + 1);
+        self.hmove_clock = Some(next);
         pulse
     }
 
@@ -412,10 +422,12 @@ impl Tia {
         }
     }
 
+    /// The frame buffer, the TIA's only memory that changes.
     pub fn memories(&self) -> Vec<&PagedMem> {
         vec![&self.frame]
     }
 
+    /// The frame buffer, for restoring a snapshot.
     pub fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
         vec![&mut self.frame]
     }

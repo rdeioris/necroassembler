@@ -18,6 +18,10 @@ pub const CLOCKS_PER_LINE: u8 = 228;
 pub const CPU_PER_LINE: u64 = 76;
 /// The visible pixels in a line.
 pub const WIDTH: usize = 160;
+/// The lines of an NTSC frame (3 of VSYNC, 37 of VBLANK, 192 of picture, 30 of overscan, in the
+/// Stella guide's recommended frame): how long a run of N frames is when a program doesn't end its
+/// frames itself.
+pub const LINES_NTSC: u64 = 262;
 /// The most lines the frame buffer keeps (a PAL frame's 312); lines past it are not drawn.
 pub const LINES_MAX: usize = 312;
 
@@ -64,9 +68,10 @@ pub const COPY_MEDIUM: u8 = 32;
 pub const COPY_FAR: u8 = 64;
 /// A reset during HBLANK: the object counter is held, and starts as if reset this many clocks
 /// before pixel 0, so a player appears at pixel 3 and a missile or the ball at pixel 2.
-/// ESTIMATE: Towers' notes give pixel 1 for a player reset in HBLANK in one place, while his
-/// table and the AtariAge community's measurements give 3; this takes 3 (and 2 for missiles and
-/// the ball), to be checked against MAME.
+/// ESTIMATE: Towers' notes say pixel 1, in his text and in his table (a RESP0 ending on CPU cycle
+/// 22, "22 66 - 1"); pixel 3 is what the AtariAge programming notes and forum measurements report
+/// for a player reset in HBLANK. This takes 3 (and 2 for missiles and the ball), to be checked
+/// against MAME.
 pub const HBLANK_RESET_LEAD: u8 = 2;
 /// With RESMPx set, the missile is locked to its player's centre: it starts this many of the
 /// player's pixels (scaled by its width) after the player's left edge. ESTIMATE: the Stella
@@ -85,11 +90,19 @@ pub const RESMP_CENTRE: u8 = 4;
 pub const HMOVE_FIRST_COMPARE: u8 = 15 - 3 * CLOCKS_PER_CPU;
 /// Clocks between two compares.
 pub const HMOVE_COMPARE_EVERY: u8 = 4;
-/// Compares in an HMOVE (the counter's states, 15 down to 0).
+/// Compares in an HMOVE (the counter's states, 15 down to 0). A latch clears only on its
+/// comparator's match (Towers): if HMxx changes during the compares to a value the counter has
+/// passed (an HMCLR some 20 cycles after the HMOVE), the latch stays set and its object goes on
+/// getting an extra clock every 4 clocks, on later lines too, until the next HMOVE (the "Cosmic
+/// Ark stars"). ESTIMATE: the counter is taken to stop on its last state rather than wrap to 15
+/// again; a wrapping counter would match every value within 16 more compares and clear the latch,
+/// and the effect programs rely on couldn't happen.
 pub const HMOVE_COMPARES: u8 = 16;
 /// ESTIMATE: an extra motion clock sent while the object's counter is already clocked (outside
-/// HBLANK, a "visible" HMOVE) is lost. Towers suspects these extra pulses "plug" gaps in the
-/// motion clock instead; not verified, so not emulated. Only an HMOVE right after WSYNC (the comb,
+/// HBLANK, a "visible" HMOVE, and a latch left set as above) is lost, so a latch left set moves its
+/// object 17 pixels left a line (the pulses in HBLANK's 68 clocks). Towers says the extra pulses
+/// go on in the visible part too and suspects they "plug" gaps in the motion clock there; not
+/// verified, so not emulated. Only an HMOVE right after WSYNC (the comb,
 /// and a move of HMxx's value to the left) and one on cycle 73-74 (no comb, 8 + the value to the
 /// left) are documented cases; the others follow from the same mechanism and are ESTIMATE.
 pub const HMOVE_VISIBLE_PULSES_LOST: bool = true;

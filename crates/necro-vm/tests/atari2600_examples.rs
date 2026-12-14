@@ -4,6 +4,7 @@
 mod common;
 
 use common::{assemble_for, repo};
+use necro_vm::atari2600::timing::{CPU_PER_LINE, LINES_NTSC};
 use necro_vm::atari2600::Atari2600;
 use necro_vm::{Machine, Trace};
 
@@ -26,7 +27,7 @@ fn run(name: &str, frames: u64) -> Atari2600 {
     while vcs.bus.tia.frame_count < frames {
         vcs.tick(&mut t);
         assert!(vcs.take_stop().is_none(), "{name} stopped at cycle {}", vcs.cycle());
-        assert!(vcs.cycle() < (frames + 1) * 262 * 76, "{name} doesn't end its frames");
+        assert!(vcs.cycle() < (frames + 1) * LINES_NTSC * CPU_PER_LINE, "{name} doesn't end its frames");
     }
     vcs
 }

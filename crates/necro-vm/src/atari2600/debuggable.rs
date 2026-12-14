@@ -122,7 +122,7 @@ mod tests {
         assert!(d.starts_with("{\"machine\":\"atari2600\","));
         assert!(d.contains("\"audio\":{\"cycles\":38,\"rate\":31399}"));
         assert!(d.contains("\"chunk\":19912"));
-        assert_eq!(19912, 262 * 76);
+        assert_eq!(19912, super::super::timing::LINES_NTSC * super::super::timing::CPU_PER_LINE);
         assert_eq!(d.matches('{').count(), d.matches('}').count());
         assert_eq!(d.matches('[').count(), d.matches(']').count());
         assert!(!d.contains("\"jam\"") && !d.contains("\"irq\""), "not listed");

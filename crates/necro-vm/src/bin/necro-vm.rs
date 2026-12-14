@@ -29,6 +29,7 @@
 //! the RIOT's 128 bytes of RAM, and the TIA's samples (one every 38 CPU cycles) as a 16-bit stereo
 //! 31 399 Hz WAV.
 
+use necro_vm::atari2600::timing::{CPU_PER_LINE, LINES_NTSC};
 use necro_vm::atari2600::Atari2600;
 use necro_vm::genesis::timing::{LINES, MCLK_PER_CPU, MCLK_PER_LINE};
 use necro_vm::genesis::Genesis;
@@ -162,7 +163,7 @@ fn atari2600(args: &[String]) {
     let mut vcs = Atari2600::new(&rom).unwrap_or_else(|e| fail(&e));
     let mut trace = Trace::default();
     // a program that never ends a frame stops after as many frames' worth of cycles, plus one
-    let limit = (frames + 1) * 262 * 76;
+    let limit = (frames + 1) * LINES_NTSC * CPU_PER_LINE;
     let mut audio = vec![];
     while vcs.bus.tia.frame_count < frames && vcs.cycle() < limit {
         vcs.tick(&mut trace);
