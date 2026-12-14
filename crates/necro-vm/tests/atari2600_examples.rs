@@ -106,3 +106,30 @@ fn players_moves_with_the_joystick() {
     assert_eq!(ram[0], 40 + 29, "x0");
     assert_eq!(ram[3], 90 + 29, "y1");
 }
+
+/// sound.s's first ten seconds: listened to by its waveform, 2026-12-14 (`necro-vm atari2600
+/// sound.bin --frames 600 --wav sound.wav`, then a Goertzel scan of 4096-sample windows): channel
+/// 0's notes are at AUDC 12's 31,399 / 6 / (AUDF + 1) Hz, C4 261.7, D4 290.7, E4 327.1, F4 348.9
+/// and G4 402.6 (each window's peak within 0.3 Hz of them), the noise drum between. The hash is of
+/// the samples, left and right.
+#[test]
+fn sound_plays_its_melody() {
+    use necro_vm::atari2600::timing::{CPU_HZ, SAMPLE_CYCLES};
+    let rom = assemble_for("atari2600", "examples/atari2600/sound.s");
+    let mut vcs = Atari2600::new(&rom).unwrap();
+    let mut t = Trace::default();
+    let mut samples = vec![];
+    while vcs.cycle() < CPU_HZ {
+        vcs.tick(&mut t);
+        if let Some((l, r)) = vcs.take_sample() {
+            assert_eq!(l, r);
+            samples.extend([l, r]);
+        }
+    }
+    assert_eq!(samples.len() as u64, 2 * (CPU_HZ / SAMPLE_CYCLES));
+    assert_eq!(vcs.samples_before(vcs.cycle()) * 2, samples.len());
+    let (lo, hi) = (samples.iter().min().unwrap(), samples.iter().max().unwrap());
+    assert!(hi - lo > 10_000, "not silent: {lo}..{hi}");
+    let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    assert_eq!(necro_vm::fnv64(necro_vm::FNV_START, &bytes), 8049562806807504061);
+}

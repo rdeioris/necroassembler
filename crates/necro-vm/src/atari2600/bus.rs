@@ -12,11 +12,13 @@
 //! reads; bits 5-0 are the bus's last byte, usually the instruction's operand (the address read).
 //!
 //! The bus owns the chips and steps them after each CPU cycle (`after_cpu`): the TIA's three colour
-//! clocks, then the RIOT's cycle. The 6507 has no IRQ or NMI pin.
+//! clocks, then the RIOT's cycle; every `timing::SAMPLE_CYCLES` cycles, the TIA's audio level is the
+//! cycle's sample. The 6507 has no IRQ or NMI pin.
 
 use super::input::Input;
 use super::riot::Riot;
 use super::tia::Tia;
+use super::timing::SAMPLE_CYCLES;
 use crate::mos6502::Mos6502Bus;
 use crate::{Component, PagedMem, Reader, Writer};
 
@@ -71,6 +73,10 @@ impl Bus {
     pub fn after_cpu(&mut self) {
         self.tia.step(&self.input);
         self.riot.step(&self.input);
+        if (self.cycle + 1).is_multiple_of(SAMPLE_CYCLES) {
+            let s = self.tia.audio.sample(&self.tia.regs);
+            self.tia.sample = Some((s, s));
+        }
         self.cycle += 1;
     }
 

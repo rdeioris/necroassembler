@@ -62,6 +62,12 @@ pub enum Lane {
     Apu,
     /// A cartridge mapper's bank switches.
     Mapper,
+    /// The Atari 2600's TIA: its register writes, decoded, and collisions.
+    Tia,
+    /// The Atari 2600's RIOT: its timer and ports.
+    Riot,
+    /// The Atari 2600 TIA's sound registers.
+    TiaAudio,
 }
 
 impl Lane {
@@ -104,6 +110,9 @@ impl Lane {
             Lane::Dmc => "DMC".into(),
             Lane::Apu => "APU".into(),
             Lane::Mapper => "mapper".into(),
+            Lane::Tia => "TIA".into(),
+            Lane::Riot => "RIOT".into(),
+            Lane::TiaAudio => "TIA audio".into(),
         }
     }
     /// The lane of `lanes` called `s`.

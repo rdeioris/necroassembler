@@ -12,16 +12,26 @@
 //! starts at the start of a line, every register 0; the RAM is 0. Every run is the same.
 //!
 //! **A JAM** halts the machine with an error naming the opcode and its address.
+//!
+//! **In the debugger**: the lanes (`lanes.rs`), the breakpoints (`breakpoint.rs`), the state
+//! (`state.rs`) and the rest of `Debuggable` (`debuggable.rs`).
 
+pub mod breakpoint;
 pub mod bus;
+pub mod debuggable;
 pub mod input;
+pub mod lanes;
 pub mod palette;
 pub mod riot;
+pub mod state;
 pub mod tia;
 pub mod timing;
 
+pub use self::breakpoint::Breakpoint;
 pub use self::bus::Bus;
-use crate::mos6502::debug::trace_cycle;
+pub use self::lanes::lanes;
+use self::lanes::{Before, Happened};
+use crate::mos6502::debug::{trace_cycle, CommonBreak};
 use crate::mos6502::{Mos6502, Mos6502Bus, Tick, Variant};
 use crate::{Component, Machine, PagedMem, Reader, Stop, Trace, Writer};
 
@@ -29,6 +39,12 @@ use crate::{Component, Machine, PagedMem, Reader, Stop, Trace, Writer};
 pub struct Atari2600 {
     pub cpu: Mos6502,
     pub bus: Bus,
+    /// The breakpoints, settings rather than machine state (neither saved nor restored), split as
+    /// the NES's: the 6502's (`jam` always among them) and the chips' (`set_breakpoints` fills
+    /// both), so that a tick with no chip breakpoint and no trace needn't work out what the chips
+    /// did.
+    pub common: Vec<CommonBreak>,
+    pub chips: Vec<Breakpoint>,
     /// What the last tick's CPU cycle did.
     pub last_tick: Tick,
     stop: Option<Stop>,
@@ -44,6 +60,8 @@ impl Atari2600 {
         Ok(Atari2600 {
             cpu: Mos6502::new(Variant::Nmos),
             bus: Bus::new(rom.to_vec()),
+            common: vec![CommonBreak::Jam],
+            chips: vec![],
             last_tick: Tick::Busy,
             stop: None,
             halted: None,
@@ -66,11 +84,23 @@ impl Machine for Atari2600 {
             return;
         }
         let cycle = self.bus.cycle;
+        // what the chips did is only worked out for the trace or a chip breakpoint
+        let watch = trace.enabled || !self.chips.is_empty();
+        let before = watch.then(|| Before::of(&self.bus));
         let tick = self.cpu.tick(&mut self.bus);
         self.last_tick = tick;
         self.bus.after_cpu();
         let bus = &self.bus;
-        trace_cycle(trace, cycle, &self.cpu, tick, "WSYNC", &|a| bus.peek(a));
+        trace_cycle(trace, cycle, &self.cpu, tick, "WSYNC", &|a| bus.peek_at(a));
+        let mut why = self.common.iter().find_map(|b| b.hit(&self.cpu, tick));
+        if let Some(before) = before {
+            let happened = Happened::of(&before, &self.cpu, &self.bus);
+            lanes::trace(trace, cycle, self, &before, &happened);
+            why = why.or_else(|| self.chips.iter().find_map(|b| b.hit(self, tick, &happened)));
+        }
+        if let Some(why) = why {
+            self.stop = Some(Stop::Breakpoint(why));
+        }
         if let (Some(op), Tick::Jammed) = (self.cpu.jammed, tick) {
             let why = format!("JAM opcode {op:02X} at {:04X}", self.cpu.running.pc);
             self.halted = Some(why.clone());
@@ -118,6 +148,15 @@ impl Machine for Atari2600 {
 
     fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
         self.bus.memories_mut()
+    }
+
+    /// The TIA's sample, every `timing::SAMPLE_CYCLES` cycles.
+    fn take_sample(&mut self) -> Option<(i16, i16)> {
+        self.bus.tia.sample.take()
+    }
+
+    fn samples_before(&self, cycle: u64) -> usize {
+        (cycle / timing::SAMPLE_CYCLES) as usize
     }
 
     /// Port 0 is the joysticks, port 1 the console's switches (`input`'s constants).

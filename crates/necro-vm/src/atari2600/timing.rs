@@ -104,3 +104,18 @@ pub const TIMER_INTERVALS: [u16; 4] = [1, 8, 64, 1024];
 /// 1-cycle rate after the underflow lasts until the timer is written again (a read clears the
 /// flag but keeps the 1-cycle rate) is the Stella guide's reading, not checked.
 pub const TIMER_FIRST_DECREMENT: u16 = 1;
+
+/// The audio clock's two pulses in a line, as colour clocks: horizontal counts 9 and 37 of the
+/// 57, so the pulses are 28 and 29 counts apart (an AtariAge analysis of the TIA's schematics: the
+/// phase 2 audio clock comes "every 28 or 29 horizontal counts", twice in 57). That makes the
+/// channels' clock 3,579,545 / 228 × 2 = 31,399 Hz. ESTIMATE: the spacing is documented, the
+/// counts the pair sits at aren't; nothing a program can hear depends on them, only where a
+/// register write mid-line falls relative to the next pulse.
+pub const AUDIO_CLOCKS: [u8; 2] = [9 * 4, 37 * 4];
+/// CPU cycles per audio sample: half a line, so every sample holds exactly one audio clock.
+pub const SAMPLE_CYCLES: u64 = 38;
+/// The audio sample rate: 1,193,182 / 38.
+pub const SAMPLE_RATE: u32 = 31_399;
+/// In the "div 31" modes (AUDC 6, 10, 14) the 5-bit counter's output is high for 13 of its 31
+/// steps (Eckhard Stolberg's "Sound Frequency and Waveform Guide": 1111111111111000000000000000000).
+pub const DIV31_HIGH: u8 = 13;

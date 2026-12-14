@@ -283,6 +283,126 @@ pub fn cpu_json(cpu: &Mos6502, line_of: &dyn Fn(u32) -> Option<(String, u32)>, p
     ])
 }
 
+/// For the machines' tests: every path a `DESCRIPTION` names (the frames' keys, the status values,
+/// the scopes' keys, the step's `returnAt` and `returnStack`) must be in their state.
+#[cfg(test)]
+pub(crate) mod description_paths {
+    /// A JSON value, enough to look up paths.
+    #[derive(Debug)]
+    pub enum Json {
+        Obj(Vec<(String, Json)>),
+        Arr(Vec<Json>),
+        Str(String),
+        Other,
+    }
+
+    fn parse(t: &[u8], i: &mut usize) -> Json {
+        let ws = |i: &mut usize| {
+            while t[*i].is_ascii_whitespace() {
+                *i += 1
+            }
+        };
+        ws(i);
+        match t[*i] {
+            b'{' | b'[' => {
+                let is_obj = t[*i] == b'{';
+                *i += 1;
+                let (mut fields, mut items) = (vec![], vec![]);
+                loop {
+                    ws(i);
+                    if matches!(t[*i], b'}' | b']') {
+                        *i += 1;
+                        break;
+                    }
+                    if is_obj {
+                        let Json::Str(k) = parse(t, i) else { panic!("a key at {i}") };
+                        ws(i);
+                        assert_eq!(t[*i], b':');
+                        *i += 1;
+                        fields.push((k, parse(t, i)));
+                    } else {
+                        items.push(parse(t, i));
+                    }
+                    ws(i);
+                    if t[*i] == b',' {
+                        *i += 1;
+                    }
+                }
+                if is_obj {
+                    Json::Obj(fields)
+                } else {
+                    Json::Arr(items)
+                }
+            }
+            b'"' => {
+                let start = *i + 1;
+                *i = start;
+                while t[*i] != b'"' {
+                    *i += if t[*i] == b'\\' { 2 } else { 1 };
+                }
+                *i += 1;
+                Json::Str(String::from_utf8_lossy(&t[start..*i - 1]).into_owned())
+            }
+            _ => {
+                while !matches!(t[*i], b',' | b'}' | b']') {
+                    *i += 1;
+                }
+                Json::Other
+            }
+        }
+    }
+
+    pub fn json(s: &str) -> Json {
+        parse(s.as_bytes(), &mut 0)
+    }
+
+    pub fn get<'a>(j: &'a Json, key: &str) -> Option<&'a Json> {
+        match j {
+            Json::Obj(f) => f.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn strs(j: &Json) -> Vec<String> {
+        match j {
+            Json::Str(s) => vec![s.clone()],
+            Json::Arr(a) => a.iter().flat_map(strs).collect(),
+            Json::Obj(f) => f.iter().flat_map(|(_, v)| strs(v)).collect(),
+            Json::Other => vec![],
+        }
+    }
+
+    /// The value at `path` (keys joined by dots) in `state`, if there is one.
+    pub fn at<'a>(state: &'a Json, path: &str) -> Option<&'a Json> {
+        path.split('.').try_fold(state, |j, k| get(j, k))
+    }
+
+    /// Panics naming the first path of `description` missing from `state`; returns how many
+    /// paths it checked.
+    pub fn check(description: &str, state: &str) -> usize {
+        let (d, state) = (json(description), json(state));
+        let list = |key: &str| match get(&d, key) {
+            Some(Json::Arr(a)) => a,
+            _ => panic!("{key}"),
+        };
+        let mut paths: Vec<String> = vec![];
+        for f in list("frames") {
+            paths.extend(strs(get(f, "key").unwrap()));
+        }
+        paths.extend(strs(get(&d, "status").unwrap()));
+        for sc in list("scopes") {
+            paths.extend(strs(get(sc, "keys").unwrap()));
+        }
+        let step = get(&d, "step").unwrap();
+        paths.extend(strs(get(step, "returnAt").unwrap()));
+        paths.extend(strs(get(step, "returnStack").unwrap()));
+        for p in &paths {
+            assert!(at(&state, p).is_some(), "{p} isn't in the state");
+        }
+        paths.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -164,7 +164,7 @@ fn players_and_the_playfield_collide_until_cxclr() {
 }
 
 /// A 4 KB cartridge with `code` at $F000 and the vectors pointing there.
-fn rom(code: &[u8]) -> Vec<u8> {
+pub(crate) fn rom(code: &[u8]) -> Vec<u8> {
     let mut r = vec![0xEA; 0x1000];
     r[..code.len()].copy_from_slice(code);
     r[0xFFC] = 0x00;

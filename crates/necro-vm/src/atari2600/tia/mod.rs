@@ -1,6 +1,5 @@
 //! The TIA (after the Stella Programmer's Guide and Andrew Towers' "Atari 2600 TIA Hardware
-//! Notes"): the picture, the collisions, the fire buttons and WSYNC; the sound comes with the
-//! audio. It counts colour clocks, three per CPU cycle, 228 a line (`timing`).
+//! Notes"): the picture, the collisions, the fire buttons and WSYNC; the sound is `audio.rs`. It counts colour clocks, three per CPU cycle, 228 a line (`timing`).
 //!
 //! **The line.** The horizontal sync counter's 57 counts of 4 clocks make the line; here the clock
 //! is counted directly (`hclock`, 0-227). HBLANK covers clocks 0-67 (0-75 after an HMOVE), pixels
@@ -18,7 +17,10 @@
 //! (`palette.rs` turns them into RGB); a pixel in VBLANK or HBLANK is 0, black, and rows past the
 //! frame's last line are cleared to black when it ends.
 
+pub mod audio;
 pub mod video;
+
+use self::audio::Audio;
 
 use self::video::{Object, Pixel, BL, M0, P0, P1};
 use super::input::Input;
@@ -64,6 +66,11 @@ pub struct Tia {
     pub fire_latch: [bool; 2],
     /// A write waiting for its clock (`WRITE_DELAY`): the register and the value.
     pub pending: Option<(u8, u8)>,
+    /// The two sound channels.
+    pub audio: Audio,
+    /// The sample the last CPU cycle finished (`Bus::after_cpu`); taken in the same cycle, so not
+    /// saved.
+    pub sample: Option<(i16, i16)>,
 }
 
 /// Register addresses.
@@ -130,6 +137,8 @@ impl Tia {
             collisions: [0; 8],
             fire_latch: [true; 2],
             pending: None,
+            audio: Audio::default(),
+            sample: None,
         }
     }
 
@@ -307,6 +316,9 @@ impl Tia {
                 self.pf_next = video::playfield_bit(pf, r[reg::CTRLPF as usize] & 1 != 0, n);
             }
         }
+        if AUDIO_CLOCKS.contains(&c) {
+            self.audio.clock(&self.regs);
+        }
         let pulses = self.hmove_pulses();
         let motion = self.motion();
         if c >= HBLANK_CLOCKS {
@@ -436,6 +448,7 @@ impl Component for Tia {
         let (a, v) = self.pending.unwrap_or_default();
         w.u8(a);
         w.u8(v);
+        self.audio.save(w);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -462,5 +475,7 @@ impl Component for Tia {
         let some = r.bool();
         let (a, v) = (r.u8(), r.u8());
         self.pending = some.then_some((a, v));
+        self.audio.restore(r);
+        self.sample = None;
     }
 }
