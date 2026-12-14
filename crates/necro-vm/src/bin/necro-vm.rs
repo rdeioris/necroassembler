@@ -21,7 +21,14 @@
 //! Runs the NES from power-on until the PPU has begun N frames (default 2), then writes the frame
 //! buffer as a PPM (the 2C02's colours from `nes::palette`), the 2 KB of RAM, and the APU's samples
 //! (one every 40 CPU cycles) as a 16-bit stereo 44 744 Hz WAV.
+//!
+//!     necro-vm atari2600 ROM.BIN [--frames N] [--dump-frame OUT.PPM] [--ram FILE]
+//!
+//! Runs the Atari 2600 from power-on until N frames have ended (VSYNC turned off N times; default
+//! 2), then writes the frame buffer as a 160x312 PPM (the TIA's colours from `atari2600::palette`)
+//! and the RIOT's 128 bytes of RAM.
 
+use necro_vm::atari2600::Atari2600;
 use necro_vm::genesis::timing::{LINES, MCLK_PER_CPU, MCLK_PER_LINE};
 use necro_vm::genesis::Genesis;
 use necro_vm::nes::Nes;
@@ -143,8 +150,41 @@ fn nes_ppm(fb: &[u8]) -> Vec<u8> {
     out
 }
 
+fn atari2600(args: &[String]) {
+    const USAGE: &str = "usage: necro-vm atari2600 ROM.BIN [--frames N] [--dump-frame OUT.PPM] [--ram FILE]";
+    let Some(rom) = args.first() else { fail(USAGE) };
+    let opt = options(&args[1..]);
+    let rom = std::fs::read(rom).unwrap_or_else(|e| fail(&format!("{rom}: {e}")));
+    let frames: u64 =
+        opt.get("frames").map(|c| c.parse().unwrap_or_else(|_| fail("--frames: not a number"))).unwrap_or(2);
+    let mut vcs = Atari2600::new(&rom).unwrap_or_else(|e| fail(&e));
+    let mut trace = Trace::default();
+    // a program that never ends a frame stops after as many frames' worth of cycles, plus one
+    let limit = (frames + 1) * 262 * 76;
+    while vcs.bus.tia.frame_count < frames && vcs.cycle() < limit {
+        vcs.tick(&mut trace);
+        if let Some(why) = vcs.halted() {
+            eprintln!("necro-vm: stopped at cycle {}: {why}", vcs.cycle());
+            break;
+        }
+    }
+    if let Some(p) = opt.get("dump-frame") {
+        let mut out = b"P6 160 312 255\n".to_vec();
+        for &c in vcs.bus.tia.frame.bytes() {
+            out.extend(necro_vm::atari2600::palette::rgb(c));
+        }
+        std::fs::write(p, out).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("ram") {
+        std::fs::write(p, vcs.bus.riot.ram.bytes()).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("atari2600") {
+        return atari2600(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("nes") {
         return nes(&args[1..]);
     }

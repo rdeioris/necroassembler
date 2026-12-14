@@ -1,0 +1,106 @@
+//! The Atari 2600's clocks (NTSC) and every timing constant of its TIA and RIOT, after the Stella
+//! Programmer's Guide and Andrew Towers' "Atari 2600 TIA Hardware Notes". One timeline cycle is one
+//! CPU cycle: the 3.579545 MHz colour clock divided by 3. The TIA counts colour clocks, three per
+//! CPU cycle, 228 a line.
+//!
+//! Colour clocks are counted from the start of a line (the TIA's horizontal sync counter wrapping
+//! to 0), so the visible pixel x is drawn on clock 68 + x. A CPU cycle starting a line (the one
+//! after WSYNC releases RDY) covers clocks 0-2, its next 3-5 and so on: the CPU and the line stay
+//! aligned, as 228 is 76 CPU cycles.
+
+/// CPU cycles a second (3,579,545 / 3, rounded).
+pub const CPU_HZ: u64 = 1_193_182;
+/// TIA colour clocks per CPU cycle.
+pub const CLOCKS_PER_CPU: u8 = 3;
+/// Colour clocks in a line: 57 counts of the horizontal sync counter, 4 clocks each.
+pub const CLOCKS_PER_LINE: u8 = 228;
+/// CPU cycles in a line.
+pub const CPU_PER_LINE: u64 = 76;
+/// The visible pixels in a line.
+pub const WIDTH: usize = 160;
+/// The most lines the frame buffer keeps (a PAL frame's 312); lines past it are not drawn.
+pub const LINES_MAX: usize = 312;
+
+/// The clocks of HBLANK at the start of a line: pixel 0 is clock 68 (Towers: the RHB decode at
+/// count 16, clock 64, plus 4 clocks of output).
+pub const HBLANK_CLOCKS: u8 = 68;
+/// With the HMOVE latch set, HBLANK ends 8 clocks later, on clock 76 (Towers: the late RHB decode
+/// at count 18): the first 8 pixels are black, the "HMOVE bar" (the comb).
+pub const HMOVE_HBLANK_CLOCKS: u8 = 76;
+/// The clock whose decode chooses between the two ends of HBLANK: the HMOVE latch must be set
+/// by then (Towers: the RHB decode at clock 64). ESTIMATE: Towers gives the decode's clock, not
+/// whether a write on the same clock still counts; an HMOVE taking effect on clock 64 or before
+/// extends the line's HBLANK.
+pub const HBLANK_DECODE: u8 = 64;
+
+/// A register write in a CPU cycle takes effect this many colour clocks after the cycle's first
+/// clock: a write in the cycle covering clocks 3k-3k+2 acts from clock 3k + 3. ESTIMATE: Towers'
+/// table counts a write ending CPU cycle 23 as CLK 69 (pixel 1), which this matches; where within
+/// the cycle the TIA latches the write it doesn't say. WSYNC is the exception: RDY goes low at
+/// once, so the CPU's next read is held.
+pub const WRITE_DELAY: u8 = 3;
+
+/// The playfield's bits are fetched this many clocks before they are shown (Towers: generation
+/// starts at the RHB decode, clock 64, and pixel 0 is shown at clock 68). So a PF write must take
+/// effect by clock 64 + 4 × n for playfield bit n (of 40) to show it.
+pub const PLAYFIELD_LEAD: u8 = 4;
+
+/// A player's graphics start this many pixels after its RESPx takes effect (Towers: 4 clocks of
+/// reset, 4 of decode, 1 of latch, the playfield's 4 clocks of output taken off: 5).
+pub const PLAYER_DELAY: u8 = 5;
+/// A missile's and the ball's start delay: the player's without the extra clock (Towers).
+pub const MISSILE_DELAY: u8 = 4;
+/// The ball's: as a missile's; RESBL sends a start signal at once, so the ball is drawn on the
+/// line of the reset too (Towers).
+pub const BALL_DELAY: u8 = 4;
+/// A double- or quad-width player starts one pixel later than a normal one. ESTIMATE: Towers
+/// describes the stretched modes' clocking without the figure; the one-pixel shift is what
+/// AtariAge's programming notes report.
+pub const WIDE_PLAYER_EXTRA: u8 = 1;
+/// The close, medium and far copies start 16, 32 and 64 pixels after the main one (Towers: the
+/// counter's decodes at counts 3, 7 and 15).
+pub const COPY_CLOSE: u8 = 16;
+pub const COPY_MEDIUM: u8 = 32;
+pub const COPY_FAR: u8 = 64;
+/// A reset during HBLANK: the object counter is held, and starts as if reset this many clocks
+/// before pixel 0, so a player appears at pixel 3 and a missile or the ball at pixel 2.
+/// ESTIMATE: Towers' notes give pixel 1 for a player reset in HBLANK in one place, while his
+/// table and the AtariAge community's measurements give 3; this takes 3 (and 2 for missiles and
+/// the ball), to be checked against MAME.
+pub const HBLANK_RESET_LEAD: u8 = 2;
+/// With RESMPx set, the missile is locked to its player's centre: it starts this many of the
+/// player's pixels (scaled by its width) after the player's left edge. ESTIMATE: the Stella
+/// Programmer's Guide says only "the centre of the player"; Towers says the reset comes when the
+/// player's scan counter reaches 4. This takes pixel 4 (8, 16 for the wide players).
+pub const RESMP_CENTRE: u8 = 4;
+
+/// HMOVE (Towers): a 4-bit ripple counter starts at 15 and counts down once every 4 clocks; each
+/// object's "more motion" latch, set by the strobe, sends one extra clock to its position
+/// counter at each compare until the counter equals the object's HMxx value (its D7 inverted, so
+/// -8..+7 are 0..15 extra clocks, each a pixel to the left). The first compare comes this many
+/// clocks after the write takes effect. ESTIMATE: Towers puts it "15 CLK after STA HMOVE begins";
+/// counted from the start of a 3-cycle STA that is 6 clocks after the write, the reading that
+/// lets the usual STA WSYNC / STA HMOVE (the write in the line's cycle 2) give all 15 extra clocks
+/// before HBLANK ends on clock 76.
+pub const HMOVE_FIRST_COMPARE: u8 = 15 - 3 * CLOCKS_PER_CPU;
+/// Clocks between two compares.
+pub const HMOVE_COMPARE_EVERY: u8 = 4;
+/// Compares in an HMOVE (the counter's states, 15 down to 0).
+pub const HMOVE_COMPARES: u8 = 16;
+/// ESTIMATE: an extra motion clock sent while the object's counter is already clocked (outside
+/// HBLANK, a "visible" HMOVE) is lost. Towers suspects these extra pulses "plug" gaps in the
+/// motion clock instead; not verified, so not emulated. Only an HMOVE right after WSYNC (the comb,
+/// and a move of HMxx's value to the left) and one on cycle 73-74 (no comb, 8 + the value to the
+/// left) are documented cases; the others follow from the same mechanism and are ESTIMATE.
+pub const HMOVE_VISIBLE_PULSES_LOST: bool = true;
+
+/// The RIOT's timer intervals, chosen by the write's address (TIM1T, TIM8T, TIM64T, T1024T).
+pub const TIMER_INTERVALS: [u16; 4] = [1, 8, 64, 1024];
+/// A timer write loads the value, which is decremented at the end of the write's own cycle (so a
+/// read on the next cycle sees N - 1) and then once per interval; the decrement past 0 sets the
+/// flag, $FF, and from then the timer counts once a cycle. The flag sets N × interval + 1 cycles
+/// after the write. ESTIMATE: the 6532 datasheet and the Stella guide say the timer is
+/// "decremented immediately" after the write without saying within which cycle; and that the
+/// 1-cycle rate after the underflow lasts until the timer is written again (a read clears the
+/// flag but keeps the 1-cycle rate) is the Stella guide's reading, not checked.
+pub const TIMER_FIRST_DECREMENT: u16 = 1;
