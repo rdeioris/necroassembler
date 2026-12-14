@@ -48,6 +48,21 @@ start:
     LDY #>digits
     JSR print
 
+    ; the chart's rows black first: they still hold the spaces of the text page ($A0), which
+    ; lo-res shows as grey and black stripes either side of the chart
+    LDX #CHART_ROW
+.black_row:
+    JSR row_address
+    LDY #39
+    LDA #$00
+.black:
+    STA (ptr),Y
+    DEY
+    BPL .black
+    INX
+    CPX #CHART_ROW + 4
+    BNE .black_row
+
     ; the colour chart: colour c in columns 4 + 2c and 5 + 2c, both nibbles
     LDX #CHART_ROW
 .chart_row:
