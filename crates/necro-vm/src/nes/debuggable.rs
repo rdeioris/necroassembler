@@ -29,8 +29,9 @@ impl Debuggable for Nes {
     /// leaves S above it), or, stopped on an RTS or RTI, steps once. Stopped inside a JSR after it
     /// pushed one byte of its return, S is already a byte down, so Step Out can stop on the
     /// callee's RTS rather than the caller's. `jam` isn't listed: it is always on, and a JAM stops
-    /// the run with an error on the same tick anyway. The disassembly is in upper case. `memory` is read little-endian; `chunk` is a frame
-    /// of CPU cycles (`timing::CPU_PER_FRAME`). The PPU view draws from the PPU's 16 KB, OAM,
+    /// the run with an error on the same tick anyway. The disassembly is in upper case. `memory` is
+    /// read little-endian, its addresses 4 hex digits (`addressDigits`); `chunk` is a frame of CPU
+    /// cycles (`timing::CPU_PER_FRAME`). The PPU view draws from the PPU's 16 KB, OAM,
     /// palette RAM and the frame. The audio log: a sample every 40 CPU cycles.
     const DESCRIPTION: Option<&'static str> = Some(concat!(
         r#"{"machine":"nes","#,
@@ -46,7 +47,7 @@ impl Debuggable for Nes {
         r#"{"id":"frameirq","label":"APU frame IRQ"},{"id":"dmcirq","label":"DMC IRQ"},"#,
         r#"{"id":"mapper","label":"Mapper bank switch"}],"#,
         r#""step":{"call":"^JSR","returnAt":"cpu.instr.after","return":"^(RTS|RTI)","returnStack":"cpu.s"},"#,
-        r#""memory":"cpu","endian":"little","chunk":29781,"#,
+        r#""memory":"cpu","endian":"little","addressDigits":4,"chunk":29781,"#,
         r#""views":["ppu","apu","pad","timeline"],"#,
         r#""memories":{"ppu":[["ppu",16384],["oam",256],["palette",32],["frame",122880]]},"#,
         r#""audio":{"cycles":40,"rate":44744}}"#

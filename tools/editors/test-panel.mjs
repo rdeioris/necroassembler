@@ -1,7 +1,7 @@
 // Tests the pure part of the VS Code debugger's Machine panel (editors/vscode/panel/protocol.mjs):
 // what it asks the extension for, zooming and following the cursor on the timeline, the memories
-// of a snapshot as the views read them, and the playground's Mega Drive windows mounted on the
-// panel's snapshots.
+// of a snapshot as the views read them, and the playground's Mega Drive and 6502 machines' windows
+// mounted on the panel's snapshots.
 //
 //   node tools/editors/test-panel.mjs
 
@@ -448,6 +448,97 @@ test("panel: the Mega Drive's VDP, Z80 and Sound windows render from an engine's
   views.z80.unmount();
   assertEqual(JSON.stringify(posted.at(-1)), JSON.stringify({ type: "breakpoints", owner: "md-z80", list: [] }), "closing takes them away");
 });
+
+// ---------------------------------------------------------------- the 6502 machines' windows
+
+/** A canvas context that takes any drawing call: the 6502 windows draw more than the VDP's. */
+const anyContext = (puts) => new Proxy({ putImageData: (img) => puts.push(img), measureText: () => ({ width: 6 }) }, {
+  get: (t, k) => (k in t ? t[k] : () => {}),
+  set: () => true,
+});
+
+/** fakeRoot, with any canvas context, the window shown (offsetParent) and getBoundingClientRect. */
+function anyRoot() {
+  const r = fakeRoot();
+  const find = r.querySelector;
+  const wrap = (sel) => {
+    const el = find(sel);
+    if (!el.wrapped) {
+      el.wrapped = true;
+      el.getContext = () => anyContext(r.puts);
+      el.getBoundingClientRect = () => ({ left: 0, top: 0, width: 320, height: 240 });
+      el.querySelector = wrap;
+      el.setAttribute = () => {};
+    }
+    return el;
+  };
+  r.querySelector = wrap;
+  return r;
+}
+
+/** Each machine's windows, by the view the description names (editors/vscode/panel/machine.js's
+ *  WEB_PANELS), and the playground's description of it (padOf, keyOf, keyboardLines). */
+const MOS_PANELS = {
+  nes: { ppu: "nes-ppu", apu: "nes-apu" },
+  atari2600: { tia: "a26-tia", audio: "a26-audio" },
+  apple2: { video: "apple2-video", speaker: "apple2-speaker", keyboard: "keyboard" },
+  c64: { vic: "c64-vic", sid: "c64-sid", cia: "c64-cia", keyboard: "keyboard" },
+};
+/** What each window draws into: a picture (put on a canvas), or the text of an element. */
+const DRAWN = {
+  "nes-apu": (r) => r.querySelector(".apu-body").innerHTML,
+  "a26-audio": (r) => r.querySelector(".snd-body").innerHTML,
+  "apple2-speaker": (r) => r.querySelector(".snd-body").textContent,
+  "c64-sid": (r) => r.querySelector(".snd-body").innerHTML,
+  "c64-cia": (r) => r.querySelector(".cia1").textContent,
+  keyboard: (r) => r.querySelector(".dbg-keystate").textContent,
+};
+const MOS_DESCS = { nes: ["nes-view.js", "NES"], atari2600: ["a26-view.js", "A26"], apple2: ["apple2-view.js", "APPLE2"], c64: ["c64-view.js", "C64"] };
+
+for (const [target, panels] of Object.entries(MOS_PANELS)) {
+  test(`panel: the ${target}'s windows mount and render from an engine's snapshot`, async () => {
+    const dap = (f) => url("editors", "vscode", "dap", f);
+    const { Session } = await import(dap("session.mjs"));
+    const host = await import(dap("node-host.mjs"));
+    const s = new Session({ necro: host.necro, prepare: host.prepare, emit() {} });
+    const fixture = join(root, "tools", "editors", "fixtures", `calls.${target}.s`);
+    const { description } = await s.launch({ program: fixture, stopOnEntry: true });
+    const views = description.views.filter((v) => !["pad", "timeline"].includes(v));
+    assertEqual(views, Object.keys(panels), "every view the description names has its window");
+    const [file, name] = MOS_DESCS[target];
+    const desc = (await import(url("web", file)))[name];
+    // the machine.html sections: one per view
+    const page = readFileSync(join(root, "editors", "vscode", "panel", "machine.html"), "utf8");
+    for (const v of views) assert(page.includes(`<section id="${v}" hidden></section>`), `a section for ${v}`);
+    // run a while (the picture and the sound have something), then stop on the program's line
+    s.setBreakpoints({ file: fixture, lines: [readFileSync(fixture, "utf8").split(/\r?\n/).findIndex((l) => l.includes("@after")) + 1] });
+    await s.continue();
+
+    let snap = null;
+    const posted = [];
+    const session = viewSession({
+      snapshot: () => snap, description: () => description, running: () => false,
+      post: (m) => posted.push(m), play: () => true, stop() {}, playing: () => false, desc: () => desc,
+    });
+    assertEqual(session.desc, desc, "the windows see the playground's description");
+    if (desc.keyboardLines) assert(desc.keyboardLines(s.snapshot({}).state).length > 0, "the Keyboard window's lines");
+    const signal = new AbortController().signal;
+    for (const [view, module] of Object.entries(panels)) {
+      const panel = (await import(url("web", "panels", `${module}.js`))).default;
+      const r = anyRoot();
+      const m = mountWebPanel(panel, r, { session, signal });
+      snap = s.snapshot({ views: [view] }); // what the panel asks for with the view's tab open
+      assert(fetched(snap, description, view), `${view}: the snapshot has what the window draws from`);
+      m.emit("refresh", { s: snap.state, prev: null, light: false });
+      assert(r.innerHTML.length > 0, `${view} (${module}) mounted`);
+      if (DRAWN[module]) assert(/\S/.test(DRAWN[module](r)), `${view} (${module}) drew its text`);
+      else assert(r.puts.length > 0, `${view} (${module}) drew its picture`);
+      m.unmount();
+    }
+    // the windows' "break on" menus are breakpoints the relay passes on, by window
+    assert(posted.every((p) => p.type === "breakpoints"), JSON.stringify(posted));
+  });
+}
 
 test("relay: a view's breakpoints reach the engine; a closed panel's are taken away", async () => {
   const { r, calls, launch } = relay();

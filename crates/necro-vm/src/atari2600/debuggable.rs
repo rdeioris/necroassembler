@@ -21,8 +21,8 @@ impl Debuggable for Atari2600 {
     /// As the NES's (see there): `frames` the retired, running and next instruction; `step` a JSR
     /// runs to the address after it, Step Out to a `return:SS` from S. `irq` and `nmi` aren't
     /// listed (the 6507 has no interrupt pins), nor `jam` (always on). The disassembly is in
-    /// upper case. `memory` is read little-endian; `chunk` is a frame of CPU cycles (262 lines of
-    /// 76). The TIA view draws from the registers' space and the frame (160 × 312 colour bytes).
+    /// upper case. `memory` is read little-endian, its addresses 4 hex digits (`addressDigits`);
+    /// `chunk` is a frame of CPU cycles (262 lines of 76). The TIA view draws from the registers' space and the frame (160 × 312 colour bytes).
     /// The audio log: a sample every 38 CPU cycles.
     const DESCRIPTION: Option<&'static str> = Some(concat!(
         r#"{"machine":"atari2600","#,
@@ -35,7 +35,7 @@ impl Debuggable for Atari2600 {
         r#"{"id":"wsync","label":"WSYNC"},{"id":"vsync","label":"Frame end (VSYNC)"},"#,
         r#"{"id":"timer","label":"RIOT timer underflow"},{"id":"collision","label":"Collision"}],"#,
         r#""step":{"call":"^JSR","returnAt":"cpu.instr.after","return":"^(RTS|RTI)","returnStack":"cpu.s"},"#,
-        r#""memory":"cpu","endian":"little","chunk":19912,"#,
+        r#""memory":"cpu","endian":"little","addressDigits":4,"chunk":19912,"#,
         r#""views":["tia","audio","pad","timeline"],"#,
         r#""memories":{"tia":[["tia",64],["frame",49920]]},"#,
         r#""audio":{"cycles":38,"rate":31399}}"#

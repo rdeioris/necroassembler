@@ -84,6 +84,10 @@ export class MachineRelay {
       this._call("seek", { cycle: msg.cycle }).catch(() => {});
     } else if (msg.type === "buttons") {
       this._call("setButtons", { buttons: msg.buttons }).then(() => { if (!this.running) this.refresh(); }, () => {});
+    } else if (msg.type === "input") {
+      this._call("setInput", { port: msg.port, value: msg.value }).then(() => { if (!this.running) this.refresh(); }, () => {});
+    } else if (msg.type === "keys") {
+      this._call("typeKeys", { list: msg.list || [] }).catch(() => {});
     } else if (msg.type === "breakpoints") {
       this._call("setPanelBreakpoints", { owner: String(msg.owner), list: msg.list || [] }).catch(() => {});
     } else if (msg.type === "play") {

@@ -26,7 +26,7 @@ target comes from the file name, before the extension:
 
 | File name | Target | Language |
 |---|---|---|
-| `game.nes.s`, `code.6502.asm` | nes, 6502 | 6502 |
+| `game.nes.s`, `game.atari2600.s`, `game.apple2.s`, `game.c64.s`, `code.6502.asm` | nes, atari2600, apple2, c64, 6502 | 6502 |
 | `game.snes.s`, `code.65816.s` | snes, 65816 | 65816 |
 | `music.spc700.s` | spc700 | SPC700 |
 | `game.sms.s`, `code.z80.s` | sms, z80 | Z80 |
@@ -48,35 +48,46 @@ in your settings, and set the target:
 
 ## Debugging
 
-Press F5 on a PlayStation or Mega Drive source to debug it in the necro-vm, with VS Code's own
-debugger and no emulator needed. The file is built first; a failed build shows in Problems and
-doesn't start.
+Press F5 on a PlayStation, Mega Drive, NES, Atari 2600, Apple II+ or Commodore 64 source to debug
+it in the necro-vm, with VS Code's own debugger and no emulator needed. The file is built first; a
+failed build shows in Problems and doesn't start. The machine is the target's, chosen as for a
+build (a plain `.s` in the 6502 language is a NES program), or the launch configuration's
+`"target"`. The Apple II and the C64 boot through small built-in ROMs, so a program needs no
+system ROM: an Apple II binary runs from its load address, a C64 PRG through its `.basic_sys` line.
 
 * Gutter breakpoints work in every necro language. A breakpoint stops once its line's instruction
   has run.
 * Step Over runs a call through: on the PlayStation a `jal` and its delay slot, on the Mega Drive
-  a `bsr` or `jsr`, to the instruction after it; a branch to itself (`bra.s *`) is one step.
-  Step Out runs to `$ra` on the PlayStation, and on the Mega Drive until the function's `rts`
-  (or `rtr`, `rte`) has run, recursion included, and the instruction after the call. Both run
-  like Continue: Pause stops them.
+  a `bsr` or `jsr`, on the 6502 machines a `JSR`, to the instruction after it; a branch to itself
+  (`bra.s *`) is one step. Step Out runs to `$ra` on the PlayStation, and elsewhere until the
+  function's return (`rts`, `rtr`, `rte` on the Mega Drive, `RTS` or `RTI` on the 6502) has run,
+  recursion included, and the instruction after the call. Both run like Continue: Pause stops
+  them.
 * Step Back and Reverse Continue go backwards through the timeline.
 * The Call Stack shows the PlayStation's pipeline, WB first; on the Mega Drive the instruction
-  that has run, the one running and the one prefetched.
+  that has run, the one running and the one prefetched; on the 6502 machines the instruction that
+  has run, the one running and the next one (or the RESET, NMI or IRQ sequence).
 * The Variables view shows the PlayStation's CPU, COP0, GTE, interrupts and DMA, timers, GPU and
   SPU; the Mega Drive's 68000, its status (the beam, the bus owner, the interrupt level, TMSS),
-  VDP, Z80, YM2612, PSG and pad.
+  VDP, Z80, YM2612, PSG and pad. On the 6502 machines, the 6502 and the beam, then the NES's PPU,
+  APU and pads; the 2600's TIA, its audio, the RIOT and the joystick and switches; the Apple II's
+  video, speaker and keyboard; the C64's VIC-II, SID, both CIAs, the banking and the input.
 * The Breakpoints view's checkboxes break, on the PlayStation, on unmapped accesses, SPU IRQs, key
   on, voice end, a full GPU FIFO, or an interrupt by number; on the Mega Drive on unmapped
   accesses, the VDP used while TMSS is locked, an interrupt level, a VDP register write, a VDP DMA,
-  a Z80 address, a Z80 interrupt, the Z80's bank window, a YM2612 key on or timer overflow.
-* Hovering a symbol shows the word at its address (big-endian on the Mega Drive).
+  a Z80 address, a Z80 interrupt, the Z80's bank window, a YM2612 key on or timer overflow. The
+  6502 machines have their chips' own: the NES's IRQ, NMI, vblank, sprite 0, OAM DMA and register
+  accesses; the 2600's TIA writes, WSYNC, VSYNC, the RIOT timer and collisions; the Apple II's
+  soft switches and speaker; the C64's raster lines, badlines, SID gates, CIA timers and banking.
+* Hovering a symbol shows the word at its address (big-endian on the Mega Drive); on the 6502
+  machines the byte there and the 16-bit word it starts.
 * `"bios"` in a launch configuration takes the path of a BIOS ROM to boot through; the program
   stops when it is side-loaded. `"bios": "openbios"` works only in a build of the extension made
   after building OpenBIOS with `tools/bios/build-openbios.sh`; the published VSIX does not carry it.
 * The status bar shows the cycle, frame, scanline and the cycles since the last stop.
 
-Other editors can run `node dap/necro-dap.mjs --target psx` (or `--target genesis`) as a debug
-adapter. A target the debugger does not describe yet answers the launch with an error.
+Other editors can run `node dap/necro-dap.mjs --target psx` (or `genesis`, `nes`, `atari2600`,
+`apple2`, `c64`) as a debug adapter. A target the debugger does not describe yet answers the launch with an error.
 
 ### The Machine panel
 
@@ -95,6 +106,17 @@ second while the program runs:
   window access.
 * **Sound** (Mega Drive): the YM2612's channels, operators, LFO, timers and DAC, and the PSG; the
   playback is the SPU's, at 53,267 Hz, and "break on" stops on a key on or a timer overflow.
+* **PPU** and **APU** (NES): the picture, the pattern tables, the nametables with the scroll
+  window, the palette and OAM; the APU's channels, with the playback.
+* **TIA** and **Audio** (Atari 2600): the picture, this line's objects, the playfield, the
+  collisions and the RIOT; the two sound channels, with the playback.
+* **Video** and **Speaker** (Apple II): the picture and the text and graphics pages decoded; the
+  speaker's clicks, with the playback.
+* **VIC-II**, **SID** and **CIA** (Commodore 64): the picture, the screen and character memory, the
+  sprites and the beam; the SID's voices and filter, with the playback; both CIAs' ports, timers
+  and interrupts.
+* **Keyboard** (Apple II, Commodore 64): while the program runs, the keys typed in its box (or on
+  the picture) go to the machine; under it, what the keyboard holds.
 * **The timeline**: the mouse wheel zooms (so the lanes scroll with the scrollbar), dragging pans,
   and a click goes to that cycle, which the Call Stack, Variables and the highlighted line follow.
   While paused, dragging the ruler scrubs through time; the view follows the cursor while running.
@@ -102,7 +124,10 @@ second while the program runs:
   go of it from the cursor on. What the pad does is recorded on the timeline. The keys are the
   playground's: the arrows, Z X A S (Cross, Circle, Square, Triangle), Q W E R (L1, R1, L2, R2),
   Enter (Start) and Backspace (Select); on the Mega Drive the arrows, Z X C (A, B, C) and Enter
-  (Start).
+  (Start); on the NES the arrows, Z X (A, B), Enter (Start) and Shift (Select); the 2600's and the
+  C64's joystick (port 2) are the arrows, with Space or Ctrl to fire. The 2600's console switches
+  are under it: a click flips one, and RESET and SELECT, while running, are pressed only as long
+  as the click.
 
 The breakpoints the panel's views set last as long as the panel: closing it takes them away.
 

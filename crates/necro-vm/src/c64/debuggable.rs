@@ -22,10 +22,12 @@ impl Debuggable for C64 {
     /// runs to the address after it, Step Out to a `return:SS` from S. `jam` isn't listed (always
     /// on). `cia1` and `cia2` take a register (VS Code's filters with a condition need one); their
     /// interrupts are `irq` (CIA 1, and the VIC-II's) and `nmi` (CIA 2). The disassembly is in upper
-    /// case. `memory` is read little-endian; `chunk` is a frame of CPU cycles (312 lines of 63).
+    /// case. `memory` is read little-endian, its addresses 4 hex digits (`addressDigits`); `chunk`
+    /// is a frame of CPU cycles (312 lines of 63).
     /// The VIC-II view draws from the frame (504 x 312 colour codes, `timing::VISIBLE_*` the
     /// visible part) and reads the screen, the characters and the sprites through the `vic` space
-    /// and the colours through `color`. The audio log: a sample every 22 CPU cycles.
+    /// and the colours through `color`. The pad is joystick 2 (input port 0). The audio log: a
+    /// sample every 22 CPU cycles.
     const DESCRIPTION: Option<&'static str> = Some(concat!(
         r#"{"machine":"c64","#,
         r#""frames":[{"name":"retired","key":"cpu.retired"},{"name":"running","key":"cpu.running"},{"name":"next","key":"cpu.next"}],"#,
@@ -45,8 +47,8 @@ impl Debuggable for C64 {
         r#"{"id":"underflow","label":"CIA timer underflow","condition":"1A, 1B, 2A or 2B"},"#,
         r#"{"id":"bank","label":"Banking change"}],"#,
         r#""step":{"call":"^JSR","returnAt":"cpu.instr.after","return":"^(RTS|RTI)","returnStack":"cpu.s"},"#,
-        r#""memory":"cpu","endian":"little","chunk":19656,"#,
-        r#""views":["vic","sid","cia","keyboard","timeline"],"#,
+        r#""memory":"cpu","endian":"little","addressDigits":4,"chunk":19656,"#,
+        r#""views":["vic","sid","cia","keyboard","pad","timeline"],"#,
         r#""memories":{"vic":[["frame",157248],["vic",16384],["color",1024]]},"#,
         r#""audio":{"cycles":22,"rate":44784}}"#
     ));

@@ -158,7 +158,7 @@
         "necro.debug.showMachine": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Open the Machine panel (the PlayStation's GPU and SPU, or the Mega Drive's VDP, Z80 and Sound, with the pad and the timeline) beside the editor when a necro debug session starts. **necroassembler: Show the Machine**, or the debug toolbar's button, opens it at any time.",
+          "markdownDescription": "Open the Machine panel (the PlayStation's GPU and SPU, the Mega Drive's VDP, Z80 and Sound, or the 6502 machines' chips, with the pad and the timeline) beside the editor when a necro debug session starts. **necroassembler: Show the Machine**, or the debug toolbar's button, opens it at any time.",
           "scope": "resource"
         }
       }
@@ -507,7 +507,7 @@
               },
               "target": {
                 "type": "string",
-                "description": "The target: psx or genesis. Empty: from the file name or the language, as for a build."
+                "description": "The target: psx, genesis, nes, atari2600, apple2 or c64. Empty: from the file name or the language, as for a build."
               },
               "bios": {
                 "type": "string",

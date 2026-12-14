@@ -1,14 +1,16 @@
 // The Machine panel's webview script: the playground's views, one tab each (the PlayStation's GPU
-// and SPU, the Mega Drive's VDP, Z80 and Sound windows), port 1's pad and the timeline, drawn from
-// the snapshots the extension sends. It keeps no machine of its own: it says what it wants on
-// every refresh ("want"), and asks the extension to seek, press the pad's buttons, set a view's
-// breakpoints and play the audio. See protocol.mjs for the messages.
+// and SPU, the Mega Drive's VDP, Z80 and Sound windows, the NES's PPU and APU, the 2600's TIA and
+// audio, the Apple II's video, speaker and keyboard, the C64's VIC-II, SID, CIAs and keyboard),
+// port 1's pad (with the 2600's console switches) and the timeline, drawn from the snapshots the
+// extension sends. It keeps no machine of its own: it says what it wants on every refresh
+// ("want"), and asks the extension to seek, press the pad's buttons, flip a switch, type keys,
+// set a view's breakpoints and play the audio. See protocol.mjs for the messages.
 //
 // The sound plays at the rate of the description's `audio` entry, through web/audio.js.
 //
-// The build copies this file, protocol.mjs (as protocol.js), the views from web/ (md-view.js
-// among them) and the playground's windows web/panels/psx-gpu.js, psx-spu.js, md-vdp.js, md-z80.js
-// and md-sound.js (into lib/views/panels/) into the extension's lib/views/, the page's <base href>.
+// The build copies this file, protocol.mjs (as protocol.js), the views from web/ (md-view.js,
+// nes-view.js and the others) and the playground's windows from web/panels/ (into
+// lib/views/panels/) into the extension's lib/views/, the page's <base href>.
 
 import { mountGpuView } from "./gpu-view.js";
 import { mountSpuView } from "./spu-view.js";
@@ -18,14 +20,38 @@ import { html as spuHtml } from "./panels/psx-spu.js";
 import mdVdp from "./panels/md-vdp.js";
 import mdZ80 from "./panels/md-z80.js";
 import mdSound from "./panels/md-sound.js";
-import { padHtml, drawPad, padInput, heldNames, bit } from "./pad.js";
+import nesPpu from "./panels/nes-ppu.js";
+import nesApu from "./panels/nes-apu.js";
+import a26Tia from "./panels/a26-tia.js";
+import a26Audio from "./panels/a26-audio.js";
+import apple2Video from "./panels/apple2-video.js";
+import apple2Speaker from "./panels/apple2-speaker.js";
+import keyboard from "./panels/keyboard.js";
+import c64Vic from "./panels/c64-vic.js";
+import c64Sid from "./panels/c64-sid.js";
+import c64Cia from "./panels/c64-cia.js";
+import { NES } from "./nes-view.js";
+import { A26 } from "./a26-view.js";
+import { APPLE2 } from "./apple2-view.js";
+import { C64 } from "./c64-view.js";
+import { PADS, padHtml, drawPad, padInput, heldNames, bit } from "./pad.js";
 import { LANE_H, LABEL_W, RULER_H, laneH, drawTimeline, cycleAt } from "./timeline-view.js";
 import { wantFor, zoomView, followCursor, memoryProxy, fetched, viewSession, mountWebPanel, ALWAYS_SHOWN } from "./protocol.js";
 
 /** The playground's windows a view shows (each in the page's section of the same id), and the
  *  tabs' names where the view's own, upper-cased, won't do. */
-const WEB_PANELS = { vdp: mdVdp, z80: mdZ80, sound: mdSound };
-const TITLES = { sound: "Sound" };
+const WEB_PANELS = {
+  vdp: mdVdp, z80: mdZ80, sound: mdSound,
+  ppu: nesPpu, apu: nesApu,
+  tia: a26Tia, audio: a26Audio,
+  video: apple2Video, speaker: apple2Speaker, keyboard,
+  vic: c64Vic, sid: c64Sid, cia: c64Cia,
+};
+const TITLES = { sound: "Sound", audio: "Audio", video: "Video", speaker: "Speaker", keyboard: "Keyboard", vic: "VIC-II" };
+/** The playground's own descriptions of the machines (web/debugger.js's `desc`), for what the VM's
+ *  leaves to the views: where port 1's pad is in a state (padOf), the console switches
+ *  (switchesOf), the inputs a typed key makes (keyOf) and the Keyboard window's lines. */
+const MACHINES = { nes: NES, atari2600: A26, apple2: APPLE2, c64: C64 };
 
 const vscode = acquireVsCodeApi();
 const $ = (id) => document.getElementById(id);
@@ -34,7 +60,7 @@ $("gpu").innerHTML = gpuHtml;
 $("dbgspu").innerHTML = spuHtml;
 const canvas = $("timeline"), tip = $("tip");
 
-let description = null, lanes = [], tab = null, target = "psx";
+let description = null, lanes = [], tab = null, target = "psx", machine = null;
 let snap = null, prevState = null, running = false, ended = false;
 let view = [0, 20_000], hits = [], drag = null, playing = null, audioCtx = null, note = "";
 // the timeline's selection [from, to] (what ▶ plays), and the range asked to play (its playhead)
@@ -50,7 +76,10 @@ const webSession = viewSession({
   play: (which, loop) => play(which, loop),
   stop: () => stopPlaying(),
   playing: () => !!(playing || audioCtx),
+  desc: () => machine,
 });
+/** Port 1's buttons in a state: its `pad`, or where the machine's description says they are. */
+const padOf = (s) => machine?.padOf?.(s) ?? Number(s.pad);
 
 const post = (m) => { if (!ended) vscode.postMessage(m); };
 const has = (v) => !!description?.views?.includes(v);
@@ -75,6 +104,7 @@ function init(msg) {
   const signal = mounted.signal;
   description = msg.description;
   target = msg.target || description?.machine || "psx";
+  machine = MACHINES[target] ?? null;
   pad = padInput(target);
   lanes = msg.lanes || [];
   snap = null;
@@ -83,6 +113,7 @@ function init(msg) {
   ended = false;
   note = "";
   padAt = null;
+  switchesAt = null;
   selection = null;
   stopPlaying();
   scrubTo = scrubSent = null;
@@ -104,6 +135,12 @@ function init(msg) {
   for (const v of tabs) if (WEB_PANELS[v]) webPanels[v] = mountWebPanel(WEB_PANELS[v], $(v), { session: webSession, signal });
   $("dbgpad").innerHTML = has("pad") ? padHtml(target) : "";
   $("dbgpad").previousElementSibling.hidden = !has("pad");
+  // the console switches (the 2600's), under the pad
+  const sw = PADS[target]?.switches;
+  switches = has("pad") && sw && machine?.switchesOf ? sw : null;
+  $("dbgswitches").innerHTML = switches ? switches.list.map(([l, b, momentary]) => `<button type="button" data-switch="${b}" data-momentary="${momentary ? 1 : ""}"`
+    + ` title="${l}: ${momentary ? "pressed while held (running) or flipped (paused)" : "flipped by a click"}">${l}</button>`).join("") : "";
+  $("dbgswitches").hidden = $("dbgswitches").previousElementSibling.hidden = !switches;
   $("timelinebox").hidden = !has("timeline");
   showTab();
   status();
@@ -178,7 +215,8 @@ function draw() {
   if (tab === "gpu" && gpuView && s.gpu && ready("gpu")) gpuView.draw(s, dbg);
   if (tab === "spu" && spuView && s.spu && ready("spu")) spuView.draw(s, dbg);
   if (webPanels[tab] && fetched(snap, description, tab)) webPanels[tab].emit("refresh", { s, prev: prevState, light: false });
-  if (has("pad")) drawPad($("dbgpad"), padAt?.cycle === s.cycle ? padAt.held : Number(s.pad), target);
+  if (has("pad")) drawPad($("dbgpad"), padAt?.cycle === s.cycle ? padAt.held : padOf(s), target);
+  if (switches) for (const b of $("dbgswitches").querySelectorAll("button")) b.classList.toggle("held", (switchesShown(s) & +b.dataset.switch) !== 0);
   drawTl();
 }
 
@@ -198,7 +236,9 @@ function drawTl() {
   const tl = snap.timeline;
   const peaks = tl.from === view[0] && tl.to === view[1] ? tl.peaks : null;
   const playhead = playing && description?.audio ? playheadAt(asked, playing.position(), description.audio) : null;
-  hits = drawTimeline(g, W, H, { view, lanes, state: snap.state, events: tl.events, peaks, selection, playhead });
+  // the widest range of events the machine replays, where its description says (the 6502 machines')
+  const eventsMax = machine?.eventsMax ? { eventsMax: machine.eventsMax } : {};
+  hits = drawTimeline(g, W, H, { view, lanes, state: snap.state, events: tl.events, peaks, selection, playhead, ...eventsMax });
 }
 
 function stopPlaying() {
@@ -278,7 +318,7 @@ const gamepads = () => {
 };
 let lastHeld = 0;
 function sendPad() {
-  if (!running || ended) return;
+  if (!running || ended || !has("pad")) return;
   const held = pad.held(gamepads());
   if (held === lastHeld) return;
   lastHeld = held;
@@ -294,7 +334,7 @@ requestAnimationFrame(poll);
 let padAt = null;
 function togglePad(name) {
   const s = snap.state, c = s.cycle;
-  const held = (padAt?.cycle === c ? padAt.held : Number(s.pad)) ^ bit(name, target);
+  const held = (padAt?.cycle === c ? padAt.held : padOf(s)) ^ bit(name, target);
   post({ type: "buttons", buttons: held });
   padAt = { cycle: c, held };
   note = `Pad 1 from cycle ${c.toLocaleString()} on: ${heldNames(held, target)} held. What was recorded after it is gone.`;
@@ -317,18 +357,69 @@ const padUp = (e) => {
 };
 $("dbgpad").addEventListener("pointerup", padUp);
 $("dbgpad").addEventListener("pointercancel", padUp);
+// While it runs, the keys press port 1's pad; on a machine with a keyboard (its description's
+// keyOf), those typed into an element of the class `dbg-keys` (the Keyboard window's box, the
+// picture) go to it instead, one input a frame (the engine's typeKeys). Not while the timeline is
+// dragged: Shift selects there. A key let go goes where its press went (the keyboard or the pad),
+// wherever the focus is now, so none stays held.
+const keyWent = new Map(); // KeyboardEvent.code -> "keys" or "pad"
 document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.altKey || e.metaKey) return; // VS Code's own shortcuts
+  // VS Code's own shortcuts; a modifier pressed on its own may be a machine's key (the C64's
+  // fire button is Ctrl)
+  if ((e.ctrlKey || e.altKey || e.metaKey) && !/^(Control|Alt|Meta)/.test(e.code)) return;
   if (e.target.closest?.("input, select, textarea, [contenteditable]")) return;
-  if (running && !ended && pad.key(e.code, true)) {
+  if (drag) return;
+  if (typing(e, true)) return void keyWent.set(e.code, "keys");
+  if (running && !ended && has("pad") && pad.key(e.code, true)) {
+    keyWent.set(e.code, "pad");
     e.preventDefault();
     sendPad();
   }
 });
 document.addEventListener("keyup", (e) => {
-  if (running && pad.key(e.code, false)) sendPad();
+  const went = keyWent.get(e.code);
+  keyWent.delete(e.code);
+  if (went === "keys") return void typing(e, false);
+  if (pad.key(e.code, false)) sendPad();
 });
-window.addEventListener("blur", () => pad.release());
+/** A key for the machine's keyboard: true if it took it. */
+function typing(e, down) {
+  if (!running || ended || !machine?.keyOf || (down && !e.target.closest?.(".dbg-keys"))) return false;
+  const list = machine.keyOf(e, down);
+  if (!list) return false;
+  e.preventDefault();
+  if (list.length) post({ type: "keys", list });
+  return true;
+}
+window.addEventListener("blur", () => {
+  pad.release();
+  keyWent.clear();
+});
+
+// The console switches: a click flips one from the cursor on; RESET and SELECT, held while
+// running, are pressed only as long as the click. Paused, what was set shows until the cursor moves.
+let switches = null, switchesAt = null;
+const switchesShown = (s) => (switchesAt?.cycle === s.cycle ? switchesAt.value : machine.switchesOf(s));
+const switchNames = (v) => switches.list.filter(([, b]) => v & b).map(([l]) => l).join(", ") || "none";
+function setSwitches(value) {
+  post({ type: "input", port: switches.port, value });
+  if (running) return;
+  const c = snap.state.cycle;
+  switchesAt = { cycle: c, value };
+  note = `From cycle ${c.toLocaleString()} on: switches ${switchNames(value)} on. What was recorded after it is gone.`;
+  draw();
+}
+$("dbgswitches").addEventListener("pointerdown", (e) => {
+  const b = e.target.closest("button[data-switch]");
+  if (!b || !snap || ended || !switches) return;
+  e.preventDefault();
+  const sw = +b.dataset.switch, value = switchesShown(snap.state) ^ sw;
+  setSwitches(value);
+  if (running && b.dataset.momentary) {
+    b.setPointerCapture(e.pointerId);
+    b.addEventListener("pointerup", () => setSwitches(value & ~sw), { once: true });
+  }
+});
 
 // The timeline: the wheel zooms around the pointer, dragging the lanes scrolls the view, dragging
 // the ruler scrubs (paused: one seek a frame at most), a click seeks; Shift+drag on the lanes selects

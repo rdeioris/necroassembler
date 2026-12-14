@@ -764,6 +764,172 @@ test("adapter (Mega Drive): launch, the description's filters, scopes, and a ste
   assertEqual(stackFrames[0].line, mdAt("after"), "after the bsr");
 });
 
+// ---------------------------------------------------------------- the 6502 machines
+
+/** Each machine's fixture (tools/editors/fixtures/calls.<target>.s, the file name choosing the
+ *  target) and the names of its scopes. */
+const MOS = {
+  nes: ["6502", "Status", "PPU", "APU", "Pad"],
+  atari2600: ["6502", "Status", "TIA", "Audio", "RIOT", "Input"],
+  apple2: ["6502", "Status", "Video", "Speaker", "Keyboard", "Program"],
+  c64: ["6502", "Status", "VIC-II", "SID", "CIA 1", "CIA 2", "Banking", "Input", "Program"],
+};
+
+/** An engine on `target`'s fixture: `at(marker)` its lines, `launch()` stops on entry. */
+function mosEngine(target) {
+  const file = join(here, "fixtures", `calls.${target}.s`);
+  const lines = readFileSync(file, "utf8").split(/\r?\n/);
+  const e = engine();
+  const at = (marker) => lines.findIndex((l) => l.includes("@" + marker + " ") || l.endsWith("@" + marker)) + 1;
+  return { ...e, file, at, launch: (args = {}) => e.s.launch({ program: file, stopOnEntry: true, ...args }) };
+}
+
+/** `name`'s value in a variables list. */
+const valueOf = (vars, name) => vars.find((v) => v.name === name)?.value;
+
+for (const [target, scopeNames] of Object.entries(MOS)) {
+  test(`engine (${target}): launch describes it from the file name and stops past the RESET sequence`, async () => {
+    const { s, stops, top, launch } = mosEngine(target);
+    const { description, target: t } = await launch();
+    assertEqual([description.machine, t], [target, target]);
+    assertEqual(description.addressDigits, 4);
+    assertEqual(stops().map((x) => x.reason), ["entry"]);
+    assert(top() && !top().sequence, `an instruction, not the RESET sequence: ${JSON.stringify(top())}`);
+    assertEqual(s.lanes()[0], "6502", "the target's lanes");
+  });
+
+  test(`engine (${target}): a breakpoint stops on its line, with the CPU's and the chips' scopes`, async () => {
+    const { s, stops, top, at, file, launch } = mosEngine(target);
+    await launch();
+    assertEqual(s.setBreakpoints({ file, lines: [at("after")] }), [{ line: at("after"), verified: true }]);
+    await s.continue();
+    assertEqual(stops().at(-1).reason, "breakpoint");
+    assertEqual(top().line, at("after"), "the instruction that retired is the top frame");
+    assertEqual(top().name, "retired TAX");
+    const scopes = s.scopes();
+    assertEqual(scopes.map((x) => x.name), scopeNames);
+    const cpu = s.variables({ ref: scopes[0].ref });
+    assertEqual([valueOf(cpu, "a"), valueOf(cpu, "x")], ["2A", "2A"], "21 doubled, copied into X");
+    const pc = cpu.find((v) => v.name === "pc");
+    assertEqual(pc.memoryReference, pc.value, "a 4-digit address is a memory reference");
+    assertEqual(cpu.find((v) => v.name === "a").memoryReference, undefined, "a byte is not");
+    for (const sc of scopes.slice(2)) assert(s.variables({ ref: sc.ref }).length > 0, `${sc.name} has members`);
+  });
+
+  test(`engine (${target}): step in, over and out across a JSR`, async () => {
+    const { s, top, at, file, launch } = mosEngine(target);
+    await launch();
+    s.setBreakpoints({ file, lines: [at("call")] });
+    await s.continue();
+    assertEqual(top().line, at("call"), "at the JSR");
+    s.setBreakpoints({ file, lines: [] });
+    s.stepIn();
+    assertEqual(top().line, at("double"), "step in: the subroutine's first instruction");
+    assertEqual(valueOf(s.variables({ ref: s.scopes()[0].ref }), "s"), "FD", "the return address on the stack");
+    await s.stepOut();
+    assertEqual(top().line, at("after"), "step out: the instruction after the JSR");
+    assertEqual(valueOf(s.variables({ ref: s.scopes()[0].ref }), "s"), "FF", "the stack as before the call");
+
+    const b = mosEngine(target);
+    await b.launch();
+    b.s.setBreakpoints({ file, lines: [at("call")] });
+    await b.s.continue();
+    b.s.setBreakpoints({ file, lines: [] });
+    await b.s.next();
+    assertEqual(b.top().line, at("after"), "step over: the subroutine run through");
+
+    const c = mosEngine(target);
+    await c.launch();
+    c.s.setBreakpoints({ file, lines: [at("return")] });
+    await c.s.continue();
+    assertEqual(c.top().line, at("return"), "the RTS has run");
+    c.s.setBreakpoints({ file, lines: [] });
+    await c.s.stepOut();
+    assertEqual(c.top().line, at("after"), "Step Out on the RTS: the caller's next instruction");
+  });
+
+  test(`engine (${target}): the audio plays, and hovers show a byte and a word`, async () => {
+    const { s, launch, file } = mosEngine(target);
+    await launch();
+    const running = s.continue(); // the program loops, making its sound: let it, then pause
+    await sleep(200);
+    s.pause();
+    await running;
+    const a = s.audio({ from: 0, to: s.status().cycle });
+    assert(a.length > 0 && a.length % 2 === 0, `audio ${a.length}`);
+    assert(a.some((x) => x !== 0), "not silence");
+    const addr = host.prepare({ program: file }).symbols.double >>> 0;
+    const h = s.evaluate({ expression: "double" });
+    const hex = addr.toString(16).toUpperCase().padStart(4, "0");
+    // double: ASL A ($0A), then RTS ($60)
+    assertEqual(h, { result: `double = ${hex}: 0A (word 600A)`, memoryReference: hex });
+  });
+}
+
+test("engine (2600): the console switches are set from the cursor on", async () => {
+  const { s, launch } = mosEngine("atari2600");
+  await launch();
+  s.setInput({ port: 1, value: 4 }); // B/W
+  s.stepIn();
+  assertEqual(parseInt(s.snapshot({}).state.input.switches, 16), 4);
+});
+
+test("engine (Apple II, C64): keys are typed only while running, one a chunk", async () => {
+  const a = mosEngine("apple2");
+  await a.launch();
+  assertEqual(a.s.typeKeys({ list: [[0, 0xC1]] }), false, "paused: nothing typed");
+  let running = a.s.continue();
+  await sleep(20);
+  assertEqual(a.s.typeKeys({ list: [[0, 0xC1]] }), true);
+  await sleep(100);
+  a.s.pause();
+  await running;
+  assertEqual(a.s.snapshot({}).state.keyboard.latch, "C1", "A, with the strobe bit");
+  assertEqual(a.s.typed.length, 0);
+
+  const c = mosEngine("c64");
+  await c.launch();
+  running = c.s.continue();
+  await sleep(20);
+  const { keyOf } = await import("file://" + join(root, "web", "c64-view.js").replace(/\\/g, "/"));
+  c.s.typeKeys({ list: keyOf({ code: "KeyA", repeat: false }, true) });
+  await sleep(100);
+  c.s.pause();
+  await running;
+  assertEqual(c.s.snapshot({}).state.input.keys.length, 1, "the key held in the matrix");
+});
+
+test("adapter (6502 machines): launch, the filters, a breakpoint's stop, scopes and a step over a JSR", async () => {
+  for (const [target, scopeNames] of Object.entries(MOS)) {
+    const { file, at } = mosEngine(target);
+    const { a, req, event, out } = await adapter(target);
+    const caps = await req("initialize", { adapterID: "necro", linesStartAt1: true });
+    assert(caps.exceptionBreakpointFilters.length > 0, `${target}: its filters`);
+    const launching = req("launch", { program: file, stopOnEntry: true });
+    await req("setBreakpoints", { source: { path: file }, breakpoints: [{ line: at("call") }] });
+    await req("configurationDone");
+    await launching;
+    assertEqual(a.target, target);
+    await event("stopped");
+    let n = out.length;
+    await req("continue", { threadId: 1 });
+    assertEqual((await event("stopped", n)).body.reason, "breakpoint", target);
+    let { stackFrames } = await req("stackTrace", { threadId: 1 });
+    assertEqual(stackFrames[0].line, at("call"), target);
+    const { scopes } = await req("scopes", { frameId: 0 });
+    assertEqual(scopes.map((x) => x.name), scopeNames);
+    await req("setBreakpoints", { source: { path: file }, breakpoints: [] });
+    n = out.length;
+    await req("next", { threadId: 1 });
+    assertEqual((await event("stopped", n)).body.reason, "step");
+    ({ stackFrames } = await req("stackTrace", { threadId: 1 }));
+    assertEqual(stackFrames[0].line, at("after"), `${target}: after the JSR`);
+    const { result } = await req("evaluate", { expression: "double", context: "hover" });
+    assert(/^double = [0-9A-F]{4}: 0A \(word 600A\)$/.test(result), result);
+    await req("disconnect");
+  }
+});
+
 test("adapter: a target the debugger does not describe answers the launch with an error", async () => {
   const { Adapter } = await import(dap("adapter.mjs"));
   const { describeTarget } = await import(dap("session.mjs"));

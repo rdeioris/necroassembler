@@ -5,6 +5,7 @@
 
 const norm = (p) => String(p).replace(/\\/g, "/").toLowerCase();
 const hex8 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(8, "0");
+const hexN = (v, n) => (v >>> 0).toString(16).toUpperCase().padStart(n, "0");
 /** The most instructions one Step Over runs on its line (one of several instructions: a macro, a
  *  pseudo-instruction) before it stops. */
 const LINE_LIMIT = 256;
@@ -52,6 +53,15 @@ export class Session {
     this.seeking = false;
     this.lastStop = 0;
     this.refs = [];
+    /** The typed keys' inputs ([port, value]) waiting for their chunk: one a chunk, so each
+     *  reaches the machine on a cycle of its own (web/debugger.js's typeKeys). */
+    this.typed = [];
+  }
+
+  /** The hex digits of an address on this machine: the description's `addressDigits` (the 6502
+   *  machines' 4), 8 by default. */
+  get _digits() {
+    return this.desc?.addressDigits ?? 8;
   }
 
   call(method, params) {
@@ -103,11 +113,12 @@ export class Session {
     return { description: this.desc, target: this.target };
   }
 
-  /** A machine whose frames are state paths (the Mega Drive) has no instruction to show while
-   *  still in its reset (the 68000 reading its vectors): the entry stop moves on to the first one.
+  /** A machine whose frames are state paths (the Mega Drive, the 6502 machines) has no
+   *  instruction to show while still in its reset (the 68000 reading its vectors, the 6502's
+   *  RESET sequence, a frame that is a `sequence`): the entry stop moves on to the first one.
    *  The PlayStation's (a pipeline) stays at cycle 0. */
   _toFirstFrame() {
-    for (let n = 0; n < ENTRY_LIMIT && !this.frames().length; n++) this.d.step_cycle(1);
+    for (let n = 0; n < ENTRY_LIMIT && !this.frames().some((f) => !f.sequence); n++) this.d.step_cycle(1);
   }
 
   // ---------------------------------------------------------------- breakpoints
@@ -190,6 +201,20 @@ export class Session {
 
   setButtons({ buttons }) {
     this.d.set_buttons(buttons >>> 0);
+  }
+
+  /** Input port `port` set to `value` from the cursor on (the 2600's console switches): running,
+   *  from where the machine is; paused, at the cursor, what was recorded after it being gone. */
+  setInput({ port, value }) {
+    this.d.input(port >>> 0, value >>> 0);
+  }
+
+  /** Keys typed while running (the Apple II's, the C64's): `list` is the inputs ([port, value])
+   *  a key event makes, sent one a chunk from the next. False (and nothing sent) when paused. */
+  typeKeys({ list = [] } = {}) {
+    if (!this.running) return false;
+    this.typed.push(...list);
+    return true;
   }
 
   audio({ from, to }) {
@@ -346,12 +371,17 @@ export class Session {
 
   async _runLoop() {
     this.paused = false;
-    for (;;) {
-      const r = JSON.parse(this.d.run(this.desc.chunk));
-      if (r.stop) return r.stop;
-      this.emit("status", this.status());
-      await tick();
-      if (this.paused) return { kind: "pause" };
+    try {
+      for (;;) {
+        if (this.typed.length) this.d.input(...this.typed.shift());
+        const r = JSON.parse(this.d.run(this.desc.chunk));
+        if (r.stop) return r.stop;
+        this.emit("status", this.status());
+        await tick();
+        if (this.paused) return { kind: "pause" };
+      }
+    } finally {
+      this.typed.length = 0;
     }
   }
 
@@ -389,11 +419,13 @@ export class Session {
     const s = JSON.parse(this.d.state());
     const f = this.desc.frames;
     const stages = Array.isArray(f) ? f.map(({ name, key }) => ({ ...(at(s, key) || {}), stage: name })) : [...s[f]].reverse();
+    // a 6502's frame may be an interrupt sequence (RESET, NMI, IRQ) rather than an instruction
     return stages.map((st, id) => ({
       id,
-      name: st.pc ? `${st.stage} ${st.text ?? st.pc}` : `${st.stage} (empty)`,
+      name: st.pc ? `${st.stage} ${st.text ?? (st.sequence ? `${String(st.sequence).toUpperCase()} ${st.pc}` : st.pc)}` : `${st.stage} (empty)`,
       pc: st.pc ? parseInt(st.pc, 16) >>> 0 : undefined,
       text: st.text,
+      sequence: st.sequence,
       file: st.file,
       line: st.line ? Number(st.line) : undefined,
       label: st.label,
@@ -411,7 +443,8 @@ export class Session {
     return (this.refs[ref - 1] || []).map(([name, value]) => {
       if (value !== null && typeof value === "object") return { name, value: Array.isArray(value) ? `[${value.length}]` : "{…}", ref: this._ref(this._members(null, value)) };
       const v = { name, value: String(value), ref: 0 };
-      if (/^[0-9A-F]{8}$/.test(v.value)) v.memoryReference = v.value;
+      // a value as wide as an address is one (8 hex digits; the 6502 machines' 4)
+      if (new RegExp(`^[0-9A-F]{${this._digits}}$`).test(v.value)) v.memoryReference = v.value;
       return v;
     });
   }
@@ -431,13 +464,18 @@ export class Session {
     return this.d.memory(address >>> 0, count, this.desc.memory);
   }
 
+  /** A symbol's address and what is there: a 32-bit word on a machine of 8-digit addresses; on
+   *  one of 4 (the 6502's) the byte there and the 16-bit word it starts. */
   evaluate({ expression }) {
     if (!Object.hasOwn(this.symbols, expression)) return null;
-    const addr = this.symbols[expression] >>> 0;
+    const digits = this._digits, addr = this.symbols[expression] >>> 0;
+    const n = digits > 4 ? 4 : 2;
     let b;
-    try { b = this.readMemory({ address: addr, count: 4 }); } catch { return null; }
+    try { b = this.readMemory({ address: addr, count: n }); } catch { return null; }
     // the description's `endian`: "big" for the 68000, little by default
-    const word = (this.desc.endian === "big" ? (b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3] : b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0;
-    return { result: `${expression} = ${hex8(addr)}: ${hex8(word)}`, memoryReference: hex8(addr) };
+    const word = [...b].reduce((w, x, i) => (this.desc.endian === "big" ? (w << 8) | x : w | (x << (8 * i))), 0) >>> 0;
+    const at = hexN(addr, digits);
+    const result = n === 4 ? `${expression} = ${at}: ${hex8(word)}` : `${expression} = ${at}: ${hexN(b[0], 2)} (word ${hexN(word, 4)})`;
+    return { result, memoryReference: at };
   }
 }

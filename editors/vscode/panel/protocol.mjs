@@ -2,14 +2,17 @@
 // (tools/editors/test-panel.mjs): what the panel asks the extension for on every refresh, the
 // timeline's zoom and cursor following, a snapshot's memories as the playground's views read
 // them through `dbg.memory(addr, len, space)`, and the playground's windows (web/panels/: the
-// Mega Drive's VDP, Z80 and Sound) mounted on the panel's snapshots instead of a session.
+// Mega Drive's VDP, Z80 and Sound, the 6502 machines' chips) mounted on the panel's snapshots
+// instead of a session.
 //
 // Messages, extension -> panel: { type: "init", description, target, lanes }, { type: "snapshot",
 // snapshot, running }, { type: "audio", samples }, { type: "ended" }.
 // Messages, panel -> extension: { type: "ready" } once its script listens (and "init" can come),
 // { type: "want", views, timeline: { from, to, width, lanes } },
 // { type: "seek", cycle }, { type: "buttons", buttons }, { type: "play", from, to },
-// { type: "breakpoints", owner, list } (a view's breakpoints, replacing those it set before).
+// { type: "breakpoints", owner, list } (a view's breakpoints, replacing those it set before),
+// { type: "input", port, value } (an input port from the cursor on: the 2600's console switches),
+// { type: "keys", list } (the inputs, [port, value] each, a key typed while running makes).
 
 /** The views that are tabs of their own: the pad and the timeline are always shown. */
 export const ALWAYS_SHOWN = ["pad", "timeline"];
@@ -79,12 +82,15 @@ export function blockDasm(lines) {
 
 /** What the playground's windows call their session (web/debugger.js's), over the panel's
  *  snapshots: `h` gives { snapshot(), description(), running(), post(message), play(which, loop)
- *  (true when it asked), stop(), playing() }. The memories are the snapshot's, the Z80's
- *  disassembly its block, a view's breakpoints a "breakpoints" message, and the sound plays
- *  through the panel. There is no running from here (Step Z80): VS Code runs the program. */
+ *  (true when it asked), stop(), playing() } and, optionally, desc() (the playground's own
+ *  description of the machine, web/nes-view.js's NES and the others: the Keyboard window's
+ *  lines). The memories are the snapshot's, the Z80's disassembly its block, a view's
+ *  breakpoints a "breakpoints" message, and the sound plays through the panel. There is no
+ *  running from here (Step Z80): VS Code runs the program. */
 export function viewSession(h) {
   let token = null;
   return {
+    get desc() { return h.desc?.() ?? null; },
     get dbg() {
       const snap = h.snapshot();
       if (!snap) return null;

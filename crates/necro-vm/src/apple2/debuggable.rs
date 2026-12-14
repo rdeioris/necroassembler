@@ -21,10 +21,11 @@ impl Debuggable for Apple2 {
     /// As the NES's (see there): `frames` the retired, running and next instruction; `step` a JSR
     /// runs to the address after it, Step Out to a `return:SS` from S. `irq` and `nmi` aren't
     /// listed (no card in a slot raises them), nor `jam` (always on). The disassembly is in upper
-    /// case. `memory` is read little-endian; `chunk` is a frame of CPU cycles (262 lines of 65).
+    /// case. `memory` is read little-endian, its addresses 4 hex digits (`addressDigits`); `chunk`
+    /// is a frame of CPU cycles (262 lines of 65).
     /// The video view draws from the frame (40 × 192 scanner bytes, then 192 mode bytes; see
-    /// `video.rs` and `render.rs`) and reads the text and graphics pages through the cpu space. The
-    /// audio log: a sample every 23 CPU cycles.
+    /// `video.rs` and `render.rs`) and reads the text and graphics pages through the cpu space (its
+    /// first 24 KB, which hold them). The audio log: a sample every 23 CPU cycles.
     const DESCRIPTION: Option<&'static str> = Some(concat!(
         r#"{"machine":"apple2","#,
         r#""frames":[{"name":"retired","key":"cpu.retired"},{"name":"running","key":"cpu.running"},{"name":"next","key":"cpu.next"}],"#,
@@ -35,9 +36,9 @@ impl Debuggable for Apple2 {
         r#""breakpoints":[{"id":"switch","label":"Soft switch access","condition":"soft switch, C000-C07F (hex)"},"#,
         r#"{"id":"speaker","label":"Speaker toggle"}],"#,
         r#""step":{"call":"^JSR","returnAt":"cpu.instr.after","return":"^(RTS|RTI)","returnStack":"cpu.s"},"#,
-        r#""memory":"cpu","endian":"little","chunk":17030,"#,
+        r#""memory":"cpu","endian":"little","addressDigits":4,"chunk":17030,"#,
         r#""views":["video","speaker","keyboard","timeline"],"#,
-        r#""memories":{"video":[["frame",7872]]},"#,
+        r#""memories":{"video":[["frame",7872],["cpu",24576]]},"#,
         r#""audio":{"cycles":23,"rate":44370}}"#
     ));
     fn lanes() -> Vec<Lane> {
@@ -122,6 +123,7 @@ mod tests {
         assert!(d.contains("\"audio\":{\"cycles\":23,\"rate\":44370}"));
         assert!(d.contains(&format!("\"chunk\":{CYCLES_PER_FRAME}")));
         assert!(d.contains(&format!("[\"frame\",{FRAME_SIZE}]")));
+        assert!(d.contains("[\"cpu\",24576]"), "the text and graphics pages, $0400-$5FFF");
         assert_eq!(d.matches('{').count(), d.matches('}').count());
         assert_eq!(d.matches('[').count(), d.matches(']').count());
         assert!(!d.contains("\"jam\"") && !d.contains("\"irq\""), "not listed");
