@@ -93,7 +93,7 @@ test("a26 view: the description's kinds, menus, stop windows and position", () =
   const tiareg = A26.breakMenu.find((m) => m.id === "tiareg");
   assertEqual(tiareg.args[0], ["00", "VSYNC"], "the TIA's registers from VSYNC");
   assert(!tiareg.args.some(([, n]) => n.startsWith("AUD")), "the sound's in its own window");
-  assertEqual(A26.position({ frame: 2, line: 40, clock: 68 }), "frame 2 · line 40·68", "position");
+  assertEqual(A26.position({ frame: 2, scanline: 40, clock: 68 }), "frame 2 · line 40·68", "position");
   assertEqual(channelClock(0), 31399, "AUDF 0");
 });
 
@@ -195,7 +195,7 @@ test("a26 session: the sound plays at 31,399 Hz and its registers break", () => 
   s.close();
 });
 
-test("a26 session: a run goes a sixtieth of a second a frame", () => {
+test("a26 session: a run goes a frame at a time", () => {
   const frames = [];
   const { s } = a26Session("playfield", (fn) => frames.push(fn));
   frames.length = 0;

@@ -38,8 +38,9 @@ import { PADS, padHtml, drawPad, padInput, heldNames, bit } from "./pad.js";
 import { LANE_H, LABEL_W, RULER_H, laneH, drawTimeline, cycleAt } from "./timeline-view.js";
 import { wantFor, zoomView, followCursor, memoryProxy, fetched, viewSession, mountWebPanel, ALWAYS_SHOWN } from "./protocol.js";
 
-/** The playground's windows a view shows (each in the page's section of the same id), and the
- *  tabs' names where the view's own, upper-cased, won't do. */
+/** The playground's windows a view shows (each in the page's section of the same id); their tabs
+ *  are named as the playground's windows are (their `title`), the others' by the view's own name,
+ *  upper-cased. */
 const WEB_PANELS = {
   vdp: mdVdp, z80: mdZ80, sound: mdSound,
   ppu: nesPpu, apu: nesApu,
@@ -47,7 +48,6 @@ const WEB_PANELS = {
   video: apple2Video, speaker: apple2Speaker, keyboard,
   vic: c64Vic, sid: c64Sid, cia: c64Cia,
 };
-const TITLES = { sound: "Sound", audio: "Audio", video: "Video", speaker: "Speaker", keyboard: "Keyboard", vic: "VIC-II" };
 /** The playground's own descriptions of the machines (web/debugger.js's `desc`), for what the VM's
  *  leaves to the views: where port 1's pad is in a state (padOf), the console switches
  *  (switchesOf), the inputs a typed key makes (keyOf) and the Keyboard window's lines. */
@@ -123,7 +123,7 @@ function init(msg) {
   const tabs = (description.views || []).filter((v) => !ALWAYS_SHOWN.includes(v) && $(v));
   $("tabs").replaceChildren(...tabs.map((v) => {
     const b = document.createElement("button");
-    b.textContent = TITLES[v] ?? v.toUpperCase();
+    b.textContent = WEB_PANELS[v]?.title ?? v.toUpperCase();
     b.dataset.tab = v;
     b.addEventListener("click", () => select(v), { signal });
     return b;
@@ -237,7 +237,7 @@ function drawTl() {
   const peaks = tl.from === view[0] && tl.to === view[1] ? tl.peaks : null;
   const playhead = playing && description?.audio ? playheadAt(asked, playing.position(), description.audio) : null;
   // the widest range of events the machine replays, where its description says (the 6502 machines')
-  const eventsMax = machine?.eventsMax ? { eventsMax: machine.eventsMax } : {};
+  const eventsMax = description?.eventsMax ? { eventsMax: description.eventsMax } : {};
   hits = drawTimeline(g, W, H, { view, lanes, state: snap.state, events: tl.events, peaks, selection, playhead, ...eventsMax });
 }
 

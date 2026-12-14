@@ -137,6 +137,8 @@ test("debugger view: helpers", () => {
   assertEqual(zoom([0, 1000], 500, 0.5, 10_000), [250, 750], "zoom in around the mouse");
   assertEqual(zoom([0, 1000], 0, 2, 1500), [0, 2000], "zoom out, clamped at 0");
   assertEqual(dumpLines(0x80010000, new Uint8Array([0x41, 0x42, 0, 0xff])), ["80010000  41 42 00 ff  AB.."], "dump");
+  assertEqual(dumpLines(0x0200, new Uint8Array([0x41]), 4), ["0200  41  A"], "the 6502 machines' 4 digits");
+  assertEqual(dumpLines(0x12340, new Uint8Array([0x41]), 4), ["12340  41  A"], "more where the address needs them");
   assertEqual(colourOf("stall"), "#ff6b5b", "stalls are red");
   assertEqual(colourOf("gp0"), colourOf("gp0"), "stable colours");
   assertEqual(EVENTS_MAX, 500_000, "the same widest view as necro-vm's");

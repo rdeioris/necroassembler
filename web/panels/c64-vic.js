@@ -83,7 +83,7 @@ export default {
       show(img, (now) => {
         g.strokeStyle = "#ff4fd8";
         for (const b of boxes) g.strokeRect(b.x - VISIBLE_X + 0.5, b.y - VISIBLE_Y + 0.5, b.w - 1, b.h - 1);
-        const y = now.line - VISIBLE_Y, x = columnOfCycle(now.h) - VISIBLE_X;
+        const y = now.scanline - VISIBLE_Y, x = columnOfCycle(now.h) - VISIBLE_X;
         if (y >= 0 && y < VISIBLE_HEIGHT) {
           g.fillStyle = "#7dff4f80";
           g.fillRect(0, y, VISIBLE_WIDTH, 1);

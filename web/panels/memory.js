@@ -1,10 +1,9 @@
 // A memory window: 256 bytes of one of the machine's spaces from an address, as hex and ASCII,
 // read again on every refresh. More than one can be open; the SPU window's sound RAM strip opens
-// one at the place clicked.
+// one at the place clicked. Addresses have the machine's digits (its description's addressDigits:
+// the 6502 machines' 4, more where a space is bigger), 8 by default.
 
-import { dumpLines, hex8, esc } from "../debugger.js";
-
-const asHex = (a) => (typeof a === "number" ? hex8(a) : a);
+import { dumpLines, hexAddress, esc } from "../debugger.js";
 
 export default {
   kind: "memory",
@@ -18,6 +17,8 @@ export default {
       root.innerHTML = `<p class="t-dim">Not debugging.</p>`;
       return { state: () => ctx.state };
     }
+    const digits = desc.addressDigits ?? 8;
+    const asHex = (a) => (typeof a === "number" ? hexAddress(a, digits) : a);
     root.innerHTML = `<div class="dbg-row"><select class="mem-space" aria-label="Memory space"></select>`
       + `<input class="mem-addr" type="text" size="9" aria-label="Address"></div><pre class="dbg-pre mem-dump"></pre>`;
     const space = root.querySelector(".mem-space"), addr = root.querySelector(".mem-addr"), dump = root.querySelector(".mem-dump");
@@ -29,8 +30,8 @@ export default {
       const dbg = ctx.session()?.dbg;
       if (!dbg) return;
       const a = (parseInt(addr.value, 16) || 0) >>> 0;
-      dump.textContent = dumpLines(a, dbg.memory(a, 256, space.value)).join("\n");
-      ctx.setTitle(`Memory · ${space.value} ${hex8(a)}`);
+      dump.textContent = dumpLines(a, dbg.memory(a, 256, space.value), digits).join("\n");
+      ctx.setTitle(`Memory · ${space.value} ${hexAddress(a, digits)}`);
     }
     addr.addEventListener("change", draw);
     space.addEventListener("change", () => {

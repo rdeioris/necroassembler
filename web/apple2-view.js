@@ -210,7 +210,6 @@ export const APPLE2 = {
   labels: { cpu: "6502 (RAM, soft switches, ROM)", frame: "frame (scanner bytes, then the lines' modes)" },
   spaceAddress: (space) => (space === "cpu" ? "0800" : "0000"),
   addressDigits: 4,
-  eventsMax: 150_000,
   /** A frame (262 lines of 65 cycles) a frame while running, so the beam's seam stays put. */
   runChunk: 17_030,
   kinds: KINDS,
@@ -247,7 +246,7 @@ export const APPLE2 = {
     const regs = ["a", "x", "y", "s", "p", "pc"].map((k) => changedCell(k.toUpperCase(), c[k], q?.[k]));
     const v = s.video, sc = v.scanner;
     const system = [
-      `frame ${s.frame} · line ${s.line} · cycle ${s.h} · floating bus ${s.floating}`,
+      `frame ${s.frame} · line ${s.scanline} · cycle ${s.h} · floating bus ${s.float}`,
       `${v.mode}, page ${v.page}${v.flash ? " · flash inverse" : ""} · scanner reads ${sc.address} = ${sc.byte}${sc.visible ? "" : sc.vbl ? " (VBL)" : " (HBL)"}`,
       `keyboard: ${s.keyboard.key} (KBD ${s.keyboard.latch}${s.keyboard.strobe ? ", strobe set" : ""}) · speaker ${s.speaker.level ? "high" : "low"}`,
       `program at ${s.program.load}, ${s.program.length} bytes · ROM: ${s.rom}`,
@@ -265,7 +264,7 @@ export const APPLE2 = {
     return bars;
   },
   focusLine: (s) => main(s.cpu.instr) ?? main(s.cpu.next),
-  position: (s) => `frame ${s.frame} · line ${s.line}·${s.h}`,
+  position: (s) => `frame ${s.frame} · line ${s.scanline}·${s.h}`,
   hereSkip: ["6502", "bus"],
   stopWindow: (stop) => (/^(SPKR |speaker )/.test(stop.text) ? "apple2-speaker"
     : /^(TXT|MIX|LOWSCR|HISCR|LORES|HIRES|KBD)/.test(stop.text) ? "apple2-video" : null),

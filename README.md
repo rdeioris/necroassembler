@@ -267,7 +267,7 @@ the registers, RAM and every cycle's bus access, and against Klaus Dormann's fun
 Bruce Clark's decimal test. None of them is committed: `python3 tools/vm/fetch-6502-tests.py`
 downloads them into `target/6502-tests`, and
 `cargo test -p necro-vm --release --test mos6502_vectors --test mos6502_klaus -- --ignored` runs
-them (`ONLY=a9,ad` runs only those opcodes, `SHOW=5` prints five failures per file). On every
+them (`M6502_ONLY=a9,ad` runs only those opcodes, `M6502_SHOW=5` prints five failures per file). On every
 machine **Debug** tints the line of the instruction running, and the CPU tab shows the instruction
 that has run or is running with its cycle, the next one, the cycle's bus access (fetch, read, write
 or dummy, and whether RDY holds the CPU), A, X, Y, S, P with its flags and PC, and the machine's
@@ -302,7 +302,7 @@ the two disagree with the NESdev wiki, the wiki is followed. MAME 0.276 is too c
 fine timings (it sets sprite 0 hit once a line and has no $2002 race or DMC stalls); Mesen2 agrees
 with necro-vm everywhere but the first $2002 read and vertical blank after power-on and a dot of
 sprite 0 hit, it confirmed the DMA alignment and the DMC's delays, and every example's picture is
-identical to Mesen2's. Estimates remain, marked in `nes/timing.rs`: where the PPU is at
+identical to Mesen2's. Estimates remain, marked in `nes/timing.rs` and `nes/apu/frame.rs`: where the PPU is at
 power-on, the open bus's decay, sprite 0 hit's one-dot lag, which dot decides the odd frame's skip,
 and the frame counter's state at power-on.
 

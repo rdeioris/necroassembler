@@ -33,7 +33,7 @@ pub mod sequencer;
 pub mod sprites;
 
 use super::bus::Memory;
-use super::timing::{FRAME_HEIGHT, FRAME_WIDTH, LINES, RASTER_IRQ_CYCLE, RASTER_IRQ_CYCLE_LINE0};
+use super::timing::{CYCLES_PER_LINE, FRAME_HEIGHT, FRAME_WIDTH, LINES, RASTER_IRQ_CYCLE, RASTER_IRQ_CYCLE_LINE0};
 use crate::{Component, PagedMem, Reader, Writer};
 use border::Border;
 use graphics::Pipeline;
@@ -336,7 +336,7 @@ impl Vic {
             self.irq_latch |= 0x01;
         }
         self.cycle += 1;
-        if self.cycle > 63 {
+        if self.cycle as u64 > CYCLES_PER_LINE {
             self.cycle = 1;
             self.line += 1;
             if self.line == LINES as u16 {

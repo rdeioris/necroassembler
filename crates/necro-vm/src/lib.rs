@@ -89,6 +89,7 @@ pub trait Debuggable: Machine + Sized {
     const MEMORY_MAX: u32;
     /// How the VS Code debugger shows the machine, as JSON (`Debugger.describe`; see
     /// docs/superpowers/specs/2026-12-08-vscode-debugger-design.md), or None if it has no description yet.
+    /// Its `eventsMax` is EVENTS_MAX, for the timelines (the session's test checks every machine's).
     const DESCRIPTION: Option<&'static str> = None;
     /// The lanes the machine draws, in the order the timeline shows them (`Lane::parse` takes
     /// their names).

@@ -10,7 +10,8 @@
 //! The JAM opcodes never retire: their tests end after the cycles the vectors list, the core
 //! jammed (it reads $FFFF from then on) with the registers and RAM the vectors give.
 //!
-//! `ONLY=a9,ad` limits the opcodes; `SHOW=<n>` prints the first n failures of each file (5).
+//! `M6502_ONLY=a9,ad` limits the opcodes; `M6502_SHOW=<n>` prints the first n failures of each
+//! file (5).
 
 use necro_vm::mos6502::{Mos6502, Mos6502Bus, Tick, Variant};
 use std::collections::HashMap;
@@ -173,12 +174,12 @@ fn stem(p: &Path) -> String {
     p.file_stem().unwrap().to_string_lossy().to_lowercase()
 }
 
-/// Runs every file of `set` present (or those `ONLY` names) and fails on any failing test.
+/// Runs every file of `set` present (or those `M6502_ONLY` names) and fails on any failing test.
 fn vectors(set: &str, variant: Variant) {
     let Some(files) = files(set) else { return };
-    let only = std::env::var("ONLY").unwrap_or_default().to_lowercase();
+    let only = std::env::var("M6502_ONLY").unwrap_or_default().to_lowercase();
     let only: Vec<&str> = only.split(',').filter(|s| !s.is_empty()).collect();
-    let show: usize = std::env::var("SHOW").ok().and_then(|s| s.parse().ok()).unwrap_or(5);
+    let show: usize = std::env::var("M6502_SHOW").ok().and_then(|s| s.parse().ok()).unwrap_or(5);
     let mut failed = vec![];
     for f in files {
         let name = stem(&f);

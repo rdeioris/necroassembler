@@ -234,6 +234,7 @@ test("nes session: a run goes a frame at a time; the PSX and the Mega Drive keep
   s.run();
   frames.shift()();
   assertEqual(s.dbg.cycle(), 29_781, "one NTSC frame");
+  assertEqual(s.eventsMax, 150_000, "the timeline's widest view, from the Rust side's description");
   s.stop();
   s.close();
   assertEqual([PSX.runChunk, MD.runChunk, RUN_CHUNK], [undefined, undefined, 500_000], "the others' run size");

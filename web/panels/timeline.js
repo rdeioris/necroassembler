@@ -39,7 +39,7 @@ export default {
       const events = JSON.parse(sess.dbg.events(a, Math.min(b, s.frontier), sess.lanes, cols));
       const peaks = sess.lanes.includes("Audio") ? sess.dbg.audio_peaks(a, b, cols) : null;
       const playhead = sess.playback?.cycle() ?? null;
-      hits = paint(g, W, H, { view, lanes: sess.lanes, state: s, events, peaks, selection: sess.selection, playhead, eventsMax: sess.desc.eventsMax });
+      hits = paint(g, W, H, { view, lanes: sess.lanes, state: s, events, peaks, selection: sess.selection, playhead, eventsMax: sess.eventsMax });
     }
 
     // the playhead moves on the window's frames while the sound plays (paused: running redraws anyway)

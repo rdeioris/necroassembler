@@ -263,9 +263,8 @@ export const NES = {
   cpu: "6502",
   spaces: ["cpu", "ppu", "oam", "palette", "frame"],
   labels: { cpu: "6502 (RAM, registers, cartridge)", ppu: "PPU (pattern tables, nametables, palettes)", oam: "OAM", palette: "palette RAM", frame: "frame buffer" },
-  spaceAddress: (space) => (space === "ppu" ? "00002000" : "00000000"),
+  spaceAddress: (space) => (space === "ppu" ? "2000" : "0000"),
   addressDigits: 4,
-  eventsMax: 150_000,
   /** A frame (NTSC: 29,780.67 CPU cycles) a sixtieth of a second while running. */
   runChunk: 29_781,
   kinds: KINDS,

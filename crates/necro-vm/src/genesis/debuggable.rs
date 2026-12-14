@@ -40,7 +40,7 @@ impl Debuggable for Genesis {
         r#"{"id":"z80int","label":"Z80 interrupt"},{"id":"z80bank","label":"Z80 bank window access"},"#,
         r#"{"id":"ymkey","label":"YM2612 key on"},{"id":"ymtimer","label":"YM2612 timer overflow"}],"#,
         r#""step":{"call":"^(jsr|bsr)","returnAt":"cpu.retired.after","return":"^(rts|rtr|rte)","returnStack":"cpu.a.7"},"#,
-        r#""memory":"cpu","endian":"big","chunk":128005,"#,
+        r#""memory":"cpu","endian":"big","chunk":128005,"eventsMax":500000,"#,
         r#""views":["vdp","z80","sound","pad","timeline"],"#,
         r#""memories":{"vdp":[["vram",65536],["cram",128],["vsram",80],["frame",153600]]},"#,
         r#""disassembly":{"z80":"z80.instr.pc"},"#,

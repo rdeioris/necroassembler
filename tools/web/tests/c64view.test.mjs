@@ -139,7 +139,7 @@ test("c64 view: kinds, menus, stop windows and layout", () => {
     ["CIA 2 timer A underflow", "c64-cia"], ["banking RAM, I/O, KERNAL; VIC bank 1", "c64-cia"],
     ["IRQ taken → EA31", "c64-cia"], ["NMI taken → FE43", "c64-cia"], ["breakpoint at 080D", null],
   ]) assertEqual(C64.stopWindow({ text }), win, text);
-  assertEqual(C64.position({ frame: 2, line: 51, h: 14 }), "frame 2 · line 51·14", "position");
+  assertEqual(C64.position({ frame: 2, scanline: 51, h: 14 }), "frame 2 · line 51·14", "position");
   assertEqual(MODE_OF.c64, "c64", "the mode");
   const l = defaultLayout("c64");
   assertEqual(l.areas.center.tabs.map((t) => t.kind), ["c64-vic"], "the VIC-II in the middle");

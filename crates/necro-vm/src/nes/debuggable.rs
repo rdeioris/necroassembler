@@ -38,7 +38,7 @@ impl Debuggable for Nes {
         r#""frames":[{"name":"retired","key":"cpu.retired"},{"name":"running","key":"cpu.running"},{"name":"next","key":"cpu.next"}],"#,
         r#""status":{"cycle":"cycle","frame":"frame","line":"scanline"},"#,
         r#""scopes":[{"name":"6502","keys":["cpu"]},{"name":"Status","keys":["frame","scanline","dot","open","dma","mapper"]},"#,
-        r#"{"name":"PPU","keys":["ppu"]},{"name":"APU","keys":["apu"]},{"name":"Pad","keys":["pad"]}],"#,
+        r#"{"name":"PPU","keys":["ppu"]},{"name":"APU","keys":["apu"]},{"name":"Input","keys":["pad"]}],"#,
         r#""breakpoints":[{"id":"irq","label":"IRQ taken"},{"id":"nmi","label":"NMI taken"},"#,
         r#"{"id":"ppureg","label":"PPU register access","condition":"PPU register, 0-7"},"#,
         r#"{"id":"vblank","label":"Vertical blank"},{"id":"sprite0","label":"Sprite 0 hit"},"#,
@@ -47,7 +47,7 @@ impl Debuggable for Nes {
         r#"{"id":"frameirq","label":"APU frame IRQ"},{"id":"dmcirq","label":"DMC IRQ"},"#,
         r#"{"id":"mapper","label":"Mapper bank switch"}],"#,
         r#""step":{"call":"^JSR","returnAt":"cpu.instr.after","return":"^(RTS|RTI)","returnStack":"cpu.s"},"#,
-        r#""memory":"cpu","endian":"little","addressDigits":4,"chunk":29781,"#,
+        r#""memory":"cpu","endian":"little","addressDigits":4,"chunk":29781,"eventsMax":150000,"#,
         r#""views":["ppu","apu","pad","timeline"],"#,
         r#""memories":{"ppu":[["ppu",16384],["oam",256],["palette",32],["frame",122880]]},"#,
         r#""audio":{"cycles":40,"rate":44744}}"#

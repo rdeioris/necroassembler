@@ -38,7 +38,7 @@
 use super::super::bus::Memory;
 use super::super::timing::{
     BADLINE_FIRST, BADLINE_LAST, BA_BADLINE_FIRST, BA_TO_AEC, BORDER_CYCLE, BORDER_LEFT, BORDER_RIGHT, C_ACCESS_FIRST,
-    C_ACCESS_LAST, FIRST_X, FRAME_WIDTH, GFX_DELAY, G_ACCESS_FIRST, G_ACCESS_LAST, RC_CHECK_CYCLE, REFRESH_FIRST,
+    C_ACCESS_LAST, CYCLES_PER_LINE, FIRST_X, FRAME_WIDTH, GFX_DELAY, G_ACCESS_FIRST, G_ACCESS_LAST, RC_CHECK_CYCLE, REFRESH_FIRST,
     REFRESH_LAST, SPRITE_P_CYCLES, VC_LOAD_CYCLE, X_WRAP,
 };
 use super::graphics::{g_address, idle_address, mode, pixels, resolve, BG, FG};
@@ -85,7 +85,7 @@ const PHASE1: [Phase1; 64] = {
     while n < 8 {
         let p = SPRITE_P_CYCLES[n];
         t[p as usize] = Phase1::P(n as u8);
-        t[(p % 63 + 1) as usize] = Phase1::S(n as u8);
+        t[(p as u64 % CYCLES_PER_LINE + 1) as usize] = Phase1::S(n as u8);
         n += 1;
     }
     t
@@ -102,7 +102,7 @@ const PHASE2: [Phase2; 64] = {
     while n < 8 {
         let p = SPRITE_P_CYCLES[n];
         t[p as usize] = Phase2::S(n as u8, 0);
-        t[(p % 63 + 1) as usize] = Phase2::S(n as u8, 2);
+        t[(p as u64 % CYCLES_PER_LINE + 1) as usize] = Phase2::S(n as u8, 2);
         n += 1;
     }
     t

@@ -40,13 +40,17 @@
 //! the speaker's samples (one every 23 CPU cycles) as a 16-bit stereo 44 370 Hz WAV. --key types
 //! TEXT's characters (`\n` for RETURN), one every 4 frames from frame N of --key-frame (default 10).
 //!
-//!     necro-vm c64 FILE.PRG [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--kernal FILE]
-//!                           [--basic FILE] [--chargen FILE]
+//!     necro-vm c64 FILE.PRG [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--wav FILE]
+//!                           [--kernal FILE] [--basic FILE] [--chargen FILE]
 //!
 //! Runs the Commodore 64 (PAL) from power-on with the PRG in its RAM (the stub KERNAL jumps to its
 //! SYS address or its load address; or Commodore's ROMs, when given) until N frames have ended
-//! (default 2), then writes the frame's visible area, 403x284 (`c64::timing::VISIBLE_*`), as a PPM
-//! and the 64 KB of RAM.
+//! (default 2), then writes the frame's visible area, 403x284 (`c64::timing::VISIBLE_*`), as a PPM,
+//! the 64 KB of RAM, and the SID's samples (one every 22 CPU cycles) as a 16-bit stereo 44 784 Hz
+//! WAV.
+//!
+//! `--target nes` (or `atari2600`, `apple2`, `c64`) is the same as the machine's subcommand, as
+//! `--target genesis` and `--target psx` are for theirs.
 
 use necro_vm::apple2::Apple2;
 use necro_vm::atari2600::timing::{CPU_PER_LINE, LINES_NTSC};
@@ -332,8 +336,12 @@ fn main() {
     if args.first().map(String::as_str) == Some("--target") {
         match args.get(1).map(String::as_str) {
             Some("genesis") => return genesis(&args[2..]),
+            Some("nes") => return nes(&args[2..]),
+            Some("atari2600") => return atari2600(&args[2..]),
+            Some("apple2") => return apple2(&args[2..]),
+            Some("c64") => return c64(&args[2..]),
             Some("psx") => {}
-            _ => fail("--target: genesis or psx"),
+            _ => fail("--target: psx, genesis, nes, atari2600, apple2 or c64"),
         }
     }
     let args: Vec<String> =

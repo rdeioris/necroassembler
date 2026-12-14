@@ -1,8 +1,8 @@
 //! The Apple II's state at the cursor as JSON, for the debugger's right column and VS Code:
 //!
-//! - `machine` ("apple2"), `cycle`, `frame` (frames whose picture is complete), `line` (0-191 the
+//! - `machine` ("apple2"), `cycle`, `frame` (frames whose picture is complete), `scanline` (0-191 the
 //!   picture, 192-261 vertical blanking), `h` (the cycle in the line, 0 the long one, 1-64),
-//!   `floating` (the byte the video fetched last, what a soft switch reads);
+//!   `float` (the floating bus: the byte the video fetched last, what a soft switch reads);
 //! - `cpu`: the 6502 (`mos6502::debug::cpu_json`);
 //! - `video`: `mode` ("text", "lo-res" or "hi-res", "+ text" when mixed), the switches (`text`,
 //!   `mixed`, `page`, `hires`), `annunciators`, `flash` (flashing characters shown inverse), and
@@ -74,9 +74,9 @@ impl Apple2 {
             ("machine", str("apple2")),
             ("cycle", bus.cycle.to_string()),
             ("frame", v.frame_count.to_string()),
-            ("line", v.line().to_string()),
+            ("scanline", v.line().to_string()),
             ("h", v.hpos().to_string()),
-            ("floating", h2(v.byte)),
+            ("float", h2(v.byte)),
             ("cpu", cpu),
             ("video", video),
             ("speaker", speaker),
@@ -105,7 +105,7 @@ mod tests {
         }
         let s = m.state_json(&|pc| (pc == 0x080C).then(|| ("main.s".to_string(), 7)));
         let cycle = STUB_CYCLES + 4 * 3 + 6;
-        assert!(s.starts_with(&format!("{{\"machine\":\"apple2\",\"cycle\":{cycle},\"frame\":0,\"line\":")), "{s}");
+        assert!(s.starts_with(&format!("{{\"machine\":\"apple2\",\"cycle\":{cycle},\"frame\":0,\"scanline\":")), "{s}");
         let retired = r#""retired":{"pc":"080C","text":"JSR $0812","after":"080F","file":"main.s","line":7}"#;
         assert!(s.contains(retired), "{s}");
         for key in [

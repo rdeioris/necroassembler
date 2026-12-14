@@ -29,14 +29,14 @@ impl Debuggable for Apple2 {
     const DESCRIPTION: Option<&'static str> = Some(concat!(
         r#"{"machine":"apple2","#,
         r#""frames":[{"name":"retired","key":"cpu.retired"},{"name":"running","key":"cpu.running"},{"name":"next","key":"cpu.next"}],"#,
-        r#""status":{"cycle":"cycle","frame":"frame","line":"line"},"#,
-        r#""scopes":[{"name":"6502","keys":["cpu"]},{"name":"Status","keys":["frame","line","h","floating"]},"#,
+        r#""status":{"cycle":"cycle","frame":"frame","line":"scanline"},"#,
+        r#""scopes":[{"name":"6502","keys":["cpu"]},{"name":"Status","keys":["frame","scanline","h","float"]},"#,
         r#"{"name":"Video","keys":["video"]},{"name":"Speaker","keys":["speaker"]},"#,
-        r#"{"name":"Keyboard","keys":["keyboard"]},{"name":"Program","keys":["program","rom"]}],"#,
+        r#"{"name":"Input","keys":["keyboard"]},{"name":"Program","keys":["program","rom"]}],"#,
         r#""breakpoints":[{"id":"switch","label":"Soft switch access","condition":"soft switch, C000-C07F (hex)"},"#,
         r#"{"id":"speaker","label":"Speaker toggle"}],"#,
         r#""step":{"call":"^JSR","returnAt":"cpu.instr.after","return":"^(RTS|RTI)","returnStack":"cpu.s"},"#,
-        r#""memory":"cpu","endian":"little","addressDigits":4,"chunk":17030,"#,
+        r#""memory":"cpu","endian":"little","addressDigits":4,"chunk":17030,"eventsMax":150000,"#,
         r#""views":["video","speaker","keyboard","timeline"],"#,
         r#""memories":{"video":[["frame",7872],["cpu",24576]]},"#,
         r#""audio":{"cycles":23,"rate":44370}}"#

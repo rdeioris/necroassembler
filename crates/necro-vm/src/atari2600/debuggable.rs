@@ -27,15 +27,15 @@ impl Debuggable for Atari2600 {
     const DESCRIPTION: Option<&'static str> = Some(concat!(
         r#"{"machine":"atari2600","#,
         r#""frames":[{"name":"retired","key":"cpu.retired"},{"name":"running","key":"cpu.running"},{"name":"next","key":"cpu.next"}],"#,
-        r#""status":{"cycle":"cycle","frame":"frame","line":"line"},"#,
-        r#""scopes":[{"name":"6502","keys":["cpu"]},{"name":"Status","keys":["frame","line","clock","open"]},"#,
+        r#""status":{"cycle":"cycle","frame":"frame","line":"scanline"},"#,
+        r#""scopes":[{"name":"6502","keys":["cpu"]},{"name":"Status","keys":["frame","scanline","clock","open"]},"#,
         r#"{"name":"TIA","keys":["tia"]},{"name":"Audio","keys":["audio"]},{"name":"RIOT","keys":["riot"]},"#,
         r#"{"name":"Input","keys":["input"]}],"#,
         r#""breakpoints":[{"id":"tiareg","label":"TIA register write","condition":"TIA register, 00-3F (hex)"},"#,
         r#"{"id":"wsync","label":"WSYNC"},{"id":"vsync","label":"Frame end (VSYNC)"},"#,
         r#"{"id":"timer","label":"RIOT timer underflow"},{"id":"collision","label":"Collision"}],"#,
         r#""step":{"call":"^JSR","returnAt":"cpu.instr.after","return":"^(RTS|RTI)","returnStack":"cpu.s"},"#,
-        r#""memory":"cpu","endian":"little","addressDigits":4,"chunk":19912,"#,
+        r#""memory":"cpu","endian":"little","addressDigits":4,"chunk":19912,"eventsMax":150000,"#,
         r#""views":["tia","audio","pad","timeline"],"#,
         r#""memories":{"tia":[["tia",64],["frame",49920]]},"#,
         r#""audio":{"cycles":38,"rate":31399}}"#

@@ -770,9 +770,9 @@ test("adapter (Mega Drive): launch, the description's filters, scopes, and a ste
 /** Each machine's fixture (tools/editors/fixtures/calls.<target>.s, the file name choosing the
  *  target) and the names of its scopes. */
 const MOS = {
-  nes: ["6502", "Status", "PPU", "APU", "Pad"],
+  nes: ["6502", "Status", "PPU", "APU", "Input"],
   atari2600: ["6502", "Status", "TIA", "Audio", "RIOT", "Input"],
-  apple2: ["6502", "Status", "Video", "Speaker", "Keyboard", "Program"],
+  apple2: ["6502", "Status", "Video", "Speaker", "Input", "Program"],
   c64: ["6502", "Status", "VIC-II", "SID", "CIA 1", "CIA 2", "Banking", "Input", "Program"],
 };
 

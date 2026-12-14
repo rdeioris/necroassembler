@@ -199,6 +199,22 @@ mod tests {
     use crate::psx::Psx;
     use crate::{Machine, PagedMem, Reader, Trace, Writer};
 
+    /// Every machine's description gives its EVENTS_MAX as `eventsMax`, which the playground's and
+    /// VS Code's timelines read: the two can't drift apart.
+    #[test]
+    fn descriptions_give_their_events_max() {
+        fn check<M: Debuggable>() {
+            let d = M::DESCRIPTION.expect(M::TARGET);
+            assert!(d.contains(&format!(r#""eventsMax":{},"#, M::EVENTS_MAX)), "{}: {d}", M::TARGET);
+        }
+        check::<Psx>();
+        check::<crate::genesis::Genesis>();
+        check::<crate::nes::Nes>();
+        check::<crate::atari2600::Atari2600>();
+        check::<crate::apple2::Apple2>();
+        check::<crate::c64::C64>();
+    }
+
     /// A machine that only counts cycles, with its own snapshot interval and search budget.
     struct Counter {
         cycle: u64,

@@ -185,8 +185,6 @@ export const A26 = {
   spaceAddress: (space) => (space === "cpu" ? "F000" : "0000"),
   /** Addresses are 16 bits. */
   addressDigits: 4,
-  /** The widest view the timeline draws (the Rust side's `EVENTS_MAX` for the 6502 machines). */
-  eventsMax: 150_000,
   /** Cycles a frame while running: an NTSC frame (262 lines of 76 cycles), so the picture read
    *  after each is a whole frame, its seam staying put. */
   runChunk: 19_912,
@@ -226,7 +224,7 @@ export const A26 = {
     const regs = ["a", "x", "y", "s", "p", "pc"].map((k) => changedCell(k.toUpperCase(), c[k], q?.[k]));
     const b = s.tia.beam, ri = s.riot;
     const system = [
-      `frame ${s.frame} · line ${s.line} (${b.line_kind}) · clock ${s.clock} · open bus ${s.open}`,
+      `frame ${s.frame} · line ${s.scanline} (${b.line_kind}) · clock ${s.clock} · open bus ${s.open}`,
       `RIOT timer ${ri.timer} every ${ri.interval}${ri.expired ? " (expired)" : ""} · ${b.wsync ? "WSYNC holds RDY" : "RDY high"}`,
       `joystick 0: ${s.input.joystick0} · joystick 1: ${s.input.joystick1} · switches: ${s.input.switches_text}`,
     ];
@@ -243,7 +241,7 @@ export const A26 = {
     return bars;
   },
   focusLine: (s) => main(s.cpu.instr) ?? main(s.cpu.next),
-  position: (s) => `frame ${s.frame} · line ${s.line}·${s.clock}`,
+  position: (s) => `frame ${s.frame} · line ${s.scanline}·${s.clock}`,
   hereSkip: ["6502", "bus"],
   /** The sound window for its registers' writes; the TIA's for the rest of the chips'. */
   stopWindow: (stop) => (/^AU(DC|DF|DV)\d written/.test(stop.text) ? "a26-audio"

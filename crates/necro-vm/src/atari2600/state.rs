@@ -1,6 +1,6 @@
 //! The Atari 2600's state at the cursor as JSON, for the debugger's right column and VS Code:
 //!
-//! - `machine` ("atari2600"), `cycle`, `frame` (frames ended), `line` (the frame's row), `clock`
+//! - `machine` ("atari2600"), `cycle`, `frame` (frames ended), `scanline` (the frame's row), `clock`
 //!   (the colour clock the TIA runs next, 0-227), `open` (the data bus's last byte);
 //! - `cpu`: the 6507 (`mos6502::debug::cpu_json`);
 //! - `tia`: the registers decoded (`vsync`, `vblank`, `nusiz`, the colours, `ctrlpf`, `pf`,
@@ -163,7 +163,7 @@ impl Atari2600 {
             ("machine", str("atari2600")),
             ("cycle", bus.cycle.to_string()),
             ("frame", t.frame_count.to_string()),
-            ("line", t.line.to_string()),
+            ("scanline", t.line.to_string()),
             ("clock", t.hclock.to_string()),
             ("open", h2(bus.open)),
             ("cpu", cpu),
@@ -193,7 +193,7 @@ mod tests {
             m.tick(&mut t);
         }
         let s = m.state_json(&|pc| (pc == 0xF000).then(|| ("main.s".to_string(), 3)));
-        assert!(s.starts_with("{\"machine\":\"atari2600\",\"cycle\":13,\"frame\":0,\"line\":0,\"clock\":39,"), "{s}");
+        assert!(s.starts_with("{\"machine\":\"atari2600\",\"cycle\":13,\"frame\":0,\"scanline\":0,\"clock\":39,"), "{s}");
         let retired = r#""retired":{"pc":"F000","text":"JSR $F010","after":"F003","file":"main.s","line":3}"#;
         assert!(s.contains(retired), "{s}");
         for key in [

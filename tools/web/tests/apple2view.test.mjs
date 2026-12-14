@@ -147,7 +147,7 @@ test("apple2 view: kinds, menus, stop windows and layout", () => {
   assertEqual(APPLE2.stopWindow({ text: "speaker high at line 3 cycle 12" }), "apple2-speaker", "speaker");
   assertEqual(APPLE2.stopWindow({ text: "SPKR read at C030" }), "apple2-speaker", "switch:C030");
   assertEqual(APPLE2.stopWindow({ text: "breakpoint at 0803" }), null, "a line's");
-  assertEqual(APPLE2.position({ frame: 1, line: 20, h: 3 }), "frame 1 · line 20·3", "position");
+  assertEqual(APPLE2.position({ frame: 1, scanline: 20, h: 3 }), "frame 1 · line 20·3", "position");
   assertEqual(speakerLines({ level: true, output: 5, toggles: 2, last_frame: 9, last_toggle: null })[2], "last toggle at cycle —", "never");
   assertEqual(MODE_OF.apple2, "apple2", "the mode");
   const l = defaultLayout("apple2");

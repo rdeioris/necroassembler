@@ -1,6 +1,6 @@
 //! The C64's state at the cursor as JSON, for the debugger's right column and VS Code:
 //!
-//! - `machine` ("c64"), `cycle`, `frame` (frames ended), `line` and `h` (the raster line, 0-311,
+//! - `machine` ("c64"), `cycle`, `frame` (frames ended), `scanline` and `h` (the raster line, 0-311,
 //!   and the cycle in it, 1-63, that runs next), `float` (the last byte on the data bus);
 //! - `cpu`: the 6502 (`mos6502::debug::cpu_json`);
 //! - `vic`: `raster` (as $D012 reads it), `compare`, the sequencer (`badline`, `display`,
@@ -241,7 +241,7 @@ impl C64 {
             ("machine", str("c64")),
             ("cycle", bus.cycle.to_string()),
             ("frame", vic.frame_count.to_string()),
-            ("line", vic.line.to_string()),
+            ("scanline", vic.line.to_string()),
             ("h", vic.cycle.to_string()),
             ("float", h2(bus.float)),
             ("cpu", cpu),

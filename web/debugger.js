@@ -11,6 +11,7 @@
 
 import { padInput, heldNames, bit } from "./pad.js";
 import { rangeOf, playRange } from "./audio.js";
+import { EVENTS_MAX } from "./timeline-view.js";
 
 export { EVENTS_MAX, colourOf } from "./timeline-view.js";
 
@@ -37,14 +38,18 @@ export function zoom([a, b], at, factor, max) {
   return [na, na + w];
 }
 
-/** Hex dump lines: address, bytes, ASCII. */
-export function dumpLines(base, bytes) {
+/** `v` in hex with `digits` digits at least (8: 32-bit addresses; the 6502 machines' 4), more
+ *  when it needs them. */
+export const hexAddress = (v, digits = 8) => hex8(v).slice(-Math.max(digits, (v >>> 0).toString(16).length));
+
+/** Hex dump lines: address (`digits` hex digits, as hexAddress), bytes, ASCII. */
+export function dumpLines(base, bytes, digits = 8) {
   const out = [];
   for (let i = 0; i < bytes.length; i += 16) {
     const row = Array.from(bytes.subarray(i, i + 16));
     const hex = row.map((b) => b.toString(16).padStart(2, "0")).join(" ");
     const text = row.map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : ".")).join("");
-    out.push(`${hex8(base + i)}  ${hex}  ${text}`);
+    out.push(`${hexAddress(base + i, digits)}  ${hex}  ${text}`);
   }
   return out;
 }
@@ -61,6 +66,16 @@ export function stoppedText(forward, resume) {
   return forward
     ? `not found up to cycle ${resume} — search again to continue`
     : `not found back to cycle ${resume - 1} — search again to continue`;
+}
+
+/** The widest view the timeline draws for `target`: its description's `eventsMax` (the Rust
+ *  side's EVENTS_MAX), EVENTS_MAX without one. */
+export function describedEventsMax(Debugger, target) {
+  try {
+    return JSON.parse(Debugger.describe(target)).eventsMax ?? EVENTS_MAX;
+  } catch {
+    return EVENTS_MAX;
+  }
 }
 
 /** The `audio` entry of the VM's description of `target` (`{ cycles, rate }`), or null. */
@@ -100,6 +115,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   const lanes = Debugger.lanes(target);
   /** `{ cycles, rate }`: the audio log's cycles per stereo sample and its rate; null without one. */
   const sampling = describedAudio(Debugger, target);
+  const eventsMax = describedEventsMax(Debugger, target);
   const pad = padInput(target);
   // port 1's buttons in a state: its `pad`, or where the description says they are
   const padOf = (s) => desc.padOf?.(s) ?? s.pad;
@@ -447,7 +463,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   }
 
   const api = {
-    target, desc, lanes, pad, sampling,
+    target, desc, lanes, pad, sampling, eventsMax,
     /** True while the timeline is being dragged: the keys pressed then (Shift, to select) don't
      *  reach the pad or the keyboard (web/app.js). */
     dragging: false,

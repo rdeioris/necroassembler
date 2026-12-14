@@ -1,4 +1,4 @@
-// The play controls of the 6502 machines' sound windows (web/panels/a26-audio.js,
+// The play controls of the 6502 machines' sound windows (web/panels/nes-apu.js, a26-audio.js,
 // apple2-speaker.js, c64-sid.js): play the timeline's selection (or the visible range) or from the
 // cursor, once or looping, stop, and save it as a WAV file, through the session and the shared
 // audio (web/audio.js), with the window's "break on" menu beside them.

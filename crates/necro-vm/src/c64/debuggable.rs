@@ -31,8 +31,8 @@ impl Debuggable for C64 {
     const DESCRIPTION: Option<&'static str> = Some(concat!(
         r#"{"machine":"c64","#,
         r#""frames":[{"name":"retired","key":"cpu.retired"},{"name":"running","key":"cpu.running"},{"name":"next","key":"cpu.next"}],"#,
-        r#""status":{"cycle":"cycle","frame":"frame","line":"line"},"#,
-        r#""scopes":[{"name":"6502","keys":["cpu"]},{"name":"Status","keys":["frame","line","h","float"]},"#,
+        r#""status":{"cycle":"cycle","frame":"frame","line":"scanline"},"#,
+        r#""scopes":[{"name":"6502","keys":["cpu"]},{"name":"Status","keys":["frame","scanline","h","float"]},"#,
         r#"{"name":"VIC-II","keys":["vic"]},{"name":"SID","keys":["sid"]},"#,
         r#"{"name":"CIA 1","keys":["cia1"]},{"name":"CIA 2","keys":["cia2"]},"#,
         r#"{"name":"Banking","keys":["port"]},{"name":"Input","keys":["input"]},{"name":"Program","keys":["program","rom"]}],"#,
@@ -47,7 +47,7 @@ impl Debuggable for C64 {
         r#"{"id":"underflow","label":"CIA timer underflow","condition":"1A, 1B, 2A or 2B"},"#,
         r#"{"id":"bank","label":"Banking change"}],"#,
         r#""step":{"call":"^JSR","returnAt":"cpu.instr.after","return":"^(RTS|RTI)","returnStack":"cpu.s"},"#,
-        r#""memory":"cpu","endian":"little","addressDigits":4,"chunk":19656,"#,
+        r#""memory":"cpu","endian":"little","addressDigits":4,"chunk":19656,"eventsMax":150000,"#,
         r#""views":["vic","sid","cia","keyboard","pad","timeline"],"#,
         r#""memories":{"vic":[["frame",157248],["vic",16384],["color",1024]]},"#,
         r#""audio":{"cycles":22,"rate":44784}}"#

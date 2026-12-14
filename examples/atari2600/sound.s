@@ -153,12 +153,12 @@ play_melody:
 .decay:
     LDA frames
     AND #3
-    BNE .set
+    BNE .store
     LDA vol0
     CMP #5
-    BCC .set
+    BCC .store
     DEC vol0
-.set:
+.store:
     LDA vol0
     STA AUDV0
     ; the timbre: a pure tone, or with the fire button (INPT4 bit 7 = 0) the poly-5 one
@@ -187,11 +187,11 @@ play_drum:
     STA vol1
 .fade:
     LDA vol1
-    BEQ .set
+    BEQ .store
     DEC vol1
-    BEQ .set
+    BEQ .store
     DEC vol1
-.set:
+.store:
     LDA vol1
     STA AUDV1
     RTS

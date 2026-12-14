@@ -67,10 +67,10 @@ export default {
       if (!frame || canvas.hidden) return;
       g.putImageData(img, 0, 0);
       const sc = s.video.scanner, col = parseInt(sc.h, 16) - 0x58;
-      if (tab === "display" && s.line < ROWS) {
+      if (tab === "display" && s.scanline < ROWS) {
         g.fillStyle = "#7dff4f80";
-        g.fillRect(0, s.line, DOTS, 1);
-        if (col >= 0 && col < COLUMNS) { g.fillStyle = "#ffffff"; g.fillRect(col * 14, s.line - 1, 14, 3); }
+        g.fillRect(0, s.scanline, DOTS, 1);
+        if (col >= 0 && col < COLUMNS) { g.fillStyle = "#ffffff"; g.fillRect(col * 14, s.scanline - 1, 14, 3); }
       }
     }
     const pageOf = (s) => +pageSel.value || +s.video.page;

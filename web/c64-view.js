@@ -286,7 +286,6 @@ export const C64 = {
   },
   spaceAddress: (space) => (space === "cpu" || space === "ram" ? "0801" : space === "vic" ? "0400" : "0000"),
   addressDigits: 4,
-  eventsMax: 150_000,
   /** A PAL frame (312 lines of 63 cycles) a frame while running, so the beam's seam stays put and
    *  a change made once a frame doesn't flicker. */
   runChunk: 19_656,
@@ -338,7 +337,7 @@ export const C64 = {
     const regs = ["a", "x", "y", "s", "p", "pc"].map((k) => changedCell(k.toUpperCase(), c[k], q?.[k]));
     const pt = s.port;
     const system = [
-      `frame ${s.frame} · line ${s.line} cycle ${s.h} · ${s.vic.badline ? "badline · " : ""}BA ${s.vic.ba ? "high" : "low"} · bus ${s.float}`,
+      `frame ${s.frame} · line ${s.scanline} cycle ${s.h} · ${s.vic.badline ? "badline · " : ""}BA ${s.vic.ba ? "high" : "low"} · bus ${s.float}`,
       `$01 ${pt.read} (DDR ${pt.ddr}): ${pt.a000}, ${pt.d000}, ${pt.e000} · VIC bank ${s.vic.bank}`,
       `IRQ: VIC ${s.vic.irq ? "low" : "high"}, CIA 1 ${s.cia1.irq ? "low" : "high"} · NMI: CIA 2 ${s.cia2.irq ? "low" : "high"}`,
       `joystick 2: ${s.input.joystick2} · keys: ${s.input.keys.join(", ") || "none"}`,
@@ -357,7 +356,7 @@ export const C64 = {
     return bars;
   },
   focusLine: (s) => main(s.cpu.instr) ?? main(s.cpu.next),
-  position: (s) => `frame ${s.frame} · line ${s.line}·${s.h}`,
+  position: (s) => `frame ${s.frame} · line ${s.scanline}·${s.h}`,
   hereSkip: ["6502", "bus"],
   /** The SID's window for its breakpoints, the CIAs' for theirs and the banking, the VIC-II's
    *  for its registers, the raster and badlines. */

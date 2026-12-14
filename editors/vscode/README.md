@@ -76,9 +76,11 @@ system ROM: an Apple II binary runs from its load address, a C64 PRG through its
   on, voice end, a full GPU FIFO, or an interrupt by number; on the Mega Drive on unmapped
   accesses, the VDP used while TMSS is locked, an interrupt level, a VDP register write, a VDP DMA,
   a Z80 address, a Z80 interrupt, the Z80's bank window, a YM2612 key on or timer overflow. The
-  6502 machines have their chips' own: the NES's IRQ, NMI, vblank, sprite 0, OAM DMA and register
-  accesses; the 2600's TIA writes, WSYNC, VSYNC, the RIOT timer and collisions; the Apple II's
-  soft switches and speaker; the C64's raster lines, badlines, SID gates, CIA timers and banking.
+  6502 machines have their chips' own: the NES's IRQ, NMI, vblank, sprite 0, OAM DMA, the APU's
+  frame and DMC IRQs, a mapper bank switch and the PPU and APU register accesses; the 2600's TIA
+  writes, WSYNC, VSYNC, the RIOT timer and collisions; the Apple II's soft switches and speaker;
+  the C64's IRQ, NMI, raster lines, badlines, SID gates, CIA timers, banking and the VIC-II, SID
+  and CIA register accesses.
 * Hovering a symbol shows the word at its address (big-endian on the Mega Drive); on the 6502
   machines the byte there and the 16-bit word it starts.
 * `"bios"` in a launch configuration takes the path of a BIOS ROM to boot through; the program
@@ -111,11 +113,11 @@ second while the program runs:
   playback is the SPU's, at 53,267 Hz, and "break on" stops on a key on or a timer overflow.
 * **PPU** and **APU** (NES): the picture, the pattern tables, the nametables with the scroll
   window, the palette and OAM; the APU's channels, with the playback.
-* **TIA** and **Audio** (Atari 2600): the picture, this line's objects, the playfield, the
+* **TIA** and **TIA sound** (Atari 2600): the picture, this line's objects, the playfield, the
   collisions and the RIOT; the two sound channels, with the playback.
 * **Video** and **Speaker** (Apple II): the picture and the text and graphics pages decoded; the
   speaker's clicks, with the playback.
-* **VIC-II**, **SID** and **CIA** (Commodore 64): the picture, the screen and character memory, the
+* **VIC-II**, **SID** and **CIAs** (Commodore 64): the picture, the screen and character memory, the
   sprites and the beam; the SID's voices and filter, with the playback; both CIAs' ports, timers
   and interrupts.
 * **Keyboard** (Apple II, Commodore 64): while the program runs, the keys typed in its box (or on
@@ -133,8 +135,8 @@ second while the program runs:
   (Start); on the NES the arrows, Z X (A, B), Enter (Start) and Shift (Select); the 2600's
   joystick is the arrows and Space (fire), the C64's in port 2 the arrows and Ctrl (fire). The
   2600's console switches are under it: a click flips one, and RESET and SELECT, while running, are
-  pressed only as long as the click. While the program runs, Ctrl with a key the machine takes is
-  the machine's, not VS Code's. A key goes back up where it went down (the pad or the keyboard),
+  pressed only as long as the click. Ctrl+key stays VS Code's, except on a machine that uses Ctrl
+  while it runs: the C64's fire with a joystick key, the Apple II's Ctrl+A to Z typed in its box. A key goes back up where it went down (the pad or the keyboard),
   wherever the focus has moved; the keys still held are let go when the run stops or the panel
   loses the focus, and Shift doesn't press the pad while the pointer is over the timeline.
 
