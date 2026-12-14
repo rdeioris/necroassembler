@@ -65,10 +65,15 @@ pub const COLOUR_SIZE: usize = 0x400;
 /// What the CPU sees in one of the PLA's switched areas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Area {
+    /// The RAM under it.
     Ram,
+    /// The BASIC ROM ($A000-$BFFF).
     Basic,
+    /// The KERNAL ROM ($E000-$FFFF).
     Kernal,
+    /// The character ROM ($D000-$DFFF).
     Chargen,
+    /// The I/O chips and the colour RAM ($D000-$DFFF).
     Io,
 }
 
@@ -279,10 +284,12 @@ impl Bus {
         }
     }
 
+    /// What a snapshot keeps of the memories (not the ROMs).
     pub fn memories(&self) -> Vec<&PagedMem> {
         vec![&self.mem.ram, &self.mem.colour]
     }
 
+    /// The same, to restore them.
     pub fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
         vec![&mut self.mem.ram, &mut self.mem.colour]
     }

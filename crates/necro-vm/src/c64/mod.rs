@@ -273,13 +273,15 @@ pub(crate) mod tests {
         }
     }
 
-    /// Cycles the stub takes from power-on to the end of its JMP to the program: RESET (7); the
-    /// port, the CIAs and their ports (8 + 18 + 14 + 16 + 18 + 24); the VIC's 47 registers (2, then
+    /// Cycles the stub takes from power-on to the end of its JMP to the program: RESET (7); SEI,
+    /// CLD and S (8); the port (10); the CIAs and their ports (18 + 14 + 16 + 18 + 24); the VIC's 47 registers (2, then
     /// 14 a loop, 13 the last); the SID's 25 (4, then 10 a loop, 9 the last); INX; the screen's
     /// 256 loops of 2 LDAs, 8 STAs, INX and BNE (49, 48 the last); the 3 vectors (2, then 14 a loop
     /// for 6 bytes, 13 the last); CLI and the JMP.
     const STUB_CYCLES: u64 = 7
-        + (18 + 18 + 14 + 16 + 18 + 24)
+        + 8
+        + 10
+        + (18 + 14 + 16 + 18 + 24)
         + (2 + 47 * 14 - 1)
         + (4 + 25 * 10 - 1)
         + 2

@@ -22,15 +22,20 @@ pub const CYCLES_PER_FRAME: u64 = CYCLES_PER_LINE * LINES;
 /// pulses when it passes `CPU_HZ` (so every run is the same; a real machine's mains drift).
 pub const TOD_HZ: u64 = 50;
 
-/// ESTIMATE ("CIA timing" notes, one source): a timer counts for the first time on the cycle
-/// after the one whose write set START, and stops likewise one cycle after START is cleared.
+/// The CIA delays below are those of the original MOS 6526 in a PAL C64 (the "breadbin"); the
+/// later 6526A/8521's interrupt timing differs, and isn't modelled.
+///
+/// ESTIMATE (the published "CIA timing" notes, which describe the 6526; the only source stating
+/// it): a timer counts for the first time on the cycle after the one whose write
+/// set START, and stops likewise one cycle after START is cleared.
 pub const CIA_START_DELAY: u32 = 1;
-/// ESTIMATE ("CIA timing" notes, one source): a force load (CRx bit 4, or the high byte written
-/// while the timer is stopped) moves the latch into the counter at the end of the cycle after the
-/// write. That cycle the counter doesn't count.
+/// ESTIMATE (the same notes, the only source stating it): a force load (CRx bit 4, or the high
+/// byte written while the timer is stopped) moves the latch into the counter at the end of the
+/// cycle after the write. That cycle the counter doesn't count.
 pub const CIA_LOAD_DELAY: u32 = 1;
-/// ESTIMATE (the datasheet doesn't say; "CIA timing" notes): the /IRQ pin goes low one cycle after
-/// the ICR's flag is set (the flag itself is readable on the next cycle).
+/// ESTIMATE (the 6526 datasheet doesn't say; the same notes, for the 6526, not the 6526A/8521):
+/// the /IRQ pin goes low one cycle after the ICR's flag is set (the flag itself is readable on
+/// the next cycle).
 pub const CIA_IRQ_DELAY: u32 = 1;
 /// ESTIMATE: the serial port in output mode sends a bit every two timer A underflows; after 8 bits
 /// (16 underflows) the SP flag is set. Nothing is wired to the CNT/SP pins.

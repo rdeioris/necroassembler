@@ -36,8 +36,8 @@
 //! ESTIMATE: at power-on the clock runs from 1:00:00.0 AM (the datasheet doesn't say).
 //!
 //! **The interrupts.** ICR's flags: timer A (bit 0), timer B (1), the alarm (2), the serial port
-//! (3), FLAG (4, never pulsed here). A read gives them with bit 7 (IR) set if any is enabled by the
-//! mask, then clears them all and releases /IRQ. /IRQ goes low `CIA_IRQ_DELAY` cycles after an
+//! (3), FLAG (4, never pulsed here). A read gives them with bit 7 (IR) set while /IRQ is low (the
+//! datasheet ties the two), then clears them all and releases /IRQ. /IRQ goes low `CIA_IRQ_DELAY` cycles after an
 //! enabled flag is set (or the mask enables one already set) and stays low until the read.
 //!
 //! **The serial port** only sends: in output mode (CRA bit 6), writing SDR sets the SP flag after
@@ -50,23 +50,32 @@
 use super::timing::{CIA_IRQ_DELAY, CIA_LOAD_DELAY, CIA_SDR_UNDERFLOWS, CIA_START_DELAY};
 use crate::{Component, Reader, Writer};
 
-/// The control registers' bits (CRA and CRB).
+/// The control registers' bits (CRA and CRB): start the timer.
 pub const CR_START: u8 = 0x01;
+/// The timer's output on PB6 (A) or PB7 (B).
 pub const CR_PBON: u8 = 0x02;
+/// That output toggles on each underflow (else a one-cycle pulse).
 pub const CR_TOGGLE: u8 = 0x04;
+/// Stop after one underflow.
 pub const CR_ONESHOT: u8 = 0x08;
+/// Strobe: move the latch into the counter.
 pub const CR_LOAD: u8 = 0x10;
-/// CRA: the serial port sends; the TOD input is 50 Hz.
+/// CRA: the serial port sends.
 pub const CRA_SPMODE: u8 = 0x40;
+/// CRA: the TOD input is 50 Hz.
 pub const CRA_TODIN: u8 = 0x80;
 /// CRB: TOD writes set the alarm.
 pub const CRB_ALARM: u8 = 0x80;
 
-/// The ICR's flags.
+/// The ICR's flags: timer A underflowed.
 pub const ICR_TA: u8 = 0x01;
+/// Timer B underflowed.
 pub const ICR_TB: u8 = 0x02;
+/// The TOD reached the alarm.
 pub const ICR_ALARM: u8 = 0x04;
+/// The serial port sent its byte.
 pub const ICR_SP: u8 = 0x08;
+/// The FLAG pin fell.
 pub const ICR_FLAG: u8 = 0x10;
 
 /// What the TOD registers keep: 10ths (4 bits), seconds and minutes (7), hours (PM and 5).
@@ -263,9 +272,10 @@ impl Cia {
         v
     }
 
-    /// The ICR as a read gives it.
+    /// The ICR as a read gives it: IR (bit 7) is the /IRQ output's state, as the datasheet ties
+    /// them, so a read on the cycle between an enabled flag and /IRQ going low gives the flag alone.
     fn icr_value(&self) -> u8 {
-        self.icr | ((self.icr & self.mask != 0) as u8) << 7
+        self.icr | (self.irq as u8) << 7
     }
 
     /// Register `reg` (0-15) without side effects; `pins` is the port's level for PRA and PRB (the
@@ -283,7 +293,7 @@ impl Cia {
             8 => tod[0],
             9 => tod[1],
             10 => tod[2],
-            11 => self.tod[3],
+            11 => tod[3],
             12 => self.sdr,
             13 => self.icr_value(),
             14 => self.ta.cr,
@@ -310,6 +320,7 @@ impl Cia {
         v
     }
 
+    /// A write of register `reg` (0-15).
     pub fn write(&mut self, reg: u8, v: u8) {
         match reg & 0x0F {
             0 => self.pra = v,
@@ -630,8 +641,9 @@ mod tests {
             irq.push(c.irq);
             icr.push(c.peek(13, 0));
         });
-        // underflow at the end of cycle 5: the flag reads on 6, /IRQ low after cycle 6's tick
-        assert_eq!(&icr[5..], &[0, 0x81, 0x81, 0x81]);
+        // underflow at the end of cycle 5: the flag reads on 6, /IRQ low (and IR with it) after
+        // cycle 6's tick
+        assert_eq!(&icr[5..], &[0, 0x01, 0x81, 0x81]);
         assert_eq!(&irq[5..], &[false, false, true, true]);
         assert_eq!(c.read(13, 0), 0x81);
         assert!(!c.irq);

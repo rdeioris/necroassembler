@@ -7,12 +7,15 @@
 
 use crate::{Component, Reader, Writer};
 
+/// The SID's registers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sid {
+    /// $D400-$D418 as written.
     pub regs: [u8; 0x20],
 }
 
 impl Sid {
+    /// Register `reg` (mirrored every 32) without side effects.
     pub fn peek(&self, reg: u8) -> u8 {
         match reg & 0x1F {
             0x19 | 0x1A => 0xFF,
@@ -20,10 +23,12 @@ impl Sid {
         }
     }
 
+    /// A read of register `reg`.
     pub fn read(&mut self, reg: u8) -> u8 {
         self.peek(reg)
     }
 
+    /// A write of register `reg`: the write-only ones keep it.
     pub fn write(&mut self, reg: u8, v: u8) {
         let r = (reg & 0x1F) as usize;
         if r <= 0x18 {
