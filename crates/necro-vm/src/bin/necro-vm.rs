@@ -43,8 +43,8 @@
 //!
 //! Runs the Commodore 64 (PAL) from power-on with the PRG in its RAM (the stub KERNAL jumps to its
 //! SYS address or its load address; or Commodore's ROMs, when given) until N frames have ended
-//! (default 2), then writes the text screen as a PPM (a placeholder picture until the VIC-II draws
-//! the frame: `c64::vic::Vic::text_picture`) and the 64 KB of RAM.
+//! (default 2), then writes the frame's visible area, 403x284 (`c64::timing::VISIBLE_*`), as a PPM
+//! and the 64 KB of RAM.
 
 use necro_vm::apple2::Apple2;
 use necro_vm::atari2600::timing::{CPU_PER_LINE, LINES_NTSC};
@@ -286,8 +286,8 @@ fn c64(args: &[String]) {
         }
     }
     if let Some(p) = opt.get("dump-frame") {
-        use necro_vm::c64::timing::{TEXT_HEIGHT, TEXT_WIDTH};
-        let mut out = format!("P6 {TEXT_WIDTH} {TEXT_HEIGHT} 255\n").into_bytes();
+        use necro_vm::c64::timing::{VISIBLE_HEIGHT, VISIBLE_WIDTH};
+        let mut out = format!("P6 {VISIBLE_WIDTH} {VISIBLE_HEIGHT} 255\n").into_bytes();
         out.extend(m.picture());
         std::fs::write(p, out).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
     }

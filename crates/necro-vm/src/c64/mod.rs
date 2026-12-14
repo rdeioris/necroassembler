@@ -4,10 +4,10 @@
 //! 312 lines a frame (`timing`).
 //!
 //! **A tick** (see `bus`): the VIC-II's phase 1 (`Bus::before_cpu`, which also sets BA, the CPU's
-//! RDY), the CPU's access in phase 2, then the chips' step (`Bus::after_cpu`). The VIC-II and the
-//! SID are, for now, their registers (`vic`, `sid`); the sequencer with its badlines and sprite DMA
-//! (BA low 3 cycles before the VIC takes phase 2: reads stall, writes go on, which the core already
-//! does) and the SID's voices come next.
+//! RDY), the CPU's access in phase 2, then the chips' step (`Bus::after_cpu`). The VIC-II (`vic`)
+//! runs cycle by cycle: its badlines and sprite DMA hold BA low 3 cycles before it takes phase 2,
+//! so the CPU's reads stall and its writes go on, which the core does. The SID is, for now, its
+//! registers (`sid`).
 //!
 //! **The program** is a PRG file (what `necro -t c64` writes): its load address (LE16), then its
 //! bytes, put in RAM there. If it is loaded at $0801 and starts with a BASIC line whose text is
@@ -134,11 +134,11 @@ impl C64 {
         self.bus.peek_at(addr)
     }
 
-    /// The placeholder picture: the text screen in its border (`vic::Vic::text_picture`), as
-    /// `timing::TEXT_WIDTH` × `timing::TEXT_HEIGHT` RGB pixels.
+    /// The picture's visible part (`timing::VISIBLE_WIDTH` x `timing::VISIBLE_HEIGHT`) as RGB
+    /// pixels, from the VIC-II's frame as it is now (lines not yet drawn this frame are last
+    /// frame's).
     pub fn picture(&self) -> Vec<u8> {
-        let codes = self.bus.vic.text_picture(&self.bus.mem, self.bus.vic_bank());
-        codes.iter().flat_map(|&c| vic::PALETTE[c as usize & 15]).collect()
+        self.bus.vic.visible().iter().flat_map(|&c| vic::PALETTE[c as usize & 15]).collect()
     }
 }
 
@@ -201,7 +201,7 @@ impl Machine for C64 {
         self.stop = None;
     }
 
-    /// The 64 KB of RAM and the colour RAM.
+    /// The 64 KB of RAM, the colour RAM and the VIC-II's frame.
     fn memories(&self) -> Vec<&PagedMem> {
         self.bus.memories()
     }
@@ -265,15 +265,20 @@ pub(crate) mod tests {
         }
     }
 
-    /// Runs until the program's first instruction is about to be fetched.
-    fn to_program(m: &mut C64) {
+    /// Runs until the program's first instruction is about to be fetched: the cycles the VIC-II
+    /// stalled the CPU for on the way.
+    pub(crate) fn to_program(m: &mut C64) -> u64 {
         let mut t = Trace::default();
+        let mut stalls = 0;
         while m.retired() != Some(stub::START_JUMP as u32) {
             m.tick(&mut t);
+            stalls += matches!(m.last_tick, Tick::Stalled { .. }) as u64;
         }
+        stalls
     }
 
-    /// Cycles the stub takes from power-on to the end of its JMP to the program: RESET (7); SEI,
+    /// Cycles the stub's instructions take from power-on to the end of its JMP to the program
+    /// (the VIC-II's stalls aside): RESET (7); SEI,
     /// CLD and S (8); the port (10); the CIAs and their ports (18 + 14 + 16 + 18 + 24); the VIC's 47 registers (2, then
     /// 14 a loop, 13 the last); the SID's 25 (4, then 10 a loop, 9 the last); INX; the screen's
     /// 256 loops of 2 LDAs, 8 STAs, INX and BNE (49, 48 the last); the 3 vectors (2, then 14 a loop
@@ -320,8 +325,10 @@ pub(crate) mod tests {
         // INC $D020; JMP $C000
         let mut m = C64::new(&prg(&[0xEE, 0x20, 0xD0, 0x4C, 0x00, 0xC0]), Roms::default()).unwrap();
         m.bus.mem.ram.write_slice(0x0400, &[0x55; 0x400]);
-        to_program(&mut m);
-        assert_eq!(m.cycle(), STUB_CYCLES);
+        let stalls = to_program(&mut m);
+        // the badlines from $33 on (DEN is set before line $30) hold it 43 cycles each, less when
+        // BA falls during a write
+        assert_eq!((m.cycle(), stalls), (STUB_CYCLES + 983, 983));
         assert_eq!((m.cpu.s, m.cpu.pc, m.cpu.p & 0x04), (0xFF, 0xC000, 0), "S, PC and I clear");
         assert_eq!((m.peek(0x0000), m.peek(0x0001)), (0x2F, 0x37));
         assert!(m.bus.mem.ram.bytes()[0x0400..0x07E8].iter().all(|&b| b == 0x20));
@@ -478,19 +485,93 @@ pub(crate) mod tests {
         assert_ne!(&m.bus.mem.colour.bytes()[200..240], &row5[..]);
         // the picture: the title's T, bit 7 first, in white on dark grey
         let p = m.picture();
-        let px = |x: usize, y: usize| &p[(y * timing::TEXT_WIDTH + x) * 3..][..3];
+        let px = |x: usize, y: usize| &p[(y * timing::VISIBLE_WIDTH + x) * 3..][..3];
         assert_eq!(px(0, 0), vic::PALETTE[0], "the border");
-        let (x0, y0) = (timing::TEXT_BORDER_X + 4 * 8, timing::TEXT_BORDER_Y + 8);
+        // the window's X $18 is 48 pixels into the visible area ($1E0), its line $33 is 35 lines
+        let (x0, y0) = (48 + 4 * 8, 0x33 - timing::VISIBLE_Y + 8);
         for x in 0..8 {
             let on = m.bus.mem.chargen[(b'C' & 0x3F) as usize * 8] & 0x80 >> x != 0;
             assert_eq!(px(x0 + x, y0), vic::PALETTE[if on { 1 } else { 11 }]);
         }
     }
 
+    /// The stalled cycles in each line of a frame, from the line the machine is in.
+    fn stalls_per_line(m: &mut C64) -> Vec<u32> {
+        let mut t = Trace::default();
+        let mut per_line = vec![0; 312];
+        while m.bus.vic.cycle != 1 {
+            m.tick(&mut t);
+        }
+        for _ in 0..timing::CYCLES_PER_FRAME {
+            let line = m.bus.vic.line as usize;
+            m.tick(&mut t);
+            per_line[line] += matches!(m.last_tick, Tick::Stalled { .. }) as u32;
+        }
+        per_line
+    }
+
+    #[test]
+    fn a_badline_takes_43_cycles_from_a_reading_cpu() {
+        // SEI; loop: LDA $C100; JMP loop: every cycle a read
+        let mut m = C64::new(&prg(&[0x78, 0xAD, 0x00, 0xC1, 0x4C, 0x01, 0xC0]), Roms::default()).unwrap();
+        to_program(&mut m);
+        let per_line = stalls_per_line(&mut m);
+        for (line, &n) in per_line.iter().enumerate() {
+            let badline = (0x30..=0xF7).contains(&line) && line & 7 == 3;
+            assert_eq!(n, if badline { 43 } else { 0 }, "line ${line:X}");
+        }
+        // with writes in the loop (INC $C100: 2 of its 6 cycles), BA can fall while the CPU
+        // writes: it goes on writing, and loses fewer, never fewer than the 40 c-accesses
+        let mut m = C64::new(&prg(&[0x78, 0xEE, 0x00, 0xC1, 0x4C, 0x01, 0xC0]), Roms::default()).unwrap();
+        to_program(&mut m);
+        let per_line = stalls_per_line(&mut m);
+        let badlines: Vec<u32> = (0x33..=0xF7).step_by(8).map(|l| per_line[l]).collect();
+        assert!(badlines.iter().all(|&n| (40..=43).contains(&n)), "{badlines:?}");
+        assert!(badlines.iter().any(|&n| n < 43), "{badlines:?}");
+    }
+
+    #[test]
+    fn the_raster_irq_reaches_the_cpu() {
+        // SEI; no CIA IRQ; raster line $80; its IRQ on; CINV = handler; CLI; JMP *
+        // handler: LDA $D012; STA $02; LDA #1; STA $D019; then the KERNAL's return
+        let code = [
+            0x78, 0xA9, 0x7F, 0x8D, 0x0D, 0xDC, 0xAD, 0x0D, 0xDC, // $C000
+            0xA9, 0x80, 0x8D, 0x12, 0xD0, 0xA9, 0x1B, 0x8D, 0x11, 0xD0, // $C009
+            0xA9, 0x01, 0x8D, 0x1A, 0xD0, // $C013
+            0xA9, 0x26, 0x8D, 0x14, 0x03, 0xA9, 0xC0, 0x8D, 0x15, 0x03, // $C018
+            0x58, 0x4C, 0x23, 0xC0, // $C022: CLI; JMP *
+            0xAD, 0x12, 0xD0, 0x85, 0x02, 0xA9, 0x01, 0x8D, 0x19, 0xD0, // $C026
+            0x4C, stub::IRQ_RETURN as u8, (stub::IRQ_RETURN >> 8) as u8, // JMP irq_return
+        ];
+        let mut m = C64::new(&prg(&code), Roms::default()).unwrap();
+        to_program(&mut m);
+        let mut t = Trace::default();
+        // the cycle the VIC raises IRQ and the cycle the CPU starts its sequence
+        let (mut raised, mut taken) = (None, None);
+        while taken.is_none() {
+            let was = m.bus.vic.irq();
+            let at = (m.bus.vic.line, m.bus.vic.cycle);
+            m.tick(&mut t);
+            if m.bus.vic.irq() && !was {
+                raised = Some(at);
+            }
+            if m.last_tick == (Tick::Interrupt { vector: stub::IRQ_ENTRY }) {
+                taken = Some(at);
+            }
+        }
+        assert_eq!(raised, Some((0x80, 1)), "at the end of line $80's first cycle");
+        // the CPU sees the line from cycle 2; JMP * polls it on its third cycle, so the 7-cycle
+        // sequence ends in cycle 9 to 11: here the JMP ended in cycle 1, just too early
+        assert_eq!(taken, Some((0x80, 11)));
+        run(&mut m, 200);
+        assert_eq!(m.bus.mem.ram.read8(0x02), 0x80);
+    }
+
     #[test]
     fn a_jam_halts_the_machine() {
         let mut m = C64::new(&prg(&[0xEA, 0x02]), Roms::default()).unwrap();
-        run(&mut m, STUB_CYCLES + 30);
+        to_program(&mut m);
+        run(&mut m, 30);
         assert_eq!(m.halted().as_deref(), Some("JAM opcode 02 at C001"));
         assert!(matches!(m.take_stop(), Some(Stop::Error(_))));
         let c = m.cycle();

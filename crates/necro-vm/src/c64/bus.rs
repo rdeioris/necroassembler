@@ -38,9 +38,9 @@
 //! | $DD00-$DDFF | CIA 2, the same                                                        |
 //! | $DE00-$DFFF | I/O 1 and I/O 2, the expansion port's: nothing; reads float            |
 //!
-//! **The floating bus** (`float`) is the last byte on the data bus. For now that is the CPU's
-//! last access; with the VIC-II's sequencer (Task 21) it becomes the byte the VIC fetched in the
-//! same cycle's phase 1, as on the machine.
+//! **The floating bus** (`float`) is the last byte on the data bus: the byte the VIC-II fetched in
+//! the cycle's phase 1, then the CPU's access if it made one. So a read of the open bus or the
+//! colour RAM's high nibble gives the VIC's byte, as on the machine.
 //!
 //! **A cycle** (`C64::tick`): `before_cpu` (the VIC-II's phase 1: its fetch and BA, which is the
 //! CPU's RDY), the CPU's access in phase 2 (or, with BA low and the CPU held, the VIC's own phase-2
@@ -198,12 +198,16 @@ impl Bus {
         banking(self.port.lines())
     }
 
-    /// The VIC-II's phase 1 and BA, before the CPU's access. (The stub VIC-II fetches nothing.)
-    pub fn before_cpu(&mut self) {}
+    /// The VIC-II's phase 1 and BA, before the CPU's access: its fetch is the floating bus's byte.
+    pub fn before_cpu(&mut self) {
+        let bank = self.vic_bank();
+        self.float = self.vic.phase1(&self.mem, bank);
+    }
 
     /// The chips' share of the cycle, after the CPU's access.
     pub fn after_cpu(&mut self) {
-        self.vic.step();
+        let bank = self.vic_bank();
+        self.vic.step(&self.mem, bank, self.float);
         self.mains += TOD_HZ;
         let pulse = self.mains >= CPU_HZ;
         if pulse {
@@ -284,14 +288,15 @@ impl Bus {
         }
     }
 
-    /// What a snapshot keeps of the memories (not the ROMs).
+    /// What a snapshot keeps of the memories (not the ROMs): the RAM, the colour RAM and the
+    /// VIC-II's frame.
     pub fn memories(&self) -> Vec<&PagedMem> {
-        vec![&self.mem.ram, &self.mem.colour]
+        vec![&self.mem.ram, &self.mem.colour, &self.vic.frame]
     }
 
     /// The same, to restore them.
     pub fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
-        vec![&mut self.mem.ram, &mut self.mem.colour]
+        vec![&mut self.mem.ram, &mut self.mem.colour, &mut self.vic.frame]
     }
 }
 
