@@ -1,10 +1,10 @@
 // The NES's PPU: the frame, the sprites, the pattern tables, the nametables with the scroll and
 // palette RAM over one canvas, decoded here from the PPU's memories (web/nes-view.js), with its
 // registers, loopy's registers, the beam and the dot's fetch under it, and a "break on" menu of
-// the PPU's breakpoints (NES.breakMenu), this window's, kept in its layout. The memories are read
-// only on a full refresh and only those the open tab draws: while the program runs (light
-// refreshes) the picture keeps the last one read, with the beam moving. Hovering the picture says
-// what is under the pointer.
+// the PPU's breakpoints (NES.breakMenu), this window's, kept in its layout. Only the memories the
+// open tab draws are read: the frame on every refresh, so the picture follows the program as it
+// runs a frame at a time; the others only on a full one. Hovering the picture says what is under
+// the pointer.
 
 import {
   NES, frameRgba, tilePixel, attribute, nametablePixels, scrollOf, paletteTable, oamList, ppuLines, hex,
@@ -166,14 +166,14 @@ export default {
       show(img, null, (x, y) => {
         const i = (y / SWATCH | 0) * 16 + (x / SWATCH | 0);
         return `${i < 16 ? "background" : "sprite"} palette ${(i >> 2) & 3} colour ${i & 3} ($${hex(0x3F00 + i, 4)}): ${hex(raw[i] & 0x3F, 2)}`
-          + `${i & 3 ? "" : i ? " (not drawn: colour 0 is $3F00's)" : " (the backdrop)"}`;
+          + `${i & 3 ? "" : i >= 16 ? ` (mirror of $${hex(i - 16 + 0x3F00, 4)})` : i ? " (not drawn: colour 0 is $3F00's)" : " (the backdrop)"}`;
       });
     }
 
     function draw(s, dbg, light) {
-      if (!light) {
-        if (tab === "display" || tab === "sprites") drawFrame(s, dbg, tab === "sprites");
-        else if (tab === "patterns") drawPatterns(dbg);
+      if (tab === "display" || tab === "sprites") drawFrame(s, dbg, tab === "sprites");
+      else if (!light) {
+        if (tab === "patterns") drawPatterns(dbg);
         else if (tab === "nametables") drawNametables(s, dbg);
         else drawPalette(s, dbg);
       }

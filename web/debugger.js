@@ -393,6 +393,9 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
 
   return {
     target, desc, lanes, pad, sampling,
+    /** True while the timeline is being dragged: the keys pressed then (Shift, to select) don't
+     *  reach the pad or the keyboard (web/app.js). */
+    dragging: false,
     get dbg() { return dbg; },
     get state() { return prev; },
     get running() { return running; },

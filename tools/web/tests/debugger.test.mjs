@@ -330,6 +330,18 @@ test("debugger (apple2, c64): ROM options of the wrong size are refused", () => 
     try { necro.Debugger.load("c64", c64.bytes, c64.listing, { [key]: new Uint8Array(10) }); } catch (e) { err = String(e); }
     assert(err.includes(String(size)), `${key}: ${err}`);
   }
-  // a character ROM of the right size is taken
+  // a character ROM of the right size is taken, as an array too
   necro.Debugger.load("c64", c64.bytes, c64.listing, { chargen: new Uint8Array(4096), kernal: null }).free();
+  necro.Debugger.load("c64", c64.bytes, c64.listing, { chargen: Array(4096).fill(0) }).free();
+});
+
+test("debugger (apple2, c64): a ROM option that isn't bytes is refused, not zero-filled", () => {
+  const a2 = check("apple2", readFileSync(join(root, "examples/apple2/text.s"), "utf8"));
+  const c64 = check("c64", readFileSync(join(root, "examples/c64/text.s"), "utf8"));
+  for (const [target, bin, key, value] of [["apple2", a2, "rom", 12288], ["apple2", a2, "charrom", "2048"],
+    ["c64", c64, "kernal", 8192], ["c64", c64, "chargen", { length: 4096 }]]) {
+    let err = "";
+    try { necro.Debugger.load(target, bin.bytes, bin.listing, { [key]: value }); } catch (e) { err = String(e); }
+    assert(err.includes(`${key}: expected bytes`), `${target} ${key} = ${JSON.stringify(value)}: ${err}`);
+  }
 });

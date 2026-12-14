@@ -3,7 +3,8 @@
 // the ruler scrubs (one seek a frame at most); a click seeks. Shift+drag on the lanes selects a range
 // (what a sound window's ▶ plays and saves, web/audio.js), Shift+click drops it. While sound plays, a playhead
 // shows where it was made. The pointer is captured on the canvas, so a drag goes on outside the
-// window.
+// window. While a drag lasts the session is `dragging`, so its keys don't press the machine's pad
+// or keyboard; a Shift+drag lets go of the pad's keys (Shift is the NES's Select).
 
 import { LANE_H, LABEL_W, RULER_H, drawTimeline as paint, cycleAt as cycleAtView } from "../timeline-view.js";
 import { zoom } from "../debugger.js";
@@ -88,6 +89,8 @@ export default {
       const ruler = onRuler(e) && !sess.running;
       const select = e.shiftKey && !ruler ? recorded(e.clientX) : null;
       drag = { x: e.clientX, view: [...sess.view], moved: false, ruler, select };
+      sess.dragging = true;
+      if (select !== null) sess.pad.release();
       if (ruler) {
         e.preventDefault();
         scrub(e.clientX);
@@ -116,7 +119,8 @@ export default {
       } else {
         const r = canvas.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
         const h = hits.find((t) => px >= t.x0 && px <= t.x1 && py >= t.y && py < t.y + LANE_H);
-        canvas.title = h ? h.text : onRuler(e) ? "Drag to scrub through time" : "Shift+drag to select the sound to play";
+        canvas.title = h ? h.text : onRuler(e) ? "Drag to scrub through time"
+          : "Shift+drag to select the sound to play (the Shift doesn't press the machine's keys)";
         canvas.style.cursor = onRuler(e) ? "ew-resize" : "";
       }
     });
@@ -130,8 +134,13 @@ export default {
         if (c >= 0 && c <= sess.dbg.frontier()) sess.seek(c);
       }
       drag = null;
+      if (sess) sess.dragging = false;
     });
-    canvas.addEventListener("pointercancel", () => { drag = null; });
+    canvas.addEventListener("pointercancel", () => {
+      drag = null;
+      const sess = S();
+      if (sess) sess.dragging = false;
+    });
     ctx.on("refresh", ({ light }) => { if (!light) draw(); });
     ctx.on("selection", () => { if (!S()?.running) draw(); });
     ctx.on("playback", (p) => (p ? follow() : draw()));

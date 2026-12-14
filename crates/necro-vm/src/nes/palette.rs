@@ -88,4 +88,11 @@ mod tests {
         let [r1, g1, _] = rgb(0x30 | 1 << 6);
         assert!(r0 - r1 < g0 - g1);
     }
+
+    #[test]
+    fn the_table_is_pinned() {
+        // web/nes-view.js decodes the same 512 colours: its test hashes them the same way
+        let h = (0..512).flat_map(rgb).fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32));
+        assert_eq!(h, 1491597750);
+    }
 }

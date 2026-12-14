@@ -607,7 +607,8 @@ $("dbgbios").onchange = () => {
 // Keys while debugging: ←/→ step by instruction, Shift+←/→ by cycle, F5 runs or stops, F9 sets
 // or clears a breakpoint on the caret's line. While it runs, the pad's keys (web/pad.js) press
 // port 1's pad instead, and on a machine with a keyboard the keys typed into its Keyboard window
-// or its picture go to it.
+// or its picture go to it; not while the timeline is dragged (Shift selects there). Letting go of
+// a key always reaches the machine, wherever the focus went.
 function onKey(e) {
   const S = session;
   if (!S) return;
@@ -616,6 +617,7 @@ function onKey(e) {
   if ((e.ctrlKey || e.altKey || e.metaKey) && !/^(Control|Alt|Meta)/.test(e.code)) return;
   // (by selector, not instanceof: the key may come from a detached window, a document of its own)
   if (e.target !== editor.ta && e.target.closest?.("input, select, textarea, [contenteditable]")) return;
+  if (S.dragging) return;
   if (typing(e, true)) return;
   if (S.running && e.key !== "F5" && S.pad.key(e.code, true)) {
     e.preventDefault();
@@ -637,11 +639,12 @@ function onKeyUp(e) {
   if (session?.running && !typing(e, false)) session.pad.key(e.code, false);
 }
 // A machine with a keyboard (its description's keyOf) takes the keys typed while it runs into an
-// element of the class `dbg-keys` (the Keyboard window's box, the picture), before its pad: true
-// if it took this one. Elsewhere the pad has them (the C64's arrows are the joystick there).
+// element of the class `dbg-keys` (the Keyboard window's box, the picture; never the editor),
+// before its pad: true if it took this one. Elsewhere the pad has them (the C64's arrows are the
+// joystick there). A key let go is the machine's wherever the focus is now, so none stays held.
 function typing(e, down) {
   const S = session;
-  if (!S?.running || !S.desc.keyOf || e.key === "F5" || !e.target.closest?.(".dbg-keys")) return false;
+  if (!S?.running || !S.desc.keyOf || e.key === "F5" || (down && !e.target.closest?.(".dbg-keys"))) return false;
   const inputs = S.desc.keyOf(e, down);
   if (!inputs) return false;
   e.preventDefault();

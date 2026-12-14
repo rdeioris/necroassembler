@@ -338,9 +338,13 @@ test("md timeline: Shift+drag on the lanes selects what the Sound window plays",
   s.view = [0, s.state.frontier];
   const fire = (t, e) => listeners[t].forEach((f) => f({ button: 0, pointerId: 1, preventDefault() {}, clientY: RULER_H + 5, ...e }));
   const at = (px) => Math.round(((px - LABEL_W) / 400) * s.state.frontier);
+  assert(s.pad.key("KeyZ", true), "A held"); // then Shift+drag: the drag lets go of the pad
   fire("pointerdown", { clientX: LABEL_W + 100, shiftKey: true });
+  assert(s.dragging, "dragging: keys don't reach the machine");
+  assertEqual(s.pad.held(), 0, "the pad let go");
   fire("pointermove", { clientX: LABEL_W + 300, shiftKey: true });
   fire("pointerup", { clientX: LABEL_W + 300, shiftKey: true });
+  assert(!s.dragging, "the drag over");
   assertEqual(s.selection, [at(LABEL_W + 100), at(LABEL_W + 300)], "selected");
   assert(g.fills.some((f) => f.style === "#6fc3ff26"), "shaded");
   assertEqual(s.audioRange("view"), s.selection, "what ▶ plays");

@@ -44,13 +44,20 @@ fn get(o: &JsValue, key: &str) -> JsValue {
 /// The targets the debugger knows, for its errors.
 const TARGETS: &str = "psx, genesis, nes, atari2600, apple2 and c64";
 
-/// `options[key]` as bytes when it is given (a Uint8Array or an array of numbers), else None.
-fn bytes_option(options: &JsValue, key: &str) -> Option<Vec<u8>> {
+/// `options[key]` as bytes when it is given (a Uint8Array or an array of numbers), else None; an
+/// error for anything else (a number would make a zero-filled ROM of that size).
+fn bytes_option(options: &JsValue, key: &str) -> Result<Option<Vec<u8>>, String> {
     if !options.is_object() {
-        return None;
+        return Ok(None);
     }
     let v = get(options, key);
-    (!v.is_undefined() && !v.is_null()).then(|| Uint8Array::new(&v).to_vec())
+    if v.is_undefined() || v.is_null() {
+        Ok(None)
+    } else if v.is_instance_of::<Uint8Array>() || Array::is_array(&v) {
+        Ok(Some(Uint8Array::new(&v).to_vec()))
+    } else {
+        Err(format!("{key}: expected bytes"))
+    }
 }
 
 /// What `f` gives for the machine `target` names, as a generic call on its type; None for a
@@ -189,11 +196,12 @@ impl Debugger {
             "nes" => Box::new(Session::new(Nes::new(exe).map_err(err)?, &lines)),
             "atari2600" => Box::new(Session::new(Atari2600::new(exe).map_err(err)?, &lines)),
             "apple2" => {
-                let (rom, charrom) = (bytes_option(&options, "rom"), bytes_option(&options, "charrom"));
+                let (rom, charrom) = (bytes_option(&options, "rom").map_err(err)?, bytes_option(&options, "charrom").map_err(err)?);
                 Box::new(Session::new(Apple2::new(exe, rom.as_deref(), charrom.as_deref()).map_err(err)?, &lines))
             }
             "c64" => {
                 let [kernal, basic, chargen] = ["kernal", "basic", "chargen"].map(|k| bytes_option(&options, k));
+                let [kernal, basic, chargen] = [kernal.map_err(err)?, basic.map_err(err)?, chargen.map_err(err)?];
                 let roms = Roms { kernal: kernal.as_deref(), basic: basic.as_deref(), chargen: chargen.as_deref() };
                 Box::new(Session::new(C64::new(exe, roms).map_err(err)?, &lines))
             }

@@ -10,7 +10,9 @@ import {
   oamList, ppuLines, apuHtml, apuRows, noteName, pulseHz, channelSilent,
 } from "../../../web/nes-view.js";
 import { PADS, bit, heldNames, padInput } from "../../../web/pad.js";
-import { createSession } from "../../../web/debugger.js";
+import { createSession, RUN_CHUNK } from "../../../web/debugger.js";
+import { MD } from "../../../web/md-view.js";
+import { PSX } from "../../../web/psx-view.js";
 import { PANELS } from "../../../web/panels/index.js";
 import { defaultLayout, MODE_OF } from "../../../web/desk/docks.js";
 
@@ -199,6 +201,12 @@ test("nes session: the starter program and the examples run, the pad is read fro
 
 test("nes session: the PPU's memories decode into a frame, and the APU plays", () => {
   const { s } = nesSession("audio");
+  // $4015 (SND_CHN) is written once, at init: an APU breakpoint set before it stops there
+  s.setExtraBreakpoints(["apureg:15"], "nes-apu");
+  const res = JSON.parse(s.dbg.run(29781 * 10));
+  assert(/^APU register/.test(res.stop?.text ?? ""), "an APU breakpoint is taken: " + JSON.stringify(res.stop));
+  assertEqual(NES.stopWindow(res.stop), "nes-apu", "in the APU's window");
+  s.setExtraBreakpoints([], "nes-apu");
   s.dbg.run(29781 * 60);
   s.refresh();
   const st = s.state;
@@ -207,11 +215,26 @@ test("nes session: the PPU's memories decode into a frame, and the APU plays", (
   const pal = s.dbg.memory(0x3F00, 32, "ppu");
   assertEqual(pal.length, 32, "palette RAM");
   assert(/^frame counter /.test(apuHtml(st.apu).replace(/^<pre[^>]*>/, "")), "the APU's header");
-  const a = s.audio("cursor") ?? s.dbg.audio(0, st.cycle);
+  s.selection = [0, st.cycle];
+  const a = s.audio("view");
   assert(a.length > 0 && a.some((v) => v !== 0), "sound");
   assertEqual(s.sampling, { cycles: 40, rate: 44744 }, "at 44,744 Hz");
-  s.setExtraBreakpoints(["apureg:15"], "nes-apu");
-  const res = JSON.parse(s.dbg.run(29781 * 10));
-  assert(res.stop === null || /^APU register/.test(res.stop.text), "an APU breakpoint is taken: " + JSON.stringify(res.stop));
   s.close();
+});
+
+test("nes session: a run goes a frame at a time; the PSX and the Mega Drive keep RUN_CHUNK", () => {
+  const r = check("nes", readFileSync(join(root, "examples/nes/audio.s"), "utf8"));
+  const frames = [];
+  const s = createSession({
+    Debugger: necro.Debugger, target: "nes", exe: r.bytes, listing: r.listing, desc: NES, emit: () => {},
+    frame: (fn) => frames.push(fn),
+  });
+  s.restart();
+  frames.length = 0;
+  s.run();
+  frames.shift()();
+  assertEqual(s.dbg.cycle(), 29_781, "one NTSC frame");
+  s.stop();
+  s.close();
+  assertEqual([PSX.runChunk, MD.runChunk, RUN_CHUNK], [undefined, undefined, 500_000], "the others' run size");
 });

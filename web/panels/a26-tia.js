@@ -3,9 +3,8 @@
 // the pixels each object (P0, P1, M0, M1, BL) covers from its position, in its colour; then the
 // registers decoded, the objects' positions and motions, the collisions, HMOVE and the RIOT's
 // timer, and a "break on" menu of the TIA's and the RIOT's breakpoints (A26.breakMenu), this
-// window's, kept in its layout. The frame is read only on a full refresh: while the program runs
-// (light refreshes) the picture keeps the last one read, with the beam moving. Hovering the
-// picture says what is under the pointer.
+// window's, kept in its layout. The frame (50 KB) is read on every refresh, so the picture follows
+// the program as it runs a frame at a time. Hovering the picture says what is under the pointer.
 
 import { A26, frameRgba, frameRows, lineObjects, playfieldBit, playfieldText, tiaLines, PALETTE, WIDTH, LINES_MAX, hex } from "../a26-view.js";
 import { breakMenuHtml, bindBreakMenu } from "../md-view.js";
@@ -80,23 +79,21 @@ export default {
       $(".a26-pf").textContent = `PF ${playfieldText(pf, reflect)}${reflect ? " (reflected)" : ""}${score ? " (score colours)" : ""}`;
     }
 
-    function draw(s, dbg, light) {
-      if (!light) {
-        frame = dbg.memory(0, WIDTH * LINES_MAX, "frame");
-        const rows = frameRows(frame);
-        if (canvas.height !== rows) canvas.height = rows;
-        if (!img || img.height !== rows) img = new ImageDataOf(2 * WIDTH, rows);
-        frameRgba(frame, rows, img.data);
-      }
+    function draw(s, dbg) {
+      frame = dbg.memory(0, WIDTH * LINES_MAX, "frame");
+      const rows = frameRows(frame);
+      if (canvas.height !== rows) canvas.height = rows;
+      if (!img || img.height !== rows) img = new ImageDataOf(2 * WIDTH, rows);
+      frameRgba(frame, rows, img.data);
       paint(s);
       drawLine(s);
       $(".a26-lines").textContent = tiaLines(s).join("\n");
     }
     const redraw = () => {
       const sess = S();
-      if (sess?.dbg && sess.state) draw(sess.state, sess.dbg, false);
+      if (sess?.dbg && sess.state) draw(sess.state, sess.dbg);
     };
-    ctx.on("refresh", ({ s, light }) => { const dbg = S()?.dbg; if (dbg) draw(s, dbg, light); });
+    ctx.on("refresh", ({ s }) => { const dbg = S()?.dbg; if (dbg) draw(s, dbg); });
     apply();
     redraw();
     return {
