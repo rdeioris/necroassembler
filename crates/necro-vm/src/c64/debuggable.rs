@@ -145,11 +145,8 @@ mod tests {
         assert_eq!(d.matches('{').count(), d.matches('}').count());
         assert_eq!(d.matches('[').count(), d.matches(']').count());
         assert!(!d.contains("\"jam\""), "not listed");
-        for id in ["irq", "nmi", "vicreg:20", "raster:100", "badline", "sidreg:18", "gate:1", "cia1:D", "cia2:0"] {
-            assert!(Breakpoint::parse(id).is_ok(), "{id}");
-            assert!(d.contains(&format!("\"id\":\"{}\"", id.split(':').next().unwrap())), "{id}");
-        }
-        for id in ["underflow:1A", "bank"] {
+        let ids = ["irq", "nmi", "vicreg:20", "raster:100", "badline", "sidreg:18", "gate:1", "cia1:D", "cia2:0"];
+        for id in ids.into_iter().chain(["underflow:1A", "bank"]) {
             assert!(Breakpoint::parse(id).is_ok(), "{id}");
             assert!(d.contains(&format!("\"id\":\"{}\"", id.split(':').next().unwrap())), "{id}");
         }

@@ -386,7 +386,7 @@ chips' lanes below.
 | NES | `PPU` (register accesses, decoded), `dots` (the fetch on each dot: NT/AT/PT/sprite/idle), `line` (visible, post-render, vblank, pre-render), `OAM DMA`, `DMC`, `APU` (register writes, decoded, and frame counter steps), `mapper` (bank switches) |
 | 2600 | `TIA` (register writes, decoded: positions, HMOVE, graphics), `line` (VSYNC, VBLANK, visible, the beam's colour clock), `RIOT` (timer writes, underflow, port reads), `TIA audio` |
 | Apple II | `switches` (soft switch accesses), `line` (the scanner's line and whether it is in the visible area), `speaker` (toggles) |
-| C64 | `VIC` (register accesses, decoded), `VIC access` (each cycle's phase-1 and phase-2 accesses: c, g, p, s, refresh, idle), `badline`, `sprites` (sprite DMA per sprite), `raster` (the line, with the border flip-flops), `SID` (register writes, decoded: gate, waveform, ADSR, filter), `CIA1`, `CIA2` (timer underflows, ICR, TOD), `bank` (the $01 port and the VIC bank) |
+| C64 | `VIC-II` (register writes, decoded, and the reads that change something; the raster and collision interrupts), `VIC DMA` (a run per stretch BA is held for one cause: a badline or sprite N; each half-cycle's access is in the state's `vic.access`), `line` (the raster line, whether it starts as a badline, the border flip-flops), `SID` (register writes, decoded: gate, waveform, ADSR, filter; gate on/off), `CIA 1`, `CIA 2` (register writes and the reads with side effects, timer underflows, the interrupt), `bank` (the $01 port's LORAM/HIRAM/CHAREN and the VIC bank) |
 
 ## Breakpoints
 
@@ -400,7 +400,11 @@ The same string forms as the other machines:
 | NES | `ppureg:N` (a PPU register access), `vblank`, `sprite0` (sprite 0 hit), `oamdma`, `apureg:N`, `frameirq`, `dmcirq`, `mapper` |
 | 2600 | `tiareg:NN`, `wsync`, `vsync`, `timer` (the RIOT timer underflow), `collision` |
 | Apple II | `switch:C0NN`, `speaker` |
-| C64 | `vicreg:NN`, `raster:NNN` (the raster line reached), `badline`, `sidreg:NN`, `gate:V` (voice V's gate on), `cia1`, `cia2` (an interrupt raised), `bank` (a $01 or VIC bank change) |
+| C64 | `vicreg:NN`, `raster:NNN` (the raster line reached), `badline`, `sidreg:NN`, `gate:V` (voice V's gate on), `cia1:N`, `cia2:N` (a register access), `cia1`, `cia2` (an interrupt raised), `underflow:1A`-`2B`, `bank` (a $01 or VIC bank change) |
+
+The C64's bare `cia1` and `cia2` exist in the string API only (`set_breakpoints` and the
+playground): the description lists `cia1` and `cia2` with a register condition, and a VS Code filter
+that has a condition can't be set without one; the CIAs' interrupts are `irq` and `nmi` there.
 
 ## Snapshots
 

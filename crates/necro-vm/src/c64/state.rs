@@ -282,10 +282,12 @@ mod tests {
         assert!(s.contains(retired), "{s}");
         for key in [
             "\"vic\":{\"raster\":",
-            "\"mode\":\"standard text\",\"yscroll\":3,\"xscroll\":0,\"rows\":25,\"columns\":40,\"den\":true,\"bank\":0,",
+            "\"mode\":\"standard text\",\"yscroll\":3,\"xscroll\":0,\"rows\":25,\"columns\":40,\"den\":true,\
+             \"bank\":0,",
             "\"screen\":\"0400\",\"graphics\":\"1000\",\"graphics_rom\":true,",
             "\"sprites\":[{\"x\":0,\"y\":0,\"on\":true,",
-            "\"sid\":{\"voices\":[{\"freq\":\"0000\",\"hz\":0.00,\"pw\":\"000\",\"control\":\"41\",\"waveform\":\"pulse\",\"gate\":true,",
+            "\"sid\":{\"voices\":[{\"freq\":\"0000\",\"hz\":0.00,\"pw\":\"000\",\"control\":\"41\",\
+             \"waveform\":\"pulse\",\"gate\":true,",
             "\"cia1\":{\"pra\":",
             "\"tod\":\"1:00:00.",
             "\"vic_bank\":0}",

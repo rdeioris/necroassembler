@@ -82,6 +82,8 @@ pub enum Lane {
     Cia2,
     /// The C64's SID: register accesses, decoded, and the gates.
     Sid,
+    /// The C64's banking: the 6510's port and the VIC-II's bank.
+    Bank,
 }
 
 impl Lane {
@@ -134,6 +136,7 @@ impl Lane {
             Lane::Cia1 => "CIA 1".into(),
             Lane::Cia2 => "CIA 2".into(),
             Lane::Sid => "SID".into(),
+            Lane::Bank => "bank".into(),
         }
     }
     /// The lane of `lanes` called `s`.

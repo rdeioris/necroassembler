@@ -6,20 +6,26 @@
 //!   out the other points of a replayed window), decoded ("SCROLY = 1B: YSCROLL 3, 25 rows, display
 //!   on, standard text, compare bit 8 0"), and a point when an interrupt latch sets (the raster
 //!   compare, the sprite collisions).
-//! - `VIC DMA`: the VIC-II's fetch windows, **one run per window**: a badline's, from BA falling in
-//!   cycle 12 to its last c-access in cycle 54, and each sprite's, from BA falling 3 cycles before
-//!   its p-access to its last s-access. The access of every half-cycle (c, g, p, s, refresh,
-//!   idle) is in the state's `vic.access` at any cycle; a run per access would be two a cycle.
+//! - `VIC DMA`: **a run per stretch BA is held for one cause** (`Vic::stall`): a badline's c-accesses
+//!   (BA low from cycle 12 to 54), or sprite n's s-accesses (from 3 cycles before its p-access).
+//!   Where two sprites' windows overlap, BA goes to the sprite nearest its access, so a run of
+//!   several sprites in a row is cut where the cause changes. The access of every half-cycle (c,
+//!   g, p, s, refresh, idle) is in the state's `vic.access` at any cycle; a run per access would
+//!   be two a cycle.
 //! - `line`: a run per raster line (`visible`, or `vblank` outside `timing::VISIBLE_*`), its text
 //!   the line, the frame, whether it starts as a badline and the border's flip-flops.
-//! - `SID`: a point per CPU access to the SID ($D400-$D7FF), the writes decoded (the voice's
-//!   frequency in Hz, the waveform and gate, ADSR with the datasheet's times, the filter), and a
-//!   `gate` point when a voice's gate goes on or off.
+//! - `SID`: a point per CPU write to the SID ($D400-$D7FF), decoded (the voice's frequency in Hz,
+//!   the waveform and gate, ADSR with the datasheet's times, the filter), and a `gate` point when a
+//!   voice's gate goes on or off. Reads (OSC3 and ENV3 polled every frame or faster) aren't
+//!   recorded; `sidreg:NN` still stops on them.
 //! - `Audio`: drawn from the audio log, not the trace.
 //! - `CIA 1`, `CIA 2`: a point per register write and per read with a side effect (the TOD's
 //!   latch, the ICR; not a timer polled in a loop), decoded (the timers' control, the ICR, CIA 2's
 //!   VIC bank), timer underflows, and the /IRQ line going low (CIA 1's is the CPU's IRQ, CIA 2's
 //!   its NMI).
+//! - `bank`: a point when the 6510's port changes LORAM, HIRAM or CHAREN, or CIA 2 the VIC-II's
+//!   bank, with what the CPU then sees at $A000, $D000 and $E000 and the VIC-II's bank (the `bank`
+//!   breakpoint's text).
 //! - `pad`: CIA 1's port reads, with the joysticks and the keys down: how the program scans them.
 //!
 //! The texts are built only when the trace records; what the breakpoints need (`Happened`) is a few
@@ -49,6 +55,7 @@ pub fn lanes() -> Vec<Lane> {
         Lane::Audio,
         Lane::Cia1,
         Lane::Cia2,
+        Lane::Bank,
         Lane::Pad,
     ]
 }
@@ -112,6 +119,7 @@ pub struct Before {
     pub frame: u64,
     /// The last cycle's badline condition.
     pub badline: bool,
+    /// The VIC-II's interrupt latches ($D019 bits 0-3).
     pub irq_latch: u8,
     /// CIA 1's and CIA 2's /IRQ.
     pub cia_irq: [bool; 2],
@@ -128,6 +136,7 @@ fn gates(sid: &Sid) -> u8 {
 }
 
 impl Before {
+    /// What the bus is before the tick.
     pub fn of(bus: &Bus) -> Before {
         let vic = &bus.vic;
         Before {
@@ -198,6 +207,7 @@ pub struct Happened {
 }
 
 impl Happened {
+    /// What the tick did: `b` taken before it, `cpu` and `bus` after.
     pub fn of(b: &Before, cpu: &Mos6502, bus: &Bus) -> Happened {
         let access = (!cpu.stalled && cpu.last.kind != BusKind::Fetch).then_some(cpu.last);
         let io = access.is_some_and(|a| (0xD000..=0xDFFF).contains(&a.addr)) && bus.banking()[1] == Area::Io;
@@ -235,6 +245,13 @@ pub fn area_name(a: Area) -> &'static str {
         Area::Chargen => "CHARGEN",
         Area::Io => "I/O",
     }
+}
+
+/// The banking as the `bank` lane and breakpoint name it: what the CPU sees at $A000, $D000 and
+/// $E000, and the VIC-II's bank.
+pub fn bank_text(bus: &Bus) -> String {
+    let [a, d, e] = bus.banking().map(area_name);
+    format!("banking {a}, {d}, {e}; VIC bank {}", bus.vic_bank())
 }
 
 /// A raster line's kind: in the visible area (`timing::VISIBLE_*`) or in the vertical blank.
@@ -342,7 +359,6 @@ pub fn vic_read_text(reg: u8, v: u8, word: &str) -> String {
     let r = reg as usize & 0x3F;
     let name = VIC_REGS.get(r).copied().unwrap_or("unused");
     let what = match r {
-        0x11 | 0x12 => " (RASTER)".to_string(),
         0x19 => format!(": {}{}", flag_list(v & 15, &VIC_IRQS), if v & 0x80 != 0 { ", IRQ" } else { "" }),
         0x1E | 0x1F => format!(": sprites {}, cleared", sprite_list(v)),
         _ => String::new(),
@@ -406,18 +422,6 @@ pub fn sid_write_text(reg: u8, v: u8, sid: &Sid) -> String {
         }
     };
     format!("{name} = {v:02X}: {what}")
-}
-
-/// A SID register read, decoded.
-pub fn sid_read_text(reg: u8, v: u8, word: &str) -> String {
-    let r = reg as usize & 0x1F;
-    let what = match r {
-        0x19 | 0x1A => "no paddle",
-        0x1B => "voice 3's waveform",
-        0x1C => "voice 3's envelope",
-        _ => "the last write, fading",
-    };
-    format!("{} {word} = {v:02X}: {what}", SID_REGS.get(r).copied().unwrap_or("unused"))
 }
 
 /// The TOD's registers as a time: "1:00:00.0 AM".
@@ -582,13 +586,8 @@ pub fn trace(trace: &mut Trace, cycle: u64, m: &C64, b: &Before, h: &Happened) {
                     vic_read_text(r, a.value, word)
                 }
             }),
-            Chip::Sid(r) => trace.point(Lane::Sid, cycle, rw, || {
-                if write {
-                    sid_write_text(r, a.value, &bus.sid)
-                } else {
-                    sid_read_text(r, a.value, word)
-                }
-            }),
+            Chip::Sid(_) if !write => {}
+            Chip::Sid(r) => trace.point(Lane::Sid, cycle, rw, || sid_write_text(r, a.value, &bus.sid)),
             Chip::Cia(0, r @ (0 | 1)) if !write => trace.point(Lane::Pad, cycle, rw, || pad_text(r, a.value, bus)),
             Chip::Cia(n, r) => trace.point(if n == 0 { Lane::Cia1 } else { Lane::Cia2 }, cycle, rw, || {
                 if write {
@@ -600,12 +599,15 @@ pub fn trace(trace: &mut Trace, cycle: u64, m: &C64, b: &Before, h: &Happened) {
             Chip::Colour | Chip::Open => {}
         }
     }
+    if h.bank {
+        trace.point(Lane::Bank, cycle, "bank", || bank_text(bus));
+    }
     for i in 0..4 {
         if h.vic_irqs >> i & 1 != 0 {
             let enabled = if vic.regs[0x1A] >> i & 1 != 0 { "IRQ" } else { "masked" };
             let kind = if i == 0 { "raster" } else { "collision" };
             trace.point(Lane::Vic, cycle, kind, || match i {
-                0 => format!("raster interrupt, line {:03X} ({enabled})", vic.raster()),
+                0 => format!("raster interrupt, line {:03X} ({enabled})", vic.compare),
                 1 => format!("sprite-background collision: sprites {} ({enabled})", sprite_list(vic.md_collision)),
                 2 => format!("sprite-sprite collision: sprites {} ({enabled})", sprite_list(vic.mm_collision)),
                 _ => format!("light pen ({enabled})"),
@@ -646,11 +648,14 @@ mod tests {
     use crate::{Machine, Point};
 
     #[test]
-    fn twelve_lanes_with_distinct_names() {
+    fn thirteen_lanes_with_distinct_names() {
         let names: Vec<String> = lanes().iter().map(|l| l.name()).collect();
         assert_eq!(
             names,
-            ["6502", "bus", "stall", "IRQ", "VIC-II", "VIC DMA", "line", "SID", "Audio", "CIA 1", "CIA 2", "pad"]
+            [
+                "6502", "bus", "stall", "IRQ", "VIC-II", "VIC DMA", "line", "SID", "Audio", "CIA 1", "CIA 2", "bank",
+                "pad"
+            ]
         );
     }
 
@@ -779,6 +784,14 @@ mod tests {
         assert!(lines.iter().all(|r| r.1 - r.0 <= 62));
         assert!(lines.iter().any(|r| r.3.starts_with("line 033 (visible), frame ") && r.3.contains(", badline, ")));
         assert!(lines.iter().any(|r| r.2 == "vblank" && r.3.ends_with("border: main on, vertical on")));
+    }
+
+    #[test]
+    fn bank_changes_are_points() {
+        // LDA #$35; STA $01 (BASIC and KERNAL out); LDA #$02; STA $DD00 (VIC bank 1); STA $01 again; JMP *
+        let code = [0xA9, 0x35, 0x85, 0x01, 0xA9, 0x02, 0x8D, 0x00, 0xDD, 0xA9, 0x35, 0x85, 0x01, 0x4C, 0x0D, 0xC0];
+        let (_, t) = traced(&code, 60);
+        assert_eq!(texts(&t, Lane::Bank), ["banking RAM, I/O, RAM; VIC bank 0", "banking RAM, I/O, RAM; VIC bank 1"]);
     }
 
     #[test]

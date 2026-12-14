@@ -13,12 +13,13 @@
 //! - `underflow:1A` (`1B`, `2A`, `2B`): that CIA's timer underflows;
 //! - `bank`: the 6510's port changes LORAM, HIRAM or CHAREN, or CIA 2 the VIC-II's bank.
 
-use super::lanes::{area_name, flag_list, Chip, Happened, CIA_REGS, ICR_FLAGS, VIC_REGS};
+use super::lanes::{bank_text, flag_list, Chip, Happened, CIA_REGS, ICR_FLAGS, VIC_REGS};
 use super::sid::REG_NAMES as SID_REGS;
 use super::C64;
 use crate::mos6502::debug::{hex, CommonBreak};
 use crate::mos6502::Tick;
 
+/// A breakpoint, as `parse` reads it (see the module's doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Breakpoint {
     Common(CommonBreak),
@@ -39,8 +40,9 @@ pub enum Breakpoint {
 
 /// A register number: `max` at most, or an address in `base..=base + span` (its mirrors), masked.
 fn register(arg: &str, max: u16, base: u16, span: u16) -> Option<u8> {
+    let digits = arg.trim_start_matches("0x").trim_start_matches('$');
     match hex(arg).ok()? {
-        n if n <= max && arg.len() <= 2 => Some(n as u8),
+        n if n <= max && digits.len() <= 2 => Some(n as u8),
         a if (base..=base + span).contains(&a) => Some((a & max) as u8),
         _ => None,
     }
@@ -136,10 +138,7 @@ impl Breakpoint {
             }),
             Breakpoint::Underflow(c, t) => h.underflows[c as usize][t as usize]
                 .then(|| format!("CIA {} timer {} underflow", c + 1, ["A", "B"][t as usize])),
-            Breakpoint::Bank => h.bank.then(|| {
-                let [a, d, e] = m.bus.banking().map(area_name);
-                format!("banking {a}, {d}, {e}; VIC bank {}", m.bus.vic_bank())
-            }),
+            Breakpoint::Bank => h.bank.then(|| bank_text(&m.bus)),
         }
     }
 }
@@ -173,6 +172,10 @@ mod tests {
         assert_eq!(p("pc:C000"), Ok(Breakpoint::Common(CommonBreak::Pc(0xC000))));
         assert_eq!(p("vicreg:20"), Ok(Breakpoint::VicReg(0x20)));
         assert_eq!(p("vicreg:D060"), Ok(Breakpoint::VicReg(0x20)), "a mirror");
+        assert_eq!(p("vicreg:$20"), Ok(Breakpoint::VicReg(0x20)));
+        assert_eq!(p("vicreg:0x20"), Ok(Breakpoint::VicReg(0x20)));
+        assert_eq!(p("sidreg:$D418"), Ok(Breakpoint::SidReg(0x18)));
+        assert_eq!(p("cia2:$D"), Ok(Breakpoint::CiaReg(1, 13)));
         assert_eq!(p("raster:137"), Ok(Breakpoint::Raster(0x137)));
         assert_eq!(p("sidreg:D418"), Ok(Breakpoint::SidReg(0x18)));
         assert_eq!(p("sidreg:D438"), Ok(Breakpoint::SidReg(0x18)), "a mirror");
