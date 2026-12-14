@@ -37,10 +37,19 @@
 //! writes the picture as a 560x384 PPM (`apple2::render`, each line twice), the 48 KB of RAM, and
 //! the speaker's samples (one every 23 CPU cycles) as a 16-bit stereo 44 370 Hz WAV. --key types
 //! TEXT's characters (`\n` for RETURN), one every 4 frames from frame N of --key-frame (default 10).
+//!
+//!     necro-vm c64 FILE.PRG [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--kernal FILE]
+//!                           [--basic FILE] [--chargen FILE]
+//!
+//! Runs the Commodore 64 (PAL) from power-on with the PRG in its RAM (the stub KERNAL jumps to its
+//! SYS address or its load address; or Commodore's ROMs, when given) until N frames have ended
+//! (default 2), then writes the text screen as a PPM (a placeholder picture until the VIC-II draws
+//! the frame: `c64::vic::Vic::text_picture`) and the 64 KB of RAM.
 
 use necro_vm::atari2600::timing::{CPU_PER_LINE, LINES_NTSC};
 use necro_vm::apple2::Apple2;
 use necro_vm::atari2600::Atari2600;
+use necro_vm::c64::C64;
 use necro_vm::genesis::timing::{LINES, MCLK_PER_CPU, MCLK_PER_LINE};
 use necro_vm::genesis::Genesis;
 use necro_vm::nes::Nes;
@@ -255,8 +264,43 @@ fn apple2(args: &[String]) {
     }
 }
 
+fn c64(args: &[String]) {
+    const USAGE: &str = concat!(
+        "usage: necro-vm c64 FILE.PRG [--frames N] [--dump-frame OUT.PPM] [--ram FILE] ",
+        "[--kernal FILE] [--basic FILE] [--chargen FILE]"
+    );
+    let Some(file) = args.first() else { fail(USAGE) };
+    let opt = options(&args[1..]);
+    let read = |p: &str| std::fs::read(p).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    let frames: u64 =
+        opt.get("frames").map(|c| c.parse().unwrap_or_else(|_| fail("--frames: not a number"))).unwrap_or(2);
+    let [kernal, basic, chargen] = ["kernal", "basic", "chargen"].map(|n| opt.get(n).map(|p| read(p)));
+    let roms = necro_vm::c64::Roms { kernal: kernal.as_deref(), basic: basic.as_deref(), chargen: chargen.as_deref() };
+    let mut m = C64::new(&read(file), roms).unwrap_or_else(|e| fail(&e));
+    let mut trace = Trace::default();
+    while m.bus.vic.frame_count < frames {
+        m.tick(&mut trace);
+        if let Some(why) = m.halted() {
+            eprintln!("necro-vm: stopped at cycle {}: {why}", m.cycle());
+            break;
+        }
+    }
+    if let Some(p) = opt.get("dump-frame") {
+        use necro_vm::c64::timing::{TEXT_HEIGHT, TEXT_WIDTH};
+        let mut out = format!("P6 {TEXT_WIDTH} {TEXT_HEIGHT} 255\n").into_bytes();
+        out.extend(m.picture());
+        std::fs::write(p, out).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("ram") {
+        std::fs::write(p, m.bus.mem.ram.bytes()).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("c64") {
+        return c64(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("apple2") {
         return apple2(&args[1..]);
     }

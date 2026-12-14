@@ -4,6 +4,7 @@
 
 pub mod apple2;
 pub mod atari2600;
+pub mod c64;
 pub mod chips;
 pub mod component;
 pub mod genesis;
