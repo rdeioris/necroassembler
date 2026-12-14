@@ -45,7 +45,8 @@ fn run(name: &str, frames: u64) -> C64 {
 ///   ball in the middle;
 /// - raster.s: the three bars of colour lines across the blank screen's border;
 /// - sid.s: the title on a black screen and border (ENV3 reads 0 until the SID has voices);
-/// - sprites.s: the screen as the program leaves it, without sprites (the VIC-II has none yet);
+/// - sprites.s: the eight balls on the circle in their colours, sprites 0 (red) and 7 (white)
+///   twice as wide and tall, sprite 5 (light green) over sprite 7 where they cross;
 /// - text.s: the title, the coloured lines, the 256 screen codes in their two halves and the two
 ///   captions, in their colours, on dark grey in a black border.
 const AFTER_60_FRAMES: [(&str, u64); 7] = [
@@ -54,7 +55,7 @@ const AFTER_60_FRAMES: [(&str, u64); 7] = [
     ("input.s", 13295262886721423068),
     ("raster.s", 10399648467689713818),
     ("sid.s", 6710185127712974519),
-    ("sprites.s", 9247170616082198898),
+    ("sprites.s", 1715633131880549787),
     ("text.s", 4956516244788571668),
 ];
 

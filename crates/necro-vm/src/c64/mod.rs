@@ -530,6 +530,30 @@ pub(crate) mod tests {
         assert!(badlines.iter().any(|&n| n < 43), "{badlines:?}");
     }
 
+    /// The cycles a sprite's DMA takes from a CPU that only reads, per line: BA low from 3 cycles
+    /// before its p-access to the cycle after (Bauer §3.6.3's diagrams), so 5 for one sprite and 2
+    /// more for the next one's when they follow each other (sprites 0-2 in cycles 55-63, 3-7 in
+    /// 61-10); 19 for all 8.
+    #[test]
+    fn sprite_dma_takes_its_cycles_from_a_reading_cpu() {
+        for (enabled, per_line) in [(0x01, 5), (0x02, 5), (0x80, 5), (0x03, 7), (0x07, 9), (0x05, 9), (0x09, 10), (0xFF, 19)] {
+            let mut m = C64::new(&prg(&[0x78, 0xAD, 0x00, 0xC1, 0x4C, 0x01, 0xC0]), Roms::default()).unwrap();
+            to_program(&mut m);
+            // no badlines (DEN off); the enabled sprites at Y $80
+            m.bus.vic.write(0x11, 0x0B);
+            for n in 0..8 {
+                m.bus.vic.write(2 * n + 1, 0x80);
+            }
+            m.bus.vic.write(0x15, enabled);
+            let mut t = Trace::default();
+            while m.bus.vic.line != 0x100 {
+                m.tick(&mut t);
+            }
+            let per_frame: u32 = stalls_per_line(&mut m).iter().sum();
+            assert_eq!(per_frame, 21 * per_line, "sprites {enabled:08b}");
+        }
+    }
+
     #[test]
     fn the_raster_irq_reaches_the_cpu() {
         // SEI; no CIA IRQ; raster line $80; its IRQ on; CINV = handler; CLI; JMP *

@@ -90,6 +90,7 @@ impl Vic {
                 self.rc = (self.rc + 1) & 7;
             }
         }
+        self.sprite_checks(c);
         if c == BORDER_CYCLE {
             let d011 = self.regs[0x11];
             self.border.cycle63(self.line, d011 & 0x08 != 0, d011 & 0x10 != 0);
@@ -165,37 +166,17 @@ impl Vic {
         let delay = GFX_DELAY + (d016 & 7) as u16;
         let border = self.regs[0x20] & 15;
         let x0 = (FIRST_X + (self.cycle as u16 - 1) * 8) % X_WRAP;
+        let live = self.sprites_live();
         let mut out = [0u8; 8];
         for (i, o) in out.iter_mut().enumerate() {
             let x = (x0 + i as u16) % X_WRAP;
             self.border.pixel(x, self.line, csel, rsel, den);
             // the vertical flip-flop makes the sequencer's output the background
             let g = if self.border.vertical { bg[0] } else { self.pipe.out(i, delay) };
-            let p = self.sprite_pixel(x, g & 15, g & FG != 0);
+            let p = if live { self.sprite_pixel(x, g & 15, g & FG != 0) } else { g & 15 };
             *o = if self.border.main { border } else { p };
         }
         self.pipe.advance();
         self.frame.write_slice(self.line as usize * FRAME_WIDTH + (self.cycle as usize - 1) * 8, &out);
-    }
-
-    // The sprites' hooks (no sprite DMA yet).
-
-    /// The sprite holding BA in cycle `c`, if any.
-    fn sprite_ba(&self, _c: u8) -> Stall {
-        Stall::None
-    }
-
-    /// A sprite's second s-access, in phase 1 of cycle `c`.
-    fn sprite_phase1(&mut self, _mem: &Memory, _bank: u8, _c: u8) -> Option<(Access, u8)> {
-        None
-    }
-
-    /// The sprites' first and third s-accesses, in phase 2 of cycle `c`.
-    fn sprite_phase2(&mut self, _mem: &Memory, _bank: u8, _c: u8, _aec: bool) {}
-
-    /// The pixel at X `x` over the graphics' colour `g` (`fg`: a foreground pixel).
-    #[inline]
-    fn sprite_pixel(&mut self, _x: u16, g: u8, _fg: bool) -> u8 {
-        g
     }
 }

@@ -110,7 +110,7 @@ pub fn pixels(mode: u8, g: u8, cdata: u16, bg: [u8; 4], out: &mut [u8; 8]) {
 
 /// The delay line between the sequencer and the output: 32 pixels, written 8 a cycle at `at` and
 /// read `GFX_DELAY` + XSCROLL behind.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pipeline {
     pub ring: [u8; 32],
     pub at: u8,
@@ -118,7 +118,7 @@ pub struct Pipeline {
 
 impl Pipeline {
     pub fn new() -> Pipeline {
-        Pipeline { ring: [0; 32], at: 0 }
+        Pipeline::default()
     }
 
     /// Puts a cycle's 8 pixels in.
@@ -197,7 +197,7 @@ mod tests {
         // $D018 = $14: characters at $1000; code $41, RC 3
         assert_eq!(g_address(0, 0x14, 0x0141, 0, 3), 0x1000 + 0x41 * 8 + 3);
         // ECM: bits 9 and 10 low (code bits 6-7)
-        assert_eq!(g_address(4, 0x14, 0x01C1, 0, 3), 0x1000 + 0x01 * 8 + 3);
+        assert_eq!(g_address(4, 0x14, 0x01C1, 0, 3), 0x1000 + 8 + 3, "code $01's glyph");
         // bitmap at $2000: VC 41, RC 2
         assert_eq!(g_address(2, 0x18, 0, 41, 2), 0x2000 + 41 * 8 + 2);
         assert_eq!(g_address(6, 0x18, 0, 41, 2), (0x2000 + 41 * 8 + 2) & 0x39FF);

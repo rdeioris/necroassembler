@@ -10,14 +10,15 @@
 //!   writes finish), then the raster compare, and the beam moves on.
 //!
 //! The parts: `sequencer` (the cycle table, badlines, BA and AEC, VC/VCBASE/RC/VMLI, display and
-//! idle state), `graphics` (the modes and the delay line) and `border` (the two flip-flops). The
-//! sprites' p-accesses are made; their DMA and pixels are hooks in `sequencer` for now. The
-//! constants are in `timing`, cycles in Bauer's numbering, 1 to 63.
+//! idle state), `graphics` (the modes and the delay line), `border` (the two flip-flops) and
+//! `sprites` (their DMA, pixels, priorities and collisions). The constants are in `timing`, cycles
+//! in Bauer's numbering, 1 to 63.
 //!
 //! **The registers** ($D000-$D02E, mirrored every 64 bytes; Bauer §3.2): unused bits read 1
 //! ($D016 bits 6-7, $D018 bit 0, $D019 bits 4-6, $D01A bits 4-7, the colours' bits 4-7, and all
 //! of $D02F-$D03F). $D011 bit 7 and $D012 read RASTER and write the compare line. $D019 reads the
 //! interrupt latches with bit 7 set while one is enabled (the IRQ line); writing 1s clears them.
+//! $D01E and $D01F read the collisions and clear them.
 //! **The raster IRQ** latches when RASTER equals the compare line in a line's first cycle (line
 //! 0: its second, when RASTER goes from 311 to 0). **The light pen** isn't connected: $D013 and
 //! $D014 read 0 and its latch never sets (on the machine, joystick 1's fire button pulls it too;
@@ -29,12 +30,14 @@
 pub mod border;
 pub mod graphics;
 pub mod sequencer;
+pub mod sprites;
 
 use super::bus::Memory;
 use super::timing::{FRAME_HEIGHT, FRAME_WIDTH, LINES, RASTER_IRQ_CYCLE, RASTER_IRQ_CYCLE_LINE0};
 use crate::{Component, PagedMem, Reader, Writer};
 use border::Border;
 use graphics::Pipeline;
+use sprites::Sprite;
 
 /// The 16 colours as RGB: Philip "Pepto" Timmermann's published measurements of a PAL 6569.
 pub const PALETTE: [[u8; 3]; 16] = [
@@ -164,6 +167,10 @@ pub struct Vic {
     pub refresh: u8,
     /// The sprites' pointers, as the p-accesses read them.
     pub pointers: [u8; 8],
+    pub sprites: [Sprite; 8],
+    /// The collision registers: sprite-sprite ($D01E) and sprite-background ($D01F).
+    pub mm_collision: u8,
+    pub md_collision: u8,
     pub border: Border,
     pub pipe: Pipeline,
     /// This cycle's accesses, phase 1 and phase 2.
@@ -201,6 +208,9 @@ impl Vic {
             stall: Stall::None,
             refresh: 0xFF,
             pointers: [0; 8],
+            sprites: [Sprite::default(); 8],
+            mm_collision: 0,
+            md_collision: 0,
             border: Border::new(),
             pipe: Pipeline::new(),
             access: [Access::None; 2],
@@ -246,14 +256,22 @@ impl Vic {
             0x12 => self.raster() as u8,
             0x13 | 0x14 => 0,
             0x19 => self.irq_latch | (self.irq() as u8) << 7,
-            0x1E | 0x1F => 0,
+            0x1E => self.mm_collision,
+            0x1F => self.md_collision,
             _ => self.regs[r],
         };
         v | unused_bits(r)
     }
 
+    /// A read: the collision registers clear.
     pub fn read(&mut self, reg: u8) -> u8 {
-        self.peek(reg)
+        let v = self.peek(reg);
+        match reg & 0x3F {
+            0x1E => self.mm_collision = 0,
+            0x1F => self.md_collision = 0,
+            _ => {}
+        }
+        v
     }
 
     pub fn write(&mut self, reg: u8, v: u8) {
@@ -339,6 +357,11 @@ impl Component for Vic {
         w.u8(n);
         w.u8(self.refresh);
         w.bytes(&self.pointers);
+        for s in &self.sprites {
+            s.save(w);
+        }
+        w.u8(self.mm_collision);
+        w.u8(self.md_collision);
         self.border.save(w);
         self.pipe.save(w);
         self.access[0].save(w);
@@ -371,6 +394,11 @@ impl Component for Vic {
         };
         self.refresh = r.u8();
         self.pointers.copy_from_slice(r.bytes());
+        for s in self.sprites.iter_mut() {
+            s.restore(r);
+        }
+        self.mm_collision = r.u8();
+        self.md_collision = r.u8();
         self.border.restore(r);
         self.pipe.restore(r);
         self.access = [Access::restore(r), Access::restore(r)];
@@ -415,7 +443,7 @@ mod tests {
 
     /// A bus with the VIC set up as the KERNAL leaves it, characters in RAM at $3000 and the given
     /// $D011 and $D016, after two frames.
-    fn screen(d011: u8, d016: u8, setup: impl Fn(&mut Bus)) -> Bus {
+    pub(crate) fn screen(d011: u8, d016: u8, setup: impl Fn(&mut Bus)) -> Bus {
         let mut b = bus();
         for (r, v) in [(0x11, d011), (0x16, d016), (0x18, 0x1C), (0x20, 14), (0x21, 6), (0x22, 7), (0x23, 8), (0x24, 9)]
         {
@@ -623,6 +651,6 @@ mod tests {
         b.after_cpu();
         run_to(&mut b, 0x10, 11);
         b.before_cpu();
-        assert_eq!(b.vic.access[0], Access::Refresh(0x3F00 | 0xFF - 5 * 0x10));
+        assert_eq!(b.vic.access[0], Access::Refresh(0x3F00 | (0xFF - 5 * 0x10)));
     }
 }

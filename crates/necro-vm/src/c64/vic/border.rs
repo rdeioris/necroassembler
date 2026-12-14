@@ -28,6 +28,12 @@ pub struct Border {
     pub vertical: bool,
 }
 
+impl Default for Border {
+    fn default() -> Self {
+        Border::new()
+    }
+}
+
 impl Border {
     /// At power-on both are set (ESTIMATE: Bauer doesn't say; the first frame's top resets them).
     pub fn new() -> Border {
