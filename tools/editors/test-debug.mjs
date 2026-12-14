@@ -874,10 +874,11 @@ test("engine (2600): the console switches are set from the cursor on", async () 
   assertEqual(parseInt(s.snapshot({}).state.input.switches, 16), 4);
 });
 
-test("engine (Apple II, C64): keys are typed only while running, one a chunk", async () => {
+test("engine (Apple II, C64): keys are typed while running, one a chunk; paused, they wait", async () => {
   const a = mosEngine("apple2");
   await a.launch();
-  assertEqual(a.s.typeKeys({ list: [[0, 0xC1]] }), false, "paused: nothing typed");
+  assertEqual(a.s.typeKeys({ list: [[0, 0xC1]] }), true, "paused: queued for the run");
+  assertEqual(a.s.typed.length, 1, "waiting");
   let running = a.s.continue();
   await sleep(20);
   assertEqual(a.s.typeKeys({ list: [[0, 0xC1]] }), true);
@@ -897,6 +898,13 @@ test("engine (Apple II, C64): keys are typed only while running, one a chunk", a
   c.s.pause();
   await running;
   assertEqual(c.s.snapshot({}).state.input.keys.length, 1, "the key held in the matrix");
+  // let go while paused (after a breakpoint, say): it reaches the machine when it runs again
+  c.s.typeKeys({ list: keyOf({ code: "KeyA" }, false) });
+  running = c.s.continue();
+  await sleep(100);
+  c.s.pause();
+  await running;
+  assertEqual(c.s.snapshot({}).state.input.keys, [], "A let go");
 });
 
 test("adapter (6502 machines): launch, the filters, a breakpoint's stop, scopes and a step over a JSR", async () => {

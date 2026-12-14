@@ -81,7 +81,7 @@ const desktop = createDesktop({
   root: $("desktop"), panels: PANELS, context: panelContext, storage: localStorage,
   toast: (msg) => toast(msg),
   // keys pressed in a detached window go to the page's shortcuts too
-  keys: { down: (e) => onKey(e), up: (e) => onKeyUp(e), blur: () => session?.pad.release() },
+  keys: { down: (e) => onKey(e), up: (e) => onKeyUp(e), blur: () => session?.releaseKeys() },
 });
 // The layout is restored (desktop.start) once WASM, the tools and the target are ready, near the end
 // of this file: a restored tool or reference tab needs them. `editor` is set just before.
@@ -607,19 +607,24 @@ $("dbgbios").onchange = () => {
 // Keys while debugging: ←/→ step by instruction, Shift+←/→ by cycle, F5 runs or stops, F9 sets
 // or clears a breakpoint on the caret's line. While it runs, the pad's keys (web/pad.js) press
 // port 1's pad instead, and on a machine with a keyboard the keys typed into its Keyboard window
-// or its picture go to it; not while the timeline is dragged (Shift selects there). Letting go of
-// a key always reaches the machine, wherever the focus went.
+// or its picture (an element of the class `dbg-keys`, never the editor) go to its keyboard
+// (desc.keyOf); not while the timeline is dragged (Shift selects there). The session remembers
+// where each key went down, so it goes up there, wherever the focus is by then (session.keyDown,
+// keyUp).
+const typingTo = (e) => !!e.target.closest?.(".dbg-keys");
 function onKey(e) {
   const S = session;
   if (!S) return;
-  // the browser's own shortcuts; a modifier pressed on its own may be a machine's key (the C64's
-  // fire button is Ctrl)
-  if ((e.ctrlKey || e.altKey || e.metaKey) && !/^(Control|Alt|Meta)/.test(e.code)) return;
+  // the browser's own shortcuts, but not Ctrl with a key the machine takes while it runs (the
+  // C64's fire button is Ctrl; the Apple II types Ctrl+A-Z); a modifier on its own may be a
+  // machine's key
+  const modifier = /^(Control|Alt|Meta)/.test(e.code);
+  if ((e.altKey || e.metaKey) && !modifier) return;
+  if (e.ctrlKey && !modifier && !S.takesKey(e, typingTo(e))) return;
   // (by selector, not instanceof: the key may come from a detached window, a document of its own)
   if (e.target !== editor.ta && e.target.closest?.("input, select, textarea, [contenteditable]")) return;
   if (S.dragging) return;
-  if (typing(e, true)) return;
-  if (S.running && e.key !== "F5" && S.pad.key(e.code, true)) {
+  if (e.key !== "F5" && S.keyDown(e, typingTo(e))) {
     e.preventDefault();
     return;
   }
@@ -636,24 +641,11 @@ function onKey(e) {
   }
 }
 function onKeyUp(e) {
-  if (session?.running && !typing(e, false)) session.pad.key(e.code, false);
-}
-// A machine with a keyboard (its description's keyOf) takes the keys typed while it runs into an
-// element of the class `dbg-keys` (the Keyboard window's box, the picture; never the editor),
-// before its pad: true if it took this one. Elsewhere the pad has them (the C64's arrows are the
-// joystick there). A key let go is the machine's wherever the focus is now, so none stays held.
-function typing(e, down) {
-  const S = session;
-  if (!S?.running || !S.desc.keyOf || e.key === "F5" || (down && !e.target.closest?.(".dbg-keys"))) return false;
-  const inputs = S.desc.keyOf(e, down);
-  if (!inputs) return false;
-  e.preventDefault();
-  S.typeKeys(inputs);
-  return true;
+  if (session?.keyUp(e)) e.preventDefault();
 }
 document.addEventListener("keydown", onKey);
 document.addEventListener("keyup", onKeyUp);
-window.addEventListener("blur", () => session?.pad.release());
+window.addEventListener("blur", () => session?.releaseKeys());
 $("download").onclick = download;
 editor.ta.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); run(); }

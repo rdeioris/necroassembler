@@ -209,10 +209,10 @@ export class Session {
     this.d.input(port >>> 0, value >>> 0);
   }
 
-  /** Keys typed while running (the Apple II's, the C64's): `list` is the inputs ([port, value])
-   *  a key event makes, sent one a chunk from the next. False (and nothing sent) when paused. */
+  /** Keys typed (the Apple II's, the C64's): `list` is the inputs ([port, value]) a key event
+   *  makes, sent one a chunk from the next. Paused (a key let go after a breakpoint), they wait
+   *  for the next run, so no key stays held. */
   typeKeys({ list = [] } = {}) {
-    if (!this.running) return false;
     this.typed.push(...list);
     return true;
   }
@@ -369,19 +369,17 @@ export class Session {
     return this.running;
   }
 
+  /** The keys still to type when it stops wait for the next run: a release among them must reach
+   *  the machine. */
   async _runLoop() {
     this.paused = false;
-    try {
-      for (;;) {
-        if (this.typed.length) this.d.input(...this.typed.shift());
-        const r = JSON.parse(this.d.run(this.desc.chunk));
-        if (r.stop) return r.stop;
-        this.emit("status", this.status());
-        await tick();
-        if (this.paused) return { kind: "pause" };
-      }
-    } finally {
-      this.typed.length = 0;
+    for (;;) {
+      if (this.typed.length) this.d.input(...this.typed.shift());
+      const r = JSON.parse(this.d.run(this.desc.chunk));
+      if (r.stop) return r.stop;
+      this.emit("status", this.status());
+      await tick();
+      if (this.paused) return { kind: "pause" };
     }
   }
 

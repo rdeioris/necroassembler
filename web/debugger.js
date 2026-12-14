@@ -107,8 +107,12 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   // what setInput sent paused, by port: { cycle, value }, shown until the cursor moves
   const inputAt = new Map();
   // the typed keys' inputs ([port, value]) waiting for their frame: one a frame, so each reaches
-  // the machine on a cycle of its own (an input replaces those after it on its port and cycle)
+  // the machine on a cycle of its own (an input replaces those after it on its port and cycle).
+  // Stopping keeps them: a key let go then reaches the machine when it runs again.
   const typed = [];
+  // the keys down while running, by KeyboardEvent.code: "pad", or (a key typed to the machine's
+  // keyboard) the inputs that let it go. A key goes back up where it went down.
+  const keysDown = new Map();
   const queued = [];
   let dbg = null, running = false, prev = null, tempLine = null, lastSearch = null, padAt = null;
   // the breakpoints windows add (the SPU's boxes, the Z80's lines...), by window
@@ -160,6 +164,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     padAt = null;
     inputAt.clear();
     typed.length = 0;
+    keysDown.clear();
     dbg?.free();
     dbg = null;
     prev = null; // a load that fails leaves nothing of the program before
@@ -239,8 +244,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   }
 
   function stop() {
-    pad.release();
-    typed.length = 0;
+    releaseKeys();
     if (!running) return;
     running = false;
     generation++;
@@ -328,6 +332,52 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     return true;
   }
 
+  /** A key pressed (`e` a KeyboardEvent; `typing`, the focus is where the machine's keyboard takes
+   * keys: web/app.js): while running, a typed key's inputs (`desc.keyOf`) when typing and the
+   * machine has one, else the pad's button. True when the machine took it. Shift doesn't press the
+   * pad while the pointer is over the timeline (Shift+drag selects there). */
+  function keyDown(e, typing) {
+    if (!running || !dbg) return false;
+    const was = keysDown.get(e.code);
+    if (was === "pad") return true;
+    if (was) { // the key repeating
+      typed.push(...(desc.keyOf(e, true) ?? []));
+      return true;
+    }
+    if (api.timelineHover && /^Shift/.test(e.code)) return false;
+    const inputs = typing ? desc.keyOf?.(e, true) : null;
+    if (inputs) {
+      keysDown.set(e.code, desc.keyOf(e, false) ?? []);
+      typed.push(...inputs);
+      return true;
+    }
+    if (!pad.key(e.code, true)) return false;
+    keysDown.set(e.code, "pad");
+    return true;
+  }
+
+  /** Whether keyDown would take this key (to let it past the browser's Ctrl shortcuts). */
+  const takesKey = (e, typing) => running && !!dbg && (keysDown.has(e.code) || pad.has(e.code) || (typing && !!desc.keyOf?.(e, true)));
+
+  /** A key let go: where it went down. Paused, a typed key's release waits for the next run. True
+   * when it was the machine's. */
+  function keyUp(e) {
+    const was = keysDown.get(e.code);
+    if (!was) return false;
+    keysDown.delete(e.code);
+    if (was === "pad") pad.key(e.code, false);
+    else typed.push(...was);
+    return true;
+  }
+
+  /** Lets go of every key down (the window lost the focus, the run stopped): the pad's at once,
+   * the typed ones' releases queued for the next frame of a run. */
+  function releaseKeys() {
+    pad.release();
+    for (const was of keysDown.values()) if (was !== "pad") typed.push(...was);
+    keysDown.clear();
+  }
+
   /** Sets input port `port` to `value` from the cursor on (a console switch, say), `text` saying
    * what it is now: running, from where the machine is; paused, at the cursor, what was recorded
    * after it being gone. */
@@ -391,11 +441,13 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     emit("running", false);
   }
 
-  return {
+  const api = {
     target, desc, lanes, pad, sampling,
     /** True while the timeline is being dragged: the keys pressed then (Shift, to select) don't
      *  reach the pad or the keyboard (web/app.js). */
     dragging: false,
+    /** True while the pointer is over the timeline: Shift doesn't press the pad (keyDown). */
+    timelineHover: false,
     get dbg() { return dbg; },
     get state() { return prev; },
     get running() { return running; },
@@ -412,11 +464,12 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), audio, audioRange, play, refresh, close,
     padShown: (s) => (padAt?.cycle === s.cycle ? padAt.held : padOf(s)),
     setInput: guarded(setInput),
-    typeKeys,
+    typeKeys, keyDown, keyUp, takesKey, releaseKeys,
     /** Port `port`'s value for the state `s`, as the state gives it (`value`) or as setInput
      *  just set it at the cursor. */
     inputShown: (port, s, value) => (inputAt.get(port)?.cycle === s.cycle ? inputAt.get(port).value : value),
     stepInstr: (n) => step((d) => d.step_instr(n)),
     stepCycle: (n) => step((d) => d.step_cycle(n)),
   };
+  return api;
 }

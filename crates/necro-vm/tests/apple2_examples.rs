@@ -79,6 +79,25 @@ fn every_example_runs_60_frames_to_its_recorded_ram_and_frame() {
     assert!(wrong.is_empty(), "hashes changed:\n{}", wrong.join("\n"));
 }
 
+/// The pictures web/apple2-view.js colours, pinned as its test computes them: 40 frames' cycles
+/// (17,030 each) in, `render::rgb`'s RGB hashed h = h * 31 + c.
+#[test]
+fn the_playgrounds_pictures_are_pinned() {
+    use necro_vm::apple2::render;
+    use necro_vm::chips::font;
+    for (name, want) in [("hires.s", 4288652784u32), ("lores.s", 2465649252), ("text.s", 3955135840)] {
+        let bin = assemble_for("apple2", &format!("examples/apple2/{name}"));
+        let mut m = Apple2::new(&bin, None, None).unwrap();
+        let mut t = Trace::default();
+        while m.cycle() < 17_030 * 40 {
+            m.tick(&mut t);
+        }
+        let px = render::rgb(m.bus.video.frame.bytes(), &|c, r| font::glyph(render::ascii(c))[r]);
+        let h = px.iter().fold(0u32, |h, &c| h.wrapping_mul(31).wrapping_add(c as u32));
+        assert_eq!(h, want, "{name}");
+    }
+}
+
 /// keyboard.s echoes what is typed and shows the last key's code.
 #[test]
 fn keyboard_echoes_the_keys() {

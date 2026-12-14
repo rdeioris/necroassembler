@@ -61,6 +61,13 @@ test("apple2 view: lo-res blocks show their colour (render.rs's test)", () => {
   f[MODE_OFFSET + 5] = MODE_GRAPHICS;
   const px = frameRgba(f);
   assertEqual([...px.slice((5 * DOTS + 5) * 4, (5 * DOTS + 5) * 4 + 3)], PALETTE[9], "orange on line 5");
+  // drawn again into the same output: an unchanged frame isn't recoloured, a changed one is
+  px.fill(7);
+  frameRgba(Uint8Array.from(f), undefined, px);
+  assertEqual(px[0], 7, "unchanged: left alone");
+  f[5 * COLUMNS] = 0x10;
+  frameRgba(f, undefined, px);
+  assertEqual([...px.slice((5 * DOTS + 5) * 4, (5 * DOTS + 5) * 4 + 3)], PALETTE[1], "changed: redrawn (magenta)");
 });
 
 test("apple2 view: hi-res lone dots are the four colours and pairs white (render.rs's test)", () => {
@@ -116,13 +123,19 @@ test("apple2 view: the pages' addresses, and a page read from memory", () => {
 });
 
 test("apple2 keyboard: typed keys are upper case ASCII, RETURN $0D", () => {
-  assertEqual(["a", "A", "1", " ", "Enter", "ArrowLeft", "ArrowRight", "Escape", "Shift", "F1"].map(asciiOf),
+  assertEqual(["a", "A", "1", " ", "Enter", "ArrowLeft", "ArrowRight", "Escape", "Shift", "F1"].map((k) => asciiOf(k)),
     [0x41, 0x41, 0x31, 0x20, 0x0D, 0x08, 0x15, 0x1B, null, null], "keys");
+  assertEqual(["]", "^", "@", "[", "\\", "_", "`", "{", "|", "}", "~", "Tab"].map((k) => asciiOf(k)),
+    [0x5D, 0x5E, 0x40, null, null, null, null, null, null, null, null, null], "only what the II+ keyboard has");
+  assertEqual([asciiOf("a", true), asciiOf("Z", true), asciiOf("1", true)], [0x01, 0x1A, null], "Ctrl+A-Z");
+  assertEqual(keyOf({ key: "g", ctrlKey: true }, true), [[0, 0x07]], "Ctrl+G is BEL");
   assertEqual(keyOf({ key: "q" }, true), [[0, 0x51]], "a press is input(0, ascii)");
   assertEqual(keyOf({ key: "q" }, false), [], "letting go sends nothing");
   assertEqual(keyOf({ key: "F2" }, true), null, "a key the Apple hasn't");
   const p = padInput("apple2");
   assert(!p.key("ArrowUp", true) && p.held() === 0, "no pad");
+  const gamepad = { buttons: Array.from({ length: 16 }, () => ({ pressed: true, value: 1 })), axes: [-1, -1] };
+  assertEqual(p.held([gamepad]), 0, "a gamepad connected holds nothing, and doesn't throw");
 });
 
 test("apple2 view: kinds, menus, stop windows and layout", () => {

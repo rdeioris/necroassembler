@@ -178,7 +178,7 @@ function onSnapshot(msg) {
   running = !!msg.running;
   if (running !== was) for (const p of Object.values(webPanels)) p.emit("running", running);
   if (running && !was) lastHeld = pad.held(gamepads());
-  if (!running && was) pad.release();
+  if (!running && was) releaseKeys();
   let v = view;
   if (running) {
     // running, the view keeps its width and moves so the cursor stays inside (at most once a
@@ -360,17 +360,40 @@ $("dbgpad").addEventListener("pointercancel", padUp);
 // While it runs, the keys press port 1's pad; on a machine with a keyboard (its description's
 // keyOf), those typed into an element of the class `dbg-keys` (the Keyboard window's box, the
 // picture) go to it instead, one input a frame (the engine's typeKeys). Not while the timeline is
-// dragged: Shift selects there. A key let go goes where its press went (the keyboard or the pad),
-// wherever the focus is now, so none stays held.
-const keyWent = new Map(); // KeyboardEvent.code -> "keys" or "pad"
+// dragged, and Shift not while the pointer is over it: Shift+drag selects there (Shift is the
+// NES's Select). A key let go goes where its press went (the keyboard or the pad), wherever the
+// focus is now; the typed keys still down are let go when the run stops or the panel loses the
+// focus, their releases queued for the next run, so none stays held (web/app.js and
+// web/debugger.js do the same).
+const keyWent = new Map(); // KeyboardEvent.code -> "pad", or the inputs that let a typed key go
+let overTimeline = false;
+const typingTo = (e) => !!e.target.closest?.(".dbg-keys");
+const live = () => running && !ended;
+/** Whether the machine takes this key while it runs: Ctrl with it isn't VS Code's then (the C64's
+ *  fire is Ctrl; the Apple II types Ctrl+A-Z). */
+const takesKey = (e) => live() && (keyWent.has(e.code) || (has("pad") && pad.has(e.code)) || (typingTo(e) && !!machine?.keyOf?.(e, true)));
 document.addEventListener("keydown", (e) => {
-  // VS Code's own shortcuts; a modifier pressed on its own may be a machine's key (the C64's
-  // fire button is Ctrl)
-  if ((e.ctrlKey || e.altKey || e.metaKey) && !/^(Control|Alt|Meta)/.test(e.code)) return;
+  // VS Code's own shortcuts; a modifier pressed on its own may be a machine's key
+  const modifier = /^(Control|Alt|Meta)/.test(e.code);
+  if ((e.altKey || e.metaKey) && !modifier) return;
+  if (e.ctrlKey && !modifier && !takesKey(e)) return;
   if (e.target.closest?.("input, select, textarea, [contenteditable]")) return;
-  if (drag) return;
-  if (typing(e, true)) return void keyWent.set(e.code, "keys");
-  if (running && !ended && has("pad") && pad.key(e.code, true)) {
+  if (drag || !live()) return;
+  const went = keyWent.get(e.code);
+  if (went === "pad") return void e.preventDefault();
+  if (went) { // the key repeating
+    e.preventDefault();
+    const list = machine.keyOf(e, true) ?? [];
+    if (list.length) post({ type: "keys", list });
+    return;
+  }
+  if (overTimeline && /^Shift/.test(e.code)) return;
+  const list = typingTo(e) ? machine?.keyOf?.(e, true) : null;
+  if (list) {
+    e.preventDefault();
+    keyWent.set(e.code, machine.keyOf(e, false) ?? []);
+    if (list.length) post({ type: "keys", list });
+  } else if (has("pad") && pad.key(e.code, true)) {
     keyWent.set(e.code, "pad");
     e.preventDefault();
     sendPad();
@@ -378,23 +401,23 @@ document.addEventListener("keydown", (e) => {
 });
 document.addEventListener("keyup", (e) => {
   const went = keyWent.get(e.code);
+  if (!went) return;
   keyWent.delete(e.code);
-  if (went === "keys") return void typing(e, false);
-  if (pad.key(e.code, false)) sendPad();
-});
-/** A key for the machine's keyboard: true if it took it. */
-function typing(e, down) {
-  if (!running || ended || !machine?.keyOf || (down && !e.target.closest?.(".dbg-keys"))) return false;
-  const list = machine.keyOf(e, down);
-  if (!list) return false;
   e.preventDefault();
-  if (list.length) post({ type: "keys", list });
-  return true;
-}
-window.addEventListener("blur", () => {
-  pad.release();
-  keyWent.clear();
+  if (went !== "pad") {
+    if (went.length) post({ type: "keys", list: went });
+  } else if (pad.key(e.code, false)) sendPad();
 });
+/** Lets go of every key down: the pad's at once, the typed ones' releases queued for the next
+ *  frame of a run. */
+function releaseKeys() {
+  pad.release();
+  sendPad();
+  const list = [...keyWent.values()].filter((w) => w !== "pad").flat();
+  keyWent.clear();
+  if (list.length && !ended) post({ type: "keys", list });
+}
+window.addEventListener("blur", releaseKeys);
 
 // The console switches: a click flips one from the cursor on; RESET and SELECT, held while
 // running, are pressed only as long as the click. Paused, what was set shows until the cursor moves.
@@ -512,7 +535,11 @@ window.addEventListener("mousemove", (e) => {
     }
   }
 });
-canvas.addEventListener("mouseleave", () => { tip.hidden = true; });
+canvas.addEventListener("mouseenter", () => { overTimeline = true; });
+canvas.addEventListener("mouseleave", () => {
+  tip.hidden = true;
+  overTimeline = false;
+});
 window.addEventListener("mouseup", (e) => {
   if (snap && !ended && drag && drag.select !== null) {
     if (!drag.moved) {

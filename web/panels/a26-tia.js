@@ -71,7 +71,7 @@ export default {
         const y = (i + 1) * ROW;
         sg.fillStyle = "#00000060";
         sg.fillRect(0, y, WIDTH, ROW - 1);
-        sg.fillStyle = rgb(o.colour | 0x0E ? o.colour : 0x0E);
+        sg.fillStyle = rgb(o.colour & 0xFE ? o.colour : 0x0E); // a black object in white, to be seen
         for (let x = 0; x < WIDTH; x++) if (o.pixels[x]) sg.fillRect(x, y, 1, ROW - 1);
         sg.fillStyle = "#ff4fd8";
         sg.fillRect(o.x, y + ROW - 2, 1, 1);

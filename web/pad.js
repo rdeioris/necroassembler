@@ -88,8 +88,8 @@ export const bit = (name, kind = "psx") => 1 << PADS[kind].buttons.indexOf(name)
 
 // The buttons a gamepad holds; its left stick works as the d-pad too.
 export function gamepadButtons(gp, kind = "psx") {
-  if (!gp) return 0;
   const pad = PADS[kind];
+  if (!gp || !pad) return 0; // a machine without a pad (the Apple II) takes none
   let m = 0;
   gp.buttons.forEach((b, i) => {
     if (pad.gamepad[i] && (b.pressed || b.value > 0.5)) m |= bit(pad.gamepad[i], kind);
@@ -124,6 +124,8 @@ export function padInput(kind = "psx") {
   const keymap = PADS[kind]?.keys ?? {}; // a machine without a pad (the Apple II) takes no key
   let keys = 0, mouse = 0;
   return {
+    /** Whether the key `code` is one of the pad's. */
+    has: (code) => code in keymap,
     key(code, down) {
       const b = keymap[code];
       if (!b) return false;

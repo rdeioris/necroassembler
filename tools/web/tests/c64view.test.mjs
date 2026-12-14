@@ -9,7 +9,7 @@ import { necro, check, test, assert, assertEqual } from "../harness.mjs";
 import {
   C64, KINDS, PALETTE, codesRgba, visibleRgba, modeOf, screenCodes, charsetCodes, spritePixels, spriteBox, columnOfX,
   columnOfCycle, vicLines, sidHtml, ciaLines, noteName, KEY_NAMES, KEY_DOWN, keyOf, padOf, FRAME_WIDTH, VISIBLE_WIDTH,
-  VISIBLE_HEIGHT,
+  VISIBLE_HEIGHT, VISIBLE_LINES,
 } from "../../../web/c64-view.js";
 import { PADS, padInput, heldNames } from "../../../web/pad.js";
 import { createSession } from "../../../web/debugger.js";
@@ -30,6 +30,8 @@ test("c64 view: the 16 colours are vic::PALETTE, and the frame's visible area", 
   assertEqual(d.length, VISIBLE_WIDTH * VISIBLE_HEIGHT * 4, "403 x 284");
   assertEqual([...d.slice(0, 4)], [255, 255, 255, 255], "white top left");
   assertEqual([...d.slice(-4)], [0xB8, 0xC7, 0x6F, 255], "yellow bottom right");
+  const lines = frame.subarray(VISIBLE_LINES[0], VISIBLE_LINES[0] + VISIBLE_LINES[1]);
+  assertEqual([...visibleRgba(lines, undefined, 16)], [...d], "from the visible lines alone");
   assertEqual([columnOfX(0x194), columnOfX(0x1E0), columnOfX(24), columnOfX(0)], [0, 76, 124, 100], "X to column");
   assertEqual(columnOfCycle(1), 0, "cycle 1 at column 0");
 });
@@ -134,7 +136,8 @@ test("c64 view: kinds, menus, stop windows and layout", () => {
   for (const [text, win] of [
     ["SCROLY written at D011", "c64-vic"], ["raster line 030", "c64-vic"], ["badline 033 from cycle 12", "c64-vic"],
     ["SIGVOL written at D418", "c64-sid"], ["voice 2 gate on", "c64-sid"], ["CIAICR read at DC0D", "c64-cia"],
-    ["CIA 2 timer A underflow", "c64-cia"], ["banking RAM, I/O, KERNAL; VIC bank 1", "c64-cia"], ["breakpoint at 080D", null],
+    ["CIA 2 timer A underflow", "c64-cia"], ["banking RAM, I/O, KERNAL; VIC bank 1", "c64-cia"],
+    ["IRQ taken → EA31", "c64-cia"], ["NMI taken → FE43", "c64-cia"], ["breakpoint at 080D", null],
   ]) assertEqual(C64.stopWindow({ text }), win, text);
   assertEqual(C64.position({ frame: 2, line: 51, h: 14 }), "frame 2 · line 51·14", "position");
   assertEqual(MODE_OF.c64, "c64", "the mode");
@@ -251,5 +254,64 @@ test("c64 session: the SID plays at 44,784 Hz and breaks on a gate", () => {
   const u = JSON.parse(s.dbg.run(19656 * 2));
   assertEqual(u.stop?.text, "CIA 1 timer A underflow", "a CIA breakpoint");
   assertEqual(C64.stopWindow(u.stop), "c64-cia", "in the CIAs' window");
+  s.close();
+});
+
+test("c64 session: a run goes a PAL frame at a time, so the picture's seam stays put", () => {
+  const frames = [];
+  const s = c64Session("sprites", (fn) => frames.push(fn));
+  frames.length = 0;
+  s.run();
+  frames.shift()();
+  frames.shift()();
+  assertEqual(s.dbg.cycle(), 2 * 63 * 312, "two frames");
+  s.stop();
+  s.close();
+});
+
+test("c64 session: each key goes up where it went down, and none stays held", () => {
+  const frames = [];
+  const s = c64Session("input", (fn) => frames.push(fn));
+  const tick = (n = 1) => { for (let i = 0; i < n; i++) frames.shift()(); };
+  const keys = () => { s.refresh(); return s.state.input.keys; };
+  frames.length = 0;
+  assert(!s.keyDown({ code: "KeyA" }, true), "paused: no key is the machine's");
+  s.run();
+  // an arrow outside the Keyboard window is the joystick, and its release goes to the pad, not
+  // to the keyboard's cursor keys, wherever the focus is by then
+  assert(s.keyDown({ code: "ArrowRight" }, false), "the joystick");
+  assertEqual(s.pad.held(), 8, "right held");
+  assert(s.keyUp({ code: "ArrowRight" }), "let go");
+  assertEqual(s.pad.held(), 0, "right let go");
+  tick(2);
+  assertEqual(keys(), [], "no cursor key typed");
+  // Ctrl+key past the browser's shortcuts only for the keys the machine takes
+  assert(s.takesKey({ code: "ArrowUp", ctrlKey: true }, false), "a joystick direction with fire held");
+  assert(!s.takesKey({ code: "KeyR", ctrlKey: true }, false), "Ctrl+R outside the keyboard: the browser's");
+  assert(s.takesKey({ code: "KeyR", ctrlKey: true }, true), "Ctrl+R typed to the machine");
+  // a key typed, the run stopped (a breakpoint, F5): its release still reaches the machine
+  assert(s.keyDown({ code: "KeyQ" }, true), "typed");
+  tick();
+  assertEqual(keys(), ["Q"], "Q down");
+  s.stop();
+  frames.length = 0; // the stopped run's tick
+  assert(!s.keyUp({ code: "KeyQ" }), "the stop already let it go");
+  s.run();
+  tick();
+  assertEqual(keys(), [], "Q up on the next run");
+  // and a key let go after a stop it outlasted, or on blur
+  s.keyDown({ code: "KeyW" }, true);
+  tick();
+  s.releaseKeys();
+  tick();
+  assertEqual(keys(), [], "blur lets W go");
+  // Shift over the timeline isn't the pad's (Shift+drag selects there)
+  s.stop();
+  frames.length = 0;
+  s.run();
+  s.timelineHover = true;
+  assert(!s.keyDown({ code: "ShiftLeft" }, false), "Shift over the timeline");
+  s.timelineHover = false;
+  s.stop();
   s.close();
 });

@@ -37,6 +37,8 @@ export const COLOUR_NAMES = ["black", "white", "red", "cyan", "purple", "green",
  *  403 x 284 from column 76 (X $1E0), line 16. */
 export const FRAME_WIDTH = 504, FRAME_HEIGHT = 312, VISIBLE_X = 76, VISIBLE_Y = 16, VISIBLE_WIDTH = 403, VISIBLE_HEIGHT = 284;
 export const FIRST_X = 0x194;
+/** The visible lines in the frame space: [address, length] for `Debugger.memory`. */
+export const VISIBLE_LINES = [VISIBLE_Y * FRAME_WIDTH, VISIBLE_HEIGHT * FRAME_WIDTH];
 
 /** The frame column (0-503) of the VIC's X coordinate `x` (0-$1F7). */
 export const columnOfX = (x) => (((x - FIRST_X) % FRAME_WIDTH) + FRAME_WIDTH) % FRAME_WIDTH;
@@ -52,10 +54,12 @@ export function codesRgba(codes, out = new Uint8ClampedArray(codes.length * 4)) 
   return out;
 }
 
-/** The frame's visible area as RGBA (403 x 284). */
-export function visibleRgba(frame, out = new Uint8ClampedArray(VISIBLE_WIDTH * VISIBLE_HEIGHT * 4)) {
+/** The frame's visible area as RGBA (403 x 284). `top` is the frame line `frame` starts at: 0
+ *  for the whole frame, VISIBLE_Y for the visible lines alone (VISIBLE_LINES, what the VIC-II
+ *  window reads). */
+export function visibleRgba(frame, out = new Uint8ClampedArray(VISIBLE_WIDTH * VISIBLE_HEIGHT * 4), top = 0) {
   for (let y = 0; y < VISIBLE_HEIGHT; y++) {
-    const at = (VISIBLE_Y + y) * FRAME_WIDTH + VISIBLE_X;
+    const at = (VISIBLE_Y - top + y) * FRAME_WIDTH + VISIBLE_X;
     codesRgba(frame.subarray(at, at + VISIBLE_WIDTH), out.subarray(y * VISIBLE_WIDTH * 4, (y + 1) * VISIBLE_WIDTH * 4));
   }
   return out;
@@ -283,8 +287,9 @@ export const C64 = {
   spaceAddress: (space) => (space === "cpu" || space === "ram" ? "0801" : space === "vic" ? "0400" : "0000"),
   addressDigits: 4,
   eventsMax: 150_000,
-  /** A sixtieth of a second a frame while running. */
-  runChunk: 16_421,
+  /** A PAL frame (312 lines of 63 cycles) a frame while running, so the beam's seam stays put and
+   *  a change made once a frame doesn't flicker. */
+  runChunk: 19_656,
   kinds: KINDS,
   alwaysBreak: [],
   /** The VIC-II window's "break on" menu. */
@@ -355,7 +360,7 @@ export const C64 = {
   stopWindow: (stop) => {
     const name = stop.text.split(" ")[0];
     if (SID_REGS.includes(name) || /^voice \d gate/.test(stop.text)) return "c64-sid";
-    if (CIA_REGS.flat().includes(name) || /^(CIA \d|banking)/.test(stop.text)) return "c64-cia";
+    if (CIA_REGS.flat().includes(name) || /^(CIA \d|banking|IRQ taken|NMI taken)/.test(stop.text)) return "c64-cia";
     if (VIC_REGS.includes(name) || /^(raster line|badline)/.test(stop.text)) return "c64-vic";
     return null;
   },

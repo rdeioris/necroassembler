@@ -56,4 +56,11 @@ mod tests {
         let green = rgb(0xC6);
         assert!(green[1] > green[0] && green[1] > green[2], "green: {green:?}");
     }
+
+    #[test]
+    fn the_table_is_pinned() {
+        // web/a26-view.js computes the same 256 colours: its test hashes them the same way
+        let h = (0..=255).flat_map(rgb).fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32));
+        assert_eq!(h, 654282144);
+    }
 }

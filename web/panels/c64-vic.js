@@ -9,7 +9,7 @@
 
 import {
   C64, visibleRgba, codesRgba, screenCodes, charsetCodes, spritePixels, spriteBox, vicLines, spriteText, PALETTE, COLOUR_NAMES,
-  FRAME_WIDTH, FRAME_HEIGHT, VISIBLE_X, VISIBLE_Y, VISIBLE_WIDTH, VISIBLE_HEIGHT, columnOfCycle, hex,
+  FRAME_WIDTH, VISIBLE_LINES, VISIBLE_X, VISIBLE_Y, VISIBLE_WIDTH, VISIBLE_HEIGHT, columnOfCycle, hex,
 } from "../c64-view.js";
 import { breakMenuHtml, bindBreakMenu } from "../md-view.js";
 
@@ -76,8 +76,9 @@ export default {
 
     // the visible area, with the beam; on the Sprites tab the sprites outlined
     function drawFrame(s, dbg, outline) {
-      const frame = dbg.memory(0, FRAME_WIDTH * FRAME_HEIGHT, "frame"), img = imageOf(VISIBLE_WIDTH, VISIBLE_HEIGHT);
-      visibleRgba(frame, img.data);
+      // the visible lines only (the API hands out a new array each read: the fewer bytes, the better)
+      const frame = dbg.memory(...VISIBLE_LINES, "frame"), img = imageOf(VISIBLE_WIDTH, VISIBLE_HEIGHT);
+      visibleRgba(frame, img.data, VISIBLE_Y);
       const boxes = outline ? s.vic.sprites.map((sp, n) => ({ n, on: sp.on, ...spriteBox(sp) })).filter((b) => b.on) : [];
       show(img, (now) => {
         g.strokeStyle = "#ff4fd8";
@@ -92,10 +93,10 @@ export default {
       }, (x, y) => {
         const fx = x + VISIBLE_X, fy = y + VISIBLE_Y, X = (fx + 0x194) % 0x1F8;
         const under = boxes.filter((b) => fx >= b.x && fx < b.x + b.w && fy >= b.y && fy < b.y + b.h).map((b) => "#" + b.n);
-        return `line ${hex(fy, 3)} X ${hex(X, 3)} (cycle ${Math.floor(fx / 8) + 1}): colour ${name(frame[fy * FRAME_WIDTH + fx])}`
+        return `line ${hex(fy, 3)} X ${hex(X, 3)} (cycle ${Math.floor(fx / 8) + 1}): colour ${name(frame[y * FRAME_WIDTH + fx])}`
           + `${under.length ? " · sprites " + under.join(" ") : ""}`;
       });
-      if (outline) list.innerHTML = s.vic.sprites.map((sp, n) => `<li class="${sp.on ? "" : "t-dim"}">${spriteText(sp, n)}</li>`).join("");
+      if (outline) listSprites(s);
     }
 
     // the display window from memory, in the current mode
@@ -140,7 +141,14 @@ export default {
         const n = Math.floor(x / 26), sp = s.vic.sprites[n];
         return sp && x % 26 < 24 ? `sprite ${n}: data +${sp.data}, byte +${hex(parseInt(sp.data, 16) + y * 3 + ((x % 26) >> 3), 4)}` : "";
       });
-      list.innerHTML = s.vic.sprites.map((sp, n) => `<li class="${sp.on ? "" : "t-dim"}">${spriteText(sp, n)}</li>`).join("");
+      listSprites(s);
+    }
+
+    // the sprites' list, rebuilt only when it changed
+    let listed = "";
+    function listSprites(s) {
+      const html = s.vic.sprites.map((sp, n) => `<li class="${sp.on ? "" : "t-dim"}">${spriteText(sp, n)}</li>`).join("");
+      if (html !== listed) list.innerHTML = listed = html;
     }
 
     function draw(s, dbg, light) {

@@ -4,7 +4,8 @@
 // (what a sound window's ▶ plays and saves, web/audio.js), Shift+click drops it. While sound plays, a playhead
 // shows where it was made. The pointer is captured on the canvas, so a drag goes on outside the
 // window. While a drag lasts the session is `dragging`, so its keys don't press the machine's pad
-// or keyboard; a Shift+drag lets go of the pad's keys (Shift is the NES's Select).
+// or keyboard, and while the pointer is over the lanes it is `timelineHover`, so the Shift of a
+// Shift+drag doesn't press the pad (it is the NES's Select) before the button goes down.
 
 import { LANE_H, LABEL_W, RULER_H, drawTimeline as paint, cycleAt as cycleAtView } from "../timeline-view.js";
 import { zoom } from "../debugger.js";
@@ -82,6 +83,8 @@ export default {
       sess.view = zoom(sess.view, cycleAt(e.clientX - r.left), e.deltaY > 0 ? 1.25 : 0.8, Math.max(sess.dbg.frontier(), sess.view[1]));
       if (!sess.running) draw();
     }, { passive: false });
+    canvas.addEventListener("pointerenter", () => { const sess = S(); if (sess) sess.timelineHover = true; });
+    canvas.addEventListener("pointerleave", () => { const sess = S(); if (sess) sess.timelineHover = false; });
     canvas.addEventListener("pointerdown", (e) => {
       const sess = S();
       if (!sess?.dbg || e.button !== 0) return;
@@ -147,7 +150,11 @@ export default {
     if (S()?.playback) follow();
     draw();
     return {
-      unmount: () => { if (headFrame) root.ownerDocument.defaultView.cancelAnimationFrame(headFrame); },
+      unmount: () => {
+        if (headFrame) root.ownerDocument.defaultView.cancelAnimationFrame(headFrame);
+        const sess = S();
+        if (sess) { sess.timelineHover = false; sess.dragging = false; }
+      },
       resized: draw,
       state: () => ({}),
     };

@@ -187,8 +187,9 @@ export const A26 = {
   addressDigits: 4,
   /** The widest view the timeline draws (the Rust side's `EVENTS_MAX` for the 6502 machines). */
   eventsMax: 150_000,
-  /** Cycles a frame while running: a sixtieth of a second, so it runs as fast as the machine. */
-  runChunk: 19_886,
+  /** Cycles a frame while running: an NTSC frame (262 lines of 76 cycles), so the picture read
+   *  after each is a whole frame, its seam staying put. */
+  runChunk: 19_912,
   kinds: KINDS,
   alwaysBreak: [],
   /** The TIA window's "break on" menu (as NES.breakMenu). */

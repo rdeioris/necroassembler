@@ -84,28 +84,42 @@ export function lineDots(frame, line, glyph = stubGlyph, d = new Uint8Array(DOTS
 }
 
 /** The colour numbers (0-15) of a line's 560 dots: on a colour line the nibble of the lit dots
- *  among x-1..x+2, each setting bit (its x % 4), as render.rs's rgb; white or black otherwise. */
+ *  among x-1..x+2, each setting bit (its x % 4), as render.rs's rgb; white or black otherwise.
+ *  The nibble is carried along the line: the dot coming in (x+2) takes the bit of the one going
+ *  out (x-2). */
 export function lineColours(dots, colour, out = new Uint8Array(DOTS)) {
+  if (!colour) {
+    for (let x = 0; x < DOTS; x++) out[x] = dots[x] ? 15 : 0;
+    return out;
+  }
+  let n = (dots[0] ? 1 : 0) | (dots[1] ? 2 : 0);
   for (let x = 0; x < DOTS; x++) {
-    if (!colour) { out[x] = dots[x] ? 15 : 0; continue; }
-    const from = Math.max(0, x - 1), to = Math.min(DOTS, x + 3);
-    let n = 0;
-    for (let p = from; p < to; p++) if (dots[p]) n |= 1 << (p % 4);
+    const p = x + 2, b = 1 << (p & 3);
+    n = p < DOTS && dots[p] ? n | b : n & ~b;
     out[x] = n;
   }
   return out;
 }
 
-/** The picture: 560 x 192 RGBA. `out` is reused when given. */
+/** The 16 colours packed as the 32-bit words of RGBA bytes (little-endian, as typed arrays are
+ *  on every platform the playground runs on). */
+const PACKED = Uint32Array.from(PALETTE, ([r, g, b]) => (0xFF000000 | (b << 16) | (g << 8) | r) >>> 0);
+// the frame each output was last drawn from (and with which glyphs), to skip an unchanged one
+const drawn = new WeakMap();
+
+/** The picture: 560 x 192 RGBA. `out` is reused when given, and not redrawn when the frame (and
+ *  the glyphs) are those it was last drawn from. */
 export function frameRgba(frame, glyph = stubGlyph, out = new Uint8ClampedArray(DOTS * ROWS * 4)) {
+  const last = drawn.get(out);
+  if (last && last.glyph === glyph && last.frame.length === frame.length && last.frame.every((v, i) => v === frame[i])) return out;
+  drawn.set(out, { glyph, frame: Uint8Array.from(frame) });
+  const px = new Uint32Array(out.buffer, out.byteOffset, DOTS * ROWS);
   const d = new Uint8Array(DOTS), cs = new Uint8Array(DOTS);
   for (let line = 0; line < ROWS; line++) {
     const { colour } = lineDots(frame, line, glyph, d);
     lineColours(d, colour, cs);
-    for (let x = 0; x < DOTS; x++) {
-      const [r, g, b] = PALETTE[cs[x]], o = (line * DOTS + x) * 4;
-      out[o] = r; out[o + 1] = g; out[o + 2] = b; out[o + 3] = 255;
-    }
+    const o = line * DOTS;
+    for (let x = 0; x < DOTS; x++) px[o + x] = PACKED[cs[x]];
   }
   return out;
 }
@@ -152,22 +166,24 @@ export function textPage(mem, page = 1) {
 
 // ---- the keyboard ----
 
-/** The key code (ASCII, 7 bits) a key press types on the II+ (upper case only): printable keys
- *  as themselves, RETURN $0D, the arrows $08 and $15, ESC $1B, DEL as the left arrow; null for
- *  the others. `key` is KeyboardEvent.key. */
-export function asciiOf(key) {
-  const named = { Enter: 0x0D, ArrowLeft: 0x08, Backspace: 0x08, ArrowRight: 0x15, Escape: 0x1B, Tab: 0x09 };
+/** The key code (ASCII, 7 bits) a key press types on the II+ (upper case only, and only what its
+ *  keyboard has: no [ \ _ ` { | } ~, no Tab): printable keys as themselves, RETURN $0D, the
+ *  arrows $08 and $15, ESC $1B, DEL as the left arrow, Ctrl+A-Z $01-$1A; null for the others.
+ *  `key` is KeyboardEvent.key, `ctrl` its ctrlKey. */
+export function asciiOf(key, ctrl = false) {
+  const named = { Enter: 0x0D, ArrowLeft: 0x08, Backspace: 0x08, ArrowRight: 0x15, Escape: 0x1B };
   if (key in named) return named[key];
   if (key.length !== 1) return null;
   const c = key.toUpperCase().charCodeAt(0);
-  return c >= 0x20 && c < 0x7F ? c : null;
+  if (ctrl) return c >= 0x41 && c <= 0x5A ? c - 0x40 : null;
+  return c >= 0x20 && c <= 0x5E && c !== 0x5B && c !== 0x5C ? c : null;
 }
 
 /** The inputs a key event sends while the machine runs: a press is `input(0, ascii)`; letting go
  *  sends nothing. [] swallows a key the machine doesn't have, null lets the page have it. */
 export function keyOf(e, down) {
   if (!down) return [];
-  const c = asciiOf(e.key);
+  const c = asciiOf(e.key, !!e.ctrlKey);
   return c === null ? null : [[0, c]];
 }
 
@@ -195,8 +211,8 @@ export const APPLE2 = {
   spaceAddress: (space) => (space === "cpu" ? "0800" : "0000"),
   addressDigits: 4,
   eventsMax: 150_000,
-  /** A sixtieth of a second a frame while running. */
-  runChunk: 17_008,
+  /** A frame (262 lines of 65 cycles) a frame while running, so the beam's seam stays put. */
+  runChunk: 17_030,
   kinds: KINDS,
   alwaysBreak: [],
   /** The video window's "break on" menu: a display switch, or the keyboard's. */
