@@ -286,9 +286,15 @@ test("c64 session: each key goes up where it went down, and none stays held", ()
   tick(2);
   assertEqual(keys(), [], "no cursor key typed");
   // Ctrl+key past the browser's shortcuts only for the keys the machine takes
-  assert(s.takesKey({ code: "ArrowUp", ctrlKey: true }, false), "a joystick direction with fire held");
-  assert(!s.takesKey({ code: "KeyR", ctrlKey: true }, false), "Ctrl+R outside the keyboard: the browser's");
-  assert(s.takesKey({ code: "KeyR", ctrlKey: true }, true), "Ctrl+R typed to the machine");
+  assert(s.takesCtrl({ code: "ArrowUp", ctrlKey: true }, false), "a joystick direction with fire held");
+  assert(!s.takesCtrl({ code: "KeyR", ctrlKey: true }, false), "Ctrl+R outside the keyboard: the browser's");
+  assert(s.takesCtrl({ code: "KeyR", ctrlKey: true }, true), "Ctrl+R typed to the machine");
+  // fire held, then a direction: both on the joystick
+  assert(s.keyDown({ code: "ControlLeft", ctrlKey: true }, false) && s.keyDown({ code: "ArrowUp", ctrlKey: true }, false), "fire and up");
+  assertEqual(s.pad.held(), 0x11, "fire and up held");
+  s.keyUp({ code: "ArrowUp" });
+  s.keyUp({ code: "ControlLeft" });
+  assertEqual(s.pad.held(), 0, "both let go");
   // a key typed, the run stopped (a breakpoint, F5): its release still reaches the machine
   assert(s.keyDown({ code: "KeyQ" }, true), "typed");
   tick();

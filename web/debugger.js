@@ -356,8 +356,13 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     return true;
   }
 
-  /** Whether keyDown would take this key (to let it past the browser's Ctrl shortcuts). */
-  const takesKey = (e, typing) => running && !!dbg && (keysDown.has(e.code) || pad.has(e.code) || (typing && !!desc.keyOf?.(e, true)));
+  /** Whether the running machine uses Ctrl with this key, so Ctrl+key isn't the browser's
+   * shortcut: the pad maps a Control key (the C64's fire) and this key is the pad's too, or the
+   * key is typed (`typing`) to a keyboard that takes it (the Apple II's Ctrl+A-Z). On the other
+   * machines Ctrl+C, Ctrl+Z... stay the browser's. */
+  const usesCtrl = () => pad.has("ControlLeft") || pad.has("ControlRight");
+  const takesCtrl = (e, typing) => running && !!dbg
+    && ((usesCtrl() && (keysDown.has(e.code) || pad.has(e.code))) || (typing && !!desc.keyOf?.(e, true)));
 
   /** A key let go: where it went down. Paused, a typed key's release waits for the next run. True
    * when it was the machine's. */
@@ -464,7 +469,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), audio, audioRange, play, refresh, close,
     padShown: (s) => (padAt?.cycle === s.cycle ? padAt.held : padOf(s)),
     setInput: guarded(setInput),
-    typeKeys, keyDown, keyUp, takesKey, releaseKeys,
+    typeKeys, keyDown, keyUp, takesCtrl, releaseKeys,
     /** Port `port`'s value for the state `s`, as the state gives it (`value`) or as setInput
      *  just set it at the cursor. */
     inputShown: (port, s, value) => (inputAt.get(port)?.cycle === s.cycle ? inputAt.get(port).value : value),

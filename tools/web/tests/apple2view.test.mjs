@@ -233,3 +233,19 @@ test("apple2 session: the speaker plays at 44,370 Hz and breaks on its toggles",
   assertEqual(APPLE2.stopWindow(res.stop), "apple2-speaker", "in the speaker's window");
   s.close();
 });
+
+test("apple2 session: Ctrl+A typed into the keyboard is $01; elsewhere Ctrl stays the browser's", () => {
+  const frames = [];
+  const s = a2Session("keyboard", (fn) => frames.push(fn));
+  frames.length = 0;
+  s.run();
+  const e = { code: "KeyA", key: "a", ctrlKey: true };
+  assert(s.takesCtrl(e, true), "typed to the machine");
+  assert(!s.takesCtrl(e, false), "outside the keyboard: the browser's");
+  assert(s.keyDown(e, true), "typed");
+  frames.shift()();
+  s.refresh();
+  assertEqual(s.state.keyboard.latch, "81", "Ctrl+A with the strobe bit");
+  s.stop();
+  s.close();
+});

@@ -369,14 +369,18 @@ const keyWent = new Map(); // KeyboardEvent.code -> "pad", or the inputs that le
 let overTimeline = false;
 const typingTo = (e) => !!e.target.closest?.(".dbg-keys");
 const live = () => running && !ended;
-/** Whether the machine takes this key while it runs: Ctrl with it isn't VS Code's then (the C64's
- *  fire is Ctrl; the Apple II types Ctrl+A-Z). */
-const takesKey = (e) => live() && (keyWent.has(e.code) || (has("pad") && pad.has(e.code)) || (typingTo(e) && !!machine?.keyOf?.(e, true)));
+/** Whether the running machine uses Ctrl with this key, so Ctrl+key isn't VS Code's: the pad maps
+ *  a Control key (the C64's fire) and this key is the pad's too, or the key is typed to a keyboard
+ *  that takes it (the Apple II's Ctrl+A-Z). On the other machines Ctrl+C, Ctrl+Z... stay VS
+ *  Code's (web/debugger.js's takesCtrl). */
+const usesCtrl = () => has("pad") && (pad.has("ControlLeft") || pad.has("ControlRight"));
+const takesCtrl = (e) => live()
+  && ((usesCtrl() && (keyWent.has(e.code) || pad.has(e.code))) || (typingTo(e) && !!machine?.keyOf?.(e, true)));
 document.addEventListener("keydown", (e) => {
   // VS Code's own shortcuts; a modifier pressed on its own may be a machine's key
   const modifier = /^(Control|Alt|Meta)/.test(e.code);
   if ((e.altKey || e.metaKey) && !modifier) return;
-  if (e.ctrlKey && !modifier && !takesKey(e)) return;
+  if (e.ctrlKey && !modifier && !takesCtrl(e)) return;
   if (e.target.closest?.("input, select, textarea, [contenteditable]")) return;
   if (drag || !live()) return;
   const went = keyWent.get(e.code);

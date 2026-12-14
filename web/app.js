@@ -615,12 +615,11 @@ const typingTo = (e) => !!e.target.closest?.(".dbg-keys");
 function onKey(e) {
   const S = session;
   if (!S) return;
-  // the browser's own shortcuts, but not Ctrl with a key the machine takes while it runs (the
-  // C64's fire button is Ctrl; the Apple II types Ctrl+A-Z); a modifier on its own may be a
-  // machine's key
+  // the browser's own shortcuts, but not Ctrl on a running machine that uses it (the C64's fire
+  // button is Ctrl; the Apple II types Ctrl+A-Z); a modifier on its own may be a machine's key
   const modifier = /^(Control|Alt|Meta)/.test(e.code);
   if ((e.altKey || e.metaKey) && !modifier) return;
-  if (e.ctrlKey && !modifier && !S.takesKey(e, typingTo(e))) return;
+  if (e.ctrlKey && !modifier && !S.takesCtrl(e, typingTo(e))) return;
   // (by selector, not instanceof: the key may come from a detached window, a document of its own)
   if (e.target !== editor.ta && e.target.closest?.("input, select, textarea, [contenteditable]")) return;
   if (S.dragging) return;
