@@ -69,28 +69,29 @@ test("desk: every panel is registered under its kind and has what a tab needs", 
     assert(typeof p.title === "string" && p.title, kind + ": a title");
     assert(typeof p.mount === "function", kind + ": mount");
     assert(Array.isArray(p.modes) && p.modes.length, kind + ": modes");
-    assert(p.modes.every((m) => ["edit", "psx", "md"].includes(m)), kind + ": known modes");
+    assert(p.modes.every((m) => ["edit", "psx", "md", "nes"].includes(m)), kind + ": known modes");
     assert(docks.HOME[kind], kind + ": a home area");
     assert(docks.CATEGORY[kind], kind + ": a category");
   }
   for (const kind of ["editor", "output"]) {
     assertEqual(PANELS[kind].closable, false, kind + " can't be closed");
-    assertEqual(PANELS[kind].modes, ["edit", "psx", "md"], kind + " in every mode");
+    assertEqual(PANELS[kind].modes, ["edit", "psx", "md", "nes"], kind + " in every mode");
   }
   for (const kind of ["tool", "reference"]) {
     assert(PANELS[kind], kind + " is registered");
     assertEqual(PANELS[kind].multi, true, kind + " can be opened more than once");
-    assertEqual(PANELS[kind].modes, ["edit", "psx", "md"], kind + " in every mode");
+    assertEqual(PANELS[kind].modes, ["edit", "psx", "md", "nes"], kind + " in every mode");
   }
-  for (const mode of ["edit", "psx", "md"]) {
+  for (const mode of ["edit", "psx", "md", "nes"]) {
     for (const t of docks.compactOrder(docks.defaultLayout(mode))) {
       assert(PANELS[t.kind], `${mode} layout: ${t.kind}`);
       assert(PANELS[t.kind].modes.includes(mode), `${mode} layout: ${t.kind} belongs to the mode`);
     }
   }
   assertEqual(PANELS["md-vdp"].modes, ["md"], "the VDP for the Mega Drive");
+  for (const kind of ["nes-ppu", "nes-apu"]) assertEqual(PANELS[kind].modes, ["nes"], kind + " for the NES");
   assertEqual(PANELS.memory.multi, true, "memory can be opened more than once");
-  for (const kind of ["registers", "stop", "find", "timeline", "pad"]) assertEqual(PANELS[kind].modes, ["psx", "md"], kind + " when debugging");
+  for (const kind of ["registers", "stop", "find", "timeline", "pad"]) assertEqual(PANELS[kind].modes, ["psx", "md", "nes"], kind + " when debugging");
   for (const kind of ["psx-gpu", "psx-gte", "psx-spu"]) assertEqual(PANELS[kind].modes, ["psx"], kind + " for the PlayStation");
   assert(!PANELS["legacy-debugger"], "the old debugger window is gone");
 });
@@ -862,6 +863,10 @@ test("docks: the defaults are version 2 layouts, and a copy is handed out", () =
   const md = docks.defaultLayout("md");
   assertEqual(kinds(md, "center"), ["md-vdp"], "md center");
   assertEqual(kinds(md, "right"), ["registers", "md-z80", "md-sound", "pad"], "md right");
+  const nes = docks.defaultLayout("nes");
+  assertEqual(kinds(nes, "center"), ["nes-ppu"], "nes center");
+  assertEqual(kinds(nes, "right"), ["registers", "nes-apu", "pad"], "nes right");
+  assertEqual(kinds(nes, "bottom"), ["timeline", "stop", "memory", "find"], "nes bottom");
   const edit = docks.defaultLayout("edit");
   assertEqual(edit.sizes, { left: 0.5, right: 0.3, bottom: 0.3 }, "edit sizes");
   assertEqual([kinds(edit, "left"), kinds(edit, "center"), kinds(edit, "right"), kinds(edit, "bottom")],
@@ -870,7 +875,7 @@ test("docks: the defaults are version 2 layouts, and a copy is handed out", () =
   assertEqual(psx.floating, [], "nothing floats");
   psx.areas.left.tabs.pop();
   assertEqual(kinds(docks.defaultLayout("psx"), "left"), ["editor", "output"], "a copy: the default is untouched");
-  assertEqual(docks.MODE_OF, { psx: "psx", genesis: "md" }, "MODE_OF");
+  assertEqual(docks.MODE_OF, { psx: "psx", genesis: "md", nes: "nes" }, "MODE_OF");
 });
 
 test("docks: every kind has a home area and a category", () => {

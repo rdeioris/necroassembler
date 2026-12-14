@@ -1,6 +1,6 @@
-// Port 1's pad (web/pad.js knows the PlayStation's and the Mega Drive's): while running, the keys,
-// a gamepad or a click held on a button press it; paused, a click holds or lets go of a button from
-// the cursor on.
+// Port 1's pad (web/pad.js knows the PlayStation's, the Mega Drive's and the NES's): while
+// running, the keys, a gamepad or a click held on a button press it; paused, a click holds or lets
+// go of a button from the cursor on.
 
 import { padHtml, drawPad } from "../pad.js";
 
@@ -8,7 +8,7 @@ export default {
   kind: "pad",
   title: "Pad 1",
   multi: false,
-  modes: ["psx", "md"],
+  modes: ["psx", "md", "nes"],
   mount(root, ctx) {
     root.classList.add("dbg-panel");
     const first = ctx.session();

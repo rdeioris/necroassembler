@@ -37,6 +37,19 @@ export const PADS = {
     layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"],
       ["A", "A", "Z"], ["B", "B", "X"], ["C", "C", "C"], ["Start", "Start", "Enter"]],
   },
+  // the NES's standard controller: 8 bits in the order of the machine's input
+  // (crates/necro-vm/src/nes/pad.rs), the order the pad shifts them out in
+  nes: {
+    buttons: ["A", "B", "Select", "Start", "Up", "Down", "Left", "Right"],
+    keys: { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
+      KeyZ: "A", KeyX: "B", Enter: "Start", ShiftLeft: "Select", ShiftRight: "Select" },
+    // the face buttons where the NES has them: B left of A
+    gamepad: ["B", "A", null, null, null, null, null, null, "Select", "Start", null, null,
+      "Up", "Down", "Left", "Right"],
+    never: [],
+    layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"],
+      ["Select", "SELECT", "Shift"], ["Start", "START", "Enter"], ["B", "B", "X"], ["A", "A", "Z"]],
+  },
 };
 
 /** The PlayStation's buttons and keys, as the module exported them before it knew other pads. */

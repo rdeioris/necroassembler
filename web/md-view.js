@@ -432,11 +432,12 @@ export const breakMenuHtml = (menu) => menu.map((m) => `<label class="t-check" t
 export const breakList = (menu, breaks) => menu.filter((m) => m.id in breaks).map((m) => (breaks[m.id] ? `${m.id}:${breaks[m.id]}` : m.id));
 
 /** Wires a "break on" menu drawn by breakMenuHtml inside `el`: sets it from `saved` ({ id:
- *  argument }, as breakList takes it) and calls `onChange()` when a choice changes. Returns
+ *  argument }, as breakList takes it; an argument not saved is the menu's first) and calls
+ *  `onChange()` when a choice changes. Returns
  *  `{ list(), breaks() }`: the breakpoints, and the choices to keep in a layout. */
 export function bindBreakMenu(el, menu, saved, onChange, signal) {
   const breaks = Object.fromEntries(Object.entries(saved ?? {}).filter(([id]) => menu.some((m) => m.id === id)));
-  const args = Object.fromEntries(menu.map((m) => [m.id, breaks[m.id] ?? ""]));
+  const args = Object.fromEntries(menu.map((m) => [m.id, breaks[m.id] ?? m.args?.[0][0] ?? ""]));
   for (const m of menu) {
     el.querySelector(`[data-break="${m.id}"]`).checked = m.id in breaks;
     if (m.args) el.querySelector(`[data-arg="${m.id}"]`).value = args[m.id];

@@ -5,6 +5,7 @@ import init, { assemble, targets, mnemonics, symbols, Debugger } from "./pkg/nec
 import { createSession } from "./debugger.js";
 import { PSX, loadBios } from "./psx-view.js";
 import { MD } from "./md-view.js";
+import { NES } from "./nes-view.js";
 import { MODE_OF } from "./desk/docks.js";
 import { toolsFor, syntax, cpuOf, consoleOf } from "./tools/core.js";
 import { loadTools } from "./tools/index.js";
@@ -59,7 +60,7 @@ const app = {
   referenceIndex: () => (refIndex ??= fetch("reference/index.json").then((r) => (r.ok ? r.json() : null)).catch(() => null)),
 };
 // the cycle-level debugger (web/debugger.js): one session at a time, its panels in web/panels/
-const MACHINES = { psx: PSX, genesis: MD };
+const MACHINES = { psx: PSX, genesis: MD, nes: NES };
 let session = null;
 let bios; // OpenBIOS (web/bios), looked for the first time the PlayStation is debugged; null if missing
 function panelContext({ id, kind, state, signal, setTitle, close }) {

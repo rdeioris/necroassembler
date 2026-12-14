@@ -163,6 +163,17 @@
   #dbgsound .ym-alg rect { stroke:var(--glow); stroke-width:1; fill:none; }
   #dbgsound .ym-alg rect.car { fill:#7dff4f40; }
   #dbgsound .ym-alg text { font-size:6px; fill:currentColor; text-anchor:middle; }
+  /* the NES's PPU and APU (web/panels/nes-ppu.js, nes-apu.js) */
+  .nes-view canvas { width:100%; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  .nes-oam { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:8em; overflow:auto; }
+  .nes-oam[hidden], .nes-pal[hidden] { display:none; }
+  .nes-lines { margin:4px 0 0; white-space:pre; font-size:11px; }
+  .nes-view .nes-break, .nes-view .nes-break select, .nes-pal { font-size:11px; }
+  .nes-apu { font-size:11px; } .nes-apu select { font-size:11px; }
+  .nes-apu pre { margin:4px 0 2px; white-space:pre; }
+  .nes-apu table { border-collapse:collapse; } .nes-apu td { padding:0 8px 0 0; white-space:pre; vertical-align:middle; }
+  .nes-apu tr.off { color:var(--dim); } .nes-apu tr.off .lvl { opacity:.35; }
+  .nes-apu .lvl { display:inline-block; height:6px; background:var(--glow); margin-left:4px; vertical-align:middle; }
   h3.tabs button { font:inherit; background:none; border:0; color:var(--dim); cursor:pointer; padding:0 8px 0 0; }
   h3.tabs button.on { color:var(--bone); text-decoration:underline; }
   /* the editor's tints: the machine's lines and the breakpoints */

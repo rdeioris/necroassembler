@@ -87,8 +87,9 @@ export function describedAudio(Debugger, target) {
  *   "playback"    { from, to, cycle() } or null  the sound playing, cycle() its playhead
  * The audio is played as the VM's description of the machine says (`Debugger.describe`'s
  * `audio`: cycles per sample and rate), through web/audio.js.
- * `desc` is the machine's description (PSX in psx-view.js, MD in md-view.js); `frame(fn)` calls fn
- * on the next animation frame; `gamepads()` lists the connected gamepads.
+ * `desc` is the machine's description (PSX in psx-view.js, MD in md-view.js, NES in nes-view.js;
+ * `desc.padOf(s)`, when it has one, reads port 1's buttons from a state whose `pad` isn't them);
+ * `frame(fn)` calls fn on the next animation frame; `gamepads()` lists the connected gamepads.
  */
 export function createSession({ Debugger, target, exe, listing, desc, emit, frame, gamepads = () => [], options = {} }) {
   const lineAddr = lineAddresses(listing);
@@ -97,6 +98,8 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   /** `{ cycles, rate }`: the audio log's cycles per stereo sample and its rate; null without one. */
   const sampling = describedAudio(Debugger, target);
   const pad = padInput(target);
+  // port 1's buttons in a state: its `pad`, or where the description says they are
+  const padOf = (s) => desc.padOf?.(s) ?? s.pad;
   const queued = [];
   let dbg = null, running = false, prev = null, tempLine = null, lastSearch = null, padAt = null;
   // the breakpoints windows add (the SPU's boxes, the Z80's lines...), by window
@@ -297,7 +300,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   function togglePad(name) {
     if (!dbg) return;
     const c = dbg.cycle();
-    const held = (padAt?.cycle === c ? padAt.held : JSON.parse(dbg.state()).pad) ^ bit(name, target);
+    const held = (padAt?.cycle === c ? padAt.held : padOf(JSON.parse(dbg.state()))) ^ bit(name, target);
     dbg.input(0, held);
     padAt = { cycle: c, held };
     message(`Pad 1 from cycle ${c.toLocaleString()} on: ${heldNames(held, target)} held. What was recorded after it is gone.`);
@@ -370,7 +373,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     get options() { return opts; },
     restart, run, stop, toggleRun, runToLine, toggleBreakpoint, setExtraBreakpoints,
     find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), audio, audioRange, play, refresh, close,
-    padShown: (s) => (padAt?.cycle === s.cycle ? padAt.held : s.pad),
+    padShown: (s) => (padAt?.cycle === s.cycle ? padAt.held : padOf(s)),
     stepInstr: (n) => step((d) => d.step_instr(n)),
     stepCycle: (n) => step((d) => d.step_cycle(n)),
   };
