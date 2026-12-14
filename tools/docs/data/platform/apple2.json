@@ -1,0 +1,87 @@
+{
+ "title": "Apple II+",
+ "summary": "The Apple II+ runs an NMOS 6502 at about 1.02 MHz with 48 KiB of RAM and 12 KiB of ROM (Applesoft BASIC and the Monitor). Its video reads the RAM directly: a text page, a lo-res page or a hi-res page, each in two copies, chosen by soft switches, addresses that act when they are read or written. The speaker clicks on every access to $C030; the keyboard gives one ASCII code at a time. This assembler writes a DOS 3.3 binary file, which `BLOAD` puts at its load address.",
+ "addressDigits": 4,
+ "hardware": [
+  {"part": "CPU", "details": "MOS 6502 (NMOS) at 1.020484 MHz on average: a cycle is 14 cycles of the 14.31818 MHz oscillator, except the last of each line, which is 16."},
+  {"part": "Frame timing", "details": "65 CPU cycles a line, 262 lines a frame (NTSC): 17,030 cycles, 59.92 Hz. 40 of each line's cycles and 192 of the lines show picture; the other 70 lines are the vertical blank."},
+  {"part": "RAM", "details": "48 KiB at $0000-$BFFF. The video reads it in the half of each cycle the CPU doesn't use, which also refreshes it."},
+  {"part": "Video", "details": "Text: 40x24 characters, upper case, normal, inverse or flashing. Lo-res: 40x48 blocks in 16 colours. Hi-res: 280x192 dots, 7 a byte, whose colours come from the NTSC colour carrier: a dot alone is violet or green, blue or orange when the byte's bit 7 shifts it by half a dot, and white or black side by side. Mixed mode puts 4 lines of text under the graphics. Every mode has two pages."},
+  {"part": "Sound", "details": "A 1-bit speaker: every access to $C030 moves its cone in or out, so the program makes the waveform by timing its accesses."},
+  {"part": "Keyboard", "details": "Upper-case ASCII: a key press latches its code and sets bit 7 of KBD ($C000); an access to KBDSTRB ($C010) clears bit 7."},
+  {"part": "Game port", "details": "Four paddles (timers started by PTRIG, read in bit 7 of PADDL0-3), three buttons and four annunciator outputs."},
+  {"part": "Slots", "details": "Seven expansion slots (disk controller, printer, memory cards...), each with 16 bytes of I/O at $C080 + slot x 16 and 256 bytes of ROM at $Cs00."},
+  {"part": "Programs", "details": "This assembler's `apple2` target writes a DOS 3.3 binary (\"B\") file: the load address and the length (16 bits each, little-endian), then the bytes. The load address is the first `.org`, or $0803 without one."}
+ ],
+ "memoryMaps": [
+  {"title": "6502 address space", "notes": "A read of a soft switch other than KBD, or of an empty slot, returns the byte the video read from RAM in the same cycle (the floating bus).", "regions": [
+   {"start": "0x0000", "end": "0x00FF", "name": "Zero page", "notes": "the Monitor, Applesoft and DOS use much of it"},
+   {"start": "0x0100", "end": "0x01FF", "name": "Stack"},
+   {"start": "0x0200", "end": "0x02FF", "name": "Input buffer", "notes": "the line typed at the prompt"},
+   {"start": "0x0300", "end": "0x03FF", "name": "Free RAM", "notes": "DOS and the Monitor keep their vectors at $03D0-$03FF"},
+   {"start": "0x0400", "end": "0x07FF", "name": "Text / lo-res page 1", "notes": "with 8-byte \"screen holes\" the slots' cards use"},
+   {"start": "0x0800", "end": "0x0BFF", "name": "Text / lo-res page 2", "notes": "also where Applesoft programs start ($0801)"},
+   {"start": "0x0C00", "end": "0x1FFF", "name": "Free RAM"},
+   {"start": "0x2000", "end": "0x3FFF", "name": "Hi-res page 1"},
+   {"start": "0x4000", "end": "0x5FFF", "name": "Hi-res page 2"},
+   {"start": "0x6000", "end": "0xBFFF", "name": "Free RAM", "notes": "DOS 3.3 occupies $9600-$BFFF once booted"},
+   {"start": "0xC000", "end": "0xC07F", "name": "Soft switches", "notes": "the keyboard, the speaker, the video modes, the game port; each acts on any access, read or write"},
+   {"start": "0xC080", "end": "0xC0FF", "name": "Slot I/O", "notes": "16 bytes for each slot, $C080 + slot x 16"},
+   {"start": "0xC100", "end": "0xC7FF", "name": "Slot ROMs", "notes": "256 bytes for each slot, at $Cs00"},
+   {"start": "0xC800", "end": "0xCFFF", "name": "Expansion ROM", "notes": "shared by the slots' cards"},
+   {"start": "0xD000", "end": "0xF7FF", "name": "Applesoft BASIC ROM"},
+   {"start": "0xF800", "end": "0xFFF9", "name": "Monitor ROM"},
+   {"start": "0xFFFA", "end": "0xFFFB", "name": "NMI vector"},
+   {"start": "0xFFFC", "end": "0xFFFD", "name": "Reset vector"},
+   {"start": "0xFFFE", "end": "0xFFFF", "name": "IRQ / BRK vector"}
+  ]}
+ ],
+ "registerGroups": [
+  {"title": "Soft switches", "from": "0xC000", "to": "0xC07F", "notes": "Each switch acts on a read or a write alike, and is mirrored over its 16 bytes ($C030-$C03F all click the speaker). A write's value doesn't matter; `BIT` reads one without changing A. The cycle-exact effects (a read-modify-write instruction accesses its address two or three times) matter for the speaker."}
+ ],
+ "requireRegisterDescriptions": true,
+ "registers": {
+  "KBD": "Read: bit 7 a key is waiting, bits 6-0 its ASCII code",
+  "KBDSTRB": "Any access: clears KBD's bit 7",
+  "TAPEOUT": "Any access: toggles the cassette output",
+  "SPKR": "Any access: toggles the speaker",
+  "STROBE": "Any access: pulses the game port's utility strobe",
+  "TXTCLR": "Graphics: lo-res or hi-res, as LORES/HIRES say",
+  "TXTSET": "Text",
+  "MIXCLR": "Graphics on the whole screen",
+  "MIXSET": "Mixed: 4 lines of text under the graphics",
+  "LOWSCR": "Page 1 ($0400 or $2000)",
+  "HISCR": "Page 2 ($0800 or $4000)",
+  "LORES": "Graphics are lo-res",
+  "HIRES": "Graphics are hi-res",
+  "CLRAN0": "Annunciator 0 off",
+  "SETAN0": "Annunciator 0 on",
+  "CLRAN1": "Annunciator 1 off",
+  "SETAN1": "Annunciator 1 on",
+  "CLRAN2": "Annunciator 2 off",
+  "SETAN2": "Annunciator 2 on",
+  "CLRAN3": "Annunciator 3 off",
+  "SETAN3": "Annunciator 3 on",
+  "TAPEIN": "Read: bit 7 the cassette input",
+  "BUTN0": "Read: bit 7 button 0 is pressed",
+  "BUTN1": "Read: bit 7 button 1 is pressed",
+  "BUTN2": "Read: bit 7 button 2 is pressed",
+  "PADDL0": "Read: bit 7 set while paddle 0's timer runs, after PTRIG; the time it takes is the paddle's position",
+  "PADDL1": "Read: bit 7 paddle 1's timer (as PADDL0)",
+  "PADDL2": "Read: bit 7 paddle 2's timer (as PADDL0)",
+  "PADDL3": "Read: bit 7 paddle 3's timer (as PADDL0)",
+  "PTRIG": "Any access: starts the four paddles' timers"
+ },
+ "notes": [
+  {"title": "The screen's addresses", "text": "The text and lo-res pages are not laid out row after row: row r (0-23) starts at $0400 + $80 x (r mod 8) + $28 x (r / 8), so the 40-byte rows of the three thirds of the screen are interleaved in 128-byte blocks, each with 8 unused bytes. A lo-res byte is two blocks, the low nibble on top. Hi-res line y (0-191) starts at $2000 + $400 x (y mod 8) + $80 x ((y / 8) mod 8) + $28 x (y / 64)."},
+  {"title": "Text codes", "text": "A text byte $80-$FF is a normal character (its ASCII code + $80: $A0 is a space, $C1 is A), $40-$7F flashes and $00-$3F is inverse."},
+  {"title": "Starting a program", "text": "A program loaded at $0803 with `BLOAD` starts with `CALL 2051` from BASIC (`BRUN` loads and starts it). The Monitor's routines (COUT at $FDED, HOME at $FC58, WAIT at $FCA8...) are in the ROM, so a program that calls them needs Apple's ROM."}
+ ],
+ "cpus": [
+  {"cpu": "6502", "role": "CPU", "clock": "1.020484 MHz on average (NTSC)."}
+ ],
+ "sources": [
+  "Apple Computer, *Apple II Reference Manual* (1979, 1981)",
+  "Jim Sather, *Understanding the Apple II* (1983)"
+ ]
+}
