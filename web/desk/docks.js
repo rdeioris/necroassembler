@@ -8,9 +8,10 @@ export const AREAS = ["left", "center", "right", "bottom"];
 /** The area a kind opens in when the current layout doesn't place it. */
 export const HOME = {
   editor: "left", output: "left",
-  "psx-gpu": "center", "md-vdp": "center", "nes-ppu": "center", "a26-tia": "center", "apple2-video": "center",
+  "psx-gpu": "center", "md-vdp": "center", "nes-ppu": "center", "a26-tia": "center", "apple2-video": "center", "c64-vic": "center",
   registers: "right", "psx-gte": "right", "psx-spu": "right", "md-z80": "right", "md-sound": "right",
   "nes-apu": "right", "a26-audio": "right", "apple2-speaker": "right", keyboard: "right",
+  "c64-sid": "right", "c64-cia": "right",
   pad: "right", tool: "right", reference: "right",
   timeline: "bottom", memory: "bottom", stop: "bottom", find: "bottom",
 };
@@ -19,7 +20,8 @@ export const CATEGORY = {
   editor: "code", output: "code",
   "psx-gpu": "machine", "psx-gte": "machine", "psx-spu": "machine", "md-vdp": "machine", "md-z80": "machine",
   "md-sound": "machine", "nes-ppu": "machine", "nes-apu": "machine", "a26-tia": "machine", "a26-audio": "machine",
-  "apple2-video": "machine", "apple2-speaker": "machine", keyboard: "machine", pad: "machine",
+  "apple2-video": "machine", "apple2-speaker": "machine", keyboard: "machine", "c64-vic": "machine",
+  "c64-sid": "machine", "c64-cia": "machine", pad: "machine",
   registers: "inspect", memory: "inspect", stop: "inspect", find: "inspect", timeline: "inspect",
   tool: "inspect", reference: "inspect",
 };
@@ -34,7 +36,7 @@ export const SPLITTER = 6;
 export const LAYOUT_VERSION = 2;
 
 /** The mode the debugger of each target uses. */
-export const MODE_OF = { psx: "psx", genesis: "md", nes: "nes", atari2600: "a26", apple2: "apple2" };
+export const MODE_OF = { psx: "psx", genesis: "md", nes: "nes", atari2600: "a26", apple2: "apple2", c64: "c64" };
 
 const tab = (kind) => ({ kind, state: {}, detached: false });
 const area = (...kinds) => ({ tabs: kinds.map(tab), selected: 0 });
@@ -54,6 +56,8 @@ export const DEFAULTS = {
     area("registers", "a26-audio", "pad"), area("timeline", "stop", "memory", "find")),
   apple2: layout({ left: 0.3, right: 0.3, bottom: 0.28 }, area("editor", "output"), area("apple2-video"),
     area("registers", "keyboard", "apple2-speaker"), area("timeline", "stop", "memory", "find")),
+  c64: layout({ left: 0.3, right: 0.3, bottom: 0.28 }, area("editor", "output"), area("c64-vic"),
+    area("registers", "c64-sid", "c64-cia", "keyboard", "pad"), area("timeline", "stop", "memory", "find")),
 };
 
 /** A copy of a mode's default layout (editing's for a mode it doesn't know). */

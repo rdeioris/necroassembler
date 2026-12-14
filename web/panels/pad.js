@@ -10,7 +10,7 @@ export default {
   kind: "pad",
   title: "Pad 1",
   multi: false,
-  modes: ["psx", "md", "nes", "a26"],
+  modes: ["psx", "md", "nes", "a26", "c64"],
   mount(root, ctx) {
     root.classList.add("dbg-panel");
     const first = ctx.session();

@@ -10,7 +10,7 @@ export default {
   kind: "memory",
   title: "Memory",
   multi: true,
-  modes: ["psx", "md", "nes", "a26", "apple2"],
+  modes: ["psx", "md", "nes", "a26", "apple2", "c64"],
   mount(root, ctx) {
     root.classList.add("dbg-panel");
     const desc = ctx.session()?.desc;

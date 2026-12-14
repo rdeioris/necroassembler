@@ -65,6 +65,16 @@ export const PADS = {
       list: [["RESET", 1, true], ["SELECT", 2, true], ["B/W", 4, false], ["left A", 8, false], ["right A", 16, false]],
     },
   },
+  // the C64's joystick in port 2: port 0's 5 bits (crates/necro-vm/src/c64/keyboard.rs); typed
+  // keys go to the keyboard matrix instead (web/c64-view.js keyOf)
+  c64: {
+    buttons: ["Up", "Down", "Left", "Right", "Fire"],
+    keys: { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", ControlLeft: "Fire", ControlRight: "Fire" },
+    gamepad: ["Fire", "Fire", null, null, null, null, null, null, null, null, null, null,
+      "Up", "Down", "Left", "Right"],
+    never: [],
+    layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"], ["Fire", "FIRE", "Ctrl"]],
+  },
 };
 
 /** The bit of switch `label` of a machine's console switches (`PADS[kind].switches`). */

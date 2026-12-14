@@ -9,7 +9,7 @@ export default {
   kind: "keyboard",
   title: "Keyboard",
   multi: false,
-  modes: ["apple2"],
+  modes: ["apple2", "c64"],
   mount(root, ctx) {
     root.classList.add("dbg-panel");
     root.innerHTML = `<div class="dbg-keys dbg-keybox" tabindex="0" title="While the program runs, keys typed here go to the machine">`
