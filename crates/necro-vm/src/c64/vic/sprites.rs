@@ -40,21 +40,26 @@ use crate::{Reader, Writer};
 /// One sprite's state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sprite {
-    /// The data counter and its base (6 bits).
+    /// The data counter (6 bits): the next s-access's byte.
     pub mc: u8,
+    /// Its base, where each line's MC starts.
     pub mcbase: u8,
+    /// The s-accesses are made (and BA pulled for them).
     pub dma: bool,
+    /// The shift register shifts out when X matches.
     pub display: bool,
     /// Y expansion's flip-flop.
     pub exp_ff: bool,
     /// The shift register: 24 bits, the first pixel in bit 23.
     pub data: u32,
-    /// It is shifting out, `pos` pixels done.
+    /// It is shifting out...
     pub shifting: bool,
+    /// ...with this many pixels done.
     pub pos: u8,
 }
 
 impl Sprite {
+    /// Saves every field.
     pub fn save(&self, w: &mut Writer) {
         w.u8(self.mc);
         w.u8(self.mcbase);
@@ -66,6 +71,7 @@ impl Sprite {
         w.u8(self.pos);
     }
 
+    /// Restores what `save` wrote.
     pub fn restore(&mut self, r: &mut Reader) {
         self.mc = r.u8();
         self.mcbase = r.u8();
@@ -214,7 +220,6 @@ impl Vic {
             s.pos += 1;
             if s.pos == if wide { 48 } else { 24 } {
                 s.shifting = false;
-                s.data = 0;
             }
             if let Some(c) = colour {
                 mask |= bit;
@@ -281,6 +286,21 @@ mod tests {
         assert_eq!(row(&b, 0x32, 0x18, 24), vec![14; 24], "the border above");
         assert_eq!((px(&b, 0x33 + 20, 0x18), px(&b, 0x33 + 20, 0x2F)), (5, 5), "the 21st line, whole");
         assert_eq!(row(&b, 0x33 + 21, 0x18, 24), vec![6; 24], "no 22nd");
+    }
+
+    /// Sprites 0-2 load their next line in cycles 58-63 (X $164-$193): one whose pixels run past
+    /// there keeps the new line's data.
+    #[test]
+    fn a_sprite_ending_after_its_fetch_keeps_the_next_line() {
+        let b = screen(0x1B, 0x08, |b| {
+            sprite(b, 0, 0x150, 0x40, 5, 0x80, &[[0xFF, 0xFF, 0xFF]; 21]);
+            b.vic.write(0x1D, 0x01); // 48 wide: to X $17F
+            sprite(b, 1, 0x140, 0x40, 7, 0x81, &[[0xFF, 0xFF, 0xFF]; 21]);
+        });
+        for line in 0x41..0x41 + 21 {
+            assert_eq!((px(&b, line, 0x140), px(&b, line, 0x150), px(&b, line, 0x157)), (7, 5, 5), "line {line:X}");
+        }
+        assert_eq!(px(&b, 0x41 + 21, 0x150), 6);
     }
 
     #[test]

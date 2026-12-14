@@ -86,13 +86,16 @@ pub const SPRITE_P_CYCLES: [u8; 8] = [58, 60, 62, 1, 3, 5, 7, 9];
 /// so AEC is the VIC's from BA's fourth low cycle.
 pub const BA_TO_AEC: u8 = 3;
 /// The sprite DMA checks (cycles 55 and 56), Y expansion's flip-flop flips in 55; MCBASE steps in
-/// cycles 15 and 16; the display check in 58.
+/// cycles 15 and 16; the display check in 58. ESTIMATE: the display also goes off in cycle 58 of a
+/// line whose DMA is off, where Bauer's rule 8 turns it off with the DMA in cycle 16 (which would
+/// cut a sprite's 21st line short at X $14; `vic::sprites`).
 pub const SPRITE_DMA_CYCLES: [u8; 2] = [55, 56];
 pub const MCBASE_CYCLES: [u8; 2] = [15, 16];
 pub const SPRITE_DISPLAY_CYCLE: u8 = 58;
-/// The raster compare runs in a line's first cycle, cycle 1 (Bauer §3.12's "cycle 0": the cycle
-/// whose IRQ edge he takes as the start of the line); in line 0 a cycle later, in cycle 2, which
-/// is also when RASTER goes from 311 to 0 (§3.12).
+/// The raster compare runs in a line's first cycle, cycle 1; in line 0 a cycle later, in cycle 2,
+/// which is also when RASTER goes from 311 to 0 (§3.12). ESTIMATE: Bauer's text says "cycle 0",
+/// numbering his tables from 1; it is read as the first cycle, the one whose IRQ edge he takes as
+/// the start of the line.
 pub const RASTER_IRQ_CYCLE: u8 = 1;
 pub const RASTER_IRQ_CYCLE_LINE0: u8 = 2;
 /// The vertical border's comparisons in cycle 63 (Bauer §3.9).

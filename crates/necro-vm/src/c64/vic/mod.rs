@@ -125,11 +125,16 @@ impl Access {
 /// What holds BA low, for the stall lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stall {
+    /// BA is high.
     None,
+    /// A badline's c-accesses.
     Badline,
+    /// Sprite `n`'s s-accesses.
     Sprite(u8),
 }
 
+/// The 6569 VIC-II: its registers, the sequencer's counters and flip-flops, the sprites and the
+/// frame it draws.
 #[derive(Clone)]
 pub struct Vic {
     /// The registers as written ($D011 bit 7 and $D012 are the compare line's).
@@ -138,6 +143,7 @@ pub struct Vic {
     /// (`step` moves them on at a cycle's end). RASTER (`raster`) is the line, except in line 0's
     /// cycle 1, where it is still 311.
     pub line: u16,
+    /// The cycle (see `line`).
     pub cycle: u8,
     /// The raster compare line (9 bits).
     pub compare: u16,
@@ -153,8 +159,11 @@ pub struct Vic {
     pub display: bool,
     /// The video counter, its base, the row counter and the line buffer's index (Bauer §3.7.2).
     pub vc: u16,
+    /// VC's base, loaded into it in cycle 14.
     pub vcbase: u16,
+    /// The row counter: the character line (0-7).
     pub rc: u8,
+    /// The line buffer's index.
     pub vmli: u8,
     /// The video matrix line buffer: 40 c-data, code | colour << 8.
     pub matrix: [u16; 40],
@@ -167,11 +176,15 @@ pub struct Vic {
     pub refresh: u8,
     /// The sprites' pointers, as the p-accesses read them.
     pub pointers: [u8; 8],
+    /// The 8 sprites' counters, flags and shift registers.
     pub sprites: [Sprite; 8],
-    /// The collision registers: sprite-sprite ($D01E) and sprite-background ($D01F).
+    /// The sprite-sprite collision register ($D01E).
     pub mm_collision: u8,
+    /// The sprite-background collision register ($D01F).
     pub md_collision: u8,
+    /// The border unit's flip-flops.
     pub border: Border,
+    /// The graphics' delay line.
     pub pipe: Pipeline,
     /// This cycle's accesses, phase 1 and phase 2.
     pub access: [Access; 2],
@@ -274,8 +287,12 @@ impl Vic {
         v
     }
 
+    /// A write of register `reg` ($00-$3F). A compare line written ($D012, $D011 bit 7) equal to
+    /// the line the beam is in latches the raster IRQ at once (ESTIMATE: Bauer only describes the
+    /// compare at the start of a line; the 6569 compares continuously and latches on a new match).
     pub fn write(&mut self, reg: u8, v: u8) {
         let r = (reg & 0x3F) as usize;
+        let compare = self.compare;
         match r {
             0x11 => {
                 self.compare = (self.compare & 0xFF) | ((v as u16 & 0x80) << 1);
@@ -287,6 +304,9 @@ impl Vic {
             0x19 => self.irq_latch &= !(v & 0x0F),
             0x13 | 0x14 | 0x1E | 0x1F | 0x2F..=0x3F => return,
             _ => {}
+        }
+        if self.compare != compare && self.compare == self.raster() {
+            self.irq_latch |= 0x01;
         }
         self.regs[r] = v;
     }
@@ -483,12 +503,18 @@ mod tests {
         assert_eq!(b.vic.peek(0x19), 0xF1);
         b.vic.write(0x19, 0x01);
         assert!(!b.vic.irq());
-        // writing the current line doesn't trigger it: the compare is in the line's first cycle
+        // writing the same compare line again doesn't latch it; a new one equal to the line does
         b.vic.write(0x12, 0x05);
         cycle(&mut b);
         assert!(!b.vic.irq());
+        b.vic.write(0x12, 0x06);
+        assert!(!b.vic.irq());
+        b.vic.write(0x12, 0x05);
+        assert!(b.vic.irq(), "written equal to the line, after its first cycle");
+        b.vic.write(0x19, 0x01);
+        b.vic.write(0x11, 0x1B); // the compare line $005: not this line
+        assert!(!b.vic.irq());
         // line 0: RASTER is still 311 in its cycle 1; the IRQ comes in cycle 2
-        b.vic.write(0x11, 0x1B);
         b.vic.write(0x12, 0x00);
         run_to(&mut b, 0, 1);
         assert_eq!((b.vic.peek(0x12), b.vic.peek(0x11) & 0x80), (0x37, 0x80), "311 = $137");
@@ -638,6 +664,22 @@ mod tests {
         // the next frame, RSEL left at 1, closes at $FB
         run_to(&mut b, 0x130, 1);
         assert_eq!(px(&b, 0x100, 0x18), 14);
+    }
+
+    /// The background registers are looked up as the pixels come out: a $D021 write shows from
+    /// the next cycle's first pixel, the delay line's pixels from bytes fetched before it included.
+    #[test]
+    fn a_background_write_shows_from_the_next_pixel_out() {
+        let mut b = screen(0x1B, 0x08, |_| {});
+        run_to(&mut b, 0x40, 31);
+        b.vic.write(0x21, 2);
+        run_to(&mut b, 0x41, 1);
+        // cycle 31 starts at X $8C; its first 4 pixels are cycle 30's g-access's
+        assert_eq!((px(&b, 0x40, 0x8B), px(&b, 0x40, 0x8C), px(&b, 0x40, 0x8F)), (6, 2, 2));
+        // under the vertical border, the background is b0 as it is then too
+        run_to(&mut b, 0x100, 1);
+        b.vic.write(0x20, 0x06);
+        assert_eq!(px(&b, 0xFB, 0x100), 14);
     }
 
     #[test]

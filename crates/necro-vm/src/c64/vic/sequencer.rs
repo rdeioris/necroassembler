@@ -41,7 +41,7 @@ use super::super::timing::{
     FRAME_WIDTH, GFX_DELAY, G_ACCESS_FIRST, G_ACCESS_LAST, RC_CHECK_CYCLE, REFRESH_FIRST, REFRESH_LAST,
     SPRITE_P_CYCLES, VC_LOAD_CYCLE, X_WRAP,
 };
-use super::graphics::{g_address, idle_address, mode, pixels, FG};
+use super::graphics::{g_address, idle_address, mode, pixels, resolve, BG, FG};
 use super::{Access, Stall, Vic};
 
 /// The idle accesses' address.
@@ -156,10 +156,9 @@ impl Vic {
     /// register the CPU writes in a cycle shows from the next cycle's first pixel (ESTIMATE: Bauer
     /// doesn't give the pixel a write takes effect on).
     fn draw(&mut self, gmode: u8, fetched: Option<(u8, u16)>) {
-        let bg = [self.regs[0x21] & 15, self.regs[0x22] & 15, self.regs[0x23] & 15, self.regs[0x24] & 15];
-        let mut seq = [bg[0]; 8];
+        let mut seq = [BG; 8];
         if let Some((g, cdata)) = fetched {
-            pixels(gmode, g, cdata, bg, &mut seq);
+            pixels(gmode, g, cdata, &mut seq);
         }
         self.pipe.push(&seq);
         let d011 = self.regs[0x11];
@@ -174,8 +173,9 @@ impl Vic {
             let x = (x0 + i as u16) % X_WRAP;
             self.border.pixel(x, self.line, csel, rsel, den);
             // the vertical flip-flop makes the sequencer's output the background
-            let g = if self.border.vertical { bg[0] } else { self.pipe.out(i, delay) };
-            let p = if live { self.sprite_pixel(x, g & 15, g & FG != 0) } else { g & 15 };
+            let g = if self.border.vertical { BG } else { self.pipe.out(i, delay) };
+            let colour = resolve(g, &self.regs);
+            let p = if live { self.sprite_pixel(x, colour, g & FG != 0) } else { colour };
             *o = if self.border.main { border } else { p };
         }
         self.pipe.advance();

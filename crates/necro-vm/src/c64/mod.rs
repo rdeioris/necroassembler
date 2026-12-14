@@ -155,6 +155,11 @@ impl Machine for C64 {
         self.bus.before_cpu();
         let tick = self.cpu.tick(&mut self.bus);
         self.last_tick = tick;
+        if let Tick::Stalled { addr } = tick {
+            // RDY holds the CPU's read: it makes no access, but its address is on the bus and the
+            // memory there drives the data bus (what the VIC reads before it has AEC: Bauer §3.14.6)
+            self.bus.float = self.bus.peek_at(addr);
+        }
         self.bus.after_cpu();
         let bus = &self.bus;
         trace_cycle(trace, cycle, &self.cpu, tick, bus.vic.stall_cause(), &|a| bus.peek_at(a));
@@ -536,7 +541,9 @@ pub(crate) mod tests {
     /// 61-10); 19 for all 8.
     #[test]
     fn sprite_dma_takes_its_cycles_from_a_reading_cpu() {
-        for (enabled, per_line) in [(0x01, 5), (0x02, 5), (0x80, 5), (0x03, 7), (0x07, 9), (0x05, 9), (0x09, 10), (0xFF, 19)] {
+        const COMBINATIONS: [(u8, u32); 8] =
+            [(0x01, 5), (0x02, 5), (0x80, 5), (0x03, 7), (0x07, 9), (0x05, 9), (0x09, 10), (0xFF, 19)];
+        for (enabled, per_line) in COMBINATIONS {
             let mut m = C64::new(&prg(&[0x78, 0xAD, 0x00, 0xC1, 0x4C, 0x01, 0xC0]), Roms::default()).unwrap();
             to_program(&mut m);
             // no badlines (DEN off); the enabled sprites at Y $80
@@ -554,10 +561,39 @@ pub(crate) mod tests {
         }
     }
 
+    /// Bauer §3.14.6: a badline made mid-line (here by a YSCROLL write in line $3A) pulls BA, and
+    /// for the 3 cycles before the VIC has the bus its c-accesses read $FF as the screen code and
+    /// the low nibble of the CPU's next opcode as the colour (the CPU, held, puts its address out).
+    #[test]
+    fn a_late_badline_reads_ff_and_the_next_opcode() {
+        #[rustfmt::skip]
+        let code = [
+            0x78, // SEI
+            0xAD, 0x12, 0xD0, 0xC9, 0x3A, 0xD0, 0xF9, // wait: LDA $D012; CMP #$3A; BNE wait
+            0xA9, 0x1A, // LDA #$1A: DEN, 25 rows, YSCROLL 2
+            0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, // 20 cycles into the line
+            0x8D, 0x11, 0xD0, // STA $D011: line $3A is a badline from the next cycle
+            0x18, // CLC, the next opcode: $18, colour 8
+            0x4C, 0x18, 0xC0, // JMP *
+        ];
+        let mut m = C64::new(&prg(&code), Roms::default()).unwrap();
+        to_program(&mut m);
+        let mut t = Trace::default();
+        while (m.bus.vic.line, m.bus.vic.cycle) != (0x3B, 1) {
+            m.tick(&mut t);
+        }
+        // the stub left the screen spaces ($20) in light blue (14)
+        let late: Vec<usize> = (0..40).filter(|&i| m.bus.vic.matrix[i] == 0x8FF).collect();
+        assert_eq!(late.len(), 3, "{:03X?}", m.bus.vic.matrix);
+        assert_eq!(late[2] - late[0], 2);
+        assert!(m.bus.vic.matrix[late[2] + 1..].iter().all(|&c| c == 0xE20));
+    }
+
     #[test]
     fn the_raster_irq_reaches_the_cpu() {
         // SEI; no CIA IRQ; raster line $80; its IRQ on; CINV = handler; CLI; JMP *
         // handler: LDA $D012; STA $02; LDA #1; STA $D019; then the KERNAL's return
+        #[rustfmt::skip]
         let code = [
             0x78, 0xA9, 0x7F, 0x8D, 0x0D, 0xDC, 0xAD, 0x0D, 0xDC, // $C000
             0xA9, 0x80, 0x8D, 0x12, 0xD0, 0xA9, 0x1B, 0x8D, 0x11, 0xD0, // $C009

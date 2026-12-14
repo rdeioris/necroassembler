@@ -66,11 +66,13 @@ impl Border {
         }
     }
 
+    /// Saves both flip-flops.
     pub fn save(&self, w: &mut Writer) {
         w.bool(self.main);
         w.bool(self.vertical);
     }
 
+    /// Restores what `save` wrote.
     pub fn restore(&mut self, r: &mut Reader) {
         self.main = r.bool();
         self.vertical = r.bool();

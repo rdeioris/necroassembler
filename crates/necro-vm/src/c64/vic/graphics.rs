@@ -22,16 +22,31 @@
 //! ECM holds address lines 9 and 10 low in every g-access. **The idle state** fetches $3FFF
 //! ($39FF with ECM) and draws it as if the c-data were 0.
 //!
-//! **The pipeline.** A g-access's 8 pixels are made in its cycle (with the mode and colours of that
-//! moment) and come out `GFX_DELAY` + XSCROLL pixels after the cycle's first (`Pipeline`): the
-//! byte fetched in cycle 16 starts at X $18 with XSCROLL 0. A cycle without a g-access makes 8
-//! background pixels (b0). While the vertical border flip-flop is set, the sequencer's output is
-//! the background colour (b0 as it is then), not a foreground pixel.
+//! **The pipeline.** A g-access's 8 pixels are made in its cycle (with the mode of that moment)
+//! and come out `GFX_DELAY` + XSCROLL pixels after the cycle's first (`Pipeline`): the byte fetched
+//! in cycle 16 starts at X $18 with XSCROLL 0. A pixel from a background register carries the
+//! register's number (`BG`), and is looked up when it comes out (`resolve`), as the chip looks
+//! up its colour registers at the output: a $D021 write changes the next pixels out, whichever
+//! byte they came from. A cycle without a g-access makes 8 b0 pixels. While the vertical border
+//! flip-flop is set, the sequencer's output is b0, not a foreground pixel.
 
 use crate::{Reader, Writer};
 
-/// A pixel out of the sequencer: the colour (bits 0-3) and the foreground flag.
+/// A pixel out of the sequencer: a colour (bits 0-3) or, with `BG`, the background register
+/// b0-b3 in bits 0-1; and the foreground flag.
 pub const FG: u8 = 0x10;
+/// The pixel's colour is background register (bits 0-1), $D021-$D024.
+pub const BG: u8 = 0x20;
+
+/// A sequencer pixel's colour now: `regs` are the VIC's registers.
+#[inline]
+pub fn resolve(p: u8, regs: &[u8; 0x40]) -> u8 {
+    if p & BG != 0 {
+        regs[0x21 + (p & 3) as usize] & 15
+    } else {
+        p & 15
+    }
+}
 
 /// The mode bits ECM, BMM and MCM as 4, 2 and 1.
 #[inline]
@@ -65,8 +80,10 @@ pub fn idle_address(mode: u8) -> u16 {
     }
 }
 
-/// The 8 pixels (colour | `FG`) of byte `g` with c-data `cdata` in `mode`; `bg` is $D021-$D024.
-pub fn pixels(mode: u8, g: u8, cdata: u16, bg: [u8; 4], out: &mut [u8; 8]) {
+/// The 8 pixels (a colour or `BG` | a register, and `FG`) of byte `g` with c-data `cdata` in
+/// `mode`.
+pub fn pixels(mode: u8, g: u8, cdata: u16, out: &mut [u8; 8]) {
+    let bg = [BG, BG | 1, BG | 2, BG | 3];
     let code = cdata as u8;
     let colour = (cdata >> 8) as u8 & 0x0F;
     let black = mode >= 5;
@@ -104,7 +121,7 @@ pub fn pixels(mode: u8, g: u8, cdata: u16, bg: [u8; 4], out: &mut [u8; 8]) {
                 _ => (colour, true),
             },
         };
-        *o = if black { 0 } else { c & 15 } | (fg as u8) << 4;
+        *o = if black { 0 } else { c } | (fg as u8) << 4;
     }
 }
 
@@ -112,11 +129,14 @@ pub fn pixels(mode: u8, g: u8, cdata: u16, bg: [u8; 4], out: &mut [u8; 8]) {
 /// read `GFX_DELAY` + XSCROLL behind.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pipeline {
+    /// The sequencer's pixels (as `pixels` makes them).
     pub ring: [u8; 32],
+    /// Where this cycle's 8 go.
     pub at: u8,
 }
 
 impl Pipeline {
+    /// Empty: colour 0 pixels until the first cycles fill it.
     pub fn new() -> Pipeline {
         Pipeline::default()
     }
@@ -141,11 +161,13 @@ impl Pipeline {
         self.at = (self.at + 8) & 31;
     }
 
+    /// Saves the ring and its position.
     pub fn save(&self, w: &mut Writer) {
         w.bytes(&self.ring);
         w.u8(self.at);
     }
 
+    /// Restores what `save` wrote.
     pub fn restore(&mut self, r: &mut Reader) {
         self.ring.copy_from_slice(r.bytes());
         self.at = r.u8();
@@ -156,12 +178,13 @@ impl Pipeline {
 mod tests {
     use super::*;
 
-    const BG: [u8; 4] = [6, 7, 8, 9];
-
+    /// The pixels resolved with b0-b3 = 6, 7, 8, 9, the foreground flag kept.
     fn px(mode: u8, g: u8, cdata: u16) -> [u8; 8] {
+        let mut regs = [0; 0x40];
+        regs[0x21..0x25].copy_from_slice(&[6, 7, 8, 9]);
         let mut out = [0; 8];
-        pixels(mode, g, cdata, BG, &mut out);
-        out
+        pixels(mode, g, cdata, &mut out);
+        out.map(|p| resolve(p, &regs) | (p & FG))
     }
 
     #[test]
@@ -202,5 +225,14 @@ mod tests {
         assert_eq!(g_address(2, 0x18, 0, 41, 2), 0x2000 + 41 * 8 + 2);
         assert_eq!(g_address(6, 0x18, 0, 41, 2), (0x2000 + 41 * 8 + 2) & 0x39FF);
         assert_eq!(mode(0x7B, 0xD8), 7);
+    }
+
+    #[test]
+    fn background_pixels_keep_their_register() {
+        let mut out = [0; 8];
+        pixels(4, 0b0000_0001, 0x02C1, &mut out);
+        assert_eq!(out, [BG | 3, BG | 3, BG | 3, BG | 3, BG | 3, BG | 3, BG | 3, FG | 2]);
+        pixels(3, 0b00_01_10_11, 0x04A3, &mut out);
+        assert_eq!(out, [BG, BG, 10, 10, FG | 3, FG | 3, FG | 4, FG | 4]);
     }
 }
