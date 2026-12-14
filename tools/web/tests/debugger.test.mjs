@@ -90,8 +90,11 @@ test("debugger: the events window is at most 500,000 cycles wide", () => {
 
 test("debugger: known targets only, lanes and spaces per target, bad breakpoints refused", () => {
   let err = "";
+  try { necro.Debugger.load("gameboy", new Uint8Array(4), [], {}); } catch (e) { err = String(e); }
+  assert(err.includes("gameboy"), "an unknown target is refused: " + err);
+  err = "";
   try { necro.Debugger.load("nes", new Uint8Array(4), [], {}); } catch (e) { err = String(e); }
-  assert(err.includes("nes"), "an unknown target is refused: " + err);
+  assert(err.length > 0, "a file that isn't an iNES cartridge is refused");
   assertEqual(necro.Debugger.lanes("psx")[0], "IF", "PlayStation lanes");
   assertEqual(necro.Debugger.spaces("psx").join(), "cpu,vram,spu", "PlayStation spaces");
   const { d } = session();
@@ -207,8 +210,8 @@ test("debugger: runs back to the previous breakpoint, and describes the machine"
   assertEqual(desc.audio, { cycles: 768, rate: 44100 }, "the SPU's audio log");
   assertEqual(JSON.parse(necro.Debugger.describe("genesis")).audio, { cycles: 144, rate: 53267 }, "the YM2612's");
   let threw = false;
-  try { necro.Debugger.describe("nes"); } catch { threw = true; }
-  assert(threw, "nes: no description throws");
+  try { necro.Debugger.describe("gameboy"); } catch { threw = true; }
+  assert(threw, "an unknown target throws");
   d.free();
 });
 
@@ -274,4 +277,59 @@ test("debugger (Mega Drive): the pad is recorded and replayed", () => {
   assertEqual(s0.cpu.d[7].slice(-2), "00", "nothing read");
   assertEqual(ballPal(none), "0000", "the ball's palette unchanged");
   none.free();
+});
+
+// The 6502 machines: each loads an example as the playground assembles it, runs a frame, and has
+// its state, its description and its audio.
+const MOS6502 = [
+  // [target, example, the description's audio, a lane of its own, its spaces]
+  ["nes", "audio", { cycles: 40, rate: 44744 }, "PPU", "cpu,ppu,oam,palette,frame"],
+  ["atari2600", "sound", { cycles: 38, rate: 31399 }, "TIA", "cpu,tia,frame"],
+  ["apple2", "speaker", { cycles: 23, rate: 44370 }, "speaker", "cpu,frame"],
+  ["c64", "sid", { cycles: 22, rate: 44784 }, "SID", "cpu,ram,vic,color,frame"],
+];
+
+for (const [target, example, audio, lane, spaces] of MOS6502) {
+  test(`debugger (${target}): loads ${example}.s, runs a frame, has its state and audio`, () => {
+    const r = check(target, readFileSync(join(root, `examples/${target}/${example}.s`), "utf8"));
+    const d = necro.Debugger.load(target, r.bytes, r.listing, {});
+    const desc = JSON.parse(necro.Debugger.describe(target));
+    assertEqual(desc.machine, target, "described");
+    assertEqual(desc.audio, audio, "the audio log's rate");
+    assertEqual(desc.endian, "little", "little-endian");
+    assert(necro.Debugger.lanes(target).includes(lane), `the ${lane} lane`);
+    assertEqual(necro.Debugger.lanes(target)[0], "6502", "the 6502's lane first");
+    assertEqual(necro.Debugger.spaces(target).join(), spaces, "spaces");
+    const res = JSON.parse(d.run(desc.chunk));
+    assertEqual(res.stop, null, "a frame without a stop");
+    const s = JSON.parse(d.state());
+    assertEqual(s.machine, target, "machine");
+    assertEqual(s.cycle, desc.chunk, "cycle");
+    assert(/^[0-9A-F]{4}$/.test(s.cpu.pc), "the 6502's PC: " + s.cpu.pc);
+    // more frames, so every example has started its sound
+    d.run(desc.chunk * 30);
+    const to = d.cycle(), a = d.audio(0, to);
+    assertEqual(a.length, 2 * Math.floor(to / audio.cycles), "a stereo sample every " + audio.cycles + " cycles");
+    assert(a.some((v) => v !== 0), "not silent");
+    assertEqual(d.memory(0, 16, "cpu").length, 16, "memory");
+    d.free();
+  });
+}
+
+test("debugger (apple2, c64): ROM options of the wrong size are refused", () => {
+  const a2 = check("apple2", readFileSync(join(root, "examples/apple2/text.s"), "utf8"));
+  let err = "";
+  try { necro.Debugger.load("apple2", a2.bytes, a2.listing, { rom: new Uint8Array(100) }); } catch (e) { err = String(e); }
+  assert(err.includes("12288"), "the Apple II's ROM: " + err);
+  err = "";
+  try { necro.Debugger.load("apple2", a2.bytes, a2.listing, { charrom: new Uint8Array(100) }); } catch (e) { err = String(e); }
+  assert(err.includes("512 or 2048"), "the character ROM: " + err);
+  const c64 = check("c64", readFileSync(join(root, "examples/c64/text.s"), "utf8"));
+  for (const [key, size] of [["kernal", 8192], ["basic", 8192], ["chargen", 4096]]) {
+    err = "";
+    try { necro.Debugger.load("c64", c64.bytes, c64.listing, { [key]: new Uint8Array(10) }); } catch (e) { err = String(e); }
+    assert(err.includes(String(size)), `${key}: ${err}`);
+  }
+  // a character ROM of the right size is taken
+  necro.Debugger.load("c64", c64.bytes, c64.listing, { chargen: new Uint8Array(4096), kernal: null }).free();
 });

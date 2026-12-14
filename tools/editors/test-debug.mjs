@@ -768,16 +768,16 @@ test("adapter: a target the debugger does not describe answers the launch with a
   const { Adapter } = await import(dap("adapter.mjs"));
   const { describeTarget } = await import(dap("session.mjs"));
   let err = "";
-  try { describeTarget(host.necro, "nes"); } catch (e) { err = e.message; }
-  assertEqual(err, "the VS Code debugger does not describe 'nes' yet");
+  try { describeTarget(host.necro, "gameboy"); } catch (e) { err = e.message; }
+  assertEqual(err, "the VS Code debugger does not describe 'gameboy' yet");
   // a description without what the adapter needs is no TypeError either
   const partial = { Debugger: { describe: () => JSON.stringify({ audio: { cycles: 1, rate: 1 } }) } };
   err = "";
   try { describeTarget(partial, "x"); } catch (e) { err = e.message; }
   assertEqual(err, "the VS Code debugger does not describe 'x' yet");
-  for (const opts of [{ error: "the VS Code debugger does not describe 'nes' yet" }, { description: { audio: {} } }]) {
+  for (const opts of [{ error: "the VS Code debugger does not describe 'gameboy' yet" }, { description: { audio: {} } }]) {
     const out = [];
-    const client = { onEvent() {}, close() {}, call: async (m) => { if (m === "launch") throw new Error("the VS Code debugger does not describe 'nes' yet"); } };
+    const client = { onEvent() {}, close() {}, call: async (m) => { if (m === "launch") throw new Error("the VS Code debugger does not describe 'gameboy' yet"); } };
     const a = new Adapter({ client, send: (m) => out.push(m), ...opts });
     await a.handle({ seq: 1, type: "request", command: "initialize", arguments: {} });
     const init = out.find((m) => m.command === "initialize");
@@ -785,13 +785,13 @@ test("adapter: a target the debugger does not describe answers the launch with a
     await a.handle({ seq: 2, type: "request", command: "launch", arguments: { program: MD_FIXTURE } });
     const launch = out.find((m) => m.command === "launch");
     assertEqual(launch.success, false);
-    assertEqual(launch.message, "the VS Code debugger does not describe 'nes' yet");
+    assertEqual(launch.message, "the VS Code debugger does not describe 'gameboy' yet");
   }
 });
 
 test("necro-dap: --target without a description answers the launch with a DAP error", async () => {
   const { spawn } = await import("node:child_process");
-  const p = spawn(process.execPath, [join(root, "editors", "vscode", "dap", "necro-dap.mjs"), "--target", "nes"], { stdio: ["pipe", "pipe", "inherit"] });
+  const p = spawn(process.execPath, [join(root, "editors", "vscode", "dap", "necro-dap.mjs"), "--target", "gameboy"], { stdio: ["pipe", "pipe", "inherit"] });
   let buf = Buffer.alloc(0);
   const msgs = [];
   let wake = () => {};
@@ -819,7 +819,7 @@ test("necro-dap: --target without a description answers the launch with a DAP er
     send(2, "launch", { program: FIXTURE });
     const launch = await until((m) => m.request_seq === 2);
     assertEqual(launch.success, false);
-    assertEqual(launch.message, "the VS Code debugger does not describe 'nes' yet");
+    assertEqual(launch.message, "the VS Code debugger does not describe 'gameboy' yet");
   } finally {
     p.kill();
   }
