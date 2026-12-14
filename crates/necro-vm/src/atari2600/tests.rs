@@ -203,6 +203,56 @@ fn players_and_the_playfield_collide_until_cxclr() {
     assert_eq!(b.tia.read(0x06, &b.input), 0);
 }
 
+#[test]
+fn vblank_latches_no_collisions() {
+    // ESTIMATE (MAME 0.276): P0 over the playfield with VBLANK on latches nothing
+    let mut b = Beam::new();
+    b.write(reg::GRP0, 0xFF);
+    b.write(reg::PF1, 0xFF);
+    b.run_to_cycle(30);
+    b.write(reg::RESP0, 0);
+    b.write(reg::VBLANK, 2);
+    b.write(reg::CXCLR, 0);
+    b.next_line();
+    b.next_line();
+    assert_eq!(b.tia.read(0x02, &b.input), 0);
+    b.write(reg::VBLANK, 0);
+    b.next_line();
+    b.next_line();
+    assert_eq!(b.tia.read(0x02, &b.input), 0x80);
+}
+
+#[test]
+fn a_player_under_the_comb_latches_its_collision() {
+    // ESTIMATE (MAME 0.276; tests/vm/atari2600/collisions.s, k = 2): P0 one pixel at pixel 3 over
+    // PF0 (pixels 0-15), on the line of an HMOVE (HMP0 = 0) after WSYNC: black, but P0-PF latches
+    let mut b = Beam::new();
+    b.write(reg::COLUBK, 0x0E);
+    b.write(reg::COLUP0, 0x1E);
+    b.write(reg::COLUPF, 0x2E);
+    b.run_to_cycle(9);
+    b.write(reg::RESP0, 0);
+    b.write(reg::PF0, 0xF0);
+    b.next_line();
+    b.write(reg::HMOVE, 0);
+    let line = b.tia.line;
+    b.write(reg::GRP0, 0x80);
+    b.write(reg::CXCLR, 0);
+    b.next_line();
+    b.write(reg::GRP0, 0);
+    assert_eq!(b.pixels(line, 0x00), (0..8).collect::<Vec<_>>(), "the comb");
+    assert!(b.pixels(line, 0x1E).is_empty());
+    assert_eq!(b.tia.read(0x02, &b.input), 0x80, "CXP0FB: P0 and PF under the comb");
+    // without the HMOVE: drawn at pixel 3, and the same latch
+    b.write(reg::GRP0, 0x80);
+    b.write(reg::CXCLR, 0);
+    let line = b.tia.line;
+    b.next_line();
+    b.write(reg::GRP0, 0);
+    assert_eq!(b.pixels(line, 0x1E), [3]);
+    assert_eq!(b.tia.read(0x02, &b.input), 0x80);
+}
+
 /// A 4 KB cartridge with `code` at $F000 and the vectors pointing there.
 pub(crate) fn rom(code: &[u8]) -> Vec<u8> {
     let mut r = vec![0xEA; 0x1000];

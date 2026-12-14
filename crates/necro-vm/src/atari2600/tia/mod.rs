@@ -391,21 +391,66 @@ impl Tia {
     /// The pixel at x, drawn on this clock (before the objects' counters count it).
     fn pixel(&mut self, x: usize, motion: bool) {
         let row = self.line as usize;
+        // ESTIMATE (MAME 0.276, the only reference; no document says): with VBLANK on no collision
+        // latches. Towers and the Stella guide say only that VBLANK blanks the picture.
+        let vblank = self.regs[reg::VBLANK as usize] & 2 != 0;
         if !motion {
-            // the late HBLANK after an HMOVE: black, nothing collides
+            // the late HBLANK after an HMOVE (the comb): black. ESTIMATE (MAME 0.276, the only
+            // reference): a player under the comb still latches its collisions, where it would be
+            // without the comb. Here its counter stands still there (Towers: the motion clock is
+            // off), so it is drawn from the count it would have, the comb's remaining clocks back
+            // (`comb_player`); the playfield, fetched all along, is there too. The missiles and
+            // the ball aren't (MAME not measured for them).
+            if !vblank {
+                let back = (self.hblank_end - HBLANK_CLOCKS) as usize - x;
+                let players = [P0, P1].map(|p| self.comb_player(p, back));
+                let px = self.objects_pixel(players, false);
+                for (latch, c) in self.collisions.iter_mut().zip(px.collisions()) {
+                    *latch |= c;
+                }
+            }
             if row < LINES_MAX {
                 self.frame.write8(row * WIDTH + x, 0);
             }
             return;
         }
+        let px = self.objects_pixel([self.objects[P0], self.objects[P1]], true);
+        if !vblank {
+            for (latch, c) in self.collisions.iter_mut().zip(px.collisions()) {
+                *latch |= c;
+            }
+        }
+        if row < LINES_MAX {
+            let r = &self.regs;
+            let colour = if vblank {
+                0
+            } else {
+                let colup = [r[reg::COLUP0 as usize], r[reg::COLUP1 as usize]];
+                px.colour(x, r[reg::CTRLPF as usize], colup, r[reg::COLUPF as usize], r[reg::COLUBK as usize])
+            };
+            self.frame.write8(row * WIDTH + x, colour);
+        }
+    }
+
+    /// Player `p`'s counter as it would be without the comb, `back` clocks before its count now.
+    fn comb_player(&self, p: usize, back: usize) -> Object {
+        let o = self.objects[p];
+        let count = (o.count as usize + WIDTH - back) % WIDTH;
+        Object { count: count as u8, ..o }
+    }
+
+    /// What the objects put on this clock's pixel: the playfield, the players from the counters
+    /// `players`, and, when `others`, the missiles and the ball.
+    fn objects_pixel(&self, players: [Object; 2], others: bool) -> Pixel {
         let r = &self.regs;
         let nusiz = [r[reg::NUSIZ0 as usize], r[reg::NUSIZ1 as usize]];
         let mut px = Pixel { pf: self.pf_bit, ..Pixel::default() };
         for p in [P0, P1] {
             let grp = if r[(reg::VDELP0 as usize) + p] & 1 != 0 { self.grp_old[p] } else { self.grp_new[p] };
             let refp = r[(reg::REFP0 as usize) + p] & 8 != 0;
-            let on = video::player_pixel(&self.objects[p], nusiz[p]).is_some_and(|i| video::player_bit(grp, refp, i));
-            let m = r[(reg::ENAM0 as usize) + p] & 2 != 0
+            let on = video::player_pixel(&players[p], nusiz[p]).is_some_and(|i| video::player_bit(grp, refp, i));
+            let m = others
+                && r[(reg::ENAM0 as usize) + p] & 2 != 0
                 && r[(reg::RESMP0 as usize) + p] & 2 == 0
                 && video::missile_on(&self.objects[M0 + p], nusiz[p]);
             if p == P0 {
@@ -415,19 +460,8 @@ impl Tia {
             }
         }
         let enabl = if r[reg::VDELBL as usize] & 1 != 0 { self.enabl_old } else { self.enabl_new };
-        px.bl = enabl && video::ball_on(&self.objects[BL], r[reg::CTRLPF as usize]);
-        for (latch, c) in self.collisions.iter_mut().zip(px.collisions()) {
-            *latch |= c;
-        }
-        if row < LINES_MAX {
-            let colour = if r[reg::VBLANK as usize] & 2 != 0 {
-                0
-            } else {
-                let colup = [r[reg::COLUP0 as usize], r[reg::COLUP1 as usize]];
-                px.colour(x, r[reg::CTRLPF as usize], colup, r[reg::COLUPF as usize], r[reg::COLUBK as usize])
-            };
-            self.frame.write8(row * WIDTH + x, colour);
-        }
+        px.bl = others && enabl && video::ball_on(&self.objects[BL], r[reg::CTRLPF as usize]);
+        px
     }
 
     /// The frame buffer, the TIA's only memory that changes.

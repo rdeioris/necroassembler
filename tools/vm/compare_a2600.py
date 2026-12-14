@@ -44,11 +44,6 @@ KNOWN_A2600_MAME_DIFFERENCES = [
      "MAME's timer is 2 cycles ahead from the write (a TIM1T = 3 read 4 cycles after the write reads FD there, "
      "FF here), and 2 more after the first INTIM read past the underflow; here the first decrement ends the "
      "write's cycle, then one each interval (timing::TIMER_FIRST_DECREMENT)"),
-    ("collisions.s", [(0x13, 0x14)], 1,
-     "P0 under an HMOVE's comb: MAME latches its collision with the playfield, here the object counters don't "
-     "run in the late HBLANK (Towers) and the player isn't output under the comb"),
-    ("collisions.s", [(0x21, 0x29)], 8,
-     "objects drawn with VBLANK on: MAME latches no collisions, here VBLANK blanks only the colour"),
 ]
 
 

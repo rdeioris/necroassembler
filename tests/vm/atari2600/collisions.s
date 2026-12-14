@@ -5,9 +5,10 @@
 ;  k = 0  P0 and P1 ($FF, 8 pixels) overlapping at about pixel 57: CXPPMM bit 7 only
 ;  k = 1  every object on the same pixels, the playfield too: every latch
 ;  k = 2  P0 (one pixel) reset in HBLANK (pixel 3) over the playfield (PF0 = $F0: pixels 0-15),
-;         with an HMOVE right after WSYNC on its line: the comb blanks pixels 0-7, no collision
+;         with an HMOVE right after WSYNC on its line: the comb blanks pixels 0-7, but P0-PF still
+;         latches (as in MAME 0.276)
 ;  k = 3  the same without the HMOVE: P0-PF
-;  k = 4  as k = 1, with VBLANK on: the latches with the picture blanked
+;  k = 4  as k = 1, with VBLANK on: no latches (as in MAME 0.276)
 ;
 ;   python3 tools/vm/compare.py --target atari2600 --necro target/release/necro \
 ;       --vm target/release/necro-vm tests/vm/atari2600/collisions.s
