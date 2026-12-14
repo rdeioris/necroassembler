@@ -152,7 +152,9 @@ impl Vic {
     }
 
     /// The cycle's 8 pixels: the sequencer's (from this cycle's g-access, if any), through the
-    /// delay line; the sprites over them; the border over all.
+    /// delay line; the sprites over them; the border over all. They are drawn in phase 1, so a
+    /// register the CPU writes in a cycle shows from the next cycle's first pixel (ESTIMATE: Bauer
+    /// doesn't give the pixel a write takes effect on).
     fn draw(&mut self, gmode: u8, fetched: Option<(u8, u16)>) {
         let bg = [self.regs[0x21] & 15, self.regs[0x22] & 15, self.regs[0x23] & 15, self.regs[0x24] & 15];
         let mut seq = [bg[0]; 8];
