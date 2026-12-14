@@ -78,12 +78,13 @@ fn dmc_dma_takes_3_cycles_a_load_and_4_a_reload() {
 }
 
 #[test]
-fn the_frame_irq_flag_is_read_set_29828_cycles_after_the_reset_and_one_more() {
+fn the_frame_irq_flag_is_read_set_29828_cycles_after_the_reset() {
     let ram = run("tests/vm/nes/frameirq.s");
-    // reads from W + 29782: the sequence restarts 3 or 4 cycles after the write (the write's
-    // parity), sets the flag on its cycle 29828, and the next cycle's read sees it
-    assert_eq!(29782 + seen(&ram[0x300..0x309]), 3 + 29828 + 1);
-    assert_eq!(29782 + seen(&ram[0x309..0x312]), 4 + 29828 + 1);
+    // reads from W + 29782: the sequence restarts on the first get cycle 3 or more cycles after the
+    // write (4 after p = 0's, on a get cycle; 3 after p = 1's: the same cycle), and sets the flag on
+    // its cycle 29828, which that cycle's read sees
+    assert_eq!(29782 + seen(&ram[0x300..0x309]), 4 + 29828);
+    assert_eq!(29782 + seen(&ram[0x309..0x312]), 3 + 29828);
 }
 
 #[test]

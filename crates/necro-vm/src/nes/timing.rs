@@ -48,11 +48,14 @@ pub const PPU_OPEN_BUS_DECAY: u64 = CPU_HZ * 3 / 100;
 /// cycles to compare with (tests/vm/nes/oamdma.s, frameirq.s, dmcdma.s).
 pub const GET_PARITY: u64 = 0;
 
-/// A $4017 write takes effect this many CPU cycles after the write's cycle: 3 when written on a get
-/// cycle, 4 on a put cycle. ESTIMATE: the wiki's "APU Frame Counter" says 3 if the write is
-/// "during an APU cycle" and 4 if it is between two; which of get and put that is, it doesn't say.
-/// MAME 0.276's flag comes at the same cycle for both parities (tests/vm/nes/frameirq.s).
-pub const FRAME_WRITE_DELAY: [u64; 2] = [3, 4];
+/// A $4017 write restarts the frame counter (its cycle 0) this many CPU cycles after the write's
+/// cycle: 4 when written on a get cycle, 3 on a put cycle, so always on the first get cycle at least
+/// 3 cycles on. The wiki's "APU Frame Counter" says 3 if the write is "during" an APU cycle and 4 if
+/// it is between two, and its step table starts the sequence on a get cycle; writes a cycle apart
+/// restart it on the same cycle (the jitter blargg's apu_test 4-jitter checks). Checked against
+/// Mesen2 2.1.1 (tests/vm/nes/frameirq.s: the flag reads set 29832 cycles after a get write, 29831
+/// after a put write); MAME 0.276's flag comes at the same cycle for both parities.
+pub const FRAME_WRITE_DELAY: [u64; 2] = [4, 3];
 
 /// The frame counter's steps in CPU cycles after it is reset (the wiki's "APU Frame Counter": APU
 /// cycles 3728.5, 7456.5, 11185.5, 14914, 14914.5, 14915 and 18640.5, 18641). The 4-step sequence:

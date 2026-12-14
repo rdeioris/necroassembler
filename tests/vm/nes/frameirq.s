@@ -1,7 +1,7 @@
 ; The frame counter's IRQ flag (tools/vm/compare.py --target nes). A $4017 write of $00 restarts
 ; the 4-step sequence with its IRQ on; the NESdev wiki's "APU Frame Counter" has the flag set at
 ; APU cycle 14914 of the sequence (CPU cycle 29828, then again on 29829 and 29830), the sequence
-; starting 3 or 4 CPU cycles after the write (timing::FRAME_WRITE_DELAY, FRAME_IRQ_4).
+; starting 4 or 3 CPU cycles after the write, on a get cycle (timing::FRAME_WRITE_DELAY, FRAME_IRQ_4).
 ;
 ; Each measurement: $4017 = $40 (IRQ off, flag cleared by a $4015 read) before sync (T); the $00
 ; written at W = T + 56 + p (p = 0, 1: the write's two parities against the APU's get/put cycles);

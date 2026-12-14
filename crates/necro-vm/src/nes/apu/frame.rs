@@ -4,13 +4,15 @@
 //! `timing.rs`, in CPU cycles after the counter is reset.
 //!
 //! $4017 `MI-- ----`: the 5-step mode, the IRQ inhibit. Setting the inhibit clears the IRQ flag at
-//! once; the mode change and the counter's reset come 3 or 4 cycles later
+//! once; the mode change and the counter's reset come 4 or 3 cycles later, on a get cycle
 //! (`timing::FRAME_WRITE_DELAY`), and with the 5-step mode they clock a quarter and a half frame
 //! then. Reading $4015 clears the flag.
 //!
 //! At power-on the counter runs the 4-step sequence with the IRQ allowed, reset on cycle 0.
 //! ESTIMATE: the wiki's "CPU power up state" gives $4017 = $00 at power-on, the counter "as if"
-//! written a few cycles before the first instruction; when exactly is not settled.
+//! written a few cycles before the first instruction; when exactly is not settled. MAME 0.276 and
+//! Mesen2 2.1.1 agree only as far as tests/vm/nes/power.s looks: the flag reads set after the second
+//! vertical blank.
 
 use crate::nes::timing::{
     FRAME_IRQ_4, FRAME_PERIOD_4, FRAME_PERIOD_5, FRAME_STEPS_4, FRAME_STEPS_5, FRAME_WRITE_DELAY, GET_PARITY,
@@ -43,11 +45,15 @@ impl FrameCounter {
         if self.inhibit {
             self.irq = false;
         }
+        // the reset is made at the end of the cycle before its cycle 0 (see `tick`)
         let delay = FRAME_WRITE_DELAY[(cycle % 2 != GET_PARITY) as usize];
-        self.pending = Some((v, cycle + delay));
+        self.pending = Some((v, cycle + delay - 1));
     }
 
-    /// A CPU cycle (`cycle`): what it clocks.
+    /// The end of CPU cycle `cycle`: what it clocks. The APU runs after the CPU's access in a cycle,
+    /// and what the counter does on its cycle n is seen by the CPU's access in that cycle (a $4015
+    /// read in the cycle the IRQ flag sets reads it set: Mesen2 2.1.1, tests/vm/nes/frameirq.s), so
+    /// the counter works a cycle ahead: here it makes cycle `cycle + 1`'s step.
     pub fn tick(&mut self, cycle: u64) -> Clocks {
         if let Some((v, at)) = self.pending {
             if at == cycle {
@@ -106,7 +112,8 @@ mod tests {
     fn run(v: u8, cycles: u64) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
         let mut f = FrameCounter::default();
         f.write(v, 0);
-        let reset = FRAME_WRITE_DELAY[(GET_PARITY != 0) as usize];
+        // the tick that makes the sequence's cycle n is the n-th after this one
+        let reset = FRAME_WRITE_DELAY[(GET_PARITY != 0) as usize] - 1;
         let (mut q, mut h, mut irq) = (vec![], vec![], vec![]);
         for c in 1..cycles {
             let was = f.irq;
@@ -147,13 +154,13 @@ mod tests {
     }
 
     #[test]
-    fn the_write_takes_effect_3_or_4_cycles_later_and_the_inhibit_at_once() {
+    fn the_write_takes_effect_4_or_3_cycles_later_and_the_inhibit_at_once() {
         let mut f = FrameCounter { irq: true, ..FrameCounter::default() };
         f.write(0xC0, 10);
         assert!(!f.irq);
-        assert_eq!(f.pending, Some((0xC0, 10 + FRAME_WRITE_DELAY[(10 % 2 != GET_PARITY) as usize])));
+        assert_eq!(f.pending, Some((0xC0, 10 + FRAME_WRITE_DELAY[(10 % 2 != GET_PARITY) as usize] - 1)));
         f.write(0x80, 11);
-        assert_eq!(f.pending.unwrap().1, 11 + FRAME_WRITE_DELAY[(11 % 2 != GET_PARITY) as usize]);
+        assert_eq!(f.pending.unwrap().1, 11 + FRAME_WRITE_DELAY[(11 % 2 != GET_PARITY) as usize] - 1);
         assert_ne!(FRAME_WRITE_DELAY[0], FRAME_WRITE_DELAY[1]);
     }
 }
