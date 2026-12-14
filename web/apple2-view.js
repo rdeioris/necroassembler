@@ -223,7 +223,11 @@ export const APPLE2 = {
     },
   ],
   soundBreakMenu: [{ id: "speaker", label: "toggle", title: "The speaker toggles" }],
-  options: () => ({}),
+  /** Apple's ROMs, which the playground looks for in web/roms (they can't be published): the
+   *  12 KB ROM and the character ROM, as `Debugger.load`'s options. Without them the stub ROM. */
+  romFiles: { rom: "roms/apple2.rom", charrom: "roms/apple2-char.rom" },
+  /** `{ roms, useRoms }`: the ROMs found (romFiles') and whether to boot with them. */
+  options: ({ roms = null, useRoms = false } = {}) => (useRoms && roms ? roms : {}),
   startMessage: () => "",
   keyOf,
   /** The Keyboard window's lines: the latch as KBD reads it. */

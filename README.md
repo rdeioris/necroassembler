@@ -339,7 +339,9 @@ tab, or on the picture, while the program runs reach KBD: upper case, Return, th
 Ctrl+A to Z. The lanes are the soft switches, the line and the speaker, the breakpoints
 `switch:C0NN` and `speaker`. The CLI's `--rom` takes Apple's 12 KB ROM, which boots as a real II+
 into Applesoft, and `--charrom` the character ROM (512 bytes or 2 KB); `Debugger.load` takes them
-as `{ rom, charrom }`. MAME won't run the Apple II without Apple's ROM, so it isn't checked against
+as `{ rom, charrom }`, VS Code's launch configuration as `"rom"` and `"charrom"` (file paths), and
+the playground finds them at `web/roms/apple2.rom` and `web/roms/apple2-char.rom` (its "real ROMs"
+box, beside Run, then restarts with them). MAME won't run the Apple II without Apple's ROM, so it isn't checked against
 a reference run: its timings come from Sather's *Understanding the Apple II*, and the estimates are
 marked in `apple2/timing.rs`: the scanner's position at power-on, the flashing characters' rate and
 the speaker's DC-blocking filter.
@@ -364,7 +366,9 @@ Ctrl (fire), or a gamepad; keys typed into the Keyboard tab, or on the picture, 
 position (Shift+2 is `"`, Tab is CTRL, the left Alt C=, Esc RUN/STOP, Home CLR/HOME, F1 to F8), the
 arrows there being the cursor keys. The CLI's `--kernal`, `--basic` and `--chargen` take
 Commodore's ROMs, with which it boots into BASIC as a real C64 does; `Debugger.load` takes them as
-`{ kernal, basic, chargen }`. MAME won't run the C64 without them, so it isn't checked against a
+`{ kernal, basic, chargen }`, VS Code's launch configuration as `"kernal"`, `"basic"` and
+`"chargen"` (file paths), and the playground finds them at `web/roms/kernal.rom`, `basic.rom` and
+`chargen.rom` (its "real ROMs" box). MAME won't run the C64 without them, so it isn't checked against a
 reference run: its timings come from Bauer's VIC-II article and the CIA and SID datasheets, and those
 only one document states are estimates, marked in `c64/timing.rs` and the chips' files: the CIAs'
 start, load and interrupt delays and serial port, the cycle the raster compare and the sprite

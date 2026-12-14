@@ -312,7 +312,11 @@ export const C64 = {
     { id: "cia1", label: "CIA 1", title: "The CPU reads or writes a CIA 1 register", args: CIA_REGS[0].map((n, i) => [hex(i, 1), n]) },
     { id: "cia2", label: "CIA 2", title: "The CPU reads or writes a CIA 2 register", args: CIA_REGS[1].map((n, i) => [hex(i, 1), n]) },
   ],
-  options: () => ({}),
+  /** Commodore's ROMs, which the playground looks for in web/roms (they can't be published), as
+   *  `Debugger.load`'s options. Without them the stub KERNAL and BASIC and the font8x8 characters. */
+  romFiles: { kernal: "roms/kernal.rom", basic: "roms/basic.rom", chargen: "roms/chargen.rom" },
+  /** `{ roms, useRoms }`: the ROMs found (romFiles') and whether to boot with them. */
+  options: ({ roms = null, useRoms = false } = {}) => (useRoms && roms ? roms : {}),
   startMessage: () => "",
   padOf,
   keyOf,

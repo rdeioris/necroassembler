@@ -513,6 +513,26 @@
                 "type": "string",
                 "description": "The path of a BIOS ROM to boot through. \"openbios\" is the OpenBIOS bundled in a build of the extension made after building it (tools/bios/build-openbios.sh); the VSIX from the releases does not carry it. Empty: no BIOS, the program starts at once."
               },
+              "rom": {
+                "type": "string",
+                "description": "Apple II: the path of Apple's 12 KB ROM, to boot as a real Apple II+ instead of with the stub ROM."
+              },
+              "charrom": {
+                "type": "string",
+                "description": "Apple II: the path of the character ROM (512 bytes or 2 KB), instead of the font8x8 characters."
+              },
+              "kernal": {
+                "type": "string",
+                "description": "Commodore 64: the path of Commodore's 8 KB KERNAL, instead of the stub KERNAL."
+              },
+              "basic": {
+                "type": "string",
+                "description": "Commodore 64: the path of Commodore's 8 KB BASIC, instead of the empty stub."
+              },
+              "chargen": {
+                "type": "string",
+                "description": "Commodore 64: the path of the 4 KB character ROM, instead of the font8x8 characters."
+              },
               "stopOnEntry": {
                 "type": "boolean",
                 "description": "Stop before the first instruction (with a BIOS: when the program is side-loaded).",

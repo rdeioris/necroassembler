@@ -321,3 +321,21 @@ test("c64 session: each key goes up where it went down, and none stays held", ()
   s.stop();
   s.close();
 });
+
+test("c64 session: the real ROMs found are loaded only when asked for", () => {
+  assertEqual(C64.options({ roms: { chargen: 1 }, useRoms: false }), {}, "not asked: the stubs");
+  assertEqual(C64.options({ roms: { chargen: 1 }, useRoms: true }), { chargen: 1 }, "asked");
+  assertEqual(C64.options({ roms: null, useRoms: true }), {}, "none found");
+  assertEqual(Object.keys(C64.romFiles), ["kernal", "basic", "chargen"], "Commodore's three");
+  const r = check("c64", readFileSync(join(root, "examples/c64/text.s"), "utf8"));
+  const notes = [];
+  const s = createSession({
+    Debugger: necro.Debugger, target: "c64", exe: r.bytes, listing: r.listing, desc: C64, frame: () => {},
+    emit: (ev, v) => { if (ev === "message") notes.push(v.text); }, options: { roms: { chargen: new Uint8Array(10) }, useRoms: true },
+  });
+  s.restart();
+  assert(notes.some((t) => t.includes("4096")), "the ROM given is the one loaded: " + notes.join(" | "));
+  s.restart({ ...s.options, useRoms: false });
+  assert(s.dbg, "without it, the stubs");
+  s.close();
+});

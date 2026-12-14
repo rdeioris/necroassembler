@@ -69,6 +69,20 @@ const app = {
 const MACHINES = { psx: PSX, genesis: MD, nes: NES, atari2600: A26, apple2: APPLE2, c64: C64 };
 let session = null;
 let bios; // OpenBIOS (web/bios), looked for the first time the PlayStation is debugged; null if missing
+// The real ROMs a machine can boot with (its description's romFiles, in web/roms: the Apple II's
+// and the C64's, which can't be published), by target, looked for the first time it is debugged:
+// { option: bytes } of those found, null if none is there.
+const roms = {};
+async function loadRoms(files) {
+  const found = {};
+  await Promise.all(Object.entries(files).map(async ([key, file]) => {
+    try {
+      const r = await fetch(file);
+      if (r.ok) found[key] = new Uint8Array(await r.arrayBuffer());
+    } catch { /* not there */ }
+  }));
+  return Object.keys(found).length ? found : null;
+}
 function panelContext({ id, kind, state, signal, setTitle, close }) {
   return {
     id, kind, state, signal, setTitle, close, app,
@@ -520,14 +534,17 @@ async function startDebugging() {
     if (!desc) return;
     stopDebugging();
     if (target === "psx" && bios === undefined) bios = await loadBios();
+    if (desc.romFiles && roms[target] === undefined) roms[target] = await loadRoms(desc.romFiles);
     if (!lastResult?.ok || $("target").value !== target) return; // changed while OpenBIOS was looked for
     const useBios = target === "psx" && !!bios && localStorage.getItem("necro.openbios") === "1";
+    const found = roms[target] ?? null;
+    const useRoms = !!found && localStorage.getItem("necro.realroms." + target) === "1";
     session = createSession({
       Debugger, target, exe: lastResult.bytes, listing: lastResult.listing, desc,
       emit: (event, value) => bus.emit(event, value),
       frame: nextFrame,
       gamepads: () => (navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : []),
-      options: { bios, useBios },
+      options: { bios, useBios, roms: found, useRoms },
     });
     $("dbgbioslabel").hidden = target !== "psx";
     $("dbgbios").disabled = !bios;
@@ -535,6 +552,13 @@ async function startDebugging() {
     $("dbgbioslabel").title = bios
       ? "Restart through OpenBIOS: the kernel boots, then the program is side-loaded at its shell"
       : "web/bios/openbios.bin is missing: build it with tools/bios/build-openbios.sh, then run tools/build-web.sh";
+    $("dbgromslabel").hidden = !desc.romFiles;
+    $("dbgroms").disabled = !found;
+    $("dbgroms").checked = useRoms;
+    const files = Object.values(desc.romFiles ?? {}).map((f) => "web/" + f).join(", ");
+    $("dbgromslabel").title = found
+      ? `Restart with the real ROMs found (${Object.keys(found).join(", ")}) instead of the stubs`
+      : `No ROM found: put the machine's own ROMs at ${files} to boot it as the real machine (the stubs run without them)`;
     $("dbgbar").hidden = false;
     editor.setReadOnly(true);
     desktop.setMode(MODE_OF[target]);
@@ -601,7 +625,12 @@ $("dbgcursor").onclick = () => session?.runToLine(editor.caretLine());
 $("dbgclose").onclick = stopDebugging;
 $("dbgbios").onchange = () => {
   localStorage.setItem("necro.openbios", $("dbgbios").checked ? "1" : "0");
-  session?.restart({ bios, useBios: $("dbgbios").checked });
+  session?.restart({ ...session.options, useBios: $("dbgbios").checked });
+};
+$("dbgroms").onchange = () => {
+  if (!session) return;
+  localStorage.setItem("necro.realroms." + session.target, $("dbgroms").checked ? "1" : "0");
+  session.restart({ ...session.options, useRoms: $("dbgroms").checked });
 };
 
 // Keys while debugging: ←/→ step by instruction, Shift+←/→ by cycle, F5 runs or stops, F9 sets

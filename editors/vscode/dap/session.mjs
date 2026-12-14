@@ -73,7 +73,8 @@ export class Session {
     const p = this.prepare(args);
     this.desc = describeTarget(this.necro, p.target);
     this.target = p.target;
-    this.d = this.necro.Debugger.load(p.target, p.exe, p.listing, p.bios ? { bios: p.bios } : {});
+    // the BIOS (the PlayStation's), the real ROMs (the Apple II's, the C64's): stubs without them
+    this.d = this.necro.Debugger.load(p.target, p.exe, p.listing, { ...(p.roms || {}), ...(p.bios ? { bios: p.bios } : {}) });
     this.symbols = p.symbols || {};
     for (const e of p.listing) {
       if (!e.length) continue;

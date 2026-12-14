@@ -3,7 +3,8 @@
 //
 //   bash tools/build-web.sh && node tools/editors/build.mjs && node tools/editors/test-debug.mjs
 
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, writeFileSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { test, assert, assertEqual, runTests } from "../web/harness.mjs";
@@ -783,6 +784,25 @@ function mosEngine(target) {
   const at = (marker) => lines.findIndex((l) => l.includes("@" + marker + " ") || l.endsWith("@" + marker)) + 1;
   return { ...e, file, at, launch: (args = {}) => e.s.launch({ program: file, stopOnEntry: true, ...args }) };
 }
+
+test("engine (Apple II, C64): the real ROMs of the launch configuration reach the machine", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "necro-roms-"));
+  const file = (name, size) => { const f = join(dir, name); writeFileSync(f, new Uint8Array(size)); return f; };
+  let err = "";
+  try { await mosEngine("apple2").launch({ charrom: file("short.rom", 100) }); } catch (e) { err = String(e); }
+  assert(err.includes("512 or 2048"), "the Apple II's character ROM is the one given: " + err);
+  err = "";
+  try { await mosEngine("c64").launch({ kernal: join(dir, "none.rom") }); } catch (e) { err = String(e); }
+  assert(err.includes("no kernal ROM at"), "a missing file: " + err);
+  const c = mosEngine("c64");
+  await c.launch({ chargen: file("chargen.rom", 4096) });
+  assertEqual(c.s.snapshot({}).state.rom, "stub", "Commodore's character ROM alone: the stub KERNAL still");
+  for (const [key, size] of [["kernal", 8192], ["basic", 8192]]) {
+    err = "";
+    try { await mosEngine("c64").launch({ [key]: file(key + ".rom", 10) }); } catch (e) { err = String(e); }
+    assert(err.includes(String(size)), `the ${key} given is the one loaded: ${err}`);
+  }
+});
 
 /** `name`'s value in a variables list. */
 const valueOf = (vars, name) => vars.find((v) => v.name === name)?.value;

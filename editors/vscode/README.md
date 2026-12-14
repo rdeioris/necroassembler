@@ -84,6 +84,9 @@ system ROM: an Apple II binary runs from its load address, a C64 PRG through its
 * `"bios"` in a launch configuration takes the path of a BIOS ROM to boot through; the program
   stops when it is side-loaded. `"bios": "openbios"` works only in a build of the extension made
   after building OpenBIOS with `tools/bios/build-openbios.sh`; the published VSIX does not carry it.
+* The Apple II and the C64 run on stub ROMs; give the machine's own as file paths in the launch
+  configuration (`"rom"` and `"charrom"` for the Apple II, `"kernal"`, `"basic"` and `"chargen"`
+  for the C64) and it boots as the real machine does.
 * The status bar shows the cycle, frame, scanline and the cycles since the last stop.
 
 Other editors can run `node dap/necro-dap.mjs --target psx` (or `genesis`, `nes`, `atari2600`,

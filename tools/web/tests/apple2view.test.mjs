@@ -249,3 +249,9 @@ test("apple2 session: Ctrl+A typed into the keyboard is $01; elsewhere Ctrl stay
   s.stop();
   s.close();
 });
+
+test("apple2 view: Apple's ROMs, when found, are load options", () => {
+  assertEqual(Object.keys(APPLE2.romFiles), ["rom", "charrom"], "the ROM and the character ROM");
+  assertEqual(APPLE2.options({ roms: { rom: 1 }, useRoms: true }), { rom: 1 }, "asked for");
+  assertEqual(APPLE2.options({ roms: { rom: 1 } }), {}, "the stub by default");
+});
