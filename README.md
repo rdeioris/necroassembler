@@ -234,6 +234,21 @@ The Mega Drive's 68000 is also checked against SingleStepTests' vectors, which a
 `cargo test -p necro-vm --release --test m68k_vectors -- --nocapture` runs them (it skips when they
 are missing; `M68K_ONLY=MOVE.w,LEA` runs only those files, `M68K_SHOW=5` prints five failures per file).
 
+The NES (`nes`), the Atari 2600 (`atari2600`), the Apple II+ (`apple2`) and the PAL Commodore 64
+(`c64`) run on one 6502 core, exact to the cycle and with the undocumented opcodes, checked against
+SingleStepTests' vectors and Klaus Dormann's tests (`tools/vm/fetch-6502-tests.py` downloads them
+into `target/6502-tests`; they are never committed). Each machine has the debugger's side: the
+6502's lanes (the instruction, the bus cycle, RDY's stalls, the interrupts) and its chips' (the
+PPU's fetches and the APU; the TIA and the RIOT; the soft switches and the speaker; the VIC-II's
+badlines and sprite DMA, the SID and the CIAs), breakpoints on their events, the state and the
+sound. Until they reach the playground, `necro-vm nes|atari2600|apple2|c64 FILE --frames N
+--dump-frame OUT.PPM --wav OUT.WAV` runs them. No copyrighted ROM is needed: the Apple II and the
+C64 start from small stub ROMs written for necroassembler, with the public-domain font8x8 as their
+characters, and take Apple's or Commodore's ROMs when given. The NES is checked against MAME and
+Mesen2, the 2600 against MAME; MAME won't run the Apple II or the C64 without their system ROMs, so
+their timings aren't checked against it, and those no document settles are marked ESTIMATE in their
+`timing.rs`.
+
 ## Hardware reference
 
 [docs/reference](docs/reference/README.md) has one document per target: the hardware, its memory
