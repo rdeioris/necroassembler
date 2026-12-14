@@ -13,7 +13,7 @@ export default {
   kind: "timeline",
   title: "Timeline",
   multi: false,
-  modes: ["psx", "md", "nes", "a26"],
+  modes: ["psx", "md", "nes", "a26", "apple2"],
   mount(root, ctx) {
     root.classList.add("timeline-win");
     root.innerHTML = `<canvas></canvas>`;

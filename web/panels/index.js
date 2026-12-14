@@ -19,9 +19,12 @@ import nesPpu from "./nes-ppu.js";
 import nesApu from "./nes-apu.js";
 import a26Tia from "./a26-tia.js";
 import a26Audio from "./a26-audio.js";
+import apple2Video from "./apple2-video.js";
+import apple2Speaker from "./apple2-speaker.js";
+import keyboard from "./keyboard.js";
 import tool from "./tool.js";
 import reference from "./reference.js";
 
 export const PANELS = Object.fromEntries(
-  [editor, output, registers, memory, stop, find, timeline, pad, psxGpu, psxGte, psxSpu, mdVdp, mdZ80, mdSound, nesPpu, nesApu, a26Tia, a26Audio, tool, reference].map((p) => [p.kind, p]),
+  [editor, output, registers, memory, stop, find, timeline, pad, psxGpu, psxGte, psxSpu, mdVdp, mdZ80, mdSound, nesPpu, nesApu, a26Tia, a26Audio, apple2Video, apple2Speaker, keyboard, tool, reference].map((p) => [p.kind, p]),
 );

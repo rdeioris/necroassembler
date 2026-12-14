@@ -7,6 +7,7 @@ import { PSX, loadBios } from "./psx-view.js";
 import { MD } from "./md-view.js";
 import { NES } from "./nes-view.js";
 import { A26 } from "./a26-view.js";
+import { APPLE2 } from "./apple2-view.js";
 import { MODE_OF } from "./desk/docks.js";
 import { toolsFor, syntax, cpuOf, consoleOf } from "./tools/core.js";
 import { loadTools } from "./tools/index.js";
@@ -24,6 +25,7 @@ const EXAMPLES = {
   "gameboy": "; Game Boy ROM: header, logo and checksums are generated\n.org $0000\n.goto $100\n.cartridge main\n.cartridge_title \"NECRO\"\n.goto $150\nmain:\n    DI\n    LD SP,$FFFE\n.loop:\n    HALT\n    JR .loop\n.goto $7FFF\n.db 0\n",
   "nes": "; NES ROM (iNES, NROM-128)\n.cartridge\n.cartridge_prg_roms 1\n.cartridge_chr_roms 0\n.org $C000\nreset:\n    SEI\n    CLD\n    LDX #$FF\n    TXS\nforever:\n    JMP forever\nnmi:\nirq:\n    RTI\n.goto $FFFA\n.dw nmi, reset, irq\n",
   "atari2600": "; Atari 2600 cartridge (4 KiB at $F000): a frame of 262 lines, a colour per line\n.org $F000\nreset:\n    SEI\n    CLD\n    LDX #$FF\n    TXS\nframe:\n    LDA #2\n    STA VBLANK\n    STA VSYNC\n    STA WSYNC\n    STA WSYNC\n    STA WSYNC\n    LDA #0\n    STA VSYNC\n    LDX #37\nvblank:\n    STA WSYNC\n    DEX\n    BNE vblank\n    STA VBLANK\n    LDX #192\nlines:\n    STX COLUBK\n    STA WSYNC\n    DEX\n    BNE lines\n    LDA #2\n    STA VBLANK\n    LDX #30\noverscan:\n    STA WSYNC\n    DEX\n    BNE overscan\n    JMP frame\n.goto $FFFA\n.dw reset, reset, reset\n",
+  "apple2": "; Apple II binary (DOS 3.3 header, loaded at $0803): HELLO on the text screen, then the keys\n; typed (Keyboard window or the picture, while running) echoed after it\n.org $0803\nstart:\n    BIT TXTSET\n    BIT LOWSCR\n    LDX #0\nshow:\n    LDA message,X\n    BEQ wait\n    STA $0400,X\n    INX\n    BNE show\nwait:\n    LDA KBD\n    BPL wait\n    BIT KBDSTRB\n    STA $0400,X\n    INX\n    CPX #40\n    BNE wait\n    LDX #6\n    JMP wait\nmessage:\n    .db \"H\"|$80, \"E\"|$80, \"L\"|$80, \"L\"|$80, \"O\"|$80, \" \"|$80, 0\n",
   "sms": "; Sega Master System ROM (TMR SEGA header at $7FF0)\n.cartridge\n.org $0000\n    DI\n    IM 1\n    LD SP,$DFF0\nforever:\n    JR forever\n.goto $7FFF\n.db 0\n",
   "68000": "; Motorola 68000\n.org $1000\nstart:\n    lea     message(pc),a0\n    lea     $FF0000,a1\n    moveq   #5-1,d0\n.copy:\n    move.b  (a0)+,(a1)+\n    dbra    d0,.copy\n    rts\nmessage:\n    dc.b    \"NECRO\"\n    even\n",
   "genesis": "; Mega Drive / Genesis ROM: vector table, then the header at $100\n    dc.l    $00FFFE00, start\n    dcb.l   62, start\n    .cartridge\n    .cartridge_title \"NECROASSEMBLER\"\nstart:\n    move.w  #$2700,sr\n    lea     RAM,a0\n    move.w  #$1234,(a0)\nforever:\n    bra.s   forever\n",
@@ -62,7 +64,7 @@ const app = {
   referenceIndex: () => (refIndex ??= fetch("reference/index.json").then((r) => (r.ok ? r.json() : null)).catch(() => null)),
 };
 // the cycle-level debugger (web/debugger.js): one session at a time, its panels in web/panels/
-const MACHINES = { psx: PSX, genesis: MD, nes: NES, atari2600: A26 };
+const MACHINES = { psx: PSX, genesis: MD, nes: NES, atari2600: A26, apple2: APPLE2 };
 let session = null;
 let bios; // OpenBIOS (web/bios), looked for the first time the PlayStation is debugged; null if missing
 function panelContext({ id, kind, state, signal, setTitle, close }) {
@@ -602,7 +604,8 @@ $("dbgbios").onchange = () => {
 
 // Keys while debugging: ←/→ step by instruction, Shift+←/→ by cycle, F5 runs or stops, F9 sets
 // or clears a breakpoint on the caret's line. While it runs, the pad's keys (web/pad.js) press
-// port 1's pad instead.
+// port 1's pad instead, and on a machine with a keyboard the keys typed into its Keyboard window
+// or its picture go to it.
 function onKey(e) {
   const S = session;
   if (!S) return;
@@ -613,6 +616,7 @@ function onKey(e) {
     e.preventDefault();
     return;
   }
+  if (typing(e, true)) return;
   if (e.key === "F5") {
     e.preventDefault();
     S.toggleRun();
@@ -626,7 +630,18 @@ function onKey(e) {
   }
 }
 function onKeyUp(e) {
-  if (session?.running) session.pad.key(e.code, false);
+  if (session?.running && !session.pad.key(e.code, false)) typing(e, false);
+}
+// A machine with a keyboard (its description's keyOf) takes the keys typed while it runs into an
+// element of the class `dbg-keys` (the Keyboard window's box, the picture): true if it took this one.
+function typing(e, down) {
+  const S = session;
+  if (!S?.running || !S.desc.keyOf || e.key === "F5" || !e.target.closest?.(".dbg-keys")) return false;
+  const inputs = S.desc.keyOf(e, down);
+  if (!inputs) return false;
+  e.preventDefault();
+  S.typeKeys(inputs);
+  return true;
 }
 document.addEventListener("keydown", onKey);
 document.addEventListener("keyup", onKeyUp);

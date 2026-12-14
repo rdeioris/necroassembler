@@ -89,7 +89,9 @@ export function describedAudio(Debugger, target) {
  * `audio`: cycles per sample and rate), through web/audio.js.
  * `desc` is the machine's description (PSX in psx-view.js, MD in md-view.js, NES in nes-view.js;
  * `desc.padOf(s)`, when it has one, reads port 1's buttons from a state whose `pad` isn't them;
- * `desc.runChunk`, when it has one, is the cycles a frame while running, RUN_CHUNK otherwise);
+ * `desc.runChunk`, when it has one, is the cycles a frame while running, RUN_CHUNK otherwise;
+ * `desc.keyOf(e, down)`, on a machine with a keyboard, the inputs a key event types, which
+ * typeKeys sends);
  * `frame(fn)` calls fn on the next animation frame; `gamepads()` lists the connected gamepads.
  */
 export function createSession({ Debugger, target, exe, listing, desc, emit, frame, gamepads = () => [], options = {} }) {
@@ -104,6 +106,9 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   const runChunk = desc.runChunk ?? RUN_CHUNK;
   // what setInput sent paused, by port: { cycle, value }, shown until the cursor moves
   const inputAt = new Map();
+  // the typed keys' inputs ([port, value]) waiting for their frame: one a frame, so each reaches
+  // the machine on a cycle of its own (an input replaces those after it on its port and cycle)
+  const typed = [];
   const queued = [];
   let dbg = null, running = false, prev = null, tempLine = null, lastSearch = null, padAt = null;
   // the breakpoints windows add (the SPU's boxes, the Z80's lines...), by window
@@ -154,6 +159,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     lastSearch = null;
     padAt = null;
     inputAt.clear();
+    typed.length = 0;
     dbg?.free();
     dbg = null;
     prev = null; // a load that fails leaves nothing of the program before
@@ -211,6 +217,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
       if (mine !== generation || !running || !dbg) return;
       try {
         sendPad();
+        if (typed.length) dbg.input(...typed.shift());
         const r = JSON.parse(dbg.run(runChunk));
         if (r.stop) {
           stop();
@@ -233,6 +240,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
 
   function stop() {
     pad.release();
+    typed.length = 0;
     if (!running) return;
     running = false;
     generation++;
@@ -310,6 +318,14 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     padAt = { cycle: c, held };
     message(`Pad 1 from cycle ${c.toLocaleString()} on: ${heldNames(held, target)} held. What was recorded after it is gone.`);
     refresh();
+  }
+
+  /** Types keys while the machine runs: `list` is the inputs ([port, value]) a key event makes
+   * (`desc.keyOf`), sent one a frame from the next. False (and nothing sent) when not running. */
+  function typeKeys(list) {
+    if (!running || !dbg) return false;
+    typed.push(...list);
+    return true;
   }
 
   /** Sets input port `port` to `value` from the cursor on (a console switch, say), `text` saying
@@ -393,6 +409,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), audio, audioRange, play, refresh, close,
     padShown: (s) => (padAt?.cycle === s.cycle ? padAt.held : padOf(s)),
     setInput: guarded(setInput),
+    typeKeys,
     /** Port `port`'s value for the state `s`, as the state gives it (`value`) or as setInput
      *  just set it at the cursor. */
     inputShown: (port, s, value) => (inputAt.get(port)?.cycle === s.cycle ? inputAt.get(port).value : value),

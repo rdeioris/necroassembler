@@ -185,6 +185,15 @@
   .a26-view canvas.a26-line { height:60px; object-fit:fill; }
   .a26-view pre { margin:4px 0 0; white-space:pre; font-size:11px; }
   .a26-view .a26-break, .a26-view .a26-break select { font-size:11px; }
+  /* the Apple II's video (web/panels/apple2-video.js) and the Keyboard window (web/panels/keyboard.js) */
+  .a2-view canvas { width:100%; aspect-ratio:4/3; image-rendering:pixelated; background:#000; display:block; }
+  .a2-view canvas[hidden], .a2-view pre[hidden], .a2-page[hidden] { display:none; }
+  .a2-view pre { margin:4px 0 0; white-space:pre; font-size:11px; }
+  .a2-view pre.a2-text { background:#000; color:#fff; padding:4px; line-height:1.15; }
+  .a2-view .a2-break, .a2-view .a2-break select, .a2-page { font-size:11px; }
+  .dbg-keys:focus { outline:2px solid var(--glow); outline-offset:-2px; }
+  .dbg-keybox { border:1px dashed var(--line); border-radius:4px; padding:12px 8px; color:var(--dim); cursor:text; text-align:center; }
+  .dbg-keybox:focus { color:var(--bone); border-color:var(--glow); }
   h3.tabs button { font:inherit; background:none; border:0; color:var(--dim); cursor:pointer; padding:0 8px 0 0; }
   h3.tabs button.on { color:var(--bone); text-decoration:underline; }
   /* the editor's tints: the machine's lines and the breakpoints */
