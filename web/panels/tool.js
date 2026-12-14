@@ -8,7 +8,7 @@ export default {
   kind: "tool",
   title: "Tool",
   multi: true,
-  modes: ["edit", "psx", "md", "nes"],
+  modes: ["edit", "psx", "md", "nes", "a26"],
   mount(root, ctx) {
     root.classList.add("padded");
     const tool = allTools().find((t) => t.id === ctx.state.id);

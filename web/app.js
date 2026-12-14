@@ -6,6 +6,7 @@ import { createSession } from "./debugger.js";
 import { PSX, loadBios } from "./psx-view.js";
 import { MD } from "./md-view.js";
 import { NES } from "./nes-view.js";
+import { A26 } from "./a26-view.js";
 import { MODE_OF } from "./desk/docks.js";
 import { toolsFor, syntax, cpuOf, consoleOf } from "./tools/core.js";
 import { loadTools } from "./tools/index.js";
@@ -22,6 +23,7 @@ const EXAMPLES = {
   "lr35902": "; Game Boy CPU\n.org $0150\n    LD HL,$C000\n    LD B,16\n    XOR A\nclear:\n    LD (HL+),A\n    DEC B\n    JR NZ,clear\n    HALT\n",
   "gameboy": "; Game Boy ROM: header, logo and checksums are generated\n.org $0000\n.goto $100\n.cartridge main\n.cartridge_title \"NECRO\"\n.goto $150\nmain:\n    DI\n    LD SP,$FFFE\n.loop:\n    HALT\n    JR .loop\n.goto $7FFF\n.db 0\n",
   "nes": "; NES ROM (iNES, NROM-128)\n.cartridge\n.cartridge_prg_roms 1\n.cartridge_chr_roms 0\n.org $C000\nreset:\n    SEI\n    CLD\n    LDX #$FF\n    TXS\nforever:\n    JMP forever\nnmi:\nirq:\n    RTI\n.goto $FFFA\n.dw nmi, reset, irq\n",
+  "atari2600": "; Atari 2600 cartridge (4 KiB at $F000): a frame of 262 lines, a colour per line\n.org $F000\nreset:\n    SEI\n    CLD\n    LDX #$FF\n    TXS\nframe:\n    LDA #2\n    STA VBLANK\n    STA VSYNC\n    STA WSYNC\n    STA WSYNC\n    STA WSYNC\n    LDA #0\n    STA VSYNC\n    LDX #37\nvblank:\n    STA WSYNC\n    DEX\n    BNE vblank\n    STA VBLANK\n    LDX #192\nlines:\n    STX COLUBK\n    STA WSYNC\n    DEX\n    BNE lines\n    LDA #2\n    STA VBLANK\n    LDX #30\noverscan:\n    STA WSYNC\n    DEX\n    BNE overscan\n    JMP frame\n.goto $FFFA\n.dw reset, reset, reset\n",
   "sms": "; Sega Master System ROM (TMR SEGA header at $7FF0)\n.cartridge\n.org $0000\n    DI\n    IM 1\n    LD SP,$DFF0\nforever:\n    JR forever\n.goto $7FFF\n.db 0\n",
   "68000": "; Motorola 68000\n.org $1000\nstart:\n    lea     message(pc),a0\n    lea     $FF0000,a1\n    moveq   #5-1,d0\n.copy:\n    move.b  (a0)+,(a1)+\n    dbra    d0,.copy\n    rts\nmessage:\n    dc.b    \"NECRO\"\n    even\n",
   "genesis": "; Mega Drive / Genesis ROM: vector table, then the header at $100\n    dc.l    $00FFFE00, start\n    dcb.l   62, start\n    .cartridge\n    .cartridge_title \"NECROASSEMBLER\"\nstart:\n    move.w  #$2700,sr\n    lea     RAM,a0\n    move.w  #$1234,(a0)\nforever:\n    bra.s   forever\n",
@@ -60,7 +62,7 @@ const app = {
   referenceIndex: () => (refIndex ??= fetch("reference/index.json").then((r) => (r.ok ? r.json() : null)).catch(() => null)),
 };
 // the cycle-level debugger (web/debugger.js): one session at a time, its panels in web/panels/
-const MACHINES = { psx: PSX, genesis: MD, nes: NES };
+const MACHINES = { psx: PSX, genesis: MD, nes: NES, atari2600: A26 };
 let session = null;
 let bios; // OpenBIOS (web/bios), looked for the first time the PlayStation is debugged; null if missing
 function panelContext({ id, kind, state, signal, setTitle, close }) {

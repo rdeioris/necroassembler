@@ -15,7 +15,7 @@ import { rangeOf, playRange } from "./audio.js";
 export { EVENTS_MAX, colourOf } from "./timeline-view.js";
 
 /** Machine cycles per animation frame while running: about 15 ms of PlayStation time (33.87 MHz),
- * 65 ms of Mega Drive time (the 68000's 7.67 MHz). */
+ * 65 ms of Mega Drive time (the 68000's 7.67 MHz). A description's `runChunk` replaces it. */
 export const RUN_CHUNK = 500_000;
 
 export const hex8 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(8, "0");
@@ -88,7 +88,8 @@ export function describedAudio(Debugger, target) {
  * The audio is played as the VM's description of the machine says (`Debugger.describe`'s
  * `audio`: cycles per sample and rate), through web/audio.js.
  * `desc` is the machine's description (PSX in psx-view.js, MD in md-view.js, NES in nes-view.js;
- * `desc.padOf(s)`, when it has one, reads port 1's buttons from a state whose `pad` isn't them);
+ * `desc.padOf(s)`, when it has one, reads port 1's buttons from a state whose `pad` isn't them;
+ * `desc.runChunk`, when it has one, is the cycles a frame while running, RUN_CHUNK otherwise);
  * `frame(fn)` calls fn on the next animation frame; `gamepads()` lists the connected gamepads.
  */
 export function createSession({ Debugger, target, exe, listing, desc, emit, frame, gamepads = () => [], options = {} }) {
@@ -100,6 +101,9 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   const pad = padInput(target);
   // port 1's buttons in a state: its `pad`, or where the description says they are
   const padOf = (s) => desc.padOf?.(s) ?? s.pad;
+  const runChunk = desc.runChunk ?? RUN_CHUNK;
+  // what setInput sent paused, by port: { cycle, value }, shown until the cursor moves
+  const inputAt = new Map();
   const queued = [];
   let dbg = null, running = false, prev = null, tempLine = null, lastSearch = null, padAt = null;
   // the breakpoints windows add (the SPU's boxes, the Z80's lines...), by window
@@ -149,6 +153,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     queued.length = 0;
     lastSearch = null;
     padAt = null;
+    inputAt.clear();
     dbg?.free();
     dbg = null;
     prev = null; // a load that fails leaves nothing of the program before
@@ -206,7 +211,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
       if (mine !== generation || !running || !dbg) return;
       try {
         sendPad();
-        const r = JSON.parse(dbg.run(RUN_CHUNK));
+        const r = JSON.parse(dbg.run(runChunk));
         if (r.stop) {
           stop();
           message((r.stop.kind === "error" ? "Stopped: " : "Breakpoint: ") + r.stop.text, r.stop.kind === "error" ? "error" : "");
@@ -307,6 +312,19 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     refresh();
   }
 
+  /** Sets input port `port` to `value` from the cursor on (a console switch, say), `text` saying
+   * what it is now: running, from where the machine is; paused, at the cursor, what was recorded
+   * after it being gone. */
+  function setInput(port, value, text) {
+    if (!dbg) return;
+    const c = dbg.cycle();
+    dbg.input(port, value);
+    if (running) return;
+    inputAt.set(port, { cycle: c, value });
+    message(`From cycle ${c.toLocaleString()} on: ${text}. What was recorded after it is gone.`);
+    refresh();
+  }
+
   /** The cycles to play: "view" is the selection, or the visible range without one; "cursor"
    * from the cursor to the furthest cycle reached. Null with nothing recorded there. */
   function audioRange(which) {
@@ -374,6 +392,10 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     restart, run, stop, toggleRun, runToLine, toggleBreakpoint, setExtraBreakpoints,
     find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), audio, audioRange, play, refresh, close,
     padShown: (s) => (padAt?.cycle === s.cycle ? padAt.held : padOf(s)),
+    setInput: guarded(setInput),
+    /** Port `port`'s value for the state `s`, as the state gives it (`value`) or as setInput
+     *  just set it at the cursor. */
+    inputShown: (port, s, value) => (inputAt.get(port)?.cycle === s.cycle ? inputAt.get(port).value : value),
     stepInstr: (n) => step((d) => d.step_instr(n)),
     stepCycle: (n) => step((d) => d.step_cycle(n)),
   };

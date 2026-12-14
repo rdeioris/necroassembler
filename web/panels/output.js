@@ -6,7 +6,7 @@ export default {
   title: "Output",
   multi: false,
   closable: false,
-  modes: ["edit", "psx", "md", "nes"],
+  modes: ["edit", "psx", "md", "nes", "a26"],
   mount(root) {
     root.innerHTML = `<div id="right"><div id="status">loading…</div>`
       + `<div id="outbar"><button id="viewhex" class="on">Hex</button>`

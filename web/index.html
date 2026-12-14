@@ -174,6 +174,17 @@
   .nes-apu table { border-collapse:collapse; } .nes-apu td { padding:0 8px 0 0; white-space:pre; vertical-align:middle; }
   .nes-apu tr.off { color:var(--dim); } .nes-apu tr.off .lvl { opacity:.35; }
   .nes-apu .lvl { display:inline-block; height:6px; background:var(--glow); margin-left:4px; vertical-align:middle; }
+  /* the 6502 machines' sound windows (web/panels/a26-audio.js and the others) */
+  .snd-win { font-size:11px; } .snd-win select { font-size:11px; }
+  .snd-win pre { margin:4px 0 2px; white-space:pre; }
+  .snd-win table { border-collapse:collapse; } .snd-win td { padding:0 8px 0 0; white-space:pre; vertical-align:middle; }
+  .snd-win tr.off { color:var(--dim); } .snd-win tr.off .lvl { opacity:.35; }
+  .snd-win .lvl { display:inline-block; height:6px; background:var(--glow); margin-left:4px; vertical-align:middle; }
+  /* the Atari 2600's TIA (web/panels/a26-tia.js) */
+  .a26-view canvas { width:100%; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  .a26-view canvas.a26-line { height:60px; object-fit:fill; }
+  .a26-view pre { margin:4px 0 0; white-space:pre; font-size:11px; }
+  .a26-view .a26-break, .a26-view .a26-break select { font-size:11px; }
   h3.tabs button { font:inherit; background:none; border:0; color:var(--dim); cursor:pointer; padding:0 8px 0 0; }
   h3.tabs button.on { color:var(--bone); text-decoration:underline; }
   /* the editor's tints: the machine's lines and the breakpoints */

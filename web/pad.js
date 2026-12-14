@@ -50,7 +50,25 @@ export const PADS = {
     layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"],
       ["Select", "SELECT", "Shift"], ["Start", "START", "Enter"], ["B", "B", "X"], ["A", "A", "Z"]],
   },
+  // the Atari 2600's joystick 0: port 0's low 5 bits (crates/necro-vm/src/atari2600/input.rs);
+  // the console's switches are port 1's, `switches` below
+  atari2600: {
+    buttons: ["Up", "Down", "Left", "Right", "Fire"],
+    keys: { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Space: "Fire" },
+    gamepad: ["Fire", "Fire", null, null, null, null, null, null, null, null, null, null,
+      "Up", "Down", "Left", "Right"],
+    never: [],
+    layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"], ["Fire", "FIRE", "Space"]],
+    // [label, bit, momentary]: RESET and SELECT are held while pressed, the others stay
+    switches: {
+      port: 1,
+      list: [["RESET", 1, true], ["SELECT", 2, true], ["B/W", 4, false], ["left A", 8, false], ["right A", 16, false]],
+    },
+  },
 };
+
+/** The bit of switch `label` of a machine's console switches (`PADS[kind].switches`). */
+export const switchBit = (label, kind) => PADS[kind]?.switches?.list.find(([l]) => l === label)?.[1] ?? 0;
 
 /** The PlayStation's buttons and keys, as the module exported them before it knew other pads. */
 export const BUTTONS = PADS.psx.buttons;
@@ -93,7 +111,7 @@ export function drawPad(el, mask, kind = "psx") {
 
 // Tracks the keys and on-screen buttons held; `held()` adds the gamepads'.
 export function padInput(kind = "psx") {
-  const keymap = PADS[kind].keys;
+  const keymap = PADS[kind]?.keys ?? {}; // a machine without a pad (the Apple II) takes no key
   let keys = 0, mouse = 0;
   return {
     key(code, down) {
