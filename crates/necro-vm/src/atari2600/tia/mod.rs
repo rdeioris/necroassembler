@@ -43,7 +43,8 @@ pub struct Tia {
     pub hblank: bool,
     /// The clock HBLANK ends on in this line (68 or, after an HMOVE, 76).
     pub hblank_end: u8,
-    /// HMOVE's latch: the next HBLANK end decoded is the late one. Cleared when the line ends.
+    /// HMOVE's latch: the next HBLANK end decoded is the late one. Cleared on clock
+    /// `HMOVE_LATCH_CLEAR`, near the line's end.
     pub hmove_latch: bool,
     /// The clocks since an HMOVE took effect, while its compares run.
     pub hmove_clock: Option<u8>,
@@ -223,9 +224,12 @@ impl Tia {
                 // ESTIMATE: Towers says the horizontal sync counter resets a full H@1-H@2 cycle, 4
                 // clocks, after the strobe. Not followed: 4 clocks isn't a whole CPU cycle, so from
                 // then on every line would start inside a CPU cycle, and every program that clears
-                // the TIA with the usual loop (which strobes RSYNC) would have its objects a pixel or
-                // two off. Here the line ends where the write takes effect, between two CPU cycles,
-                // so the CPU stays aligned with the line.
+                // the TIA with the usual loop (which strobes RSYNC) would put its objects a pixel or
+                // two from where MAME puts them; MAME's objects match this
+                // (tests/vm/atari2600/rsync.s). Here the line ends where the write takes effect,
+                // between two CPU cycles, so the CPU stays aligned with the line. A WSYNC then waits
+                // for the restarted line's end (Towers: RDY comes back at the next HBLANK), where
+                // MAME releases it at its fixed line's end.
                 self.end_line();
             }
             0x10..=0x14 => {
@@ -308,6 +312,9 @@ impl Tia {
         if c == 0 {
             self.hblank = true;
         }
+        if c == HMOVE_LATCH_CLEAR {
+            self.hmove_latch = false;
+        }
         if c == HBLANK_DECODE {
             self.hblank_end = if self.hmove_latch { HMOVE_HBLANK_CLOCKS } else { HBLANK_CLOCKS };
         }
@@ -349,11 +356,12 @@ impl Tia {
         }
     }
 
-    /// The horizontal sync counter wraps: a new line, WSYNC's hold and the HMOVE latch end.
+    /// The horizontal sync counter wraps (or RSYNC resets it): a new line, HBLANK, and WSYNC's
+    /// hold ends.
     fn end_line(&mut self) {
         self.hclock = 0;
+        self.hblank = true;
         self.line = self.line.saturating_add(1);
-        self.hmove_latch = false;
         self.wsync = false;
     }
 
@@ -371,9 +379,9 @@ impl Tia {
             // the player's main copy is on its first pixel on the clock just counted
             if o.armed && o.count == start + 1 {
                 // the missile's count, one clock on, such that its start comes RESMP_CENTRE
-                // player pixels on from that first pixel
+                // pixels on from that first pixel
                 let m = &mut self.objects[M0 + p];
-                let back = (RESMP_CENTRE * scale) as i32 - MISSILE_DELAY as i32 - 1;
+                let back = RESMP_CENTRE[scale.trailing_zeros() as usize] as i32 - MISSILE_DELAY as i32 - 1;
                 m.count = (-back).rem_euclid(WIDTH as i32) as u8;
                 m.armed = true;
             }

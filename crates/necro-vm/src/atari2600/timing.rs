@@ -32,16 +32,18 @@ pub const HBLANK_CLOCKS: u8 = 68;
 /// at count 18): the first 8 pixels are black, the "HMOVE bar" (the comb).
 pub const HMOVE_HBLANK_CLOCKS: u8 = 76;
 /// The clock whose decode chooses between the two ends of HBLANK: the HMOVE latch must be set
-/// by then (Towers: the RHB decode at clock 64). ESTIMATE: Towers gives the decode's clock, not
-/// whether a write on the same clock still counts; an HMOVE taking effect on clock 64 or before
-/// extends the line's HBLANK.
-pub const HBLANK_DECODE: u8 = 64;
+/// by then. Towers puts the RHB decode at count 16, clock 64; MAME's runs (tests/vm/atari2600/
+/// positions.s) extend the HBLANK for an HMOVE written in cycle 19 (in effect on clock 60) and not
+/// for one in cycle 20 (clock 63), so the decode is taken on clock 62, between the two. (A write
+/// takes effect on a multiple of 3, so 60, 61 or 62 behave the same.)
+pub const HBLANK_DECODE: u8 = 62;
 
 /// A register write in a CPU cycle takes effect this many colour clocks after the cycle's first
-/// clock: a write in the cycle covering clocks 3k-3k+2 acts from clock 3k + 3. ESTIMATE: Towers'
-/// table counts a write ending CPU cycle 23 as CLK 69 (pixel 1), which this matches; where within
-/// the cycle the TIA latches the write it doesn't say. WSYNC is the exception: RDY goes low at
-/// once, so the CPU's next read is held.
+/// clock: a write in the cycle covering clocks 3k-3k+2 acts from clock 3k + 3. Towers' table counts
+/// a write ending CPU cycle 23 as CLK 69 (pixel 1), which this matches; where within the cycle the
+/// TIA latches the write he doesn't say, and MAME agrees cycle for cycle (tests/vm/atari2600/
+/// positions.s: RESP0, RESM0 and RESBL written in each cycle around HBLANK's end, and late). WSYNC
+/// is the exception: RDY goes low at once, so the CPU's next read is held.
 pub const WRITE_DELAY: u8 = 3;
 
 /// The playfield's bits are fetched this many clocks before they are shown (Towers: generation
@@ -67,27 +69,38 @@ pub const COPY_CLOSE: u8 = 16;
 pub const COPY_MEDIUM: u8 = 32;
 pub const COPY_FAR: u8 = 64;
 /// A reset during HBLANK: the object counter is held, and starts as if reset this many clocks
-/// before pixel 0, so a player appears at pixel 3 and a missile or the ball at pixel 2.
-/// ESTIMATE: Towers' notes say pixel 1, in his text and in his table (a RESP0 ending on CPU cycle
-/// 22, "22 66 - 1"); pixel 3 is what the AtariAge programming notes and forum measurements report
-/// for a player reset in HBLANK. This takes 3 (and 2 for missiles and the ball), to be checked
-/// against MAME.
+/// before pixel 0, so a player appears at pixel 3 and a missile or the ball at pixel 2. Towers'
+/// notes say pixel 1, in his text and in his table (a RESP0 ending on CPU cycle 22, "22 66 - 1");
+/// pixel 3 is what the AtariAge programming notes and forum measurements report for a player, and
+/// what MAME does (tests/vm/atari2600/positions.s: P0 reset in cycles 2-20, M0 and BL in 2-20).
 pub const HBLANK_RESET_LEAD: u8 = 2;
-/// With RESMPx set, the missile is locked to its player's centre: it starts this many of the
-/// player's pixels (scaled by its width) after the player's left edge. ESTIMATE: the Stella
-/// Programmer's Guide says only "the centre of the player"; Towers says the reset comes when the
-/// player's scan counter reaches 4. This takes pixel 4 (8, 16 for the wide players).
-pub const RESMP_CENTRE: u8 = 4;
+/// With RESMPx set, the missile is locked to its player's "centre": it starts this many pixels
+/// after the player's first one, for a normal, double and quad player. The Stella Programmer's
+/// Guide says only "the centre of the player"; Towers has the reset come when the player's scan
+/// counter reaches 4, which would be pixels 4, 8 and 16. These are MAME's (tests/vm/atari2600/
+/// positions.s, M0 locked to P0 normal, double and quad). ESTIMATE: 4 for a double player, not
+/// its centre, is MAME's only; no documentation gives it.
+pub const RESMP_CENTRE: [u8; 3] = [4, 4, 10];
 
 /// HMOVE (Towers): a 4-bit ripple counter starts at 15 and counts down once every 4 clocks; each
 /// object's "more motion" latch, set by the strobe, sends one extra clock to its position
 /// counter at each compare until the counter equals the object's HMxx value (its D7 inverted, so
 /// -8..+7 are 0..15 extra clocks, each a pixel to the left). The first compare comes this many
-/// clocks after the write takes effect. ESTIMATE: Towers puts it "15 CLK after STA HMOVE begins";
-/// counted from the start of a 3-cycle STA that is 6 clocks after the write, the reading that
-/// lets the usual STA WSYNC / STA HMOVE (the write in the line's cycle 2) give all 15 extra clocks
-/// before HBLANK ends on clock 76.
-pub const HMOVE_FIRST_COMPARE: u8 = 15 - 3 * CLOCKS_PER_CPU;
+/// clocks after the write takes effect. Towers puts it "15 CLK after STA HMOVE begins", which
+/// counted from the start of a 3-cycle STA would be 6 clocks after the write; MAME's runs
+/// (tests/vm/atari2600/positions.s) fit 10: an HMOVE written in cycle 10, 60 or 70 of a line moves
+/// $70 (7 left) by 9, 6 and 13 clocks, as compares from 10 clocks on give (those after HBLANK
+/// lost), and the usual STA WSYNC / STA HMOVE (the write in cycle 2) still gets all 15 before HBLANK
+/// ends on clock 76. ESTIMATE where MAME differs by a clock: an HMOVE in cycle 17 gets 3 here, 4 in
+/// MAME (the hardware's compares fall on the line's 4-clock phases, which a fixed offset from the
+/// write only approximates).
+pub const HMOVE_FIRST_COMPARE: u8 = 10;
+/// HMOVE's latch (the one that makes the next HBLANK the late one) clears on this clock: Towers'
+/// SHB decode, count 56, which starts HBLANK at the line's end. An HMOVE taking effect after it
+/// extends the next line's HBLANK: MAME's runs (tests/vm/atari2600/positions.s) put the comb on the
+/// next line for an HMOVE written in cycle 74 (in effect on clock 225), not for one in cycle 73
+/// (clock 222).
+pub const HMOVE_LATCH_CLEAR: u8 = 224;
 /// Clocks between two compares.
 pub const HMOVE_COMPARE_EVERY: u8 = 4;
 /// Compares in an HMOVE (the counter's states, 15 down to 0). A latch clears only on its
@@ -115,7 +128,9 @@ pub const TIMER_INTERVALS: [u16; 4] = [1, 8, 64, 1024];
 /// after the write. ESTIMATE: the 6532 datasheet and the Stella guide say the timer is
 /// "decremented immediately" after the write without saying within which cycle; and that the
 /// 1-cycle rate after the underflow lasts until the timer is written again (a read clears the
-/// flag but keeps the 1-cycle rate) is the Stella guide's reading, not checked.
+/// flag but keeps the 1-cycle rate) is the Stella guide's reading, not checked. MAME runs 2 cycles
+/// ahead of this from the write on, and 2 more from the first INTIM read after an underflow
+/// (tests/vm/atari2600/riot.s); no documentation gives either, so this isn't changed for it.
 pub const TIMER_FIRST_DECREMENT: u16 = 1;
 
 /// The audio clock's two pulses in a line, as colour clocks: horizontal counts 9 and 37 of the

@@ -114,16 +114,17 @@ fn hmove_moves_by_hmp0_with_the_comb() {
     // the usual STA WSYNC / STA HMOVE, written in cycle 2: all of +7 and -8 still
     assert_eq!(hmove(0x70, 2), (50, true));
     assert_eq!(hmove(0x80, 2), (65, true));
-    // an HMOVE taking effect by clock 64 (written in cycle 20) still extends HBLANK, but its
-    // extra clocks mostly come after it: two of the 11 in HBLANK (on clocks 69 and 73), the rest
-    // lost (ESTIMATE), so 8 pixels to the right and 2 back
-    assert_eq!(hmove(0x30, 20), (63, true));
+    // one written in cycle 19 (clock 60) still extends HBLANK, but its compares start on clock 70:
+    // two extra clocks in HBLANK (70 and 74), the rest lost, so 8 pixels to the right and 2 back;
+    // one written in cycle 20 (clock 63) is too late for both, as in MAME
+    assert_eq!(hmove(0x30, 19), (63, true));
+    assert_eq!(hmove(0x30, 20), (57, false));
 }
 
 #[test]
 fn an_hmclr_mid_hmove_leaves_the_latch_set_and_the_player_drifting() {
     // P0 at 57, HMP0 = $70 (7 left), HMOVE in cycle 0; then HMCLR in cycle 15 (clock 48): the
-    // counter has passed 8 (HMCLR's 0) on clock 37, so P0's latch never matches again
+    // counter has passed 8 (HMCLR's 0) on clock 41, so P0's latch never matches again
     let mut b = Beam::new();
     b.write(reg::COLUP0, 0x1E);
     b.write(reg::GRP0, 0xFF);
@@ -139,14 +140,15 @@ fn an_hmclr_mid_hmove_leaves_the_latch_set_and_the_player_drifting() {
         b.next_line();
     }
     let at = |b: &Beam, l: u16| b.pixels(l, 0x1E)[0];
-    // the HMOVE's line: 17 extra clocks before HBLANK ends on clock 76 (and the comb's 8 right)
-    assert_eq!(at(&b, line), 57 + 8 - 17);
+    // the HMOVE's line: 16 extra clocks (clocks 13 to 73) before HBLANK ends on clock 76 (and the
+    // comb's 8 right)
+    assert_eq!(at(&b, line), 57 + 8 - 16);
     // then 17 a line, every 4 clocks of HBLANK, until the next HMOVE
     for l in line + 1..line + 3 {
         assert_eq!(at(&b, l), (at(&b, l - 1) + WIDTH - 17) % WIDTH, "line {l}");
     }
     assert!(b.tia.objects[0].moving && !b.tia.objects[1].moving);
-    // an HMOVE with HMP0 = 0 matches on clock 37 and stops it
+    // an HMOVE with HMP0 = 0 matches on clock 41 and stops it
     b.run_to_cycle(0);
     b.write(reg::HMOVE, 0);
     let line = b.tia.line;

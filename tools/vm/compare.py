@@ -331,6 +331,8 @@ def parse_args(argv=None):
 
 
 def main():
+    if dict(zip(sys.argv, sys.argv[1:])).get("--target") == "atari2600":  # the Atari 2600 lives apart
+        sys.exit(__import__("compare_a2600").cli())
     args = parse_args()
     if args.target == "genesis":
         sys.exit(genesis_main(args))

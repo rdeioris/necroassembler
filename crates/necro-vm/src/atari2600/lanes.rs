@@ -187,7 +187,8 @@ fn on(b: bool) -> &'static str {
 /// The pixel the beam's next counted clock draws: the motion clock is held through HBLANK, so
 /// during it the next is the one HBLANK ends on (68, or 76 after an HMOVE).
 fn next_pixel(t: &Tia) -> u8 {
-    if !t.hblank {
+    // (on clock 0 the flag still holds the last line's state: HBLANK starts as the clock runs)
+    if !t.hblank && t.hclock >= HBLANK_CLOCKS {
         return t.hclock - HBLANK_CLOCKS;
     }
     let end = if t.hclock < HBLANK_DECODE {
