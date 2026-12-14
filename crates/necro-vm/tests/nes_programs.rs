@@ -92,7 +92,7 @@ fn sprite_0_hit_on_dot_x_plus_2() {
     for (n, x) in [40u32, 41, 42].into_iter().enumerate() {
         // dots from T's (line 241 dot 1) to line 100 dot x + 2; the first read starting on or after it
         let dot = 7160 + 100 * 341 + x + 2;
-        assert_eq!(13709 + seen(&ram[0x300 + 9 * n..0x309 + 9 * n]), (dot + 2) / 3, "X = {x}");
+        assert_eq!(13709 + seen(&ram[0x300 + 9 * n..0x309 + 9 * n]), dot.div_ceil(3), "X = {x}");
     }
 }
 
@@ -100,7 +100,7 @@ fn sprite_0_hit_on_dot_x_plus_2() {
 fn sprite_overflow_on_line_99_dot_130() {
     let ram = run("tests/vm/nes/overflow.s");
     // eight sprites copied from dot 65 (8 dots each), the ninth's Y read on dot 129
-    assert_eq!(13621 + seen(&ram[0x300..0x309]), (7160 + 99 * 341 + 130 + 2) / 3);
+    assert_eq!(13621 + seen(&ram[0x300..0x309]), (7160 + 99 * 341 + 130u32).div_ceil(3));
 }
 
 #[test]

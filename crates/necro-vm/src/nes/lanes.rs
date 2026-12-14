@@ -315,9 +315,25 @@ pub fn line_kind(line: u16) -> &'static str {
     }
 }
 
-/// The `dots` lane's segment of a dot: (index, kind, text). `fetching`: rendering is on and the
-/// line fetches.
-fn segment(ppu: &Ppu, line: u16, dot: u16, fetching: bool) -> (u64, &'static str, String) {
+/// The `dots` lane's segment of a dot: (index, kind); its text is `segment_text`. `fetching`:
+/// rendering is on and the line fetches.
+fn segment(line: u16, dot: u16, fetching: bool) -> (u64, &'static str) {
+    if !fetching {
+        return (0, "idle");
+    }
+    match dot {
+        0 => (1, "idle"),
+        1..=64 if line < VISIBLE_LINES => (2, "bg"),
+        65..=256 if line < VISIBLE_LINES => (3, "bg"),
+        1..=256 => (2, "bg"),
+        257..=320 => (4, "sprite"),
+        321..=336 => (5, "prefetch"),
+        _ => (6, "nt"),
+    }
+}
+
+/// The text of `segment`'s run, built only when a run starts.
+fn segment_text(ppu: &Ppu, line: u16, dot: u16, fetching: bool) -> String {
     let visible = line < VISIBLE_LINES;
     if !fetching {
         let why = match line_kind(line) {
@@ -325,22 +341,20 @@ fn segment(ppu: &Ppu, line: u16, dot: u16, fetching: bool) -> (u64, &'static str
             "post-render" => "post-render line",
             _ => "vertical blank",
         };
-        return (0, "idle", format!("no fetches: {why}"));
+        return format!("no fetches: {why}");
     }
     let next = if line == PRE_RENDER_LINE { 0 } else { line + 1 };
     match dot {
-        0 => (1, "idle", "dot 0: idle".into()),
-        1..=64 if visible => (2, "bg", "dots 1-64: tiles (NT, AT, PT low, PT high); secondary OAM cleared".into()),
-        65..=256 if visible => (3, "bg", format!("dots 65-256: tiles; sprite evaluation for line {next}")),
-        1..=256 => (2, "bg", "dots 1-256: tiles, unused (pre-render line)".into()),
-        257..=320 if visible => (
-            4,
-            "sprite",
-            format!("dots 257-320: sprite patterns for line {next}, {} sprites", ppu.sprites.found.min(8)),
-        ),
-        257..=320 => (4, "sprite", "dots 257-320: sprite fetches, none drawn on line 0".into()),
-        321..=336 => (5, "prefetch", format!("dots 321-336: line {next}'s first two tiles")),
-        _ => (6, "nt", "dots 337-340: two unused NT fetches".into()),
+        0 => "dot 0: idle".into(),
+        1..=64 if visible => "dots 1-64: tiles (NT, AT, PT low, PT high); secondary OAM cleared".into(),
+        65..=256 if visible => format!("dots 65-256: tiles; sprite evaluation for line {next}"),
+        1..=256 => "dots 1-256: tiles, unused (pre-render line)".into(),
+        257..=320 if visible => {
+            format!("dots 257-320: sprite patterns for line {next}, {} sprites", ppu.sprites.found.min(8))
+        }
+        257..=320 => "dots 257-320: sprite fetches, none drawn on line 0".into(),
+        321..=336 => format!("dots 321-336: line {next}'s first two tiles"),
+        _ => "dots 337-340: two unused NT fetches".into(),
     }
 }
 
@@ -373,8 +387,8 @@ pub fn trace(trace: &mut Trace, cycle: u64, nes: &Nes, b: &Before, h: &Happened)
     trace.span(Lane::Line, cycle, line_kind(b.line), line_key, || {
         format!("line {} ({}), frame {}", b.line, line_kind(b.line), b.frame)
     });
-    let (seg, kind, text) = segment(ppu, b.line, b.dot, fetching);
-    trace.span(Lane::PpuDots, cycle, kind, line_key << 3 | seg, || text);
+    let (seg, kind) = segment(b.line, b.dot, fetching);
+    trace.span(Lane::PpuDots, cycle, kind, line_key << 3 | seg, || segment_text(ppu, b.line, b.dot, fetching));
     if h.vblank {
         trace.point(Lane::Ppu, cycle, "vblank", || format!("vertical blank: NMI {}", on(ppu.ctrl & 0x80 != 0)));
     }

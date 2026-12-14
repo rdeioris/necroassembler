@@ -13,7 +13,7 @@
 
 use super::lanes::{Happened, PPU_REGS};
 use super::Nes;
-use crate::mos6502::debug::CommonBreak;
+use crate::mos6502::debug::{hex, CommonBreak};
 use crate::mos6502::Tick;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,10 +30,6 @@ pub enum Breakpoint {
     Mapper,
 }
 
-fn hex(s: &str) -> Option<u16> {
-    u16::from_str_radix(s.trim_start_matches("0x").trim_start_matches('$'), 16).ok()
-}
-
 impl Breakpoint {
     pub fn parse(s: &str) -> Result<Breakpoint, String> {
         if let Some(common) = CommonBreak::parse(s) {
@@ -42,12 +38,12 @@ impl Breakpoint {
         let (kind, arg) = s.split_once(':').unwrap_or((s, ""));
         let bare = arg.is_empty();
         Ok(match kind {
-            "ppureg" => Breakpoint::PpuReg(match hex(arg) {
+            "ppureg" => Breakpoint::PpuReg(match hex(arg).ok() {
                 Some(n @ 0..=7) => n as u8,
                 Some(a @ 0x2000..=0x3FFF) => (a & 7) as u8,
                 _ => return Err(format!("'{s}': expected a PPU register, 0-7")),
             }),
-            "apureg" => Breakpoint::ApuReg(match hex(arg).map(|n| if n >= 0x4000 { n - 0x4000 } else { n }) {
+            "apureg" => Breakpoint::ApuReg(match hex(arg).ok().map(|n| if n >= 0x4000 { n - 0x4000 } else { n }) {
                 Some(n @ (0x00..=0x13 | 0x15 | 0x17)) => n as u8,
                 _ => return Err(format!("'{s}': expected an APU register, 00-13, 15 or 17 (hex)")),
             }),
@@ -91,6 +87,22 @@ impl Breakpoint {
     }
 }
 
+impl Nes {
+    /// Replaces the breakpoints: the 6502's into `common` (after `jam`, always on), the chips'
+    /// into `chips`.
+    pub fn set_breakpoint_list(&mut self, list: impl IntoIterator<Item = Breakpoint>) {
+        self.common = vec![CommonBreak::Jam];
+        self.chips.clear();
+        for b in list {
+            match b {
+                Breakpoint::Common(CommonBreak::Jam) => {}
+                Breakpoint::Common(c) => self.common.push(c),
+                chip => self.chips.push(chip),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,7 +133,9 @@ mod tests {
         assert!(p("apureg:16").is_err(), "the pads' strobe");
         assert!(p("apureg:18").is_err());
         assert!(p("vblank:1").is_err());
-        assert!(p("pc:zz").is_err());
+        assert_eq!(p("pc:zz").unwrap_err(), "'pc:zz': 'zz' is not a 16-bit hex number", "the whole entry quoted");
+        assert_eq!(p("read:5-1").unwrap_err(), "'read:5-1': the range ends before it starts");
+        assert_eq!(p("return:1FF").unwrap_err(), "'return:1FF': expected a stack pointer, 00-FF");
         let e = p("vdpreg:01").unwrap_err();
         assert!(e.contains("vdpreg:01") && e.contains("ppureg:N"), "{e}");
     }
@@ -139,7 +153,7 @@ mod tests {
         // LDA $2002; STA $4000; LDA #2; STA $4014; JMP *
         let code = [0xAD, 0x02, 0x20, 0x8D, 0x00, 0x40, 0xA9, 0x02, 0x8D, 0x14, 0x40, 0x4C, 0x0B, 0xC0];
         let mut t = Timeline::new(Nes::new(&rom(&code)).unwrap());
-        t.m.breakpoints = ["ppureg:2", "apureg:00", "oamdma"].iter().map(|s| Breakpoint::parse(s).unwrap()).collect();
+        t.m.set_breakpoint_list(["ppureg:2", "apureg:00", "oamdma"].iter().map(|s| Breakpoint::parse(s).unwrap()));
         assert_eq!(stop(&mut t, 100).0, "PPUSTATUS read at 2002");
         assert_eq!(stop(&mut t, 100).0, "APU register 4000 written");
         assert_eq!(stop(&mut t, 100).0, "OAM DMA from 0200");
@@ -149,7 +163,7 @@ mod tests {
     #[test]
     fn stops_on_vblank_and_the_frame_irq() {
         let mut t = Timeline::new(Nes::new(&rom(&[0x4C, 0x00, 0xC0])).unwrap());
-        t.m.breakpoints = vec![Breakpoint::Vblank, Breakpoint::FrameIrq];
+        t.m.set_breakpoint_list([Breakpoint::Vblank, Breakpoint::FrameIrq]);
         let (why, at) = stop(&mut t, 100_000);
         assert_eq!(why, "vertical blank");
         assert_eq!((t.m.bus.ppu.line, t.m.bus.ppu.status & 0x80), (241, 0x80));
@@ -169,7 +183,7 @@ mod tests {
         let mut f = rom(&code);
         f[6] = 0x20;
         let mut t = Timeline::new(Nes::new(&f).unwrap());
-        t.m.breakpoints = vec![Breakpoint::Mapper, Breakpoint::DmcIrq];
+        t.m.set_breakpoint_list([Breakpoint::Mapper, Breakpoint::DmcIrq]);
         assert_eq!(stop(&mut t, 1000).0, "mapper: UxROM bank 01");
         assert_eq!(stop(&mut t, 1000).0, "DMC IRQ");
     }

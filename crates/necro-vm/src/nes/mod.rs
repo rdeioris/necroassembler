@@ -43,8 +43,11 @@ use crate::{Component, Machine, PagedMem, Reader, Stop, Trace, Writer};
 pub struct Nes {
     pub cpu: Mos6502,
     pub bus: Bus,
-    /// Settings, not machine state: neither saved nor restored. `jam` is on from the start.
-    pub breakpoints: Vec<Breakpoint>,
+    /// The breakpoints, settings rather than machine state (neither saved nor restored), split so
+    /// that a tick with no chip breakpoint and no trace needn't work out what the chips did: the
+    /// 6502's (`jam` always among them) and the chips' (`set_breakpoints` fills both).
+    pub common: Vec<CommonBreak>,
+    pub chips: Vec<Breakpoint>,
     /// What the last tick's CPU cycle did.
     pub last_tick: Tick,
     stop: Option<Stop>,
@@ -58,7 +61,8 @@ impl Nes {
         Ok(Nes {
             cpu: Mos6502::new(Variant::Ricoh2A03),
             bus: Bus::new(cart),
-            breakpoints: vec![Breakpoint::Common(CommonBreak::Jam)],
+            common: vec![CommonBreak::Jam],
+            chips: vec![],
             last_tick: Tick::Busy,
             stop: None,
             halted: None,
@@ -82,7 +86,9 @@ impl Machine for Nes {
             return;
         }
         let cycle = self.bus.cycle;
-        let before = Before::of(&self.bus);
+        // what the chips did is only worked out for the trace or a chip breakpoint
+        let watch = trace.enabled || !self.chips.is_empty();
+        let before = watch.then(|| Before::of(&self.bus));
         let tick = self.cpu.tick(&mut self.bus);
         let mut dma = DmaWork::default();
         if let Tick::Stalled { addr } = tick {
@@ -90,14 +96,18 @@ impl Machine for Nes {
         }
         self.last_tick = tick;
         self.bus.after_cpu();
-        let happened = Happened::of(&before, &self.cpu, &self.bus, dma);
         let bus = &self.bus;
         trace_cycle(trace, cycle, &self.cpu, tick, dma.cause(), &|a| {
             use crate::mos6502::Mos6502Bus;
             bus.peek(a)
         });
-        lanes::trace(trace, cycle, self, &before, &happened);
-        if let Some(why) = self.breakpoints.iter().find_map(|b| b.hit(self, tick, &happened)) {
+        let mut why = self.common.iter().find_map(|b| b.hit(&self.cpu, tick));
+        if let Some(before) = before {
+            let happened = Happened::of(&before, &self.cpu, &self.bus, dma);
+            lanes::trace(trace, cycle, self, &before, &happened);
+            why = why.or_else(|| self.chips.iter().find_map(|b| b.hit(self, tick, &happened)));
+        }
+        if let Some(why) = why {
             self.stop = Some(Stop::Breakpoint(why));
         }
         if let (Some(op), Tick::Jammed) = (self.cpu.jammed, tick) {

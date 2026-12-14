@@ -115,7 +115,8 @@ pub enum CommonBreak {
 /// The opcodes of RTS and RTI.
 const RETURNS: [u8; 2] = [0x60, 0x40];
 
-fn hex(s: &str) -> Result<u16, String> {
+/// A 16-bit hex number, with or without `0x` or `$`.
+pub(crate) fn hex(s: &str) -> Result<u16, String> {
     u16::from_str_radix(s.trim_start_matches("0x").trim_start_matches('$'), 16)
         .map_err(|_| format!("'{s}' is not a 16-bit hex number"))
 }
@@ -126,16 +127,17 @@ fn range(s: &str) -> Result<(u16, u16), String> {
         None => (hex(s)?, hex(s)?),
     };
     if a > b {
-        return Err(format!("'{s}': the range ends before it starts"));
+        return Err("the range ends before it starts".into());
     }
     Ok((a, b))
 }
 
 impl CommonBreak {
-    /// One of the common forms, or None if `s` is none of them (the machine's own, or unknown).
+    /// One of the common forms, or None if `s` is none of them (the machine's own, or unknown). An
+    /// error quotes the whole entry.
     pub fn parse(s: &str) -> Option<Result<CommonBreak, String>> {
         let (kind, arg) = s.split_once(':').unwrap_or((s, ""));
-        Some(match (kind, arg.is_empty()) {
+        let parsed = match (kind, arg.is_empty()) {
             ("pc", _) => hex(arg).map(CommonBreak::Pc),
             ("read", _) => range(arg).map(|(a, b)| CommonBreak::Read(a, b)),
             ("write", _) => range(arg).map(|(a, b)| CommonBreak::Write(a, b)),
@@ -143,11 +145,12 @@ impl CommonBreak {
             ("nmi", true) => Ok(CommonBreak::Nmi),
             ("jam", true) => Ok(CommonBreak::Jam),
             ("return", false) => match hex(arg) {
-                Ok(s) if s <= 0xFF => Ok(CommonBreak::Return(s as u8)),
-                _ => Err(format!("'{s}': expected a stack pointer, 00-FF")),
+                Ok(sp) if sp <= 0xFF => Ok(CommonBreak::Return(sp as u8)),
+                _ => Err("expected a stack pointer, 00-FF".into()),
             },
             _ => return None,
-        })
+        };
+        Some(parsed.map_err(|e| format!("'{s}': {e}")))
     }
 
     /// Why it stops after the tick the CPU just ran, if it does.
@@ -192,11 +195,13 @@ impl CommonBreak {
     }
 }
 
-fn h2(v: u8) -> String {
+/// A byte as a JSON string of 2 hex digits.
+pub(crate) fn h2(v: u8) -> String {
     format!("\"{v:02X}\"")
 }
 
-fn h4(v: u16) -> String {
+/// A word as a JSON string of 4 hex digits.
+pub(crate) fn h4(v: u16) -> String {
     format!("\"{v:04X}\"")
 }
 

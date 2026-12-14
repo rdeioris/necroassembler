@@ -93,6 +93,8 @@ pub const DMC_RELOAD_DELAY: u64 = 1;
 /// 0.276 doesn't settle it: it sets the flag once a line, at the same time for every x
 /// (tests/vm/nes/sprite0.s).
 pub const SPRITE0_HIT_LAG: u8 = 1;
+// the flag counts down from the lag on the dots after the pixel's: 0 would never set it
+const _: () = assert!(SPRITE0_HIT_LAG >= 1);
 
 /// CPU cycles per audio sample: 1,789,773 / 40 = 44,744 Hz.
 pub const SAMPLE_CYCLES: u64 = 40;

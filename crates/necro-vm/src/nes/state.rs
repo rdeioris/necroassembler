@@ -17,16 +17,8 @@ use super::ppu::Ppu;
 use super::timing::{DMC_RATES, NOISE_PERIODS, PRE_RENDER_LINE, VISIBLE_LINES};
 use super::Nes;
 use crate::json::{arr, obj, str};
-use crate::mos6502::debug::cpu_json;
+use crate::mos6502::debug::{cpu_json, h2, h4};
 use crate::mos6502::Mos6502Bus;
-
-fn h2(v: u8) -> String {
-    format!("\"{v:02X}\"")
-}
-
-fn h4(v: u16) -> String {
-    format!("\"{v:04X}\"")
-}
 
 fn b(v: bool) -> String {
     v.to_string()
