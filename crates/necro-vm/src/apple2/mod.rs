@@ -11,9 +11,23 @@
 //! (`stub.rs`), patched to jump to the load address after it blanks the text page; or, when given,
 //! Apple's 12 KB ROM for $D000-$FFFF, which boots as a real II+ does (no disk card: into Applesoft;
 //! the program is in RAM, to `CALL`). **The character generator** is font8x8 (`chips::font`) in
-//! the Apple's codes, or, when given, a character ROM: 512 bytes (64 characters × 8 rows) or 2 KB
-//! (256 × 8), bit 0 the leftmost dot, as the renderer reads it (`glyph`; a dump of Apple's ROM may
-//! need its bits reversed: unchecked).
+//! the Apple's codes, or, when given, a character ROM (`glyph`), in either of the two the Apple II
+//! had (Sather, chapter 8, "Text video output" and Figure 8.3):
+//!
+//! - **512 bytes**, the 2513 of the first revisions: 64 characters × 8 rows. Its address is the
+//!   row (VA-VC) and the code's bits 0-5 (DL0-DL5); DL6 and DL7 don't reach it.
+//! - **2 KB**, the 2316 from revision 7 (the II+'s 341-0036): 256 characters × 8 rows, byte
+//!   `code × 8 + row`. DL6 and DL7 address it too, above DL0-DL5, so a replacement EPROM can show a
+//!   different set for each quarter; Apple's holds the same 64 upper-case characters in all four.
+//!
+//! In both, inverse and flash are the hardware's, not the ROM's: the INVERT TEXT signal (DL7 low
+//! and DL6 low, or DL6 high with the ~2 Hz flasher on) complements the ROM's dots through an
+//! exclusive-OR before the shifter (`render::text_dots`). So the ROM holds every character upright,
+//! and the hardware shows a 2 KB ROM's first quarter (codes $00-$3F) inverse and its second ($40-$7F)
+//! flashing, whatever their dots.
+//! Each byte's bits 0-6 are the 7 dots, bit 0 the leftmost. ESTIMATE: the bit order and DL6 on A9,
+//! DL7 on A10 aren't confirmed (Sather draws only the 2513's wiring); a dump the other way round
+//! needs its bits reversed or its quarters swapped.
 //!
 //! **Power-on.** The RAM is 0, the switches are text, page 1, lo-res, the scanner at
 //! `timing::POWER_ON_*` (an ESTIMATE). The CPU runs its RESET sequence (seven cycles, the vector at
@@ -91,7 +105,10 @@ impl Apple2 {
         let (load, body) = parse_binary(bin)?;
         let image = match rom {
             Some(r) if r.len() == stub::ROM_SIZE => r.to_vec(),
-            Some(r) => return Err(format!("the Apple II+ ROM is {} bytes ($D000-$FFFF), not {}", stub::ROM_SIZE, r.len())),
+            Some(r) => {
+                let size = stub::ROM_SIZE;
+                return Err(format!("the Apple II+ ROM is {size} bytes ($D000-$FFFF), not {}", r.len()));
+            }
             None => stub::rom(load),
         };
         if let Some(c) = charrom {
@@ -120,10 +137,13 @@ impl Apple2 {
         self.bus.peek(addr)
     }
 
-    /// The character generator: row `row` (0-7) of the character `code`, bit 0 the leftmost dot.
+    /// The character generator: row `row` (0-7) of the character `code`, bit 0 the leftmost dot,
+    /// upright (the renderer inverts; see the module's notes on the two ROMs).
     pub fn glyph(&self, code: u8, row: usize) -> u8 {
         match &self.charrom {
+            // the 2316: DL0-DL7 and the row
             Some(c) if c.len() == 2048 => c[code as usize * 8 + row],
+            // the 2513: DL0-DL5 and the row
             Some(c) => c[(code & 0x3F) as usize * 8 + row],
             None => font::glyph(render::ascii(code))[row],
         }
@@ -344,7 +364,8 @@ pub(crate) mod tests {
                 vid.step();
             }
             let a = vid.address();
-            assert_eq!(v, (a ^ (a >> 8)) as u8, "read {i} at cycle {c}: scanner {:03X}/{:02X} at {a:04X}", vid.v, vid.h);
+            let (sv, sh) = (vid.v, vid.h);
+            assert_eq!(v, (a ^ (a >> 8)) as u8, "read {i} at cycle {c}: scanner {sv:03X}/{sh:02X} at {a:04X}");
             assert_eq!(m.bus.ram.read8(0x9000 + i), v);
         }
         // and one known position: line 0's first displayed byte, $0400, at cycle 70 × 65 + 25
@@ -400,6 +421,28 @@ pub(crate) mod tests {
         assert_eq!(m.cpu.running.pc, 0xE000);
         assert_eq!(m.glyph(0xC1, 3), 0x7F);
         assert_eq!(m.bus.ram.read8(0x0803), 0xEA);
+    }
+
+    #[test]
+    fn a_2k_character_rom_is_addressed_by_all_8_bits_and_inverted_by_the_hardware() {
+        // each quarter's character 1 ('A') a different row 0; the 512-byte ROM ignores DL6-DL7
+        let mut c = vec![0; 2048];
+        for (q, dots) in [0x01u8, 0x03, 0x07, 0x0F].into_iter().enumerate() {
+            c[q * 0x200 + 8] = dots;
+        }
+        let m = Apple2::new(&bin(&[0xEA]), None, Some(&c)).unwrap();
+        assert_eq!([0x01, 0x41, 0x81, 0xC1].map(|code| m.glyph(code, 0)), [0x01, 0x03, 0x07, 0x0F]);
+        let m512 = Apple2::new(&bin(&[0xEA]), None, Some(&c[..512])).unwrap();
+        assert_eq!([0x01, 0x41, 0x81, 0xC1].map(|code| m512.glyph(code, 0)), [0x01; 4]);
+        // the picture: $01 (inverse) is the complement of its quarter's dots, $C1 (normal) as is
+        let mut f = vec![0; video::FRAME_SIZE];
+        f[0] = 0x01;
+        f[1] = 0xC1;
+        f[video::MODE_OFFSET] = video::MODE_TEXT;
+        let (d, _) = render::line_dots(&f, 0, &|code, row| m.glyph(code, row));
+        let dots = |col: usize| (0..7).map(|b| d[col * 14 + 2 * b] as u8).collect::<Vec<_>>();
+        assert_eq!(dots(0), [0, 1, 1, 1, 1, 1, 1]);
+        assert_eq!(dots(1), [1, 1, 1, 1, 0, 0, 0]);
     }
 
     #[test]

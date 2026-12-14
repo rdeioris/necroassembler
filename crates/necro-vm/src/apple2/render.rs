@@ -5,8 +5,10 @@
 //! **The dots.** Each line becomes 560 dots, 14 for each of its 40 bytes, by its mode byte:
 //! - **Text** (`MODE_GRAPHICS` clear): the character's row `line % 8` from the character generator,
 //!   7 dots (bit 0 leftmost), each 2 wide. The code's bits 0-5 pick one of 64 characters: $00-$1F
-//!   are `@A-Z[\]^_`, $20-$3F ` !"#...?` (with the stub, font8x8's glyphs of those ASCII codes). Codes
-//!   $00-$3F are inverse, $40-$7F flash (inverse while `MODE_FLASH` is set), $80-$FF normal.
+//!   are `@A-Z[\]^_`, $20-$3F ` !"#...?` (with the stub, font8x8's glyphs of those ASCII codes; a
+//!   2 KB character ROM is addressed by bits 6-7 too, `Apple2::glyph`). Whatever the ROM, codes
+//!   $00-$3F are inverse, $40-$7F flash (inverse while `MODE_FLASH` is set), $80-$FF normal: the
+//!   hardware inverts the ROM's dots.
 //! - **Lo-res**: the low nibble on lines 0-3 of the 8 (VC clear), the high nibble on lines 4-7. The
 //!   nibble is shifted out at 14M, so the dot at x shows its bit `x % 4` all over the block's 14
 //!   dots (the hardware rotates the nibble on odd columns, since 14 isn't a multiple of 4).
@@ -35,8 +37,7 @@ use super::video::{MODE_FLASH, MODE_GRAPHICS, MODE_OFFSET, MODE_SHOWS_HIRES, MOD
 /// widened to 8 bits).
 pub const PALETTE: [[u8; 3]; 16] = {
     const C: [u16; 16] = [
-        0x000, 0xD03, 0x009, 0xD2D, 0x072, 0x555, 0x22F, 0x6AF, 0x850, 0xF60, 0xAAA, 0xF98, 0x1D0, 0xFF0, 0x4F9,
-        0xFFF,
+        0x000, 0xD03, 0x009, 0xD2D, 0x072, 0x555, 0x22F, 0x6AF, 0x850, 0xF60, 0xAAA, 0xF98, 0x1D0, 0xFF0, 0x4F9, 0xFFF,
     ];
     let mut p = [[0; 3]; 16];
     let mut i = 0;

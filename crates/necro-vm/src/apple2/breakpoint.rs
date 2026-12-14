@@ -55,9 +55,9 @@ impl Breakpoint {
                 format!("{} {rw} at {:04X}", switch_name(s), a.addr)
             }),
             Breakpoint::Speaker => h.toggled.then(|| {
-                let v = &m.bus.video;
+                // the scanner's position in the toggle's cycle, before the tick stepped it
                 let side = if m.bus.speaker.level { "high" } else { "low" };
-                format!("speaker {side} at line {} cycle {}", v.line(), v.hpos())
+                format!("speaker {side} at line {} cycle {}", h.line, h.hpos)
             }),
         }
     }
@@ -114,7 +114,14 @@ mod tests {
         let mut t = Timeline::new(Apple2::new(&bin(&code), None, None).unwrap());
         t.m.set_breakpoint_list(["switch:C050", "speaker", "switch:57"].iter().map(|s| Breakpoint::parse(s).unwrap()));
         assert_eq!(stop(&mut t, 20_000), "TXTCLR read at C050");
-        assert!(stop(&mut t, 100).starts_with("speaker high at line "));
+        // STA $C03F: the toggle is its write, the last of its 4 cycles
+        let (line, hpos) = (t.m.bus.video.line(), t.m.bus.video.hpos());
+        let mut scan = t.m.bus.video.clone();
+        for _ in 0..3 {
+            scan.step();
+        }
+        let why = stop(&mut t, 100);
+        assert_eq!(why, format!("speaker high at line {} cycle {}", scan.line(), scan.hpos()), "from {line}/{hpos}");
         assert_eq!(stop(&mut t, 100), "HIRES read at C057");
         assert_eq!(t.run(1000), None);
     }

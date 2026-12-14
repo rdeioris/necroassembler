@@ -46,8 +46,8 @@
 //! (default 2), then writes the text screen as a PPM (a placeholder picture until the VIC-II draws
 //! the frame: `c64::vic::Vic::text_picture`) and the 64 KB of RAM.
 
-use necro_vm::atari2600::timing::{CPU_PER_LINE, LINES_NTSC};
 use necro_vm::apple2::Apple2;
+use necro_vm::atari2600::timing::{CPU_PER_LINE, LINES_NTSC};
 use necro_vm::atari2600::Atari2600;
 use necro_vm::c64::C64;
 use necro_vm::genesis::timing::{LINES, MCLK_PER_CPU, MCLK_PER_LINE};

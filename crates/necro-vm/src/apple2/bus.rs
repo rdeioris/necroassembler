@@ -17,8 +17,15 @@
 //! The soft switches act on any access, read or write, dummy ones included (an `INC $C030` clicks
 //! the speaker three times). **The floating bus**: a read that nothing drives gives the byte the
 //! video fetched in the same cycle (`Video::byte`): every switch but KBD, and the empty slots. The
-//! game port's inputs drive bit 7 only: nothing is plugged in, so it is 0 (no button pressed, the
-//! paddles' timers run out at once) under the floating bits 0-6.
+//! game port's inputs drive bit 7 only, under the floating bits 0-6; nothing is plugged in:
+//!
+//! - the buttons and the cassette input read 0;
+//! - the paddles ($C064-$C067) are the 558 quad timer's outputs: PTRIG ($C070-$C07F) starts the four
+//!   one-shots, each high until its capacitor charges through its paddle's resistance (Sather,
+//!   chapter 7, "Programming the game paddles"). With no paddle the input is open, the capacitor
+//!   never charges, and the timer never runs out: after the first PTRIG bit 7 stays 1 (PREAD counts
+//!   to 255). ESTIMATE: before any PTRIG it reads 0, the one-shot resting low until triggered (no
+//!   document says what the 558 holds from power-on). `Bus::ptrig` keeps whether PTRIG was seen.
 //!
 //! The bus owns the chips. A cycle is the video's fetch (`before_cpu`, PHASE 1), the CPU's access,
 //! then `after_cpu`: the speaker's count and sample, the scanner's step. There is no IRQ, NMI or
@@ -47,6 +54,8 @@ pub struct Bus {
     pub keyboard: Keyboard,
     /// The cassette output's level (toggled by $C02x).
     pub cassette: bool,
+    /// PTRIG was accessed: the paddles' timers, with nothing plugged in, run for ever.
+    pub ptrig: bool,
     /// The CPU cycle running (the cycles before it, counted from power-on).
     pub cycle: u64,
 }
@@ -63,6 +72,7 @@ impl Bus {
             speaker: Speaker::new(),
             keyboard: Keyboard::default(),
             cassette: false,
+            ptrig: false,
             cycle: 0,
         }
     }
@@ -90,10 +100,18 @@ impl Bus {
             0x20 => self.cassette = !self.cassette,
             0x30 => self.speaker.toggle(self.cycle),
             0x50 => self.video.switch(a),
-            0x60 => return floating & 0x7F,
+            0x60 => return self.input(a, floating),
+            0x70 => self.ptrig = true,
             _ => {}
         }
         floating
+    }
+
+    /// A game port input ($C060-$C06F): bit 7 the input, under the floating bits. Only the paddles'
+    /// timers, once triggered, read 1.
+    fn input(&self, a: u16, floating: u8) -> u8 {
+        let timing = a & 4 != 0 && self.ptrig;
+        (floating & 0x7F) | ((timing as u8) << 7)
     }
 
     /// A read without side effects.
@@ -101,7 +119,7 @@ impl Bus {
         match a {
             0x0000..=0xBFFF => self.ram.read8(a as usize),
             0xC000..=0xC00F => self.keyboard.data(),
-            0xC060..=0xC06F => self.video.byte & 0x7F,
+            0xC060..=0xC06F => self.input(a, self.video.byte),
             0xC010..=0xCFFF => self.video.byte,
             _ => self.rom[(a - 0xD000) as usize],
         }
@@ -157,6 +175,7 @@ impl Component for Bus {
         self.speaker.save(w);
         self.keyboard.save(w);
         w.bool(self.cassette);
+        w.bool(self.ptrig);
         w.u64(self.cycle);
     }
 
@@ -165,6 +184,7 @@ impl Component for Bus {
         self.speaker.restore(r);
         self.keyboard.restore(r);
         self.cassette = r.bool();
+        self.ptrig = r.bool();
         self.cycle = r.u64();
     }
 }
@@ -197,5 +217,30 @@ mod tests {
         assert_eq!(b.peek(0xBFFF), 7);
         b.write(0xE000, 7);
         assert_eq!(b.peek(0xE000), 0, "ROM");
+    }
+
+    #[test]
+    fn unconnected_paddles_never_time_out_once_triggered() {
+        let mut b = Bus::new(stub::rom(0x0803), false);
+        b.video.byte = 0x25;
+        assert_eq!(b.read(0xC064), 0x25, "no PTRIG yet: the timers rest low");
+        assert_eq!(b.read(0xC074), 0x25, "PTRIG, through a mirror");
+        assert!(b.ptrig);
+        for a in [0xC064, 0xC065, 0xC066, 0xC067, 0xC06F] {
+            assert_eq!(b.read(a), 0xA5, "{a:04X}: the timer runs on");
+            assert_eq!(b.peek(a), 0xA5);
+        }
+        for _ in 0..100_000 {
+            b.after_cpu();
+        }
+        b.video.byte = 0x25;
+        assert_eq!(b.read(0xC067), 0xA5, "still timing");
+        assert_eq!(b.read(0xC061), 0x25, "a button: still not pressed");
+        // saved
+        let mut w = Writer::new();
+        b.save(&mut w);
+        let mut c = Bus::new(stub::rom(0x0803), false);
+        c.restore(&mut Reader::new(&w.buf));
+        assert!(c.ptrig);
     }
 }

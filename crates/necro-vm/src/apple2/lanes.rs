@@ -39,6 +39,7 @@ pub fn lanes() -> Vec<Lane> {
 #[derive(Clone, Copy, Debug)]
 pub struct Before {
     pub line: u16,
+    pub hpos: u8,
     pub v: u16,
     pub frame: u64,
     pub toggles: u32,
@@ -50,6 +51,7 @@ impl Before {
     pub fn of(bus: &Bus) -> Before {
         Before {
             line: bus.video.line(),
+            hpos: bus.video.hpos(),
             v: bus.video.v,
             frame: bus.video.frame_count,
             toggles: bus.speaker.toggles,
@@ -68,6 +70,9 @@ pub struct Happened {
     pub toggled: bool,
     /// A frame's picture was completed.
     pub frame: bool,
+    /// The scanner's line and cycle in it when the tick began (the speaker's toggle is on them).
+    pub line: u16,
+    pub hpos: u8,
 }
 
 impl Happened {
@@ -77,6 +82,8 @@ impl Happened {
             // a toggle in a cycle that ends a frame resets the count: the last toggle's cycle tells
             toggled: bus.speaker.last_toggle != b.last_toggle,
             frame: bus.video.frame_count != b.frame,
+            line: b.line,
+            hpos: b.hpos,
         }
     }
 
@@ -117,8 +124,9 @@ pub fn switch_name(a: u16) -> &'static str {
     }
 }
 
-/// What an access to the switch `a` (canonical) does.
-pub fn switch_effect(a: u16) -> String {
+/// What an access to the switch `a` (canonical) does; `ptrig` is whether PTRIG has been accessed
+/// (`Bus::ptrig`), this access included.
+pub fn switch_effect(a: u16, ptrig: bool) -> String {
     let n = (a & 15) as u8;
     match a & 0xF0 {
         0x20 => "cassette output toggled".into(),
@@ -130,8 +138,10 @@ pub fn switch_effect(a: u16) -> String {
             3 => ["lo-res", "hi-res"][(n & 1) as usize].into(),
             an => format!("annunciator {} {}", an - 4, ["off", "on"][(n & 1) as usize]),
         },
-        0x60 => format!("{}: not pressed (bit 7 clear)", if n & 7 < 4 { "input" } else { "paddle timer out" }),
-        0x70 => "paddle timers started".into(),
+        0x60 if n & 4 == 0 => "input: not pressed (bit 7 clear)".into(),
+        0x60 if ptrig => "paddle timer running, no paddle: it never runs out (bit 7 set)".into(),
+        0x60 => "paddle timer not started (bit 7 clear)".into(),
+        0x70 => "paddle timers started, no paddles: they never run out".into(),
         _ => String::new(),
     }
 }
@@ -177,13 +187,17 @@ pub fn trace(trace: &mut Trace, cycle: u64, m: &Apple2, b: &Before, h: &Happened
             format!("KBD {word} = {:02X}: {what} {}", a.value, key_text(a.value))
         }),
         0xC010 => trace.point(Lane::Pad, cycle, rw, || {
-            let was = if b.strobe { format!("strobe cleared ({} taken)", key_text(bus.keyboard.code)) } else { "strobe already clear".into() };
+            let was = if b.strobe {
+                format!("strobe cleared ({} taken)", key_text(bus.keyboard.code))
+            } else {
+                "strobe already clear".into()
+            };
             format!("KBDSTRB {word}: {was}")
         }),
         0xC030 => {}
         _ => trace.point(Lane::Switches, cycle, rw, || {
             let value = if a.kind.is_write() { String::new() } else { format!(" = {:02X} (floating)", a.value) };
-            format!("{} {word}{value}: {}", switch_name(s), switch_effect(s))
+            format!("{} {word}{value}: {}", switch_name(s), switch_effect(s, bus.ptrig))
         }),
     }
 }
@@ -227,10 +241,8 @@ mod tests {
     #[test]
     fn switch_accesses_are_decoded() {
         // BIT TXTCLR; STA HIRES; LDA SETAN2; BIT BUTN0; BIT PTRIG; BIT $C0E8; JMP *
-        let code =
-            [0x2C, 0x50, 0xC0, 0x8D, 0x57, 0xC0, 0xAD, 0x5D, 0xC0, 0x2C, 0x69, 0xC0, 0x2C, 0x7F, 0xC0, 0x2C, 0xE8, 0xC0];
-        let mut code = code.to_vec();
-        code.extend([0x4C, 0x15, 0x08]);
+        let mut code = vec![0x2C, 0x50, 0xC0, 0x8D, 0x57, 0xC0, 0xAD, 0x5D, 0xC0, 0x2C, 0x69, 0xC0];
+        code.extend([0x2C, 0x7F, 0xC0, 0x2C, 0xE8, 0xC0, 0x4C, 0x15, 0x08]);
         let t = traced(&code, 40, None);
         let s = texts(&t, Lane::Switches);
         assert_eq!(s.len(), 5, "{s:?}");
@@ -238,7 +250,7 @@ mod tests {
         assert_eq!(s[1], "HIRES write: hi-res");
         assert!(s[2].starts_with("SETAN2 read = ") && s[2].ends_with("annunciator 2 on"), "{}", s[2]);
         assert!(s[3].starts_with("BUTN0 read = "), "{}: $C069 is BUTN0's mirror", s[3]);
-        assert!(s[4].starts_with("PTRIG read"), "{}", s[4]);
+        assert!(s[4].starts_with("PTRIG read") && s[4].ends_with("they never run out"), "{}", s[4]);
         assert_eq!(canonical(0xC03F), 0xC030);
         assert_eq!(canonical(0xC06D), 0xC065);
     }
