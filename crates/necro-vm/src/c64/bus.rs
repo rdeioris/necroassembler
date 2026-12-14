@@ -45,8 +45,8 @@
 //! **A cycle** (`C64::tick`): `before_cpu` (the VIC-II's phase 1: its fetch and BA, which is the
 //! CPU's RDY), the CPU's access in phase 2 (or, with BA low and the CPU held, the VIC's own phase-2
 //! access, which `after_cpu` makes), then `after_cpu`: the VIC-II's step, the CIAs' tick (with the
-//! TOD's 50 Hz pulse), the SID's. **The interrupt lines**: IRQ is CIA 1's /IRQ or the VIC-II's;
-//! NMI is CIA 2's.
+//! TOD's 50 Hz pulse), the SID's (its sample every 22 cycles). **The interrupt lines**: IRQ is CIA
+//! 1's /IRQ or the VIC-II's; NMI is CIA 2's.
 
 use super::cia::Cia;
 use super::keyboard::Keyboard;
@@ -215,6 +215,7 @@ impl Bus {
         }
         self.cia1.tick(pulse);
         self.cia2.tick(pulse);
+        self.sid.clock();
         self.cycle += 1;
     }
 

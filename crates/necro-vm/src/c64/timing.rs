@@ -113,6 +113,34 @@ pub const BORDER_RIGHT: [u16; 2] = [0x14F, 0x158];
 /// the pixel of the cycle; this only matters to mid-line register changes.
 pub const GFX_DELAY: u16 = 4;
 
+/// **The SID's audio sample**: every 22 cycles, the mean of the SID's output over them. 985,248 / 22
+/// is 44,784 exactly.
+pub const SAMPLE_CYCLES: u64 = 22;
+pub const SAMPLE_RATE: u32 = 44_784;
+
+/// **The SID's envelope rates** (`sid::envelope`): the cycles between two steps of the 15-bit rate
+/// counter for each 4-bit attack, decay or release value. The 6581 datasheet gives the attack times
+/// at a 1.0 MHz clock, 255 steps from 0 to 255: 2, 8, 16, 24, 38, 56, 68, 80, 100, 250, 500 ms, 0.8,
+/// 1, 3, 5 and 8 s (decay and release take three times as long, through the exponential counter).
+/// ESTIMATE: the periods are the ones described from the chip's die, which are those times / 255
+/// within 2% except for rate 0 (9 cycles, the datasheet's 2 ms being 7.8).
+pub const SID_RATE_PERIODS: [u16; 16] =
+    [9, 32, 63, 95, 149, 220, 267, 313, 392, 977, 1954, 3126, 3907, 11720, 19532, 31251];
+/// The rate counter is 15 bits: a period set below its count makes it run on through 32,767 and
+/// wrap (the "ADSR delay bug").
+pub const SID_RATE_MASK: u16 = 0x7FFF;
+/// **The exponential counter**: in the decay and the release, the envelope steps once every N
+/// rate counter periods, N set when the level reaches one of these values (in either direction).
+pub const SID_EXP_PERIODS: [(u8, u8); 7] = [(255, 1), (93, 2), (54, 4), (26, 8), (14, 16), (6, 30), (0, 1)];
+/// ESTIMATE: a write-only register, read, gives the last byte written to the SID, which fades on
+/// the chip as its bus's capacitance discharges; here it is kept for this many cycles (about 8 ms),
+/// then reads 0. Descriptions of the 6581 put the fade at a few thousand cycles, unmeasured here.
+pub const SID_BUS_FADE: u32 = 0x2000;
+/// ESTIMATE: the output's coupling capacitor, a DC-blocking one-pole high-pass with a 10 ms time
+/// constant (16 Hz), y = x - x' + R × y', R = 1 - 1 / (0.01 s × 44,784 Hz). No document gives the
+/// C64's; the volume register's steps still pass (the $D418 digis).
+pub const SID_DC_BLOCK_R: f64 = 1.0 - 1.0 / (0.01 * SAMPLE_RATE as f64);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +153,19 @@ mod tests {
         assert_eq!(CPU_HZ * 100 / CYCLES_PER_FRAME, 5012);
         assert_eq!(CPU_HZ / TOD_HZ, 19_704);
         const { assert!(CIA_START_DELAY >= 1 && CIA_LOAD_DELAY >= 1 && CIA_IRQ_DELAY >= 1) };
+        assert_eq!(SAMPLE_CYCLES * SAMPLE_RATE as u64, CPU_HZ, "44,784 Hz exactly");
+    }
+
+    /// The rate periods against the datasheet's attack times at 1.0 MHz (255 steps): within 2%,
+    /// rate 0 apart (9 cycles a step is 2.3 ms, the datasheet's 2 ms rounded).
+    #[test]
+    fn the_sid_rates_are_the_datasheets_times() {
+        let ms = [2.0, 8.0, 16.0, 24.0, 38.0, 56.0, 68.0, 80.0, 100.0, 250.0, 500.0, 800.0, 1e3, 3e3, 5e3, 8e3];
+        for (rate, (&p, t)) in SID_RATE_PERIODS.iter().zip(ms).enumerate().skip(1) {
+            let got = p as f64 * 255.0 / 1000.0;
+            assert!((got / t - 1.0).abs() < 0.021, "rate {rate}: {got} ms, not {t}");
+        }
+        assert!(SID_RATE_PERIODS.iter().all(|&p| p <= SID_RATE_MASK));
     }
 
     #[test]

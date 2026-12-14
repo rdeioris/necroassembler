@@ -44,7 +44,8 @@ fn run(name: &str, frames: u64) -> C64 {
 /// - input.s: the title, the 8x8 grid of the keys' characters (no key down), the caption and the
 ///   ball in the middle;
 /// - raster.s: the three bars of colour lines across the blank screen's border;
-/// - sid.s: the title on a black screen and border (ENV3 reads 0 until the SID has voices);
+/// - sid.s: the title on a black screen and border (the border is ENV3's level: frame 60 is in the
+///   arpeggio's release, below 32, black);
 /// - sprites.s: the eight balls on the circle in their colours, sprites 0 (red) and 7 (white)
 ///   twice as wide and tall, sprite 5 (light green) over sprite 7 where they cross;
 /// - text.s: the title, the coloured lines, the 256 screen codes in their two halves and the two
@@ -111,4 +112,65 @@ fn badlines_s_moves_the_text_down_by_its_fld_lines() {
         distances.insert(n);
     }
     assert!(distances.len() >= 25, "it bounces: {distances:?}");
+}
+
+/// sid.s's first second: listened to by its waveform, 2026-12-14 (`necro-vm c64 sid.prg --frames
+/// 600 --wav sid.wav`, then an FFT of each arpeggio eighth's middle 6 frames, leaving out a voice
+/// whose note another voice's first 8 harmonics come within 12 Hz of): each voice's note is at
+/// FREQ × 985,248 / 2^24 Hz, within 0.09 Hz for the pulse lead (E5 659.25, D5 587.31, C5 523.24,
+/// G4 391.99...), 0.19 Hz for the filtered sawtooth bass (C2 65.42, C3 130.84...) and 0.22 Hz for
+/// the triangle arpeggio (C4 261.62, E4 329.63, G4 391.99...), over the 10 seconds. The hash is of
+/// the samples, left and right.
+#[test]
+fn sid_s_plays_its_tune() {
+    use necro_vm::c64::timing::{CPU_HZ, SAMPLE_CYCLES};
+    let mut m = machine("sid.s");
+    let mut t = Trace::default();
+    let mut samples = vec![];
+    while m.cycle() < CPU_HZ {
+        m.tick(&mut t);
+        if let Some((l, r)) = m.take_sample() {
+            assert_eq!(l, r);
+            samples.extend([l, r]);
+        }
+    }
+    assert_eq!(samples.len() as u64, 2 * (CPU_HZ / SAMPLE_CYCLES));
+    assert_eq!(m.samples_before(m.cycle()) * 2, samples.len());
+    let (lo, hi) = (samples.iter().min().unwrap(), samples.iter().max().unwrap());
+    assert!(*hi as i32 - *lo as i32 > 20_000, "not silent: {lo}..{hi}");
+    let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    assert_eq!(necro_vm::fnv64(necro_vm::FNV_START, &bytes), 16174141858198148877);
+}
+
+/// sid.s's border is voice 3's envelope: each frame it reads ENV3 and writes `lumas[ENV3 / 16]`
+/// to $D020, so the arpeggio's plucks flash it, white at the top of their attack and fading with
+/// the decay (239, 166, 93, 56, 37, 22... a frame apart: white, light blue, dark grey, blue, blue,
+/// black). Each pluck's attack starts 1.7 frames after its gate: the release's rate counter has
+/// passed the attack's period of 9 and wraps through 32,768 first (the ADSR delay bug, as on the
+/// chip: sid.s doesn't "hard restart" its notes).
+#[test]
+fn sid_s_border_shows_env3() {
+    use necro_vm::mos6502::BusKind;
+    const LUMAS: [u8; 16] = [0, 0, 6, 6, 11, 11, 4, 4, 12, 12, 14, 14, 15, 15, 1, 1];
+    let mut m = machine("sid.s");
+    let mut t = Trace::default();
+    let (mut env3, mut colours, mut levels) =
+        (None, std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    while m.bus.vic.frame_count < 100 {
+        m.tick(&mut t);
+        let op = m.cpu.last;
+        if op.kind == BusKind::Read && op.addr == 0xD41C {
+            assert_eq!(op.value, m.bus.sid.voices[2].env.level, "ENV3 is voice 3's level");
+            env3 = Some(op.value);
+        }
+        if op.kind == BusKind::Write && op.addr == 0xD020 {
+            if let Some(e) = env3 {
+                assert_eq!(op.value, LUMAS[e as usize >> 4]);
+                colours.insert(op.value);
+                levels.insert(e);
+            }
+        }
+    }
+    assert_eq!(colours, [0, 1, 6, 11, 14].into(), "the border flashes: {levels:?}");
+    assert!([239, 166, 93, 56, 37, 22].iter().all(|l| levels.contains(l)), "{levels:?}");
 }

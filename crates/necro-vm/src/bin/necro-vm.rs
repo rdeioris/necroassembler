@@ -266,7 +266,7 @@ fn apple2(args: &[String]) {
 
 fn c64(args: &[String]) {
     const USAGE: &str = concat!(
-        "usage: necro-vm c64 FILE.PRG [--frames N] [--dump-frame OUT.PPM] [--ram FILE] ",
+        "usage: necro-vm c64 FILE.PRG [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--wav FILE] ",
         "[--kernal FILE] [--basic FILE] [--chargen FILE]"
     );
     let Some(file) = args.first() else { fail(USAGE) };
@@ -278,8 +278,12 @@ fn c64(args: &[String]) {
     let roms = necro_vm::c64::Roms { kernal: kernal.as_deref(), basic: basic.as_deref(), chargen: chargen.as_deref() };
     let mut m = C64::new(&read(file), roms).unwrap_or_else(|e| fail(&e));
     let mut trace = Trace::default();
+    let mut audio = vec![];
     while m.bus.vic.frame_count < frames {
         m.tick(&mut trace);
+        if let Some((l, r)) = m.take_sample() {
+            audio.extend([l, r]);
+        }
         if let Some(why) = m.halted() {
             eprintln!("necro-vm: stopped at cycle {}: {why}", m.cycle());
             break;
@@ -293,6 +297,10 @@ fn c64(args: &[String]) {
     }
     if let Some(p) = opt.get("ram") {
         std::fs::write(p, m.bus.mem.ram.bytes()).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("wav") {
+        let w = wav(&audio, necro_vm::c64::timing::SAMPLE_RATE);
+        std::fs::write(p, w).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
     }
 }
 

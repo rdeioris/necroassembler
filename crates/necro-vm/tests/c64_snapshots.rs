@@ -1,7 +1,8 @@
 //! The timeline on the C64: any cycle reached through a snapshot is the same machine as reached by
 //! running, and stepping back visits the same instructions as forwards. badlines.s rewrites YSCROLL
 //! line by line from a raster IRQ (the snapshots fall in its badlines and its FLD lines); text.s
-//! changes the colour RAM every frame; sprites.s moves its 8 sprites (snapshots in their DMA).
+//! changes the colour RAM every frame; sprites.s moves its 8 sprites (snapshots in their DMA);
+//! sid.s plays its three voices through the filter (snapshots mid-note, mid-sample).
 
 mod common;
 
@@ -14,7 +15,7 @@ fn prg(name: &str) -> Vec<u8> {
 
 #[test]
 fn seeking_matches_running() {
-    for name in ["badlines.s", "text.s", "sprites.s"] {
+    for name in ["badlines.s", "text.s", "sprites.s", "sid.s"] {
         let prg = prg(name);
         snapshots::seeking_matches_running(
             || C64::new(&prg, Roms::default()).unwrap(),

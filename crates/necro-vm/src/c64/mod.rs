@@ -6,8 +6,8 @@
 //! **A tick** (see `bus`): the VIC-II's phase 1 (`Bus::before_cpu`, which also sets BA, the CPU's
 //! RDY), the CPU's access in phase 2, then the chips' step (`Bus::after_cpu`). The VIC-II (`vic`)
 //! runs cycle by cycle: its badlines and sprite DMA hold BA low 3 cycles before it takes phase 2,
-//! so the CPU's reads stall and its writes go on, which the core does. The SID is, for now, its
-//! registers (`sid`).
+//! so the CPU's reads stall and its writes go on, which the core does. The SID (`sid`) is clocked
+//! every cycle and makes an audio sample every 22 (`timing::SAMPLE_CYCLES`, 44,784 Hz).
 //!
 //! **The program** is a PRG file (what `necro -t c64` writes): its load address (LE16), then its
 //! bytes, put in RAM there. If it is loaded at $0801 and starts with a BASIC line whose text is
@@ -213,6 +213,15 @@ impl Machine for C64 {
 
     fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
         self.bus.memories_mut()
+    }
+
+    /// The SID's sample, every `timing::SAMPLE_CYCLES` cycles.
+    fn take_sample(&mut self) -> Option<(i16, i16)> {
+        self.bus.sid.sample.take()
+    }
+
+    fn samples_before(&self, cycle: u64) -> usize {
+        (cycle / timing::SAMPLE_CYCLES) as usize
     }
 
     /// Port 0: joystick 2; port 1: a key event; port 2: joystick 1 (`keyboard`).
