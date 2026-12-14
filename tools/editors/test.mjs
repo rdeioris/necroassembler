@@ -13,8 +13,9 @@ import { test, assert, assertEqual, runTests } from "../web/harness.mjs";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const core = await import("file://" + join(root, "editors", "vscode", "src", "core.mjs").replace(/\\/g, "/"));
 
-const html = readFileSync(join(root, "web", "index.html"), "utf8");
-const examples = new Function(`return ${/const EXAMPLES = (\{[\s\S]*?\n\});/.exec(html)[1]}`)();
+// the playground's starter program for each target (web/app.js)
+const app = readFileSync(join(root, "web", "app.js"), "utf8");
+const examples = new Function(`return ${/const EXAMPLES = (\{[\s\S]*?\n\});/.exec(app.replace(/\r\n/g, "\n"))[1]}`)();
 
 test("vscode: every playground example builds, with the file's own name in its problems", () => {
   for (const [target, src] of Object.entries(examples)) {
