@@ -22,6 +22,9 @@ With --wav both sides record their audio: necro-vm's SPU samples (`necro-vm trac
 MAME's mixer (`-wavwrite`, with `-samplerate 44100`; it writes the WAV with `-sound none` too, no
 output device needed). The normalised cross-correlation of the two left channels at the best lag
 within +-4096 samples (at most half the recording) is printed, for information only.
+
+--target genesis compares the Mega Drive with MAME and BlastEm, --target nes the NES with MAME:
+see their sections below.
 """
 
 import argparse
@@ -311,15 +314,17 @@ def parse_args(argv=None):
                     "Drive, as far as KNOWN_GENESIS_TRACE_DIFFERENCES were counted)")
     ap.add_argument("--bios", help="OpenBIOS's openbios.bin (with openbios.sym next to it)")
     ap.add_argument("--wav", action="store_true", help="also record both sides' audio and report their correlation")
-    ap.add_argument("--target", choices=["psx", "genesis"], default="psx")
-    ap.add_argument("--picture", action="store_true", help="genesis: also compare MAME's picture with necro-vm's")
-    ap.add_argument("--out", help="genesis: where --picture writes its PNGs (default: next to nothing, a temporary "
-                    "directory)")
-    ap.add_argument("--keep", help="genesis: work in this directory and keep it (the ROM, the traces, the scripts)")
+    ap.add_argument("--target", choices=["psx", "genesis", "nes"], default="psx")
+    ap.add_argument("--picture", action="store_true", help="genesis, nes: also compare MAME's picture with "
+                    "necro-vm's")
+    ap.add_argument("--out", help="genesis, nes: where --picture writes its PNGs (default: next to nothing, a "
+                    "temporary directory)")
+    ap.add_argument("--keep", help="genesis, nes: work in this directory and keep it (the ROM, the dumps, the "
+                    "scripts)")
     ap.add_argument("program")
     args = ap.parse_args(argv)
     if args.frames is None:
-        args.frames = GENESIS_FRAMES if args.target == "genesis" else 2
+        args.frames = {"genesis": GENESIS_FRAMES, "nes": NES_FRAMES}.get(args.target, 2)
     return args
 
 
@@ -327,6 +332,8 @@ def main():
     args = parse_args()
     if args.target == "genesis":
         sys.exit(genesis_main(args))
+    if args.target == "nes":
+        sys.exit(nes_main(args))
     strict_ram = "tests/vm/" in os.path.abspath(args.program).replace("\\", "/")
     frames = args.frames + (BOOT_FRAMES if args.bios else 0)
     with tempfile.TemporaryDirectory() as tmp:
@@ -696,7 +703,7 @@ def trace_ok(name, program, verdict, strict, known=None):
     return True
 
 
-def known_words(diffs, entries, base, said, changed):
+def known_words(diffs, entries, base, said, changed, unit="word"):
     """Takes the words `entries` ((ranges, count, why) each) expect out of `diffs` (byte offsets
     from `base`), printing each entry after `said`, or after `changed` when it no longer finds
     its count. Returns the words left and whether every entry held."""
@@ -705,7 +712,7 @@ def known_words(diffs, entries, base, said, changed):
         words = [i for i in diffs if any(s <= base + i < e for s, e in ranges)]
         found.update(words)
         if len(words) == count:
-            print(f"{said}: {count} word{'s' if count != 1 else ''}: {why}")
+            print(f"{said}: {count} {unit}{'s' if count != 1 else ''}: {why}")
         else:
             ok = False
             print(f"{changed}: expected {count}, got {len(words)}: {why}")
@@ -962,6 +969,179 @@ def genesis_main(args):
                 png_write(os.path.join(out, "difference.png"), diff)
                 print(f"picture: {n} of {len(ours) * len(ours[0])} pixels differ from MAME's {w}x{h} snapshot "
                       f"(report only; PNGs in {out})")
+    return 0 if ok else 1
+
+
+# --- The NES (--target nes) -------------------------------------------------------------------
+#
+#     python3 tools/vm/compare.py --target nes --necro target/release/necro \
+#         --vm target/release/necro-vm [--frames 1200] [--picture --out DIR] [--wav] tests/vm/nes/race.s
+#
+# Runs the cartridge for --frames frames from power-on in necro-vm (`necro-vm nes`) and in MAME's
+# nes driver (tools/vm/nes_mame.lua), and compares the 2 KB of RAM. The tests/vm/nes programs store
+# their measurements in RAM and end in a loop with $A5 at $07FF (common.inc), so the frame they are
+# stopped on doesn't matter; for them a RAM difference fails, except the KNOWN_NES_MAME_DIFFERENCES,
+# and so does a side that didn't finish. An example's differences are reported. --picture compares
+# the last frame (MAME's snapshot with necro-vm's --dump-frame, colour for colour as for the Mega
+# Drive: MAME's palette is not necro-vm's); --wav correlates the two sides' audio. Both are reports.
+
+NES_FRAMES = 1200
+NES_DONE = 0x7FF
+
+# RAM where MAME 0.276 is known to differ from necro-vm, by program: (source file name, ranges of
+# addresses (end excluded), the number of bytes that differ there, why and the reference that
+# decides it). Listed, not a failure; but a different number of bytes is.
+KNOWN_NES_MAME_DIFFERENCES = [
+    ("power.s", [(0x7F1, 0x7F2), (0x7F4, 0x7F5)], 2,
+     "MAME 0.276 starts with X = $80 and Z set (P = $36 as PHP pushes it); the wiki's \"CPU power up state\": "
+     "A, X, Y = 0, Z = C = 0, I = 1 (P = $34)"),
+    ("power.s", [(0x7F5, 0x7F6)], 1,
+     "the first $2002 read: MAME 0.276 has $00; the wiki's \"PPU power up state\": \"+0+x xxxx\", the vertical "
+     "blank and overflow flags often set ($A0 here)"),
+    ("power.s", [(0x7F7, 0x7FA)], 3,
+     "the first vertical blank: MAME 0.276's comes about 2,500 cycles after the wiki's \"around 27384\" (2487 "
+     "polls of 12 cycles to 2277); the second count is a poll less from the phase that leaves"),
+    ("race.s", [(0x300, 0x348)], 4,
+     "MAME 0.276 has no $2002 race: a read a dot before the flag rises reads it set and the NMI comes, a read on "
+     "its dot or the next doesn't stop the NMI; the wiki's \"PPU frame timing\" and \"NMI\" (followed here)"),
+    ("nmi.s", [(0x301, 0x302)], 1,
+     "the NMI's round for j = 1: MAME 0.276 takes it after the next instruction (a cycle later); here the flag "
+     "rises on the last dot of the JMP's second cycle and the NMI is polled at the end of its third, as the "
+     "wiki's NMI (\"at the same point\" as the flag) and the 6502's penultimate-cycle polling give"),
+    ("nmi.s", [(0x004, 0x005), (0x1FE, 0x1FF), (0x308, 0x30E)], 8,
+     "the intervals between NMIs: the same 5926/5927 counts of 29780 2/3 cycles a frame, in the other phase, "
+     "after the arrival a cycle later (and a byte of the count and the stacked return with them)"),
+    ("sprite0.s", [(0x300, 0x31B)], 27,
+     "MAME 0.276 sets sprite 0 hit 91 cycles later and at the same time for X = 40, 41 and 42: once a line, not "
+     "at the pixel; the wiki's \"PPU rendering\" (the hit at the pixel, x = 0 as if at cycle 2) is followed"),
+    ("overflow.s", [(0x300, 0x309)], 9,
+     "MAME 0.276 sets sprite overflow 185 cycles (555 dots) later, at the start of line 101; the wiki's \"PPU "
+     "sprite evaluation\" sets it during line 99's evaluation (dots 65-256), here on dot 130"),
+    ("frameirq.s", [(0x300, 0x312)], 5,
+     "MAME 0.276's frame IRQ flag reads set 29830 cycles after the $4017 write, whatever the write's parity; here "
+     "29832 or 29833: the reset 3 or 4 cycles after the write (the wiki's \"APU Frame Counter\"), the flag at "
+     "29828 of the sequence (APU cycle 14914), seen by the next cycle's read"),
+    ("oamdma.s", [(0x312, 0x31B)], 1,
+     "MAME 0.276's OAM DMA takes 513 cycles at either parity; the wiki's \"DMA\": 513 or 514, with an alignment "
+     "cycle when the first get would fall on a put cycle (514 here for the odd write)"),
+    ("dmcdma.s", [(0x309, 0x324)], 15,
+     "MAME 0.276 doesn't halt the CPU for the DMC's fetches; the wiki's \"DMA\": a load DMA takes 3 cycles, a "
+     "reload 4 (3 and 3 + 16 x 4 = 67 here)"),
+    ("oddframe.s", [(0x300, 0x309)], 1,
+     "the reference poll whose read lands a dot before the flag rises: here the flag doesn't rise that frame and "
+     "the poll goes round a frame more (race.s's case); MAME 0.276 has no race"),
+]
+
+
+def byte_differences(a, b):
+    """The offsets where two memories differ (over the shorter one)."""
+    return [i for i in range(min(len(a), len(b))) if a[i] != b[i]]
+
+
+def ppm_read(path):
+    """(width, height, rows of (r, g, b)) of a binary PPM (P6, maxval 255), as `necro-vm nes --dump-frame`
+    writes it."""
+    data = open(path, "rb").read()
+    fields, pos = [], 0
+    while len(fields) < 4:
+        while data[pos:pos + 1].isspace():
+            pos += 1
+        if data[pos:pos + 1] == b"#":
+            pos = data.index(b"\n", pos)
+            continue
+        end = pos
+        while not data[end:end + 1].isspace():
+            end += 1
+        fields.append(data[pos:end])
+        pos = end
+    assert fields[0] == b"P6" and fields[3] == b"255", "only binary PPMs with maxval 255"
+    w, h = int(fields[1]), int(fields[2])
+    pix = data[pos + 1:pos + 1 + w * h * 3]
+    return w, h, [[tuple(pix[(y * w + x) * 3:(y * w + x) * 3 + 3]) for x in range(w)] for y in range(h)]
+
+
+def nes_report(vm, mame, diffs, limit=48):
+    """The bytes at offsets `diffs` (the first `limit`) as lines of "addr necro-vm/MAME" pairs, 8 to a line."""
+    diffs = diffs[:limit]
+    return ["  " + "  ".join(f"{i:04X} {vm[i]:02X}/{mame[i]:02X}" for i in diffs[k:k + 8])
+            for k in range(0, len(diffs), 8)]
+
+
+def nes_finished(ram):
+    """The program reached common.inc's finish: $A5 at $07FF."""
+    return len(ram) > NES_DONE and ram[NES_DONE] == 0xA5
+
+
+def nes_main(args):
+    program = os.path.basename(args.program)
+    strict = "tests/vm/" in os.path.abspath(args.program).replace("\\", "/")
+    if args.keep:
+        os.makedirs(args.keep, exist_ok=True)
+    with (contextlib.nullcontext(args.keep) if args.keep else tempfile.TemporaryDirectory()) as tmp:
+        tmp = os.path.abspath(tmp)
+        rom = os.path.join(tmp, "program.nes")
+        run([os.path.abspath(args.necro), "-t", "nes", "-o", rom, args.program])
+
+        vm_ram, vm_ppm, vm_wav = (os.path.join(tmp, n) for n in ("vm.bin", "vm.ppm", "vm.wav"))
+        cmd = [os.path.abspath(args.vm), "nes", rom, "--frames", str(args.frames), "--ram", vm_ram]
+        if args.picture:
+            cmd += ["--dump-frame", vm_ppm]
+        if args.wav:
+            cmd += ["--wav", vm_wav]
+        r = run(cmd)
+        if r.stderr:
+            print(r.stderr.strip())
+
+        mame_ram, mame_wav, snap = (os.path.join(tmp, n) for n in ("mame.bin", "mame.wav", "snap"))
+        lua = os.path.join(tmp, "nes.lua")
+        script = open(os.path.join(HERE, "nes_mame.lua")).read()
+        open(lua, "w").write(script.replace("{FRAMES}", str(args.frames)).replace("{OUT}", mame_ram)
+                             .replace("{SNAPSHOT}", "true" if args.picture else "false"))
+        sound = ["-wavwrite", mame_wav, "-samplerate", "44100"] if args.wav else []
+        subprocess.run(["mame", "nes", "-cart", rom, "-video", "none", "-sound", "none", *sound, "-nothrottle",
+                        "-skip_gameinfo", "-seconds_to_run", str(args.frames // 60 + 30), "-snapshot_directory",
+                        snap, "-autoboot_script", lua], capture_output=True, text=True, timeout=1800)
+        if not os.path.exists(mame_ram):
+            print("MAME wrote no RAM: check tools/vm/nes_mame.lua with `mame nes -cart ROM -autoboot_script`")
+            return 1
+
+        a, b = open(vm_ram, "rb").read(), open(mame_ram, "rb").read()
+        ok = True
+        if strict:
+            for name, ram in (("necro-vm", a), ("MAME", b)):
+                if not nes_finished(ram):
+                    print(f"{name}: the program didn't finish in {args.frames} frames ($07FF is not A5)")
+                    ok = False
+        entries = [(ranges, count, why) for p, ranges, count, why in KNOWN_NES_MAME_DIFFERENCES if p == program]
+        diffs, held = known_words(byte_differences(a, b), entries, 0, "known MAME difference (not a failure)",
+                                  "known MAME difference changed", unit="byte")
+        ok = ok and held
+        if diffs:
+            print(f"RAM differs in {len(diffs)} bytes (necro-vm/MAME):")
+            print("\n".join(nes_report(a, b, diffs)))
+            ok = ok and not strict
+        else:
+            print("RAM matches")
+
+        if args.picture:
+            out = args.out or tmp
+            os.makedirs(out, exist_ok=True)
+            shots = sorted(os.path.join(dp, f) for dp, _, fs in os.walk(snap) for f in fs if f.endswith(".png"))
+            if not shots:
+                print("picture: MAME wrote no snapshot")
+            else:
+                w, h, theirs = png_read(shots[-1])
+                _, _, ours = ppm_read(vm_ppm)
+                ours = [row[:w] for row in ours[:h]]
+                theirs = [row[:len(ours[0])] for row in theirs[:len(ours)]]
+                n, diff = compare_pictures(ours, theirs)
+                png_write(os.path.join(out, "necro-vm.png"), ours)
+                png_write(os.path.join(out, "mame.png"), theirs)
+                png_write(os.path.join(out, "difference.png"), diff)
+                print(f"picture: {n} of {len(ours) * len(ours[0])} pixels differ from MAME's {w}x{h} snapshot "
+                      f"(report only; PNGs in {out})")
+        if args.wav:
+            report_audio(vm_wav, mame_wav)
     return 0 if ok else 1
 
 

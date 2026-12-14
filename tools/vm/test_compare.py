@@ -223,6 +223,7 @@ class GenesisVerdicts(unittest.TestCase):
         self.assertEqual(compare.parse_args(base + ["--target", "psx"]).frames, 2)
         self.assertEqual(compare.parse_args(base + ["--target", "genesis"]).frames, 8)
         self.assertEqual(compare.parse_args(base + ["--target", "genesis", "--frames", "3"]).frames, 3)
+        self.assertEqual(compare.parse_args(base + ["--target", "nes"]).frames, compare.NES_FRAMES)
 
     def test_every_known_trace_difference_has_an_index_and_a_pc(self):
         for (name, program), (at, pc, why) in compare.KNOWN_GENESIS_TRACE_DIFFERENCES.items():
@@ -277,6 +278,48 @@ class GenesisPicture(unittest.TestCase):
         rows = compare.frame_rows(bytes(fb), 2, 2)
         self.assertEqual(rows, [[(36, 0, 252), (0, 126, 0)], [(252, 126, 126), (252, 0, 0)]])
 
+
+
+class Nes(unittest.TestCase):
+    def test_byte_differences_over_the_shorter(self):
+        self.assertEqual(compare.byte_differences(b"\x00\x01\x02\x03", b"\x00\x09\x02\x07\x08"), [1, 3])
+
+    def test_the_report_pairs_necro_vm_with_mame(self):
+        a, b = bytes(range(32)), bytes(range(32))[:3] + b"\xff" * 29
+        lines = compare.nes_report(a, b, compare.byte_differences(a, b), limit=10)
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith("  0003 03/FF  0004 04/FF"))
+        self.assertEqual(lines[1], "  000B 0B/FF  000C 0C/FF")
+
+    def test_finished_means_a5_at_07ff(self):
+        ram = bytearray(0x800)
+        self.assertFalse(compare.nes_finished(ram))
+        ram[0x7FF] = 0xA5
+        self.assertTrue(compare.nes_finished(ram))
+        self.assertFalse(compare.nes_finished(b"\xa5"))
+
+    def test_ppm_as_necro_vm_writes_it(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "f.ppm")
+            open(p, "wb").write(b"P6 2 1 255\n" + bytes([1, 2, 3, 4, 5, 6]))
+            self.assertEqual(compare.ppm_read(p), (2, 1, [[(1, 2, 3), (4, 5, 6)]]))
+            open(p, "wb").write(b"P6\n# a comment\n1 2\n255\n" + bytes([7, 8, 9, 10, 11, 12]))
+            self.assertEqual(compare.ppm_read(p), (1, 2, [[(7, 8, 9)], [(10, 11, 12)]]))
+
+    def test_known_bytes_are_counted_in_bytes(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            left, ok = compare.known_words([0x300, 0x301, 0x400], [([(0x300, 0x310)], 2, "why")], 0, "said",
+                                           "changed", unit="byte")
+        self.assertEqual((left, ok), ([0x400], True))
+        self.assertEqual(out.getvalue(), "said: 2 bytes: why\n")
+
+    def test_every_known_nes_difference_names_a_program_and_ram(self):
+        for program, ranges, count, why in compare.KNOWN_NES_MAME_DIFFERENCES:
+            self.assertTrue(program.endswith(".s") and count > 0 and why)
+            self.assertTrue(all(0 <= s < e <= 0x800 for s, e in ranges))
+            self.assertLessEqual(count, sum(e - s for s, e in ranges))
 
 if __name__ == "__main__":
     unittest.main()
