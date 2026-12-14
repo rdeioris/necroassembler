@@ -5,29 +5,31 @@
 //! to a `JMP *` trap, so a stray BRK stops in a loop the debugger shows. The rest of the 12 KB is
 //! $00. Its source, in necroassembler's syntax (`necro -t 6502`):
 //!
-//!     .org $FF00
-//!     reset:
-//!         CLD
-//!         LDX #$FF
-//!         TXS                     ; S = $FF
-//!         BIT $C051               ; TXTSET: text...
-//!         BIT $C052               ; MIXCLR: ...the whole screen...
-//!         BIT $C054               ; LOWSCR: ...page 1
-//!         BIT $C056               ; LORES
-//!         LDA #$A0                ; a normal space
-//!         INX                     ; X = 0
-//!     clear:
-//!         STA $0400,X
-//!         STA $0500,X
-//!         STA $0600,X
-//!         STA $0700,X
-//!         INX
-//!         BNE clear
-//!         JMP $0803               ; the load address, patched in
-//!     trap:
-//!         JMP trap
-//!     .org $FFFA
-//!         .dw trap, reset, trap   ; NMI, RESET, IRQ/BRK
+//! ```text
+//! .org $FF00
+//! reset:
+//!     CLD
+//!     LDX #$FF
+//!     TXS                     ; S = $FF
+//!     BIT $C051               ; TXTSET: text...
+//!     BIT $C052               ; MIXCLR: ...the whole screen...
+//!     BIT $C054               ; LOWSCR: ...page 1
+//!     BIT $C056               ; LORES
+//!     LDA #$A0                ; a normal space
+//!     INX                     ; X = 0
+//! clear:
+//!     STA $0400,X
+//!     STA $0500,X
+//!     STA $0600,X
+//!     STA $0700,X
+//!     INX
+//!     BNE clear
+//!     JMP $0803               ; the load address, patched in
+//! trap:
+//!     JMP trap
+//! .org $FFFA
+//!     .dw trap, reset, trap   ; NMI, RESET, IRQ/BRK
+//! ```
 //!
 //! (The listing ends at the vectors; `tests` checks the bytes against it.)
 
@@ -85,8 +87,10 @@ mod tests {
     fn the_bytes_are_the_documented_source() {
         let src: String = include_str!("stub.rs")
             .lines()
-            .take_while(|l| !l.starts_with("//! (The listing"))
-            .filter_map(|l| l.strip_prefix("//!     "))
+            .skip_while(|l| *l != "//! ```text")
+            .skip(1)
+            .take_while(|l| *l != "//! ```")
+            .filter_map(|l| l.strip_prefix("//! "))
             .map(|l| format!("{l}\n"))
             .collect();
         assert!(src.starts_with(".org $FF00\n"), "{src}");

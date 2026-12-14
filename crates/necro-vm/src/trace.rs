@@ -68,6 +68,10 @@ pub enum Lane {
     Riot,
     /// The Atari 2600 TIA's sound registers.
     TiaAudio,
+    /// The Apple II's soft switch accesses.
+    Switches,
+    /// The Apple II's speaker toggles.
+    Speaker,
 }
 
 impl Lane {
@@ -113,6 +117,8 @@ impl Lane {
             Lane::Tia => "TIA".into(),
             Lane::Riot => "RIOT".into(),
             Lane::TiaAudio => "TIA audio".into(),
+            Lane::Switches => "switches".into(),
+            Lane::Speaker => "speaker".into(),
         }
     }
     /// The lane of `lanes` called `s`.

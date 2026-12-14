@@ -28,8 +28,18 @@
 //! 2), then writes the frame buffer as a 160x312 PPM (the TIA's colours from `atari2600::palette`),
 //! the RIOT's 128 bytes of RAM, and the TIA's samples (one every 38 CPU cycles) as a 16-bit stereo
 //! 31 399 Hz WAV.
+//!
+//!     necro-vm apple2 FILE.BIN [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--wav FILE]
+//!                              [--key TEXT] [--key-frame N] [--rom FILE] [--charrom FILE]
+//!
+//! Runs the Apple II+ from power-on with the DOS 3.3 binary file in its RAM (the stub ROM jumps to
+//! it; or Apple's ROM and character ROM, when given) until N frames are complete (default 2), then
+//! writes the picture as a 560x384 PPM (`apple2::render`, each line twice), the 48 KB of RAM, and
+//! the speaker's samples (one every 23 CPU cycles) as a 16-bit stereo 44 370 Hz WAV. --key types
+//! TEXT's characters (`\n` for RETURN), one every 4 frames from frame N of --key-frame (default 10).
 
 use necro_vm::atari2600::timing::{CPU_PER_LINE, LINES_NTSC};
+use necro_vm::apple2::Apple2;
 use necro_vm::atari2600::Atari2600;
 use necro_vm::genesis::timing::{LINES, MCLK_PER_CPU, MCLK_PER_LINE};
 use necro_vm::genesis::Genesis;
@@ -191,8 +201,65 @@ fn atari2600(args: &[String]) {
     }
 }
 
+fn apple2(args: &[String]) {
+    const USAGE: &str = concat!(
+        "usage: necro-vm apple2 FILE.BIN [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--wav FILE] ",
+        "[--key TEXT] [--key-frame N] [--rom FILE] [--charrom FILE]"
+    );
+    let Some(file) = args.first() else { fail(USAGE) };
+    let opt = options(&args[1..]);
+    let read = |p: &str| std::fs::read(p).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    let number = |name: &str, default: u64| {
+        opt.get(name).map(|c| c.parse().unwrap_or_else(|_| fail(&format!("--{name}: not a number")))).unwrap_or(default)
+    };
+    let frames = number("frames", 2);
+    let key_frame = number("key-frame", 10);
+    let keys: Vec<u8> = opt.get("key").map(|k| k.replace("\\n", "\r").bytes().collect()).unwrap_or_default();
+    let rom = opt.get("rom").map(|p| read(p));
+    let charrom = opt.get("charrom").map(|p| read(p));
+    let mut a2 = Apple2::new(&read(file), rom.as_deref(), charrom.as_deref()).unwrap_or_else(|e| fail(&e));
+    let mut trace = Trace::default();
+    let mut audio = vec![];
+    while a2.bus.video.frame_count < frames {
+        let f = a2.bus.video.frame_count;
+        a2.tick(&mut trace);
+        if let Some((l, r)) = a2.take_sample() {
+            audio.extend([l, r]);
+        }
+        if let Some(why) = a2.halted() {
+            eprintln!("necro-vm: stopped at cycle {}: {why}", a2.cycle());
+            break;
+        }
+        let f2 = a2.bus.video.frame_count;
+        if f2 != f && f2 >= key_frame && (f2 - key_frame).is_multiple_of(4) {
+            if let Some(&k) = keys.get(((f2 - key_frame) / 4) as usize) {
+                a2.input(0, k as u32);
+            }
+        }
+    }
+    if let Some(p) = opt.get("dump-frame") {
+        let rgb = a2.picture();
+        let mut out = b"P6 560 384 255\n".to_vec();
+        for line in rgb.chunks(560 * 3) {
+            out.extend(line);
+            out.extend(line);
+        }
+        std::fs::write(p, out).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("ram") {
+        std::fs::write(p, a2.bus.ram.bytes()).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("wav") {
+        let w = wav(&audio, necro_vm::apple2::timing::SAMPLE_RATE);
+        std::fs::write(p, w).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("apple2") {
+        return apple2(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("atari2600") {
         return atari2600(&args[1..]);
     }
