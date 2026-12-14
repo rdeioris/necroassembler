@@ -301,6 +301,14 @@ impl Vic {
                 }
             }
             0x12 => self.compare = (self.compare & 0x100) | v as u16,
+            0x17 => {
+                // sprite rule 1: Y expansion's flip-flop is set while MxYE is clear
+                for (n, s) in self.sprites.iter_mut().enumerate() {
+                    if v & 1 << n == 0 {
+                        s.exp_ff = true;
+                    }
+                }
+            }
             0x19 => self.irq_latch &= !(v & 0x0F),
             0x13 | 0x14 | 0x1E | 0x1F | 0x2F..=0x3F => return,
             _ => {}

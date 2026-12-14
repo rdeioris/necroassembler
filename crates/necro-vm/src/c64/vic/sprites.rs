@@ -33,7 +33,7 @@
 //! main border isn't said to stop either).
 
 use super::super::bus::Memory;
-use super::super::timing::{MCBASE_CYCLES, SPRITE_DISPLAY_CYCLE, SPRITE_DMA_CYCLES, SPRITE_P_CYCLES};
+use super::super::timing::{MCBASE_CYCLES, SPRITE_DISPLAY_CYCLE, SPRITE_DMA_CYCLES, SPRITE_P_CYCLES, X_WRAP};
 use super::{Access, Stall, Vic};
 use crate::{Reader, Writer};
 
@@ -84,16 +84,6 @@ impl Sprite {
     }
 }
 
-/// The sprite whose s-accesses are in cycle `c` and the next, if `c` is a p-access's cycle.
-fn p_cycle(c: u8) -> Option<usize> {
-    SPRITE_P_CYCLES.iter().position(|&p| p == c)
-}
-
-/// The sprite whose second and third s-accesses are in cycle `c`.
-fn s_cycle(c: u8) -> Option<usize> {
-    SPRITE_P_CYCLES.iter().position(|&p| p % 63 + 1 == c)
-}
-
 impl Vic {
     /// Sprite `n`'s X coordinate (9 bits).
     pub fn sprite_x(&self, n: usize) -> u16 {
@@ -102,6 +92,12 @@ impl Vic {
 
     /// Rules 1-4, 7 and 8, in phase 1 of cycle `c`, before BA is worked out.
     pub(super) fn sprite_checks(&mut self, c: u8) {
+        // nothing happens in the other cycles; rule 1 is also kept by `Vic::write` ($D017)
+        if !matches!(c, 15 | 16 | 55 | 56 | 58) {
+            return;
+        }
+        const { assert!(MCBASE_CYCLES[0] == 15 && MCBASE_CYCLES[1] == 16 && SPRITE_DISPLAY_CYCLE == 58) };
+        const { assert!(SPRITE_DMA_CYCLES[0] == 55 && SPRITE_DMA_CYCLES[1] == 56) };
         let (enable, yexp) = (self.regs[0x15], self.regs[0x17]);
         let raster = self.line as u8;
         for n in 0..8 {
@@ -146,6 +142,9 @@ impl Vic {
     /// cycles away (BA low from 3 cycles before to the cycle after it), the one whose accesses
     /// come first.
     pub(super) fn sprite_ba(&self, c: u8) -> Stall {
+        if !self.sprites.iter().any(|s| s.dma) {
+            return Stall::None;
+        }
         let mut best: Option<(u8, u8)> = None;
         for (n, &p) in SPRITE_P_CYCLES.iter().enumerate() {
             let ahead = (p + 63 + 1 - c) % 63; // cycles from c to the sprite's last access
@@ -157,7 +156,7 @@ impl Vic {
     }
 
     /// Loads byte `k` (0-2) of sprite `n`'s shift register from its s-access.
-    fn s_access(&mut self, mem: &Memory, bank: u8, n: usize, k: u32, valid: bool) -> (Access, u8) {
+    pub(super) fn s_access(&mut self, mem: &Memory, bank: u8, n: usize, k: u32, valid: bool) -> (Access, u8) {
         let addr = (self.pointers[n] as u16) << 6 | self.sprites[n].mc as u16;
         // ESTIMATE: without AEC (BA low for fewer than 3 cycles) the VIC reads $FF
         let v = if valid { mem.vic_read(bank, addr) } else { 0xFF };
@@ -168,35 +167,30 @@ impl Vic {
         (Access::S(n as u8, addr), v)
     }
 
-    /// A sprite's second s-access, in phase 1 of cycle `c`.
-    pub(super) fn sprite_phase1(&mut self, mem: &Memory, bank: u8, c: u8) -> Option<(Access, u8)> {
-        let n = s_cycle(c)?;
-        self.sprites[n].dma.then(|| self.s_access(mem, bank, n, 1, true))
-    }
-
-    /// The sprites' first and third s-accesses, in phase 2 of cycle `c`.
-    pub(super) fn sprite_phase2(&mut self, mem: &Memory, bank: u8, c: u8, aec: bool) {
-        let n_k = p_cycle(c).map(|n| (n, 0)).or_else(|| s_cycle(c).map(|n| (n, 2)));
-        if let Some((n, k)) = n_k {
-            if self.sprites[n].dma {
-                self.access[1] = self.s_access(mem, bank, n, k, aec).0;
+    /// The sprites that may draw in the cycle whose first pixel is X `x0`: those shifting out, and
+    /// those displayed whose X is one of the cycle's 8.
+    pub(super) fn sprites_live(&self, x0: u16) -> u8 {
+        let mut live = 0;
+        for (n, s) in self.sprites.iter().enumerate() {
+            if s.shifting || s.display && (self.sprite_x(n) + X_WRAP - x0) % X_WRAP < 8 {
+                live |= 1 << n;
             }
         }
-    }
-
-    /// Whether a sprite may draw this cycle.
-    pub(super) fn sprites_live(&self) -> bool {
-        self.sprites.iter().any(|s| s.display || s.shifting)
+        live
     }
 
     /// The pixel at X `x`: the sprites over the graphics' colour `g` (`fg`: a foreground pixel),
     /// and their collisions.
-    pub(super) fn sprite_pixel(&mut self, x: u16, g: u8, fg: bool) -> u8 {
+    /// `live` are the sprites that may draw this cycle (`sprites_live`).
+    pub(super) fn sprite_pixel(&mut self, live: u8, x: u16, g: u8, fg: bool) -> u8 {
         let (xexp, multi, prio) = (self.regs[0x1D], self.regs[0x1C], self.regs[0x1B]);
         let mut mask = 0u8;
         let mut top = None;
         for n in 0..8 {
             let bit = 1 << n;
+            if live & bit == 0 {
+                continue;
+            }
             if !self.sprites[n].shifting {
                 if !(self.sprites[n].display && x == self.sprite_x(n)) {
                     continue;

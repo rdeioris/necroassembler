@@ -37,15 +37,76 @@
 
 use super::super::bus::Memory;
 use super::super::timing::{
-    BADLINE_FIRST, BADLINE_LAST, BA_BADLINE_FIRST, BA_TO_AEC, BORDER_CYCLE, C_ACCESS_FIRST, C_ACCESS_LAST, FIRST_X,
-    FRAME_WIDTH, GFX_DELAY, G_ACCESS_FIRST, G_ACCESS_LAST, RC_CHECK_CYCLE, REFRESH_FIRST, REFRESH_LAST,
-    SPRITE_P_CYCLES, VC_LOAD_CYCLE, X_WRAP,
+    BADLINE_FIRST, BADLINE_LAST, BA_BADLINE_FIRST, BA_TO_AEC, BORDER_CYCLE, BORDER_LEFT, BORDER_RIGHT, C_ACCESS_FIRST,
+    C_ACCESS_LAST, FIRST_X, FRAME_WIDTH, GFX_DELAY, G_ACCESS_FIRST, G_ACCESS_LAST, RC_CHECK_CYCLE, REFRESH_FIRST,
+    REFRESH_LAST, SPRITE_P_CYCLES, VC_LOAD_CYCLE, X_WRAP,
 };
 use super::graphics::{g_address, idle_address, mode, pixels, resolve, BG, FG};
 use super::{Access, Stall, Vic};
 
 /// The idle accesses' address.
 const IDLE: u16 = 0x3FFF;
+
+/// What a cycle's phase 1 holds, by cycle (`PHASE1[c]`, c = 1-63; the table of the module doc).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase1 {
+    Idle,
+    Refresh,
+    G,
+    /// Sprite n's p-access.
+    P(u8),
+    /// Sprite n's second s-access (if its DMA is on).
+    S(u8),
+}
+
+/// What a cycle's phase 2 may hold besides the CPU's access, by cycle.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase2 {
+    Cpu,
+    /// A c-access, on a badline.
+    C,
+    /// Sprite n's first (0) or third (2) s-access, if its DMA is on.
+    S(u8, u32),
+}
+
+const PHASE1: [Phase1; 64] = {
+    let mut t = [Phase1::Idle; 64];
+    let mut c = REFRESH_FIRST;
+    while c <= REFRESH_LAST {
+        t[c as usize] = Phase1::Refresh;
+        c += 1;
+    }
+    c = G_ACCESS_FIRST;
+    while c <= G_ACCESS_LAST {
+        t[c as usize] = Phase1::G;
+        c += 1;
+    }
+    let mut n = 0;
+    while n < 8 {
+        let p = SPRITE_P_CYCLES[n];
+        t[p as usize] = Phase1::P(n as u8);
+        t[(p % 63 + 1) as usize] = Phase1::S(n as u8);
+        n += 1;
+    }
+    t
+};
+
+const PHASE2: [Phase2; 64] = {
+    let mut t = [Phase2::Cpu; 64];
+    let mut c = C_ACCESS_FIRST;
+    while c <= C_ACCESS_LAST {
+        t[c as usize] = Phase2::C;
+        c += 1;
+    }
+    let mut n = 0;
+    while n < 8 {
+        let p = SPRITE_P_CYCLES[n];
+        t[p as usize] = Phase2::S(n as u8, 0);
+        t[(p % 63 + 1) as usize] = Phase2::S(n as u8, 2);
+        n += 1;
+    }
+    t
+};
 
 impl Vic {
     /// The video matrix's base (14 bits): $D018 bits 4-7.
@@ -104,32 +165,34 @@ impl Vic {
         // the phase-1 access
         let gmode = mode(self.regs[0x11], self.regs[0x16]);
         let mut fetched = None;
-        let (access, byte) = if (G_ACCESS_FIRST..=G_ACCESS_LAST).contains(&c) {
-            let (addr, cdata) = if self.display {
-                let cdata = self.matrix[self.vmli as usize % 40];
-                (g_address(gmode, self.regs[0x18], cdata, self.vc, self.rc), cdata)
-            } else {
-                (idle_address(gmode), 0)
-            };
-            let g = mem.vic_read(bank, addr);
-            if self.display {
-                self.vc = (self.vc + 1) & 0x3FF;
-                self.vmli += 1;
+        let (access, byte) = match PHASE1[c as usize] {
+            Phase1::G => {
+                let (addr, cdata) = if self.display {
+                    let cdata = self.matrix[self.vmli as usize % 40];
+                    (g_address(gmode, self.regs[0x18], cdata, self.vc, self.rc), cdata)
+                } else {
+                    (idle_address(gmode), 0)
+                };
+                let g = mem.vic_read(bank, addr);
+                if self.display {
+                    self.vc = (self.vc + 1) & 0x3FF;
+                    self.vmli += 1;
+                }
+                fetched = Some((g, cdata));
+                (Access::G(addr), g)
             }
-            fetched = Some((g, cdata));
-            (Access::G(addr), g)
-        } else if (REFRESH_FIRST..=REFRESH_LAST).contains(&c) {
-            let addr = 0x3F00 | self.refresh as u16;
-            self.refresh = self.refresh.wrapping_sub(1);
-            (Access::Refresh(addr), mem.vic_read(bank, addr))
-        } else if let Some(n) = SPRITE_P_CYCLES.iter().position(|&p| p == c) {
-            let addr = self.matrix_base() | 0x3F8 | n as u16;
-            self.pointers[n] = mem.vic_read(bank, addr);
-            (Access::P(n as u8, addr), self.pointers[n])
-        } else if let Some(a) = self.sprite_phase1(mem, bank, c) {
-            a
-        } else {
-            (Access::Idle(IDLE), mem.vic_read(bank, IDLE))
+            Phase1::Refresh => {
+                let addr = 0x3F00 | self.refresh as u16;
+                self.refresh = self.refresh.wrapping_sub(1);
+                (Access::Refresh(addr), mem.vic_read(bank, addr))
+            }
+            Phase1::P(n) => {
+                let addr = self.matrix_base() | 0x3F8 | n as u16;
+                self.pointers[n as usize] = mem.vic_read(bank, addr);
+                (Access::P(n, addr), self.pointers[n as usize])
+            }
+            Phase1::S(n) if self.sprites[n as usize].dma => self.s_access(mem, bank, n as usize, 1, true),
+            _ => (Access::Idle(IDLE), mem.vic_read(bank, IDLE)),
         };
         self.access = [access, Access::None];
         self.draw(gmode, fetched);
@@ -139,16 +202,21 @@ impl Vic {
     pub(super) fn sequence_phase2(&mut self, mem: &Memory, bank: u8, cpu_byte: u8) {
         let c = self.cycle;
         let aec = self.ba_low > BA_TO_AEC;
-        if self.badline && (C_ACCESS_FIRST..=C_ACCESS_LAST).contains(&c) {
-            let addr = self.matrix_base() | self.vc;
-            self.matrix[self.vmli as usize % 40] = if aec {
-                mem.vic_read(bank, addr) as u16 | (mem.vic_colour(self.vc) as u16) << 8
-            } else {
-                0xFF | (cpu_byte as u16 & 0x0F) << 8
-            };
-            self.access[1] = Access::C(addr);
+        match PHASE2[c as usize] {
+            Phase2::C if self.badline => {
+                let addr = self.matrix_base() | self.vc;
+                self.matrix[self.vmli as usize % 40] = if aec {
+                    mem.vic_read(bank, addr) as u16 | (mem.vic_colour(self.vc) as u16) << 8
+                } else {
+                    0xFF | (cpu_byte as u16 & 0x0F) << 8
+                };
+                self.access[1] = Access::C(addr);
+            }
+            Phase2::S(n, k) if self.sprites[n as usize].dma => {
+                self.access[1] = self.s_access(mem, bank, n as usize, k, aec).0;
+            }
+            _ => {}
         }
-        self.sprite_phase2(mem, bank, c, aec);
     }
 
     /// The cycle's 8 pixels: the sequencer's (from this cycle's g-access, if any), through the
@@ -167,15 +235,33 @@ impl Vic {
         let delay = GFX_DELAY + (d016 & 7) as u16;
         let border = self.regs[0x20] & 15;
         let x0 = (FIRST_X + (self.cycle as u16 - 1) * 8) % X_WRAP;
-        let live = self.sprites_live();
+        let live = self.sprites_live(x0);
+        let in_cycle = |x: u16| (x + X_WRAP - x0) % X_WRAP < 8;
+        let compares = in_cycle(BORDER_LEFT[csel as usize]) || in_cycle(BORDER_RIGHT[csel as usize]);
         let mut out = [0u8; 8];
+        if live == 0 && !compares {
+            // nothing changes the border in this cycle and no sprite draws: the border, or the
+            // graphics alone
+            if self.border.main {
+                out = [border; 8];
+            } else if self.border.vertical {
+                out = [resolve(BG, &self.regs); 8];
+            } else {
+                for (i, o) in out.iter_mut().enumerate() {
+                    *o = resolve(self.pipe.out(i, delay), &self.regs);
+                }
+            }
+            self.pipe.advance();
+            self.frame.write_slice(self.line as usize * FRAME_WIDTH + (self.cycle as usize - 1) * 8, &out);
+            return;
+        }
         for (i, o) in out.iter_mut().enumerate() {
             let x = (x0 + i as u16) % X_WRAP;
             self.border.pixel(x, self.line, csel, rsel, den);
             // the vertical flip-flop makes the sequencer's output the background
             let g = if self.border.vertical { BG } else { self.pipe.out(i, delay) };
             let colour = resolve(g, &self.regs);
-            let p = if live { self.sprite_pixel(x, colour, g & FG != 0) } else { colour };
+            let p = if live != 0 { self.sprite_pixel(live, x, colour, g & FG != 0) } else { colour };
             *o = if self.border.main { border } else { p };
         }
         self.pipe.advance();
