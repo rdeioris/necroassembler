@@ -139,15 +139,15 @@ fn sid_s_plays_its_tune() {
     let (lo, hi) = (samples.iter().min().unwrap(), samples.iter().max().unwrap());
     assert!(*hi as i32 - *lo as i32 > 20_000, "not silent: {lo}..{hi}");
     let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-    assert_eq!(necro_vm::fnv64(necro_vm::FNV_START, &bytes), 16174141858198148877);
+    assert_eq!(necro_vm::fnv64(necro_vm::FNV_START, &bytes), 16241750740141165537);
 }
 
 /// sid.s's border is voice 3's envelope: each frame it reads ENV3 and writes `lumas[ENV3 / 16]`
 /// to $D020, so the arpeggio's plucks flash it, white at the top of their attack and fading with
 /// the decay (239, 166, 93, 56, 37, 22... a frame apart: white, light blue, dark grey, blue, blue,
 /// black). Each pluck's attack starts 1.7 frames after its gate: the release's rate counter has
-/// passed the attack's period of 9 and wraps through 32,768 first (the ADSR delay bug, as on the
-/// chip: sid.s doesn't "hard restart" its notes).
+/// passed the attack's period of 9 and runs through its 32,767 states first (the ADSR delay bug,
+/// as on the chip: sid.s doesn't "hard restart" its notes).
 #[test]
 fn sid_s_border_shows_env3() {
     use necro_vm::mos6502::BusKind;
@@ -157,10 +157,12 @@ fn sid_s_border_shows_env3() {
     let (mut env3, mut colours, mut levels) =
         (None, std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
     while m.bus.vic.frame_count < 100 {
+        // the CPU's access comes before the SID's cycle
+        let level = m.bus.sid.voices[2].env.level;
         m.tick(&mut t);
         let op = m.cpu.last;
         if op.kind == BusKind::Read && op.addr == 0xD41C {
-            assert_eq!(op.value, m.bus.sid.voices[2].env.level, "ENV3 is voice 3's level");
+            assert_eq!(op.value, level, "ENV3 is voice 3's level");
             env3 = Some(op.value);
         }
         if op.kind == BusKind::Write && op.addr == 0xD020 {

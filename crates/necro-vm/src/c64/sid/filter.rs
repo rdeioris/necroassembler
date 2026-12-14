@@ -18,16 +18,18 @@
 //! library functions), so every run is the same.
 //!
 //! **The cutoff** (`CUTOFF_CURVE`, ESTIMATE): the datasheet gives a range of 30 Hz to 12 kHz,
-//! linear in FC for its capacitors, but the 6581's curve isn't: published measurements of 6581s
-//! show it near 200 Hz for the lowest quarter of FC, then rising steeply to about 12 kHz, and differ
-//! from chip to chip by up to a factor of 2. This is a piecewise-linear curve of that shape.
+//! linear in FC for its capacitors, but the 6581's curve isn't: it is commonly described as near
+//! 200 Hz over the lowest quarter of FC, then rising steeply to about 12 kHz, and as differing from
+//! chip to chip by up to a factor of 2. The curve here is fitted by hand to that description, not
+//! taken from any one publication's measurements.
 //!
 //! **The resonance** (ESTIMATE): Q from 0.707 (0) to 2.0 (15), linearly. The datasheet says only
 //! that it peaks the cutoff; the 6581's real curve is not documented.
 
 use super::super::timing::CPU_HZ;
 
-/// ESTIMATE: the 6581's cutoff in Hz at FC = 0, 256, ..., 2048 (piecewise linear between).
+/// ESTIMATE, hand-fitted (see above): the 6581's cutoff in Hz at FC = 0, 256, ..., 2048
+/// (piecewise linear between).
 pub const CUTOFF_CURVE: [f64; 9] = [220.0, 260.0, 400.0, 800.0, 1800.0, 3500.0, 6000.0, 9000.0, 12000.0];
 /// ESTIMATE: Q at resonance 0 and 15.
 pub const Q_MIN: f64 = 0.707;

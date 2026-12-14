@@ -18,12 +18,15 @@
 //! write; on the chip the bits drain away in their own time).
 //!
 //! **A cycle** (`clock`, from `Bus::after_cpu`, after the CPU's access): the three accumulators
-//! count, then hard sync resets the voices whose source's MSB rose; the envelopes step; the voices'
+//! count, then hard sync resets the voices whose source's MSB rose, unless that source is being
+//! synced itself in the same cycle (ESTIMATE: as descriptions of the chip have it, the reset
+//! source's MSB rise is suppressed); the envelopes step; the voices'
 //! outputs, (waveform - $800) × level, go to the filter if routed and the rest straight to the mix.
 //!
 //! **The mix** is (unfiltered + filtered + the mixer's DC offset) × volume / 15. The 6581's mixer
 //! has a DC level that the volume scales too, so a $D418 write is a step in the output, which is how
-//! the 4-bit "digis" play (ESTIMATE: `MIXER_DC`, half a voice's full swing; chips differ).
+//! the 4-bit "digis" play (ESTIMATE: `MIXER_DC`, hand-picked; chips differ). The unfiltered path
+//! and the DC are summed as exact integers; only the filter's output is f64.
 //!
 //! **The sample** (`timing::SAMPLE_CYCLES`): the mix's mean over 22 cycles, scaled (`OUTPUT_SCALE`)
 //! and through the output's DC-blocking high-pass (`timing::SID_DC_BLOCK_R`), so the DC offset
@@ -39,8 +42,11 @@ use self::voice::{Voice, NOISE};
 use super::timing::{SAMPLE_CYCLES, SID_BUS_FADE, SID_DC_BLOCK_R};
 use crate::{Component, Reader, Writer};
 
-/// ESTIMATE: the 6581 mixer's DC level, in voice output units (a voice swings ±$800 × 255).
-pub const MIXER_DC: f64 = (0x400 * 255) as f64;
+/// ESTIMATE: the 6581 mixer's DC level, in voice output units (a voice swings ±$800 × 255). No
+/// document gives it; it is chosen by hand, half a voice's peak swing, so that a full-volume step
+/// (the $D418 digi trick) is about as loud as a voice played at half its level, which is how such
+/// digis are described as sounding on a 6581.
+pub const MIXER_DC: i32 = 0x400 * 255;
 /// The mix to sample units: 1/64, so a voice at full level is ±8,160 and three of them about
 /// ±24,500.
 pub const OUTPUT_SCALE: f64 = 1.0 / 64.0;
@@ -94,11 +100,15 @@ pub struct Sid {
     pub regs: [u8; 0x20],
     pub voices: [Voice; 3],
     pub filter: Filter,
+    /// $D418's volume (0-15), from its writes.
+    pub volume: u8,
     /// The last byte written, as the write-only registers read it, and the cycles until it fades.
     pub bus_value: u8,
     pub bus_ttl: u32,
-    /// The mix summed over the sample being made, and the cycles counted in it.
-    pub sum: f64,
+    /// The mix × volume summed over the sample being made: the unfiltered path and the DC exactly,
+    /// as integers, the filter's output apart; and the cycles counted in it.
+    pub direct_sum: i64,
+    pub filter_sum: f64,
     pub counted: u32,
     /// The DC-blocking high-pass's last input and output.
     pub dc_x: f64,
@@ -122,9 +132,11 @@ impl Sid {
             regs: [0; 0x20],
             voices: Default::default(),
             filter: Filter::default(),
+            volume: 0,
             bus_value: 0,
             bus_ttl: 0,
-            sum: 0.0,
+            direct_sum: 0,
+            filter_sum: 0.0,
             counted: 0,
             dc_x: 0.0,
             dc_y: 0.0,
@@ -183,7 +195,10 @@ impl Sid {
                 0x15 => self.filter.set_fc_lo(v),
                 0x16 => self.filter.set_fc_hi(v),
                 0x17 => self.filter.set_res_filt(v),
-                _ => self.filter.mode_vol = v,
+                _ => {
+                    self.filter.mode_vol = v;
+                    self.volume = self.filter.volume();
+                }
             }
         }
     }
@@ -203,6 +218,7 @@ impl Sid {
         self.filter.res_filt = r[0x17];
         self.filter.mode_vol = r[0x18];
         self.filter.update();
+        self.volume = self.filter.volume();
     }
 
     /// One CPU cycle.
@@ -210,8 +226,13 @@ impl Sid {
         for v in &mut self.voices {
             v.clock();
         }
+        // hard sync, from the MSBs as they rose this cycle: a voice whose source is itself being
+        // synced this cycle isn't (ESTIMATE)
+        let rose = self.voices.each_ref().map(|v| v.msb_rose);
+        let synced: [bool; 3] =
+            std::array::from_fn(|n| self.voices[n].control & voice::SYNC != 0 && rose[Self::source(n)]);
         for n in 0..3 {
-            if self.voices[n].control & voice::SYNC != 0 && self.voices[Self::source(n)].msb_rose {
+            if synced[n] && !synced[Self::source(n)] {
                 self.voices[n].acc = 0;
             }
         }
@@ -219,9 +240,14 @@ impl Sid {
         let (mut direct, mut filtered) = (0i32, 0i32);
         for n in 0..3 {
             self.voices[n].env.clock();
+            let v = &self.voices[n];
+            let combined = v.control & NOISE != 0 && v.control & 0x70 != 0;
+            if v.env.level == 0 && !combined {
+                continue; // its output is 0
+            }
             let wave = self.waveform(n);
             let v = &mut self.voices[n];
-            if v.control & NOISE != 0 && v.control & 0x70 != 0 {
+            if combined {
                 v.combine_noise(wave);
             }
             let out = v.output(wave);
@@ -231,17 +257,22 @@ impl Sid {
                 direct += out;
             }
         }
-        let f = self.filter.clock(filtered as f64);
-        self.sum += (direct as f64 + f + MIXER_DC) * self.filter.volume() as f64 / 15.0;
+        // with nothing routed and the integrators at rest, the filter gives 0 and stays at rest
+        let idle = route & 7 == 0 && self.filter.bp == 0.0 && self.filter.lp == 0.0;
+        if !idle {
+            self.filter_sum += self.filter.clock(filtered as f64) * self.volume as f64;
+        }
+        self.direct_sum += (direct + MIXER_DC) as i64 * self.volume as i64;
         self.counted += 1;
         if self.counted as u64 == SAMPLE_CYCLES {
-            let x = self.sum / SAMPLE_CYCLES as f64 * OUTPUT_SCALE;
+            let sum = self.direct_sum as f64 + self.filter_sum;
+            let x = sum / 15.0 / SAMPLE_CYCLES as f64 * OUTPUT_SCALE;
             self.dc_y = x - self.dc_x + SID_DC_BLOCK_R * self.dc_y;
             self.dc_x = x;
             let s = self.dc_y.round().clamp(i16::MIN as f64, i16::MAX as f64) as i16;
             self.sample = Some((s, s));
             self.last = s;
-            (self.sum, self.counted) = (0.0, 0);
+            (self.direct_sum, self.filter_sum, self.counted) = (0, 0.0, 0);
         }
         if self.bus_ttl > 0 {
             self.bus_ttl -= 1;
@@ -309,7 +340,8 @@ impl Component for Sid {
         w.u64(self.filter.lp.to_bits());
         w.u8(self.bus_value);
         w.u32(self.bus_ttl);
-        w.u64(self.sum.to_bits());
+        w.u64(self.direct_sum as u64);
+        w.u64(self.filter_sum.to_bits());
         w.u32(self.counted);
         w.u64(self.dc_x.to_bits());
         w.u64(self.dc_y.to_bits());
@@ -339,7 +371,8 @@ impl Component for Sid {
         self.filter.lp = f64::from_bits(r.u64());
         self.bus_value = r.u8();
         self.bus_ttl = r.u32();
-        self.sum = f64::from_bits(r.u64());
+        self.direct_sum = r.u64() as i64;
+        self.filter_sum = f64::from_bits(r.u64());
         self.counted = r.u32();
         self.dc_x = f64::from_bits(r.u64());
         self.dc_y = f64::from_bits(r.u64());
@@ -422,6 +455,33 @@ mod tests {
         s.clock();
         assert_eq!(s.voices[1].acc, 0, "and again");
         assert_eq!(n, 6143 / SAMPLE_CYCLES as u32);
+    }
+
+    /// Voice 1 synced to voice 3 and voice 2 to voice 1: when voices 1 and 3 cross their MSBs in
+    /// the same cycle, voice 1 is reset, and voice 2 is not (its source was being synced).
+    #[test]
+    fn a_voice_synced_by_a_voice_being_synced_is_not() {
+        let mut s = Sid::new();
+        s.write(0x01, 0x10); // voice 1: FREQ $1000
+        s.write(0x08, 0x01); // voice 2: FREQ $0100
+        s.write(0x0F, 0x10); // voice 3: FREQ $1000, in step with voice 1
+        s.write(0x04, 0x02); // voice 1 synced to voice 3
+        s.write(0x0B, 0x02); // voice 2 synced to voice 1
+        for _ in 0..2048 {
+            s.clock();
+        }
+        assert!(s.voices[0].msb_rose && s.voices[2].msb_rose, "both rose in cycle 2048");
+        assert_eq!(s.voices[0].acc, 0, "voice 1 reset by voice 3");
+        assert_eq!(s.voices[1].acc, 2048 * 0x100, "voice 2 not reset: voice 1 was being synced");
+        // without voice 1's sync, voice 2 is reset by its rise
+        let mut s = Sid::new();
+        s.write(0x01, 0x10);
+        s.write(0x08, 0x01);
+        s.write(0x0B, 0x02);
+        for _ in 0..2048 {
+            s.clock();
+        }
+        assert_eq!(s.voices[1].acc, 0);
     }
 
     #[test]

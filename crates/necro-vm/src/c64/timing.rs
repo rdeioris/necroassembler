@@ -126,9 +126,11 @@ pub const SAMPLE_RATE: u32 = 44_784;
 /// within 2% except for rate 0 (9 cycles, the datasheet's 2 ms being 7.8).
 pub const SID_RATE_PERIODS: [u16; 16] =
     [9, 32, 63, 95, 149, 220, 267, 313, 392, 977, 1954, 3126, 3907, 11720, 19532, 31251];
-/// The rate counter is 15 bits: a period set below its count makes it run on through 32,767 and
-/// wrap (the "ADSR delay bug").
-pub const SID_RATE_MASK: u16 = 0x7FFF;
+/// The rate counter is 15 bits: a period set below its count makes it run on to its last state
+/// and wrap (the "ADSR delay bug"). ESTIMATE: published descriptions of the die make it a 15-bit
+/// LFSR, 32,767 states, not a binary counter; modelled as a count whose last state, $7FFF, is
+/// followed by 1 (0 is reached only by the reset on a step), so a wrap takes 32,767 cycles.
+pub const SID_RATE_LAST: u16 = 0x7FFF;
 /// **The exponential counter**: in the decay and the release, the envelope steps once every N
 /// rate counter periods, N set when the level reaches one of these values (in either direction).
 pub const SID_EXP_PERIODS: [(u8, u8); 7] = [(255, 1), (93, 2), (54, 4), (26, 8), (14, 16), (6, 30), (0, 1)];
@@ -165,7 +167,7 @@ mod tests {
             let got = p as f64 * 255.0 / 1000.0;
             assert!((got / t - 1.0).abs() < 0.021, "rate {rate}: {got} ms, not {t}");
         }
-        assert!(SID_RATE_PERIODS.iter().all(|&p| p <= SID_RATE_MASK));
+        assert!(SID_RATE_PERIODS.iter().all(|&p| p > 0 && p <= SID_RATE_LAST));
     }
 
     #[test]

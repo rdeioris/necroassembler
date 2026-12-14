@@ -4,7 +4,8 @@
 //! **The rate counter** is 15 bits and counts every cycle. When it equals the period of the rate in
 //! use (`timing::SID_RATE_PERIODS`, by the attack, decay or release nibble), it goes back to 0 and
 //! the envelope takes a step. It isn't reset when the rate changes, so a period set below its count
-//! makes it run on to 32,767 and wrap before the next step: the "ADSR delay bug", up to 33 ms.
+//! makes it run through its 32,767 states and wrap before the next step: the "ADSR delay bug", up
+//! to 33 ms (`timing::SID_RATE_LAST`: on the die an LFSR, so the wrap skips 0, ESTIMATE).
 //!
 //! **The phases.** Setting the gate starts the attack: the level rises by 1 each step, linearly,
 //! to 255, then the decay starts. The decay steps down to the sustain level (the sustain nibble
@@ -18,11 +19,11 @@
 //! discharging capacitor: they take three times as long as an attack at the same rate.
 //!
 //! **Zero.** A decay or release that reaches 0 stays there (it doesn't wrap) until the next
-//! attack. A sustain level raised above the level during the decay isn't climbed to: the decay
+//! attack, as does one that starts at 0 (a gate set and cleared before the attack's first step). A sustain level raised above the level during the decay isn't climbed to: the decay
 //! goes on, as the chip's compare is an equality, to 0 (ESTIMATE: as descriptions of the chip have
 //! it).
 
-use super::super::timing::{SID_EXP_PERIODS, SID_RATE_MASK, SID_RATE_PERIODS};
+use super::super::timing::{SID_EXP_PERIODS, SID_RATE_LAST, SID_RATE_PERIODS};
 
 /// Where the envelope is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,7 +121,7 @@ impl Envelope {
 
     /// One cycle.
     pub fn clock(&mut self) {
-        self.rate_counter = (self.rate_counter + 1) & SID_RATE_MASK;
+        self.rate_counter = if self.rate_counter == SID_RATE_LAST { 1 } else { self.rate_counter + 1 };
         if self.rate_counter != SID_RATE_PERIODS[self.rate() as usize] {
             return;
         }
@@ -139,6 +140,11 @@ impl Envelope {
         }
         self.exp_counter = 0;
         if self.hold_zero || (self.phase == Phase::DecaySustain && self.level == self.sustain_level()) {
+            return;
+        }
+        if self.level == 0 {
+            // a gate set and cleared before the attack's first step: already at 0, it holds
+            self.hold_zero = true;
             return;
         }
         self.level -= 1;
@@ -220,8 +226,27 @@ mod tests {
         assert_eq!((e.level, e.phase_name()), (0, "release"), "frozen at 0");
     }
 
+    /// A gate set and cleared before the attack took its first step: the release starts at 0 and
+    /// stays there (no wrap to 255).
+    #[test]
+    fn a_release_from_zero_stays_at_zero() {
+        let mut e = Envelope::default();
+        e.set_ad(0xF0); // attack 15: a step every 31,251 cycles
+        e.gate(true);
+        for _ in 0..100 {
+            e.clock();
+        }
+        assert_eq!(e.level, 0);
+        e.gate(false);
+        for _ in 0..40_000 {
+            e.clock();
+            assert_eq!(e.level, 0);
+        }
+        assert!(e.hold_zero);
+    }
+
     /// The rate counter isn't reset: a fast rate set while the counter is past its period waits
-    /// for it to wrap through 32,768.
+    /// for it to wrap through its 32,767 states.
     #[test]
     fn the_adsr_delay_bug() {
         let mut e = Envelope::default();
@@ -235,7 +260,7 @@ mod tests {
         e.set_ad(0x00); // attack 0: period 9
         e.gate(true);
         let n = cycles_until(&mut e, |e| e.level == 11);
-        assert_eq!(n, 32_768 - 1000 + 9);
+        assert_eq!(n, 32_767 - 1000 + 9);
         let n = cycles_until(&mut e, |e| e.level == 12);
         assert_eq!(n, 9, "then at its own rate");
     }
