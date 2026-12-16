@@ -37,8 +37,8 @@ function typeOf(scopes) {
 }
 
 // the playground's examples and the lines of the highlight tests
-const html = readFileSync(join(root, "web", "index.html"), "utf8");
-const examples = new Function(`return ${/const EXAMPLES = (\{[\s\S]*?\n\});/.exec(html)[1]}`)();
+const app = readFileSync(join(root, "web", "app.js"), "utf8");
+const examples = new Function(`return ${/const EXAMPLES = (\{[\s\S]*?\n\});/.exec(app.replace(/\r\n/g, "\n"))[1]}`)();
 const sources = Object.entries(examples);
 const tests = readFileSync(join(root, "tools", "web", "tests", "highlight.test.mjs"), "utf8");
 for (const m of tests.matchAll(/\["(\w+)", "(\w+)", "((?:[^"\\]|\\.)*)", "/g)) sources.push([m[1], JSON.parse(`"${m[3]}"`)]);
