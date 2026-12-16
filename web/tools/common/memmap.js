@@ -96,8 +96,9 @@ export function memoryMap(result, sources = {}, target = "") {
   const textOf = (e) => (linesOf[e.file] || [])[e.line - 1];
   const size = result.bytes.length;
 
-  // Amiga executables: each hunk has its own offsets and addresses, starting at 0. Entries are
-  // put in hunks by following the section directives in the source.
+  // Amiga executables: each hunk has its own addresses, starting at 0. Entries are put in hunks
+  // by following the section directives in the source. Their offsets are already in the file;
+  // the lines of a bss hunk have no bytes there (their offset is the file's end) but keep their length.
   const hunks = target === "amiga" ? parseHunks(result.bytes) : null;
   const all = result.listing.map((e) => ({ ...e, space: 0, foff: e.offset }));
   let spaces = null;
@@ -117,7 +118,7 @@ export function memoryMap(result, sources = {}, target = "") {
       if (e.length) emitted = true;
       e.space = space;
       const h = hunks[space];
-      e.foff = h && h.data >= 0 ? h.data + e.offset : -1;
+      e.foff = h && h.data >= 0 ? e.offset : -1;
     }
     spaces = hunks.map((h, i) => ({ name: `hunk ${i} (${h.type}${names[i] ? ", " + names[i] : ""})`, type: h.type }));
   }

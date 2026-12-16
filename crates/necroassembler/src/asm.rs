@@ -39,7 +39,8 @@ pub struct Section {
 pub struct ListingEntry {
     pub span: Span,
     pub address: i64,
-    /// Offset of the statement's bytes in the output.
+    /// Offset of the statement's bytes in the output; the output's length for a statement whose bytes
+    /// the output does not hold (an Amiga bss hunk), so reading `offset..offset + len` must allow for that.
     pub offset: usize,
     pub len: usize,
     /// The index of the section (an Amiga hunk) the statement is in, in the order the hunks are written;
@@ -112,6 +113,8 @@ pub struct Ctx<'a> {
     pub(crate) errors: Vec<Diagnostic>,
     warnings: Vec<Diagnostic>,
     pub(crate) listing: Vec<ListingEntry>,
+    /// The section each listing entry's bytes are in (its offset is into that section's bytes).
+    listing_sections: Vec<usize>,
     conds: Vec<Cond>,
     fs: &'a dyn FileProvider,
     files: &'a [String],
@@ -359,6 +362,7 @@ struct Assembled {
     sections: Vec<Section>,
     symbols: HashMap<String, i64>,
     pub(crate) listing: Vec<ListingEntry>,
+    listing_sections: Vec<usize>,
     warnings: Vec<Diagnostic>,
     passes: u32,
 }
@@ -462,6 +466,7 @@ impl<'a> Assembler<'a> {
         };
         let done = self.assemble_at(&stmts, &files, &predefined, 0).map_err(fail)?;
         let mut bytes = done.bytes;
+        let mut listing = done.listing;
         if let Some(p) = self.platform.filter(|p| p.relocatable()) {
             // Assemble again with every address moved by RELOC_PROBE: the 32-bit values that
             // moved by exactly that much are the ones the loader has to relocate.
@@ -483,12 +488,22 @@ impl<'a> Assembler<'a> {
                 let name = if x.name.is_empty() { String::new() } else { format!(" in section '{}'", x.name) };
                 x.relocs = find_relocations(&x.bytes, &y.bytes, &deltas).map_err(|m| err(format!("{}{}", m, name)))?;
             }
-            bytes = p.package(a).map_err(err)?;
+            let (packaged, placed) = p.package(a).map_err(err)?;
+            bytes = packaged;
+            // the listing's offsets are into each section's bytes: move them to where the
+            // package put that section; the lines of a section the file holds none of (bss) keep
+            // what they reserve, at the file's end, where there are no bytes to read
+            for (l, &sec) in listing.iter_mut().zip(&done.listing_sections) {
+                l.offset = match placed.get(sec).copied().flatten() {
+                    Some(at) => l.offset + at,
+                    None => bytes.len(),
+                };
+            }
         }
         let mut symbols: Vec<(String, i64)> =
             done.symbols.into_iter().filter(|(k, _)| !crate::parse::is_numeric_label_name(k)).collect();
         symbols.sort();
-        Ok(Output { bytes, symbols, listing: done.listing, warnings: done.warnings, files, passes: done.passes })
+        Ok(Output { bytes, symbols, listing, warnings: done.warnings, files, passes: done.passes })
     }
 
     /// Runs passes until the symbols settle, then the final pass, with the code starting at `base`.
@@ -537,7 +552,7 @@ impl<'a> Assembler<'a> {
                 e.section = e.section.saturating_sub(1);
             }
         }
-        Ok(Assembled { bytes: ctx.bytes, sections: ctx.sections, symbols: ctx.symbols, listing: ctx.listing, warnings: ctx.warnings, passes: pass + 1 })
+        Ok(Assembled { bytes: ctx.bytes, sections: ctx.sections, symbols: ctx.symbols, listing: ctx.listing, listing_sections: ctx.listing_sections, warnings: ctx.warnings, passes: pass + 1 })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -579,6 +594,7 @@ impl<'a> Assembler<'a> {
             errors: Vec::new(),
             warnings: Vec::new(),
             listing: Vec::new(),
+            listing_sections: Vec::new(),
             conds: Vec::new(),
             fs: self.fs,
             files,
@@ -613,6 +629,7 @@ impl<'a> Assembler<'a> {
             }
             if final_pass && ctx.active() && !matches!(s.kind, StmtKind::Label(_)) {
                 ctx.listing.push(ListingEntry { span: s.span, address: ctx.stmt_pc, offset, section, len: if ctx.section == section { ctx.bytes.len() - offset } else { 0 } });
+                ctx.listing_sections.push(section);
             }
         }
         ctx.current_stmt = None;

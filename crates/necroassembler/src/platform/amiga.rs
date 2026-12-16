@@ -323,7 +323,7 @@ impl Platform for Amiga {
         true
     }
 
-    fn package(&self, sections: Vec<Section>) -> std::result::Result<Vec<u8>, String> {
+    fn package(&self, sections: Vec<Section>) -> std::result::Result<(Vec<u8>, Vec<Option<usize>>), String> {
         // an empty implicit section before the first `section` directive is dropped
         let skip = usize::from(sections.len() > 1 && sections[0].name.is_empty() && sections[0].bytes.is_empty());
         if skip == 1 && sections.iter().any(|s| s.relocs.iter().any(|&(_, t)| t == 0)) {
@@ -332,6 +332,7 @@ impl Platform for Amiga {
         let hunks = &sections[skip..];
         let size = |s: &Section| s.bytes.len().div_ceil(4) as u32;
         let mut out = Vec::new();
+        let mut placed = vec![None; sections.len()];
         let put = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_be_bytes());
         for v in [HUNK_HEADER, 0, hunks.len() as u32, 0, hunks.len() as u32 - 1] {
             put(&mut out, v);
@@ -340,7 +341,7 @@ impl Platform for Amiga {
             // the implicit section (all the code when there is no `section`) goes to chip RAM
             put(&mut out, size(h) | if h.name.is_empty() { MEMF_CHIP } else { h.mem });
         }
-        for h in hunks {
+        for (i, h) in hunks.iter().enumerate() {
             let longs = size(h);
             match h.kind.as_str() {
                 "bss" => {
@@ -353,6 +354,7 @@ impl Platform for Amiga {
                 kind => {
                     put(&mut out, if kind == "data" { HUNK_DATA } else { HUNK_CODE });
                     put(&mut out, longs);
+                    placed[skip + i] = Some(out.len());
                     out.extend_from_slice(&h.bytes);
                     out.resize(out.len() + longs as usize * 4 - h.bytes.len(), 0);
                 }
@@ -373,7 +375,7 @@ impl Platform for Amiga {
             }
             put(&mut out, HUNK_END);
         }
-        Ok(out)
+        Ok((out, placed))
     }
 }
 
@@ -491,6 +493,36 @@ rts";
  data
  dc.w 1", "amiga", &NoFs).unwrap().bytes;
         assert_eq!(&longs(&out)[..8], &[0x3F3, 0, 3, 0, 2, 1, 2 | 1 << 30, 1]);
+    }
+
+    #[test]
+    fn listing_points_at_the_hunk_contents() {
+        // the listing's bytes are the code's own, past the hunk header, and bss lines have none
+        let src = "section main,code_c
+start: lea plane,a0
+moveq #1,d0
+rts
+                   section screen,bss_c
+plane: ds.b 10240
+                   section main,code_c
+nop";
+        let out = assemble_str(src, "amiga", &NoFs).unwrap();
+        let bytes = |line: u32| {
+            let l = out.listing.iter().find(|l| l.span.line == line).unwrap();
+            (l.address, out.bytes.get(l.offset..l.offset + l.len).unwrap_or_default())
+        };
+        assert_eq!(bytes(2), (0, &[0x41, 0xF9, 0, 0, 0, 0][..]));
+        assert_eq!(bytes(3), (6, &[0x70, 0x01][..]));
+        assert_eq!(bytes(4), (8, &[0x4E, 0x75][..]));
+        assert_eq!(bytes(6), (0, &[][..]));
+        let bss = out.listing.iter().find(|l| l.span.line == 6).unwrap();
+        assert_eq!((bss.offset, bss.len), (out.bytes.len(), 10240), "bss: past the file, with what it reserves");
+        assert_eq!(bytes(8), (10, &[0x4E, 0x71][..]));
+        // without sections, all the code is one hunk
+        let out = assemble_str("moveq #1,d0
+rts", "amiga", &NoFs).unwrap();
+        let l = &out.listing[1];
+        assert_eq!(&out.bytes[l.offset..l.offset + l.len], &[0x4E, 0x75]);
     }
 
     #[test]

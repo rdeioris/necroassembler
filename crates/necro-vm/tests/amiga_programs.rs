@@ -87,19 +87,20 @@ fn listing_addresses_map_to_the_loaded_hunks() {
     let m = run_frames(path, 30);
     let mut checked = 0;
     for e in listing.iter().filter(|e| e.len > 0) {
-        // `offset` is where the statement's bytes start in its hunk's body
+        // `offset` is where the statement's bytes start in the file, inside its hunk's body
         let Some(body) = bodies[e.section].body else { continue }; // bss: the program writes there
+        let rel = e.offset - body;
         let at = hunks.runtime(e.section, e.address as u32).expect("inside the hunk");
         for i in 0..e.len {
             let patched =
-                bodies[e.section].relocs.iter().any(|&r| (r as usize..r as usize + 4).contains(&(e.offset + i)));
+                bodies[e.section].relocs.iter().any(|&r| (r as usize..r as usize + 4).contains(&(rel + i)));
             if !patched {
                 assert_eq!(
                     m.sys.chip.read8(at as usize + i),
-                    exe[body + e.offset + i],
+                    exe[e.offset + i],
                     "hunk {} +{:#X}",
                     e.section,
-                    e.offset + i
+                    rel + i
                 );
             }
         }

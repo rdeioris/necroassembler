@@ -49,9 +49,16 @@ pub trait Platform: Sync {
     }
 
     /// Wraps relocatable code into the executable format: one entry per section (just one
-    /// when the platform created none), with its relocations.
-    fn package(&self, sections: Vec<crate::asm::Section>) -> std::result::Result<Vec<u8>, String> {
-        Ok(sections.into_iter().flat_map(|s| s.bytes).collect())
+    /// when the platform created none), with its relocations. Returns the file and, for each
+    /// section, the offset of its bytes in it (None when the file does not hold them, as bss).
+    fn package(&self, sections: Vec<crate::asm::Section>) -> std::result::Result<(Vec<u8>, Vec<Option<usize>>), String> {
+        let mut out = Vec::new();
+        let mut placed = Vec::new();
+        for s in sections {
+            placed.push(Some(out.len()));
+            out.extend(s.bytes);
+        }
+        Ok((out, placed))
     }
 }
 
