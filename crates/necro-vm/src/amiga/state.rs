@@ -63,6 +63,7 @@ fn copper_json(m: &Amiga) -> String {
     let state = match c.state {
         CopState::Fetch1 => "fetching the first word".to_string(),
         CopState::Fetch2 => "fetching the second word".to_string(),
+        CopState::WaitRead => "reading a WAIT: compares from the next CCK".to_string(),
         CopState::Waiting => "waiting".to_string(),
         CopState::Wake(n) => format!("woken, fetching in {n} CCKs"),
         CopState::Stopped => "stopped".to_string(),

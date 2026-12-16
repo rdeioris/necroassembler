@@ -17,14 +17,14 @@ use necro_vm::{fnv64, Machine, Reader, Trace, Writer, FNV_START};
 /// their picture (and sound) with the 68000 alone.
 #[rustfmt::skip]
 const EXAMPLES: &[(&str, u64, u64, Option<u64>)] = &[
-    ("audio",      5,  0x20691019823AD6A5, Some(0x7EEBCDF273EEB78E)),
-    ("blitter",    10, 0x74C3B1CB071A79AD, None), // the display comes on in frame 6
+    ("audio",      5,  0x20691019823AD6A5, Some(0xBF7E728BC0C91D4B)),
+    ("blitter",    10, 0x963DF78E365573AD, None), // the display comes on in frame 6
     ("bounce",     5,  0x1531FB99BD935DE5, None),
-    ("copper",     14, 0x51610FD24C617375, Some(0x2939DD9AC4D62596)), // in frame 10: the drums are made first
+    ("copper",     14, 0x432F8263688E9AD5, Some(0x9D614A6842CDF8E6)), // in frame 10: the drums are made first
     ("copperlist", 5,  0xB7D8AF281B873CFD, None),
     ("dma",        5,  0xD56F99D70A368275, None),
     ("input",      5,  0xA4339341528FB53D, None),
-    ("interrupts", 5,  0xE089DDF5D435BA75, None),
+    ("interrupts", 5,  0xA804BBE9C06930B5, None),
     ("scroll",     21, 0xA0B22AB7201889C5, None), // in frame 16: two 640 x 512 planes are drawn first
     ("sprites",    5,  0x34332FF26E2EB235, None),
     ("video",      10, 0x596F01557C2E127D, None), // in frame 6

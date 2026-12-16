@@ -278,5 +278,29 @@ class GenesisPicture(unittest.TestCase):
         self.assertEqual(rows, [[(36, 0, 252), (0, 126, 0)], [(252, 126, 126), (252, 0, 0)]])
 
 
+class Amiga(unittest.TestCase):
+    def test_vamiga_runs_whole_seconds_that_cover_the_frames(self):
+        self.assertEqual(compare.amiga_seconds(1), 1)
+        self.assertEqual(compare.amiga_seconds(98), 2)
+        self.assertEqual(compare.amiga_seconds(99), 3)
+
+    def test_fsuae_chip_lines_with_a_log_prefix(self):
+        lines = ["lua: CHIP %d %s" % (base, " ".join(["1"] * 64)) for base in range(0, 0x80000, 64)]
+        lines[1] = "lua: CHIP 64 " + " ".join(str(i) for i in range(64))
+        chip = compare.parse_fsuae_chip(["noise"] + lines)
+        self.assertEqual(len(chip), 0x80000)
+        self.assertEqual(chip[64:68], bytes([0, 1, 2, 3]))
+        self.assertEqual(chip[0], 1)
+        self.assertIsNone(compare.parse_fsuae_chip(lines[:-1]), "a block missing")
+
+    def test_the_instruction_an_interrupt_replaces_is_dropped(self):
+        chip = bytearray(0x100)
+        chip[0x6C:0x70] = (0x20100).to_bytes(4, "big")  # level 3
+        vectors = compare.autovectors(chip)
+        self.assertIn(0x20100, vectors)
+        mame = [(0, 0x20000), (8, 0x20004), (12, 0x20100), (20, 0x20104)]
+        self.assertEqual(compare.drop_replaced_68k(mame, vectors), [(0, 0x20000), (12, 0x20100), (20, 0x20104)])
+
+
 if __name__ == "__main__":
     unittest.main()

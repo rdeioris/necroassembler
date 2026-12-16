@@ -94,7 +94,8 @@ impl Cia {
     /// which nothing pulses on the A500 here, so it then stands still); timer B counts E clocks,
     /// timer A's underflows (CRB bits 6-5 = 10, or 11 with CNT high, as it is here), or CNT.
     /// A timer at 0 underflows: it requests its ICR bit, reloads from its latch, and in one-shot
-    /// mode (bit 3) stops. The start delay after START is taken as 0 E clocks: ESTIMATE (vAmiga).
+    /// mode (bit 3) stops. The start delay after START is taken as 0 E clocks: ESTIMATE, unsettled (no program here
+    /// measures it).
     pub fn e_tick(&mut self) {
         let mut a_underflow = false;
         if self.cra & 0x01 != 0 && self.cra & 0x20 == 0 {

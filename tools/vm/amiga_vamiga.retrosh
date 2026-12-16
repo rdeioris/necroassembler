@@ -1,0 +1,11 @@
+regression setup A500_OCS_1MB {ROM}
+mem set SLOW_RAM 0
+denise set CLX_SPR_SPR true
+denise set CLX_SPR_PLF true
+denise set CLX_PLF_PLF true
+denise set FRAME_SKIPPING false
+denise set VIEWPORT_TRACKING false
+amiga power on
+wait {SECONDS}
+mem save bin {OUT}/chip.bin 0 524288
+screenshot save {OUT}/shot

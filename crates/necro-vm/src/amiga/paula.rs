@@ -31,7 +31,8 @@
 //!   is asked for, and the channel goes to 010. The first word, overwritten in the latch by the
 //!   second, is never played: the HRM's diagram loads the buffer only here. With one holding
 //!   latch a word is lost at start-up either way: the other reading of the diagram only moves the
-//!   loss to the second word. ESTIMATE: vAmiga (Task 24).
+//!   loss to the second word. ESTIMATE, unsettled: audio.s's block count ($34 AUD0 blocks in 5
+//!   frames) matches vAmiga v6.0b2, MAME 0.276 and FS-UAE 3.1.66, but cannot tell.
 //! - 010: the buffer's high byte is on the DAC for PER colour clocks, then 011.
 //! - 011: the low byte, for PER colour clocks. Then, with DMA on, or with it off and the
 //!   channel's AUDx no longer pending (the program wrote the next word and cleared it), the latch
@@ -53,20 +54,21 @@
 //!
 //! The period counter counts down once a colour clock, from PER loaded as the byte starts, so a
 //! byte lasts PER colour clocks (PER 0: 65,536). The HRM gives 124 as the shortest period DMA can
-//! feed (one slot a line per channel); a shorter one replays the latch's stale word. ESTIMATE:
-//! vAmiga (Task 24): the colour clock the counter starts on, and what PER below 124 does.
+//! feed (one slot a line per channel); a shorter one replays the latch's stale word. ESTIMATE,
+//! unsettled: the colour clock the counter starts on, and what PER below 124 does (no program
+//! here measures them).
 //!
 //! The volume multiplies the byte on the DAC, a new AUDxVOL at once (bit 6 set is 64). The HRM's
 //! volume counter is a pulse-width modulator reloaded with each word; this takes its average,
 //! though the HRM's volcntrld loads the volume only as a byte starts, so a real AUDxVOL write may
-//! wait for the next byte. ESTIMATE: vAmiga (Task 24). A channel that is not playing keeps its last byte on the DAC.
+//! wait for the next byte. ESTIMATE, unsettled. A channel that is not playing keeps its last byte on the DAC.
 //!
 //! ADKCON's USExVy and USExPy (bits 0-3 and 4-7) attach channel x to channel x+1 (channel 3 to
 //! nothing): x is silent and its words go to x+1's AUDxVOL or AUDxPER instead. With the period
 //! attached a word is loaded at each byte's end (010 to 011 too), one a period; with only the
 //! volume, one per two periods; with both, the words loaded entering 010 are volumes and those
-//! entering 011 periods (the HRM: they alternate). ESTIMATE: vAmiga (Task 24): the HRM leaves the
-//! modulator's exact word rate open.
+//! entering 011 periods (the HRM: they alternate). ESTIMATE, unsettled: the HRM leaves the
+//! modulator's exact word rate open, and no program here attaches channels.
 //!
 //! The mix: channels 0 and 3 are the left side, 1 and 2 the right; each side is twice the sum of
 //! byte x volume (one channel at full scale is 2 x 127 x 64). Every tick adds the two sides to a

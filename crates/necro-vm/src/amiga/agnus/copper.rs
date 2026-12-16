@@ -11,11 +11,17 @@
 //!   comparison has 8 bits: line 256 compares as 0. With the blitter-finished-disable bit (BFD,
 //!   second word bit 15) clear, the blitter must also be finished. "Finished" is `Blitter::busy`,
 //!   which is set by the BLTSIZE write itself, while DMACONR's BBUSY reads set only `BBUSY_DELAY`
-//!   CCKs later: the copper sees the blit start that much before the 68000 does. ESTIMATE: vAmiga
-//!   (Task 24): which moment the copper's test follows.
+//!   CCKs later: the copper sees the blit start that much before the 68000 does. ESTIMATE: which
+//!   moment the copper's test follows; unsettled (no program here waits for the blitter with the
+//!   copper).
 //! - SKIP (both bit 0s set): the same comparison; if it holds, the next instruction is skipped.
 //!
-//! After a WAIT matches the copper's next fetch comes `COPPER_WAKE` CCKs later. COPJMP1 and
+//! A WAIT compares from the second CCK after its second word, and after it matches the copper's
+//! next fetch comes `COPPER_WAKE` CCKs later (0: in the CCK the WAIT matches, if it is the
+//! copper's: a WAIT for h $50 fetches the MOVE at $50 and writes at $52). The copper's CCKs are
+//! the even ones, but $E1 instead of $E0. ESTIMATE, matches vAmiga v6.0b2's DMA debugger, and
+//! makes the HRM's `$FFDF,$FFFE` work: the WAIT after it, read at $DE and $E1 on line 255, first
+//! compares on line 256. COPJMP1 and
 //! COPJMP2 restart it at COP1LC or COP2LC, and so does the start of every frame, at COP1LC.
 
 use super::super::custom;
@@ -30,6 +36,8 @@ pub enum CopState {
     Fetch1,
     /// Its next CCK reads the second word and runs the instruction.
     Fetch2,
+    /// A WAIT just read: it starts comparing in the next CCK.
+    WaitRead,
     /// A WAIT: the beam has not reached the position.
     Waiting,
     /// A WAIT matched: CCKs left before it fetches again.
@@ -45,6 +53,7 @@ impl CopState {
             CopState::Fetch2 => 1,
             CopState::Waiting => 2,
             CopState::Wake(n) => 3 + n,
+            CopState::WaitRead => 0xFE,
             CopState::Stopped => 0xFF,
         }
     }
@@ -54,6 +63,7 @@ impl CopState {
             0 => CopState::Fetch1,
             1 => CopState::Fetch2,
             2 => CopState::Waiting,
+            0xFE => CopState::WaitRead,
             0xFF => CopState::Stopped,
             n => CopState::Wake(n - 3),
         }
@@ -89,9 +99,12 @@ impl Copper {
         Copper { lc1: 0, lc2: 0, pc: 0, danger: false, ir1: 0, ir2: 0, state: CopState::Stopped, skip: false }
     }
 
-    /// It wants the CCK at `h` for a fetch (only even CCKs; Agnus checks COPEN and priority).
+    /// It wants the CCK at `h` for a fetch (Agnus checks COPEN and priority): the even CCKs but
+    /// $E0, which is $E1 instead (ESTIMATE, matches vAmiga v6.0b2, whose DMA debugger shows a
+    /// WAIT read at $DE and $E1 after a WAIT for $DE).
     pub fn wants(&self, h: u16) -> bool {
-        h & 1 == 0 && matches!(self.state, CopState::Fetch1 | CopState::Fetch2)
+        let slot = if h >= 0xE0 { h == 0xE1 } else { h & 1 == 0 };
+        slot && matches!(self.state, CopState::Fetch1 | CopState::Fetch2)
     }
 
     /// Once a CCK, before Agnus decides its owner, with the beam at (v, h): a waiting copper
@@ -101,8 +114,9 @@ impl Copper {
     pub fn step(&mut self, v: u16, h: u16, blitter_busy: bool) {
         match self.state {
             CopState::Waiting if Copper::matches(v, h, self.ir1, self.ir2, blitter_busy) => {
-                self.state = CopState::Wake(COPPER_WAKE);
+                self.state = if COPPER_WAKE == 0 { CopState::Fetch1 } else { CopState::Wake(COPPER_WAKE) };
             }
+            CopState::WaitRead => self.state = CopState::Waiting,
             CopState::Wake(n) if n <= 1 => self.state = CopState::Fetch1,
             CopState::Wake(n) => self.state = CopState::Wake(n - 1),
             _ => {}
@@ -134,7 +148,7 @@ impl Copper {
                     }
                     Some((reg, self.ir2))
                 } else if self.ir2 & 1 == 0 {
-                    self.state = CopState::Waiting;
+                    self.state = CopState::WaitRead;
                     None
                 } else {
                     self.skip = Copper::matches(v, h, self.ir1, self.ir2, blitter_busy);
@@ -298,9 +312,9 @@ mod tests {
         assert_eq!((reg, value), (COLOR00, 0x00F0));
         assert_eq!(v, 0x2C);
         assert!(h >= 0x06 + COPPER_WAKE as u16, "written at h {h:02X}");
-        assert_eq!(h, 0x0A, "matched at $06, fetched at $08 and $0A");
+        assert_eq!(h, 0x08, "matched at $06, fetched at $06 and $08");
         assert_eq!(a.copper.state, CopState::Waiting, "$FFFF,$FFFE never comes");
-        assert_eq!(a.slots.read8(0x2C * 227 + 0x08), super::super::Owner::Copper.code());
+        assert_eq!(a.slots.read8(0x2C * 227 + 0x06), super::super::Owner::Copper.code());
     }
 
     #[test]
@@ -374,7 +388,14 @@ mod tests {
     fn save_and_restore_round_trip() {
         let mut c = Copper::new();
         (c.lc1, c.lc2, c.pc, c.danger, c.ir1, c.ir2, c.skip) = (0x1000, 0x2000, 0x1234, true, 0x2C07, 0xFFFE, true);
-        for state in [CopState::Fetch1, CopState::Fetch2, CopState::Waiting, CopState::Wake(2), CopState::Stopped] {
+        for state in [
+            CopState::Fetch1,
+            CopState::Fetch2,
+            CopState::WaitRead,
+            CopState::Waiting,
+            CopState::Wake(2),
+            CopState::Stopped,
+        ] {
             c.state = state;
             let mut w = Writer::new();
             c.save(&mut w);

@@ -19,8 +19,9 @@
 //!   HRM requires. A set bit of D toggles the carry. Inclusive fill sets the bits where the carry
 //!   is set and keeps every edge bit; exclusive fill gives the carry after the toggle, so of a
 //!   pair of edges the right one stays and the left one is cleared (the HRM's figure:
-//!   `00100100` fills to `00111100` inclusive, `00011100` exclusive). Fill takes no extra cycle
-//!   here (ESTIMATE: the HRM gives no fill timing; vAmiga, Task 24).
+//!   `00100100` fills to `00111100` inclusive, `00011100` exclusive; blitter_fill.s's words match
+//!   vAmiga v6.0b2's, MAME 0.276's and FS-UAE 3.1.66's). Fill takes no extra cycle here
+//!   (ESTIMATE: the HRM gives no fill timing, and no program here measures one; unsettled).
 //!
 //! Line mode (BLTCON1's LINE) draws one pixel per step, `height` (BLTSIZE's, the line's major
 //! length + 1) steps; the width must be 2 and is not used. The HRM's setup: C and D point at the
@@ -41,18 +42,21 @@
 //!   BLTAMOD (with the minor step), and SIGN follows its sign. D takes C's address each pixel
 //!   (BLTDPT only matters for the first one). ESTIMATE (the HRM's setup makes both invisible):
 //!   the term is BLTAPT's low 16 bits, signed, and BLTAFWM and BLTALWM are not applied in line
-//!   mode; vAmiga, Task 24.
+//!   mode; unsettled: blitter_line.s uses the HRM's setup (its star's words match vAmiga v6.0b2's,
+//!   MAME 0.276's and FS-UAE 3.1.66's).
 //! - Line mode is latched when the blit starts, as the channels are: a BLTCON1 write during a
 //!   blit changes the octant, SING and SIGN of a line, or the fill and DESC of an area blit, but
 //!   not the mode.
 //! - The texture: the first pixel uses BLTBDAT's bit BSH (the HRM: "the bit number at which to
 //!   start the line texture"), each next pixel the bit below it, wrapping from bit 0 to bit 15
-//!   (BSH counts down). ESTIMATE: the direction; vAmiga, Task 24.
+//!   (BSH counts down). ESTIMATE: the direction; unsettled (blitter_line.s draws solid lines).
 //! - SING (BLTCON1 bit 1, which is DESC in area mode) draws one pixel per row, for fills: a pixel
 //!   that follows a step with no vertical move leaves its word unchanged (A is 0), so each row
-//!   keeps its first pixel. ESTIMATE: which pixel of a row is kept; vAmiga, Task 24.
-//! - The HRM: "each pixel takes eight ticks", 4 CCKs: `LINE_PATTERN`, "C-D-" (ESTIMATE: the order
-//!   of the cycles; vAmiga, Task 24). Only C and D want the bus; the idle cycles pass without it.
+//!   keeps its first pixel. ESTIMATE: which pixel of a row is kept; unsettled (no program here
+//!   draws with SING).
+//! - The HRM: "each pixel takes eight ticks", 4 CCKs: `LINE_PATTERN`, "C-D-" (ESTIMATE, matches
+//!   vAmiga v6.0b2: its DMA debugger shows the same C and D slots, and blitter_line.s's star takes
+//!   6,546 CCKs in both). Only C and D want the bus; the idle cycles pass without it.
 //!
 //! Each word takes the cycles of its channel combination (`PATTERN`). D's cycle writes the result
 //! of the word before, so the first word's D is idle and one more D cycle follows the last word.
@@ -71,7 +75,8 @@ use crate::{Component, PagedMem, Reader, Writer};
 /// Each channel combination's cycles per word (BLTCON0 bits 11-8 = USEA..USED), as the HRM's
 /// "Typical blitter cycle sequence" table gives them; '-' is a cycle with no channel. D's cycle
 /// writes the previous word's result, so the first pass's D is idle and one more D follows the
-/// last word. ESTIMATE where vAmiga differs (Task 24).
+/// last word. ESTIMATE, matches vAmiga v6.0b2's DMA debugger for D, AD and ABCD (the others are
+/// unchecked).
 pub const PATTERN: [&str; 16] =
     ["--", "D-", "C-", "C-D", "B-", "B-D", "BC-", "BC-D", "A-", "AD", "AC", "ACD", "AB-", "ABD", "ABC", "ABCD"];
 
@@ -95,8 +100,8 @@ pub const SUL: u16 = 1 << 3;
 pub const SUD: u16 = 1 << 4;
 pub const SIGN: u16 = 1 << 6;
 
-/// A line pixel's cycles: C reads the pixel's word, D writes it back. ESTIMATE: the order; the
-/// HRM gives only the total, eight ticks a pixel (vAmiga, Task 24).
+/// A line pixel's cycles: C reads the pixel's word, D writes it back. ESTIMATE, matches vAmiga
+/// v6.0b2 (the HRM gives only the total, eight ticks a pixel).
 pub const LINE_PATTERN: &str = "C-D-";
 
 /// A blit as the blitter lane names it, from BLTCON0, BLTCON1 and BLTSIZE:
@@ -260,9 +265,10 @@ impl Blitter {
 
     /// Its next cycle needs no bus: Agnus runs it without giving it the CCK.
     ///
-    /// ESTIMATE: idle cycles do not hold the bus. The D phase that follows from it (a D-only
-    /// clear with BLTPRI set leaves the 68000 about 4 DMACONR polls, because its D cycles settle
-    /// on even CCKs) is to be checked against vAmiga in Task 24.
+    /// ESTIMATE, matches vAmiga v6.0b2: idle cycles do not hold the bus, but run only in a CCK
+    /// no DMA channel took. Its DMA debugger shows the same pattern as the VM for a D-only clear
+    /// (a D every other free CCK, moving one CCK on at each line's 4 refresh slots), an A-D copy,
+    /// an ABCD blit ("C BBBB C" with the 68000 asking) and line mode.
     pub fn idle(&self) -> bool {
         self.bbusy() && !self.wants()
     }
@@ -836,9 +842,9 @@ mod tests {
         assert!(a.blitter.busy);
     }
 
-    /// Runs a long blit with the 68000 waiting for the bus throughout: the owners of the even
-    /// CCKs the blitter wanted (no refresh), until it ends.
-    fn even_owners(nasty: bool) -> Vec<Owner> {
+    /// Runs a long blit with the 68000 waiting for the bus throughout: the owners of the CCKs
+    /// the blitter wanted (no refresh), until it ends.
+    fn wanted_owners(nasty: bool) -> Vec<Owner> {
         let mut a = agnus();
         if nasty {
             a.write_dmacon(0x8000 | dmacon::BLTPRI);
@@ -851,7 +857,7 @@ mod tests {
         while a.blitter.busy {
             let wanted = a.blitter.wants();
             a.cck(true, 0, &mut chip, &mut Events::default());
-            if wanted && a.h & 1 == 0 && !REFRESH_SLOTS.contains(&a.h) {
+            if wanted && !REFRESH_SLOTS.contains(&a.h) {
                 owners.push(a.owner);
                 if a.owner == Owner::Blitter {
                     a.cpu_refused(); // as the bus does when the 68000 is told to wait
@@ -862,18 +868,19 @@ mod tests {
     }
 
     #[test]
-    fn without_bltpri_the_68000_gets_one_even_cck_after_the_blitter_has_taken_three() {
-        let owners = even_owners(false);
+    fn without_bltpri_the_68000_gets_one_cck_after_the_blitter_has_taken_three() {
+        let owners = wanted_owners(false);
         assert!(owners.len() > 100);
-        // the first word's idle D is a free even CCK the 68000 takes, so the count restarts there:
-        // from the first CCK left to the 68000 on, every fourth
+        // the 68000 asks from the start: three refusals, the first word's idle D (free, not
+        // listed: the blitter does not want the bus), which restarts the count, three more, then
+        // every fourth CCK is its own
         let first = owners.iter().position(|&o| o == Owner::Free).unwrap();
-        assert_eq!(first, 4, "one refusal, the free idle D, then three: {owners:?}");
+        assert_eq!(first, 6, "{owners:?}");
         for (i, o) in owners.iter().enumerate().skip(first) {
             let want = if (i - first) % 4 == 0 { Owner::Free } else { Owner::Blitter };
-            assert_eq!(*o, want, "even CCK {i}");
+            assert_eq!(*o, want, "CCK {i}: {owners:?}");
         }
-        let owners = even_owners(true);
+        let owners = wanted_owners(true);
         assert!(owners.iter().all(|&o| o == Owner::Blitter), "blitter nasty: none for the 68000");
     }
 

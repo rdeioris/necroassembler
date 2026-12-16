@@ -9,14 +9,16 @@
 //! 1. the fixed slots: memory refresh, disk and audio (Figure 6-9, "DMA time slot allocation");
 //! 2. bitplanes, in their fetch window (an early DDFSTRT steals sprite slots: the bitplane wins);
 //! 3. sprites, at their fixed slots, on the lines their lists fetch on (`sprites.rs`);
-//! 4. the copper, on even CCKs (`copper.rs`);
+//! 4. the copper, on even CCKs, but $E1 for $E0 (`copper.rs`);
 //! 5. the blitter, on any CCK left that one of its channel cycles needs (`blitter.rs`; its idle
-//!    cycles pass without the bus), except that with DMACON's BLTPRI clear, once the 68000 has
-//!    been refused three even CCKs in a row by the blitter, the next one it waits for is its own
-//!    (HRM, "blitter nasty"; with BLTPRI set the 68000 waits while the blitter's channel cycles
-//!    need the bus). The bus counts the refusals (`cpu_refused`), as the 68000 is told to wait;
-//! 6. the 68000, on even CCKs left: a free even CCK is the 68000's if it uses it, and the bus
-//!    records it as `Cpu` when it does (`grant_cpu`).
+//!    cycles pass without the bus, in a CCK nothing else took), except that with DMACON's BLTPRI
+//!    clear, once the 68000 has been refused three CCKs in a row by the blitter, the next one it
+//!    waits for is its own (HRM, "blitter nasty"; with BLTPRI set the 68000 waits while the
+//!    blitter's channel cycles need the bus). The bus counts the refusals (`cpu_refused`), as the
+//!    68000 is told to wait;
+//! 6. the 68000, on any CCK left, odd or even (the HRM gives it the even ones; ESTIMATE, matches
+//!    vAmiga v6.0b2, see `bus.rs`): a free CCK is the 68000's if it uses it, and the bus records
+//!    it as `Cpu` when it does (`grant_cpu`).
 //!
 //! DMACON enables the channels: DMAEN is the master switch, then one bit per channel. It is
 //! written the set/clear way (bit 15 set sets the bits given, clear clears them).
@@ -24,10 +26,12 @@
 //! The `slots` memory records each CCK's owner (`Owner::code`) at `v * 227 + h`: one frame,
 //! overwritten frame after frame, for the debugger's DMA map.
 //!
-//! The beam's phase at power-on is an ESTIMATE (vAmiga, checked in Task 24): it starts at line 0,
-//! h = 0, and the first CCK (ticks 0-1) is h = 1, so at tick t (even) h = (t / 2 + 1) mod 227.
-//! On line 0, and every other line after it (a line is an odd 227 CCKs), even h falls on ticks
-//! with `t % 4 == 2`.
+//! The beam's phase at power-on: it starts at line 0, h = 0, and the first CCK (ticks 0-1) is
+//! h = 1, so at tick t (even) h = (t / 2 + 1) mod 227. The 68000 leaves reset `CPU_START` ticks
+//! later. ESTIMATE, matches vAmiga v6.0b2 as far as a program can see: the star blitter_line.s
+//! draws takes the 6,546 CCKs it takes in vAmiga, and the copper and the DMA debugger's slots
+//! line up with vAmiga's; the beam position the program first reads is 5 CCKs before vAmiga's
+//! (see `timing::CPU_START`).
 
 pub mod bitplanes;
 pub mod blitter;
@@ -289,13 +293,16 @@ impl Agnus {
             }
             _ => {}
         }
-        // an idle cycle of a running blit passes without the bus, whoever has it
-        if self.owner != Owner::Blitter && self.dma(dmacon::BLTEN) && self.blitter.idle() && self.blitter.cycle(chip) {
+        // an idle cycle of a running blit passes without the bus, but only in a CCK no DMA channel
+        // took: the 68000 may use it. ESTIMATE, matches vAmiga v6.0b2: refresh, bitplane, sprite,
+        // audio and copper slots hold the blitter's idle cycles back too (a D-only blit and the
+        // 68000 lose just the 4 refresh CCKs a line, not the 68000's CCKs between them)
+        if self.owner == Owner::Free && self.dma(dmacon::BLTEN) && self.blitter.idle() && self.blitter.cycle(chip) {
             events.request |= int::BLIT;
         }
     }
 
-    /// The blitter has this even CCK and the 68000 was told to wait for it (the BLTPRI count).
+    /// The blitter has this CCK and the 68000 was told to wait for it (the BLTPRI count).
     pub fn cpu_refused(&mut self) {
         self.cpu_denied = self.cpu_denied.saturating_add(1);
     }
@@ -336,8 +343,9 @@ impl Agnus {
             events.new_frame = true;
             self.frames += 1;
             events.request |= int::VERTB;
-            // ESTIMATE: vAmiga (Task 24): the copper restarts at COP1LC with its first fetch due
-            // (Fetch1) from line 0, h 0
+            // ESTIMATE: the copper restarts at COP1LC with its first fetch due (Fetch1) from line
+            // 0, h 0; unsettled: its first fetches are in the vertical blank, which no reference
+            // shows (copper.s's bars land where vAmiga v6.0b2's do)
             self.copper.jump(1);
         }
     }
@@ -347,8 +355,7 @@ impl Agnus {
     /// `audio`: the channels waiting for a word.
     fn decide(&mut self, cpu_wants: bool, audio: u8) -> Owner {
         let h = self.h;
-        let even = h & 1 == 0;
-        if even && !cpu_wants {
+        if !cpu_wants {
             self.cpu_denied = 0;
         }
         // the beam is always on the line here (`advance` wraps it), but VHPOSW is the guest's
@@ -364,19 +371,20 @@ impl Agnus {
         if let Some(n) = self.sprite_fetch() {
             return Owner::Sprite(n);
         }
-        if even && self.dma(dmacon::COPEN) && self.copper.wants(h) {
+        if self.dma(dmacon::COPEN) && self.copper.wants(h) {
             return Owner::Copper;
         }
         if self.dma(dmacon::BLTEN) && self.blitter.wants() {
-            if even && cpu_wants && self.dmacon & dmacon::BLTPRI == 0 && self.cpu_denied >= 3 {
+            // the HRM: with BLTPRI clear, a 68000 refused three CCKs in a row gets the next one.
+            // Any CCK: the 68000's bus cycles start on any (matches vAmiga v6.0b2: "C BBBB C"
+            // under a copy, the 68000 asking from the second B)
+            if cpu_wants && self.dmacon & dmacon::BLTPRI == 0 && self.cpu_denied >= 3 {
                 self.cpu_denied = 0;
                 return Owner::Free;
             }
             return Owner::Blitter;
         }
-        if even {
-            self.cpu_denied = 0;
-        }
+        self.cpu_denied = 0;
         Owner::Free
     }
 

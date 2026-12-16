@@ -15,7 +15,17 @@
 //! clock; a first line "# first instruction starts at cycle N" says when reset ended), then work
 //! RAM, VRAM, CRAM, VSRAM and the frame buffer to DIR as ram.bin, vram.bin, cram.bin, vsram.bin
 //! and frame.bin (320x240 big-endian words: bits 8-0 BBBGGGRRR, bits 10-9 the shade).
+//!
+//!     necro-vm --target amiga ROM.BIN [--frames N | --cycles N] [--trace FILE] [--dump DIR]
+//!
+//! Runs the A500 from power-on with ROM.BIN (the stand-in Kickstart with a program in it) for N
+//! frames of time (default 2; a frame is 142,102 68000 clocks) or N 68000 clocks, writes "cycle pc"
+//! for every instruction that finishes, as for the Mega Drive, then chip RAM and the frame buffer
+//! to DIR as chip.bin (512 KB) and frame.bin (800x572 little-endian words, 12-bit RGB: two columns
+//! per low-res pixel and two rows per line, from pixel $3C of line $1A) and slots.bin (the owner of
+//! every colour clock of the frame, 227 a line, `Owner::code`'s bytes).
 
+use necro_vm::amiga::Amiga;
 use necro_vm::genesis::timing::{LINES, MCLK_PER_CPU, MCLK_PER_LINE};
 use necro_vm::genesis::Genesis;
 use necro_vm::psx::symbols::Symbols;
@@ -95,13 +105,55 @@ fn genesis(args: &[String]) {
     }
 }
 
+fn amiga(args: &[String]) {
+    const USAGE: &str = "usage: necro-vm --target amiga ROM.BIN [--frames N | --cycles N] [--trace FILE] [--dump DIR]";
+    let Some(rom) = args.first() else { fail(USAGE) };
+    let opt = options(&args[1..]);
+    let rom = std::fs::read(rom).unwrap_or_else(|e| fail(&format!("{rom}: {e}")));
+    let number = |name: &str| {
+        opt.get(name).map(|c| c.parse::<u64>().unwrap_or_else(|_| fail(&format!("--{name}: not a number"))))
+    };
+    let cycles = number("cycles").unwrap_or(number("frames").unwrap_or(2) * necro_vm::amiga::timing::TICKS_PER_FRAME);
+    let mut m = Amiga::new(&rom).unwrap_or_else(|e| fail(&e));
+    let mut out = opt.get("trace").map(|p| create(p));
+    let mut trace = Trace::default();
+    let mut started = false;
+    while m.cycle() < cycles {
+        m.tick(&mut trace);
+        if !started && m.cpu.opcode().is_some() {
+            started = true;
+            if let Some(out) = out.as_mut() {
+                writeln!(out, "# first instruction starts at cycle {}", m.cycle() - 1).unwrap();
+            }
+        }
+        if let Some(why) = m.halted() {
+            eprintln!("necro-vm: stopped at cycle {}: {why}", m.cycle());
+            break;
+        }
+        if let (Some(pc), Some(out)) = (m.retired(), out.as_mut()) {
+            writeln!(out, "{} {pc:08X}", m.cycle() - 1).unwrap();
+        }
+    }
+    if let Some(out) = out.as_mut() {
+        out.flush().unwrap();
+    }
+    if let Some(dir) = opt.get("dump") {
+        std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("{dir}: {e}")));
+        for (name, mem) in [("chip", &m.sys.chip), ("frame", &m.sys.denise.frame), ("slots", &m.sys.agnus.slots)] {
+            let p = std::path::Path::new(dir).join(format!("{name}.bin"));
+            std::fs::write(&p, mem.bytes()).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--target") {
         match args.get(1).map(String::as_str) {
             Some("genesis") => return genesis(&args[2..]),
+            Some("amiga") => return amiga(&args[2..]),
             Some("psx") => {}
-            _ => fail("--target: genesis or psx"),
+            _ => fail("--target: genesis, amiga or psx"),
         }
     }
     let args: Vec<String> =

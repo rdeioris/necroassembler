@@ -16,13 +16,15 @@
 //! `cycle % E_DIV == E_SYNC`, and at least `E_MIN_WAIT` ticks after it began.
 //!
 //! Chip RAM and the custom registers are on the chip bus, which Agnus shares out a colour clock at
-//! a time. The 68000 gets the even CCKs no DMA channel took (HRM: odd cycles go to refresh, disk,
-//! audio, sprites and bitplanes 1-4; even ones to the copper, the blitter, bitplanes 5-6 and the
-//! 68000). Its access is answered `Ready` only on the first tick of such a CCK, which Agnus then
-//! records as the 68000's; on any other tick it waits, with the cause `"even cycle"`, or the
-//! owner's name when a DMA channel holds an even CCK the 68000 wanted. How the 68000's cycle
-//! lines up with the CCKs is an ESTIMATE (vAmiga, Task 24). The ROM and addresses nothing answers
-//! never wait.
+//! a time. The 68000 gets the CCKs no DMA channel took, odd or even: the HRM gives it the even
+//! ones, but its bus cycle of four ticks starts on any CCK, and only a channel holding that CCK
+//! delays it. So four planes (all on odd CCKs) slow it a little, as vAmiga v6.0b2 and FS-UAE
+//! 3.1.66 both measure (`tests/vm/amiga/cpu_contention.s`). Its access is answered `Ready` only on
+//! the first tick of such a CCK, which Agnus then records as the 68000's; on the second tick it
+//! waits for the next CCK, with the cause `"colour clock"`, and on a CCK a DMA channel holds it
+//! waits with the owner's name. ESTIMATE, matches vAmiga v6.0b2: the even-CCK rule gave
+//! cpu_contention.s $028B $028B $02E1 $0380 where vAmiga gives $024C $027D $02D4 $0365; this rule
+//! gives $024D $027D $02D4 $0367. The ROM and addresses nothing answers never wait.
 
 use super::agnus::copper::{copper_text, CopState};
 use super::agnus::{dmacon, Agnus, Events, Owner};
@@ -35,7 +37,7 @@ use super::state::{DMACON_NAMES, ICR_NAMES};
 use super::timing::{CHIP_MASK, CHIP_RAM, E_DIV, E_MIN_WAIT, E_SYNC, TICKS_PER_CCK};
 use crate::m68k::bus::{Access, CpuBus, Kind, Reply};
 use crate::m68k::causes::{
-    AUDIO_DMA, BITPLANE_DMA, BLITTER, CHIP_REFRESH, COPPER, DISK_DMA, EVEN_CYCLE, E_CLOCK, SPRITE_DMA,
+    AUDIO_DMA, BITPLANE_DMA, BLITTER, CCK_START, CHIP_REFRESH, COPPER, DISK_DMA, E_CLOCK, SPRITE_DMA,
 };
 use crate::mem::{be16, set_be16};
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
@@ -390,13 +392,12 @@ impl System {
     fn chip_bus_busy(&self) -> Option<&'static str> {
         let owner = self.agnus.owner;
         let first_tick = self.cycle % TICKS_PER_CCK == 0;
-        if first_tick && self.agnus.h & 1 == 0 && matches!(owner, Owner::Free | Owner::Cpu) {
+        if first_tick && matches!(owner, Owner::Free | Owner::Cpu) {
             return None;
         }
-        // on an odd CCK the 68000 waits for its phase, whoever has the slot: the owner is named
-        // only when it holds an even CCK the 68000 wanted
-        if self.agnus.h & 1 != 0 {
-            return Some(EVEN_CYCLE);
+        // on a CCK's second tick the 68000 waits for the next one, whoever has the slot
+        if !first_tick {
+            return Some(CCK_START);
         }
         Some(match owner {
             Owner::Bitplane(_) => BITPLANE_DMA,
@@ -406,7 +407,7 @@ impl System {
             Owner::Audio(_) => AUDIO_DMA,
             Owner::Refresh => CHIP_REFRESH,
             Owner::Disk => DISK_DMA,
-            Owner::Free | Owner::Cpu => EVEN_CYCLE,
+            Owner::Free | Owner::Cpu => CCK_START,
         })
     }
 
@@ -434,7 +435,7 @@ impl System {
             Some(r) if r.dir == Dir::R && r.name == "DMACONR" => self.agnus.dmaconr(),
             Some(r) if r.dir == Dir::R && r.name == "VPOSR" => self.agnus.vposr(),
             Some(r) if r.dir == Dir::R && r.name == "VHPOSR" => self.agnus.vhposr(),
-            Some(r) if r.dir == Dir::R && r.name == "CLXDAT" => self.denise.clx,
+            Some(r) if r.dir == Dir::R && r.name == "CLXDAT" => self.denise.clx | 0x8000,
             Some(r) if r.dir == Dir::R && r.name == "ADKCONR" => self.paula.adkcon,
             Some(r) if r.dir == Dir::R && r.name == "JOY0DAT" => self.input.joy0dat(),
             Some(r) if r.dir == Dir::R && r.name == "JOY1DAT" => self.input.joy1dat(),
@@ -671,7 +672,7 @@ impl CpuBus for System {
         } else if self.on_chip_bus(addr, a.kind) {
             if let Some(cause) = self.chip_bus_busy() {
                 if cause == BLITTER && self.cycle % TICKS_PER_CCK == 0 {
-                    // the blitter refused the 68000 an even CCK: BLTPRI's count
+                    // the blitter refused the 68000 a CCK: BLTPRI's count
                     self.agnus.cpu_refused();
                 }
                 self.cpu_wants = true;
@@ -975,20 +976,24 @@ mod tests {
     }
 
     #[test]
-    fn a_chip_read_waits_for_the_first_tick_of_an_even_cck() {
-        // the first CCK (ticks 0-1) is h = 1: even CCKs start on ticks 2, 6, 10...
+    fn a_chip_read_waits_for_the_first_tick_of_a_free_cck() {
+        // the first CCK (ticks 0-1) is h = 1, refresh's; h = 2 (ticks 2-3) is free
         let mut sys = chip_system(0);
         sys.cycle = u64::MAX; // the next tick is 0
-        assert_eq!(timed(&mut sys, Kind::Read, 0x1000), (2, vec![EVEN_CYCLE, EVEN_CYCLE]), "h = 1 is odd");
+        assert_eq!(timed(&mut sys, Kind::Read, 0x1000), (2, vec![CHIP_REFRESH, CCK_START]), "h = 1 is refresh's");
         assert!(!sys.cpu_wants);
         assert_eq!(sys.agnus.owner, Owner::Cpu);
         assert_eq!(sys.agnus.slots.read8(2), Owner::Cpu.code(), "the free CCK the 68000 took");
         let late = timed(&mut sys, Kind::Write, 0x1000);
-        assert_eq!(late, (6, vec![EVEN_CYCLE; 3]), "the second tick of an even CCK is too late");
+        assert_eq!(
+            late,
+            (6, vec![CCK_START, CHIP_REFRESH, CCK_START]),
+            "the second tick is too late, h = 3 is refresh's"
+        );
         assert_eq!(be16(&sys.chip, 0x1000), 0x5555);
         let mut sys = chip_system(6);
         sys.cycle = 5;
-        assert_eq!(timed(&mut sys, Kind::Read, 0xDFF006).0, 6, "custom registers too, at once on an even CCK");
+        assert_eq!(timed(&mut sys, Kind::Read, 0xDFF006).0, 6, "custom registers too, at once on a free CCK");
     }
 
     /// A system with 6 low-res planes on the standard window, the beam about to start (v, h).
@@ -1006,11 +1011,11 @@ mod tests {
     }
 
     #[test]
-    fn with_six_planes_a_read_on_a_plane_5_slot_waits_for_the_next_even_cck() {
+    fn with_six_planes_a_read_waits_for_the_next_cck_no_plane_takes() {
         let mut sys = six_planes(0x40, 0x3E); // plane 5's slot: $38 + 6
         let (done, causes) = timed(&mut sys, Kind::Read, 0x1000);
         assert_eq!(done, 104, "$3F is plane 1's, $40 is the next unit's first, free");
-        assert_eq!(causes, vec![BITPLANE_DMA, BITPLANE_DMA, EVEN_CYCLE, EVEN_CYCLE], "plane 1's odd CCK is not named");
+        assert_eq!(causes, vec![BITPLANE_DMA, CCK_START, BITPLANE_DMA, CCK_START]);
         assert_eq!(sys.agnus.h, 0x40);
         let mut sys = six_planes(0x40, 0x3C); // offset 4: no plane
         assert_eq!(timed(&mut sys, Kind::Read, 0x1000), (100, vec![]));
@@ -1064,9 +1069,9 @@ mod tests {
         sys.write_custom(0x152, 0x3007, false);
         assert!(!sys.denise.sprites[2].armed, "a CTL write disarms");
         sys.denise.clx = 0x0202;
-        assert_eq!(sys.peek(0xDF_F00E), Some(0x0202), "a peek does not clear");
-        assert_eq!(access(&mut sys, Kind::Read, 0xDF_F00E, false, 0), 0x0202);
-        assert_eq!(access(&mut sys, Kind::Read, 0xDF_F00E, false, 0), 0);
+        assert_eq!(sys.peek(0xDF_F00E), Some(0x8202), "a peek does not clear; bit 15 reads 1");
+        assert_eq!(access(&mut sys, Kind::Read, 0xDF_F00E, false, 0), 0x8202);
+        assert_eq!(access(&mut sys, Kind::Read, 0xDF_F00E, false, 0), 0x8000);
     }
 
     #[test]
@@ -1149,9 +1154,9 @@ mod tests {
     }
 
     /// A system with the blitter's DMA on (BLTPRI as given), a 10-word copy running from the
-    /// next CCK and the 68000 about to read DMACONR: the tick the read completed on, the wait
-    /// causes, and the tick the blit ended on.
-    fn read_during_a_blit(nasty: bool) -> (u64, Vec<&'static str>, u64) {
+    /// next CCK and the 68000 reading DMACONR again and again until a read finds the blit over:
+    /// each read's completing tick and wait causes, and the tick the blit ended on.
+    fn reads_during_a_blit(nasty: bool) -> (Vec<(u64, Vec<&'static str>)>, u64) {
         let mut sys = chip_system(0);
         sys.write_custom(0x096, if nasty { 0x8640 } else { 0x8240 }, false);
         (sys.agnus.v, sys.agnus.h) = (100, 0x3F);
@@ -1161,28 +1166,38 @@ mod tests {
         sys.write_custom(0x056, 0x1000, false);
         sys.write_custom(0x052, 0x2000, false);
         sys.write_custom(0x058, 1 << 6 | 10, false);
-        let (done, causes) = timed(&mut sys, Kind::Read, 0xDFF002);
-        assert_eq!(sys.open_bus & 0x4000, if sys.agnus.blitter.busy { 0x4000 } else { 0 }, "BBUSY");
-        let mut end = done;
-        while sys.agnus.blitter.busy {
-            end += 1;
-            sys.cycle = end;
-            sys.chipset(&mut Trace::default());
+        let mut reads = vec![];
+        let mut end = None;
+        loop {
+            let (done, causes) = timed(&mut sys, Kind::Read, 0xDFF002);
+            if !sys.agnus.blitter.busy && end.is_none() {
+                end = Some(done);
+            }
+            reads.push((done, causes));
+            if sys.open_bus & 0x4000 == 0 {
+                break;
+            }
         }
-        (done, causes, end)
+        (reads, end.unwrap())
     }
 
     #[test]
     fn the_68000_waits_for_the_blitter_and_gets_a_cck_after_three_unless_bltpri() {
-        let (done, causes, end) = read_during_a_blit(false);
-        assert!(causes.contains(&BLITTER), "{causes:?}");
-        assert!(done < end, "the read went in during the blit");
-        // refused three even CCKs, the 68000 gets the fourth
-        assert_eq!(causes.iter().filter(|&&c| c == BLITTER).count(), 3 * 2, "three even CCKs of two ticks");
-        let (done, causes, end) = read_during_a_blit(true);
-        assert!(causes.contains(&BLITTER));
-        assert_eq!(done, end, "blitter nasty: the blit had ended when the read went in");
-        assert!(causes.len() >= 2 * 21 - 1, "it waited through the 21 CCKs of the blit: {} ticks", causes.len());
+        let blitter = |causes: &[&str]| causes.iter().filter(|&&c| c == BLITTER).count();
+        let (reads, end) = reads_during_a_blit(false);
+        assert!(reads.len() > 3, "the 68000 reads during the blit: {reads:?}");
+        // the first read: refused one CCK, it gets the next, the first word's idle D (free)
+        assert_eq!(blitter(&reads[0].1), 1, "{reads:?}");
+        // then refused three CCKs, the 68000 gets the fourth
+        for (done, causes) in &reads[1..reads.len() - 1] {
+            assert!(*done <= end);
+            assert_eq!(blitter(causes), 3, "{reads:?}");
+        }
+        let (reads, end) = reads_during_a_blit(true);
+        assert_eq!(blitter(&reads[0].1), 1, "the first word's idle D is free even with BLTPRI");
+        assert_eq!(reads.len(), 2, "{reads:?}");
+        assert!(blitter(&reads[1].1) >= 19, "blitter nasty: it waited through the blit's CCKs: {reads:?}");
+        assert!(reads[1].0 >= end);
     }
 
     #[test]
@@ -1296,7 +1311,8 @@ mod tests {
         sys.paula.write_intena(0xC000 | 0x3FFF);
         sys.cia_a.icr = 1;
         sys.cia_a.mask = 1;
-        for c in 0..4 {
+        let n = crate::amiga::timing::IPL_DELAY as u64 + 2;
+        for c in 0..n {
             sys.cycle = c;
             sys.chipset(&mut Trace::default());
         }
@@ -1304,7 +1320,7 @@ mod tests {
         assert_eq!(sys.ipl(), 2);
         sys.cia_b.icr = 1;
         sys.cia_b.mask = 1;
-        for c in 4..8 {
+        for c in n..2 * n {
             sys.cycle = c;
             sys.chipset(&mut Trace::default());
         }

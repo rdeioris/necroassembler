@@ -23,8 +23,9 @@
 //! the pointer does not move. In the `Control` state that shifts the list: with the POS slot
 //! taken, the CTL slot reads the POS word as CTL, and the end-of-list check compares the stale
 //! POS of the last control fetch; with the CTL slot taken, the sprite stays in `Control` and the
-//! next line's POS slot reads the CTL word as POS. ESTIMATE: vAmiga (Task 24): the HRM says only
-//! that the sprite is lost; what the hardware fetches afterwards is this model's guess.
+//! next line's POS slot reads the CTL word as POS. ESTIMATE: the HRM says only that the sprite is
+//! lost; what the hardware fetches afterwards is this model's guess (unsettled: no program here
+//! starts the fetch that early).
 //! Agnus also sees the 68000's and the copper's writes to SPRxPOS and SPRxCTL, for VSTART and
 //! VSTOP.
 

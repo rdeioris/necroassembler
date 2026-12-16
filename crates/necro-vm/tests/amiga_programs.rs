@@ -116,6 +116,9 @@ fn bitplanes_5_and_6_slow_the_68000_and_1_to_4_do_not() {
     let ccks: Vec<u16> = (1..5).map(|i| word(2 * i)).collect();
     println!("64 chip reads, in colour clocks, with 0, 4, 5 and 6 low-res planes: {ccks:?}");
     assert_eq!(word(0), 0x600D, "check {} failed; colour clocks {ccks:?}", word(0));
+    // vAmiga v6.0b2 and FS-UAE 3.1.66 both give $024C $027D $02D4 $0365: the VM is a CCK off at 0
+    // planes and 2 at 6 (each run starts after an interrupt whose acknowledge syncs to the E clock)
+    assert_eq!(ccks, [0x024D, 0x027D, 0x02D4, 0x0367]);
 }
 
 #[test]
@@ -148,9 +151,11 @@ fn the_copper_writes_colour_0_at_its_waits_and_interrupts_once_a_frame() {
     let word = |at: usize| be16(&tl.m.sys.chip, 0x10000 + at);
     let vhpos: Vec<u16> = (0..3).map(|i| word(14 + 2 * i)).collect();
     println!("VHPOSR as the COPER handler starts, three frames: {vhpos:04X?}");
-    // ESTIMATE: vAmiga (Task 24): where the handler starts depends on the interrupt's delay to
-    // IPL, the E clock's phase for the acknowledge and the 68000's alignment with the CCKs
-    assert_eq!(vhpos, [0x805A, 0x805A, 0x8058]);
+    // where the handler starts depends on the interrupt's delay to IPL, the E clock's phase for
+    // the acknowledge and the 68000's alignment with the CCKs. vAmiga v6.0b2 gives $8058 three
+    // times (FS-UAE 3.1.66 $8056 $8055 $8055, MAME 0.276 $80A8 $80A5 $80A6): the VM agrees on the
+    // first; the second and third are its interrupt acknowledge's E-clock sync (timing::IPL_DELAY)
+    assert_eq!(vhpos, [0x8058, 0x8057, 0x8056]);
     let counts: Vec<u16> = (0..7).map(|i| word(2 + 2 * i)).collect();
     assert_eq!(word(0), 0x600D, "check {} failed; frames, COPERs, at each VBL: {counts:?}", word(0));
 }
@@ -163,6 +168,8 @@ fn the_blitter_copies_cuts_shifts_and_descends_and_shares_the_bus_by_bltpri() {
     println!("DMACONR polls until BBUSY cleared (64 x 32 words):");
     println!("  clear {polls}, clear with BLTPRI {nasty}, copy with BLTPRI {copy}");
     assert_eq!(word(0), 0x600D, "check {} failed; polls {polls}, {nasty}, {copy}", word(0));
+    // vAmiga v6.0b2: 259, 258, 1 (FS-UAE 3.1.66 258, 258, 1); the VM's first is one poll short
+    assert_eq!((polls, nasty, copy), (258, 258, 1));
 }
 
 #[test]
@@ -182,6 +189,10 @@ fn the_blitter_draws_a_star_in_every_octant_as_the_68000_does() {
     let (from, to) = (beam(word(10), word(12)), beam(word(14), word(16)));
     println!("the 16-line star took {} CCKs, from the first VHPOSR read to the last line's end", to - from);
     assert_eq!(word(0), 0x600D, "check {} failed; checksums {:08X} {:08X}", word(0), long(2), long(6));
+    // as long as in vAmiga v6.0b2, which reads $8000 $E35F before and $8001 $003A after: the VM
+    // starts 5 CCKs earlier (timing::CPU_START)
+    assert_eq!(to - from, 6546);
+    assert_eq!([word(10), word(12), word(14), word(16)], [0x8000, 0xE35A, 0x8001, 0x0035]);
 }
 
 /// Every program in tests/vm/amiga, together: each runs until it reports $600D without halting or
@@ -309,9 +320,10 @@ fn denise_draws_bars_ehb_ham_dual_playfield_and_a_copper_split_into_the_frame_bu
     assert_eq!(px(3, word(15), v0 + 40), 0x222, "dual: neither");
     assert_eq!(px(3, word(9), v0 + 100), 0xF80, "dual: both, PF1 in front");
     assert_eq!(px(3, word(9), v0 + 140), 0x08F, "dual: both, PF2 in front");
-    // 5: the copper's MOVE lands 4 CCKs after the WAIT's h $80: pixel $108 on line $80
-    assert_eq!(px(4, 0x107, 0x80), 0x00F, "split: before the write");
-    assert_eq!(px(4, 0x108, 0x80), 0xF00, "split: from the write");
+    // 5: the copper's MOVE lands 2 CCKs after the WAIT's h $80 (fetched at $80 and $82, as in
+    // vAmiga v6.0b2): pixel $104 on line $80
+    assert_eq!(px(4, 0x103, 0x80), 0x00F, "split: before the write");
+    assert_eq!(px(4, 0x104, 0x80), 0xF00, "split: from the write");
     assert_eq!(px(4, 0x50, 0x7F), 0x00F, "split: the line above");
     assert_eq!(px(4, 0x50, 0x81), 0xF00, "split: the line below");
     let hashes: Vec<u64> = scenes.iter().map(|s| fnv1a(s)).collect();
@@ -319,7 +331,7 @@ fn denise_draws_bars_ehb_ham_dual_playfield_and_a_copper_split_into_the_frame_bu
     // the samples above say where a changed hash went wrong
     assert_eq!(
         hashes,
-        [0x3628C0C4D623E0C5, 0x905FBD9CAC916F25, 0x2EE246079CCDB825, 0xDBBA8AD721D533A5, 0x64FF3AA688536D65]
+        [0x3628C0C4D623E0C5, 0x905FBD9CAC916F25, 0x2EE246079CCDB825, 0xDBBA8AD721D533A5, 0x8176BE78A5C08CE5]
     );
 }
 
@@ -331,9 +343,11 @@ fn sprites_show_in_a_row_attached_reused_and_behind_the_playfield_and_collide() 
     let clx: Vec<u16> = (1..4).map(|i| word(2 * i)).collect();
     println!("CLXDAT with CLXCON $00C3, with CLXCON 0, read again: {clx:04X?}");
     assert_eq!(word(0), 0x600D, "the program did not finish");
-    // $00C3: sprite 0 and sprite 2 over plane 1 (bits 1, 2), sprites 0 and 2 overlap (bit 9)
-    // 0: every group in the window with both playfields (bits 0-8), and bit 9
-    assert_eq!(clx, [0x0206, 0x03FF, 0]);
+    // bit 15 reads 1. $00C3: sprites 0 and 2 overlap (bit 9); sprite 0 and sprite 2 over plane 1
+    // do not count, as the even planes (ENBP2, MVBP2: plane 2 set) never match. 0: every group in
+    // the window with both playfields (bits 0-8), and bit 9. vAmiga v6.0b2's values (MAME 0.276
+    // gives $8206 $83FF $8000, its playfields apart; FS-UAE 3.1.66 $8200 $83FE $8000)
+    assert_eq!(clx, [0x8200, 0x83FF, 0x8000]);
     let frame = m.sys.denise.frame.bytes();
     // the colour of low-res pixel x (DIW units) on line v, from its first high-res column
     let px = |x: u16, v: u16| {

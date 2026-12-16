@@ -26,15 +26,17 @@
 //! (V8 = NOT V7). Outside it the border shows COLOR00. A colour register written in the middle of a
 //! line changes the pixels from the one Denise outputs on the tick of the write. Outside the window
 //! HAM's held colour is reset to COLOR00, so a line's first HAM pixel modifies COLOR00: a choice,
-//! which the HRM does not settle (Task 24 checks it against vAmiga).
+//! which the HRM does not settle (unsettled: denise.s's HAM scene is not on screen when the
+//! references take their screenshots).
 //!
 //! The low-res pixel counter is `2 * h + half`, in DIW units: a fetch unit starting at CCK s shows
-//! its first pixel at `2 * s + DDF_TO_PIXEL` (the HRM's formula; the exact pixel is an ESTIMATE).
+//! its first pixel at `2 * s + DDF_TO_PIXEL` (the HRM's formula; the exact pixel is an ESTIMATE,
+//! see `timing::DDF_TO_PIXEL`).
 //! The frame buffer `frame` holds FRAME_W x FRAME_H 12-bit colours (little-endian, two bytes a
 //! high-res pixel) from low-res pixel FRAME_X0 and line FRAME_Y0, two rows a line: with
 //! interlace (BPLCON0's LACE) a long frame fills each line's odd row and a short frame its even
-//! row (ESTIMATE: which field goes on which row; Task 24 settles it with a two-field interlace
-//! scene); without, a line fills both. A line ends at pixel $1C5 (h $E2, its second tick), so the
+//! row (ESTIMATE: which field goes on which row; unsettled: no program here shows an interlaced
+//! picture); without, a line fills both. A line ends at pixel $1C5 (h $E2, its second tick), so the
 //! buffer's last 6 low-res columns ($1C6-$1CB) are never drawn.
 //!
 //! Sprites (HRM, "Sprites"): eight, 16 low-res pixels wide, in any resolution. Denise sees only
@@ -42,7 +44,7 @@
 //! SPRxCTL, SPRxDATA and SPRxDATB, and Agnus decides the lines. A write to DATA arms the sprite,
 //! one to CTL disarms it. An armed sprite loads DATA and DATB into its shifters when the pixel
 //! counter reaches its HSTART (POS bits 7-0 as HSTART's bits 8-1, CTL bit 0 as bit 0, in low-res
-//! pixels) plus `SPRITE_TO_PIXEL` (an ESTIMATE), every line until it is disarmed, and shows 16
+//! pixels) plus `SPRITE_TO_PIXEL` (see there), every line until it is disarmed, and shows 16
 //! pixels, MSB first: DATA gives each pixel's bit 0, DATB its bit 1. Value 0 is transparent; 1-3
 //! are COLOR17-19 for sprites 0 and 1, 21-23 for 2 and 3, 25-27 for 4 and 5, 29-31 for 6 and 7.
 //! An odd sprite whose CTL has ATT (bit 7) is attached to the even one before it: the pair's four
@@ -51,7 +53,8 @@
 //! Priorities: a lower-numbered sprite is in front of a higher one. BPLCON2's PF1P (bits 2-0) and
 //! PF2P (bits 5-3) put each playfield behind that many sprite pairs (0: in front of every sprite,
 //! 4: behind all; 5-7 act as 4 here, an ESTIMATE); a playfield's pixel of colour 0 is
-//! transparent. A single playfield takes PF2P (an ESTIMATE: the HRM leaves it open; Task 24).
+//! transparent. A single playfield takes PF2P (an ESTIMATE: the HRM leaves it open; unsettled:
+//! sprites.s, whose picture matches vAmiga v6.0b2's, sets PF1P and PF2P alike).
 //! Sprites show only inside the display window: the HRM's ECS chapter adds BPLCON3's BRDRSPRT
 //! precisely so that sprites can show in the border, outside the window, which the original
 //! Denise cannot do.
@@ -61,11 +64,15 @@
 //! enables has the value of its MVBP1-6 bit (bits 5-0); with no plane enabled it always matches.
 //! The odd planes are one playfield, the even planes the other, in either mode. A sprite group is
 //! the even sprite, and the odd one too if CLXCON's ENSP1/3/5/7 (bits 12-15) includes it. Bit 0:
-//! the odd and even planes match together; bits 1-4: the odd planes and group 0, 2, 4, 6; bits
-//! 5-8: the even planes and each group; bits 9-14: groups 0-2, 0-4, 0-6, 2-4, 2-6, 4-6. Denise
-//! checks collisions inside the display window only (an ESTIMATE; Task 24). CLXDAT's bit 15 reads
-//! 0: the HRM lists it as "not used". ESTIMATE: vAmiga (Task 24): it is commonly reported to read
-//! 1 on the OCS Denise.
+//! the odd and even planes match together; bits 1-4: the odd planes and group 0, 2, 4, 6, where
+//! the even planes must match too; bits 5-8: the even planes and each group; bits 9-14: groups
+//! 0-2, 0-4, 0-6, 2-4, 2-6, 4-6. That the odd planes' bits need the even planes' match is not
+//! the HRM's (which has each playfield on its own, as MAME 0.276 does): it matches vAmiga v6.0b2
+//! and FS-UAE 3.1.66, which agree on five CLXCON settings over one plane ($0041, $0042, $0081,
+//! $0082, $00C3), where a sprite over the odd planes with no odd plane enabled, or with the even
+//! ones never matching, collides with nothing. Denise checks collisions inside the display window
+//! only (an ESTIMATE; no reference shows otherwise). CLXDAT's bit 15 reads 1 (the HRM lists it as
+//! "not used"): ESTIMATE, matches vAmiga v6.0b2, MAME 0.276 and FS-UAE 3.1.66.
 
 use super::timing::{BPLDAT_TO_PIXEL, FRAME_H, FRAME_LINES, FRAME_LORES, FRAME_W, FRAME_X0, FRAME_Y0, SPRITE_TO_PIXEL};
 use crate::{Component, PagedMem, Reader, Writer};
@@ -188,10 +195,10 @@ impl Denise {
         self.spr_armed = self.spr_armed & !(1 << n) | (s.armed as u8) << n;
     }
 
-    /// A CLXDAT read: the collisions since the last read, which it clears. Bit 15 reads 0 (the
-    /// HRM: "not used"). ESTIMATE: vAmiga (Task 24): it is commonly reported to read 1 on OCS.
+    /// A CLXDAT read: the collisions since the last read, which it clears. Bit 15, "not used" in
+    /// the HRM, reads 1: ESTIMATE, matches vAmiga v6.0b2 (and MAME 0.276 and FS-UAE 3.1.66).
     pub fn clxdat(&mut self) -> u16 {
-        std::mem::take(&mut self.clx)
+        std::mem::take(&mut self.clx) | 0x8000
     }
 
     /// The sprites' pixels at counter `x`: sprite n's 2-bit value in bits 2n+1-2n. An armed
@@ -274,12 +281,13 @@ impl Denise {
             return;
         }
         let (o0, e0) = self.planes_match(i0);
+        // the odd planes collide with a sprite only where the even planes match too (vAmiga)
         let (odd, even) = if i1 == i0 {
-            (o0, e0)
+            (o0 && e0, e0)
         } else {
             let (o1, e1) = self.planes_match(i1);
             self.clx |= (o1 && e1) as u16;
-            (o0 || o1, e0 || e1)
+            (o0 && e0 || o1 && e1, e0 || e1)
         };
         self.clx |= (o0 && e0) as u16;
         if spr == 0 {
@@ -327,7 +335,7 @@ impl Denise {
 
     /// The planes the mode shows: BPU, at most 6 in low-res and 4 in high-res.
     // ESTIMATE: BPU 7 is undocumented in the HRM; treated as 6 here and in Agnus; it is commonly
-    // reported as a 4-plane fetch with a 6-plane display (Task 24 checks it against vAmiga)
+    // reported as a 4-plane fetch with a 6-plane display (unsettled: no program here sets it)
     fn planes(&self) -> u8 {
         let bpu = (self.bplcon0 >> 12 & 7) as u8;
         bpu.min(if self.bplcon0 & bplcon0::HIRES != 0 { 4 } else { 6 })
@@ -419,7 +427,7 @@ impl Denise {
             return;
         }
         let (y, col) = ((v - FRAME_Y0) as usize * 2, (x - FRAME_X0) as usize * 2);
-        // ESTIMATE (Task 24, a two-field interlace scene): the long frame is the odd row
+        // ESTIMATE, unsettled (no interlaced picture here): the long frame is the odd row
         let rows = match (self.bplcon0 & bplcon0::LACE != 0, lof) {
             (true, true) => 1..2,
             (true, false) => 0..1,
@@ -846,30 +854,37 @@ mod tests {
             d.clxdat()
         };
         sprite(&mut d, 0, s, 0x8000, 0);
-        assert_eq!(run(&mut d, [0x8000, 0, 0, 0, 0, 0]), 1 << 1, "sprite 0 and the odd planes");
-        assert_eq!(d.clxdat(), 0, "the read cleared it");
+        assert_eq!(run(&mut d, [0x8000, 0, 0, 0, 0, 0]), 0x8000, "the odd planes alone: no collision (vAmiga)");
+        assert_eq!(d.clxdat(), 0x8000, "the read cleared it; bit 15 reads 1");
+        d.clxcon = 0x0001 << 6 | 0x0001;
         sprite(&mut d, 0, s, 0x8000, 0);
-        assert_eq!(run(&mut d, [0x8000, 0x8000, 0, 0, 0, 0]), 1 | 1 << 1 | 1 << 5, "both playfields");
+        let both = 1 | 1 << 1 | 1 << 5;
+        assert_eq!(run(&mut d, [0x8000, 0, 0, 0, 0, 0]), 0x8000 | both, "ENBP1 only: the even planes always match");
+        d.clxcon = 0x0003 << 6 | 0x0003;
         sprite(&mut d, 0, s, 0x8000, 0);
-        assert_eq!(run(&mut d, [0x4000, 0, 0, 0, 0, 0]), 0, "no overlap");
-        // sprite 1 counts for group 0 only with ENSP1
+        assert_eq!(run(&mut d, [0x8000, 0x8000, 0, 0, 0, 0]), 0x8000 | both, "both playfields");
+        sprite(&mut d, 0, s, 0x8000, 0);
+        assert_eq!(run(&mut d, [0x4000, 0, 0, 0, 0, 0]), 0x8000, "no overlap");
+        // sprite 1 counts for group 0 only with ENSP1 (plane 1 alone matches both playfields: bit 0)
+        d.clxcon = 0x0001 << 6 | 0x0001;
+        d.write_sprite(0, 1, 0);
         sprite(&mut d, 1, s + 1, 0x8000, 0);
-        assert_eq!(run(&mut d, [0x4000, 0, 0, 0, 0, 0]), 0);
+        assert_eq!(run(&mut d, [0x4000, 0, 0, 0, 0, 0]), 0x8001);
         d.clxcon |= 1 << 12;
         sprite(&mut d, 1, s + 1, 0x8000, 0);
-        assert_eq!(run(&mut d, [0x4000, 0, 0, 0, 0, 0]), 1 << 1);
+        assert_eq!(run(&mut d, [0x4000, 0, 0, 0, 0, 0]), 0x8000 | both);
         // sprites 2 and 6 overlap: groups 1 and 3, CLXDAT bit 13
         d.clxcon = 0x0003 << 6 | 0x0003;
         sprite(&mut d, 2, s + 40, 0x8000, 0);
         sprite(&mut d, 6, s + 40, 0x8000, 0);
-        assert_eq!(run(&mut d, [0; 6]), 1 << 13);
+        assert_eq!(run(&mut d, [0; 6]), 0x8000 | 1 << 13);
         // no plane enabled: the playfields always match, even with no planes
         for n in 0..8 {
             d.write_sprite(n, 1, 0);
         }
         d.clxcon = 0;
         sprite(&mut d, 4, s + 40, 0x8000, 0);
-        assert_eq!(run(&mut d, [0; 6]), 1 | 1 << 3 | 1 << 7);
+        assert_eq!(run(&mut d, [0; 6]), 0x8000 | 1 | 1 << 3 | 1 << 7);
     }
 
     #[test]

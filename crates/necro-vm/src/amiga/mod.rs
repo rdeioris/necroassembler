@@ -135,7 +135,9 @@ impl Machine for Amiga {
         }
         self.sys.chipset(trace);
         self.sample = self.sys.paula.sample_tick();
-        self.cpu.tick(&mut self.sys, trace, c);
+        if c >= timing::CPU_START {
+            self.cpu.tick(&mut self.sys, trace, c);
+        }
         self.sys.trace_slot(trace);
         self.int_points(trace, c);
         if self.sys.happened.blit.is_some() {

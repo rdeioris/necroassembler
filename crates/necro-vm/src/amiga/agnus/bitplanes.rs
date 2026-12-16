@@ -13,9 +13,9 @@
 //! Each fetch reads the word at the plane's pointer and moves it on by 2; after the line's last
 //! fetch the odd planes' pointers add BPL1MOD and the even planes' BPL2MOD (signed).
 //!
-//! Not modelled yet (Task 24 checks them against vAmiga): the hardware's clamping of DDFSTRT and
-//! DDFSTOP to $18 and $D8, BPU or DDF changes in the middle of a line, and a fetch window that
-//! runs past the end of the line ($E2).
+//! Not modelled yet (no program here uses them, so no reference has decided them): the
+//! hardware's clamping of DDFSTRT and DDFSTOP to $18 and $D8, BPU or DDF changes in the middle of
+//! a line, and a fetch window that runs past the end of the line ($E2).
 
 use super::super::set_half;
 use super::super::timing::CHIP_MASK;
@@ -51,7 +51,7 @@ pub struct Bitplanes {
 impl Bitplanes {
     /// The planes this mode fetches: up to 6 in low-res, 4 in high-res.
     // ESTIMATE: BPU 7 is undocumented in the HRM; treated as 6 here and in Denise; it is commonly
-    // reported as a 4-plane fetch with a 6-plane display (Task 24 checks it against vAmiga)
+    // reported as a 4-plane fetch with a 6-plane display (unsettled: no program here sets it)
     fn planes(&self) -> u8 {
         self.bpu.min(if self.hires { 4 } else { 6 })
     }

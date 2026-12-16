@@ -1,6 +1,8 @@
-* The 68000's contention for the chip bus under bitplane DMA. Agnus gives the 68000 only
-* the even colour clocks no DMA channel takes: bitplanes 1-4 fetch on odd ones, so four
-* planes cost the 68000 nothing, while planes 5 and 6 take even ones and slow it down.
+* The 68000's contention for the chip bus under bitplane DMA. Agnus gives the 68000 the
+* colour clocks no DMA channel takes. The HRM has the 68000 on the even ones only, where
+* bitplanes 1-4 fetch on odd ones and would cost it nothing; but the 68000's bus cycles start
+* on any colour clock (an instruction's internal clocks move them by one), so four planes slow
+* it a little and five and six, which take even ones too, more (as vAmiga measures it).
 *
 * For 0, 4, 5 and 6 low-res planes (the standard 320 x 256 window, every plane pointing at
 * a cleared buffer) the program waits for line $40, runs 64 reads of chip RAM and stores
@@ -54,15 +56,16 @@ super	move.w	#$2700,sr
 	moveq	#6,d7
 	bsr.s	measure
 
-	moveq	#1,d6				1: four planes cost what none do
+	moveq	#1,d6				1: four planes cost more than none
 	move.w	res_planes0(a5),d0
 	cmp.w	res_planes4(a5),d0
-	bne.s	.report
+	bhs.s	.report
 	moveq	#2,d6				2: five planes cost more than four
 	move.w	res_planes4(a5),d0
 	cmp.w	res_planes5(a5),d0
 	bhs.s	.report
-	moveq	#3,d6				3: six planes cost more than four
+	moveq	#3,d6				3: six planes cost more than five
+	move.w	res_planes5(a5),d0
 	cmp.w	res_planes6(a5),d0
 	bhs.s	.report
 	move.w	#$600d,d6

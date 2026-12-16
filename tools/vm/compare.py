@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -308,18 +309,21 @@ def parse_args(argv=None):
     ap.add_argument("--necro", required=True)
     ap.add_argument("--vm", required=True)
     ap.add_argument("--frames", type=int, help="frames of time to run (default: 2 on the PlayStation, 8 on the Mega "
-                    "Drive, as far as KNOWN_GENESIS_TRACE_DIFFERENCES were counted)")
+                    "Drive, as far as KNOWN_GENESIS_TRACE_DIFFERENCES were counted, 98 on the Amiga: two of "
+                    "vAmiga's seconds, to which the Amiga's is rounded up)")
     ap.add_argument("--bios", help="OpenBIOS's openbios.bin (with openbios.sym next to it)")
     ap.add_argument("--wav", action="store_true", help="also record both sides' audio and report their correlation")
-    ap.add_argument("--target", choices=["psx", "genesis"], default="psx")
-    ap.add_argument("--picture", action="store_true", help="genesis: also compare MAME's picture with necro-vm's")
-    ap.add_argument("--out", help="genesis: where --picture writes its PNGs (default: next to nothing, a temporary "
-                    "directory)")
-    ap.add_argument("--keep", help="genesis: work in this directory and keep it (the ROM, the traces, the scripts)")
+    ap.add_argument("--target", choices=["psx", "genesis", "amiga"], default="psx")
+    ap.add_argument("--picture", action="store_true", help="genesis, amiga: also compare the references' pictures "
+                    "with necro-vm's")
+    ap.add_argument("--out", help="genesis, amiga: where --picture writes its PNGs (default: next to nothing, a "
+                    "temporary directory)")
+    ap.add_argument("--keep", help="genesis, amiga: work in this directory and keep it (the ROM, the traces, the "
+                    "scripts)")
     ap.add_argument("program")
     args = ap.parse_args(argv)
     if args.frames is None:
-        args.frames = GENESIS_FRAMES if args.target == "genesis" else 2
+        args.frames = {"genesis": GENESIS_FRAMES, "amiga": AMIGA_FRAMES}.get(args.target, 2)
     return args
 
 
@@ -327,6 +331,8 @@ def main():
     args = parse_args()
     if args.target == "genesis":
         sys.exit(genesis_main(args))
+    if args.target == "amiga":
+        sys.exit(amiga_main(args))
     strict_ram = "tests/vm/" in os.path.abspath(args.program).replace("\\", "/")
     frames = args.frames + (BOOT_FRAMES if args.bios else 0)
     with tempfile.TemporaryDirectory() as tmp:
@@ -962,6 +968,438 @@ def genesis_main(args):
                 png_write(os.path.join(out, "difference.png"), diff)
                 print(f"picture: {n} of {len(ours) * len(ours[0])} pixels differ from MAME's {w}x{h} snapshot "
                       f"(report only; PNGs in {out})")
+    return 0 if ok else 1
+
+
+# --- The Amiga 500 (--target amiga) ------------------------------------------------------------
+#
+#     python3 tools/vm/compare.py --target amiga --necro target/release/necro \
+#         --vm target/release/necro-vm [--frames 98] [--picture --out DIR] tests/vm/amiga/copper.s
+#
+# Assembles the program (`necro -t amiga`) and builds our stand-in Kickstart around it
+# (tests/emulator/support/amiga_boot.s, `necro -t 68000`), then runs it from power-on in necro-vm
+# (`necro-vm --target amiga`), in MAME (`a500 -bios kick13`, our ROM in the kick13 slot as
+# 315093-02.u2, as tools/emulator/run_tests.py does; tools/vm/amiga_mame.lua), in vAmiga v6.0b2
+# (VAHeadless with tools/vm/amiga_vamiga.retrosh: an A500 OCS PAL with 512 KB of chip RAM, its
+# collision detection on) and in FS-UAE 3.1.66 (an A500 with 512 KB of chip RAM under Xvfb,
+# tools/vm/amiga_fsuae.lua). No Kickstart is ever used: every emulator boots our ROM.
+#
+# vAmiga's script can only wait whole seconds of emulated time, 28,000,000 master clocks (7,000,000
+# 68000 clocks, 49.26 frames): --frames is rounded up to them, and necro-vm and MAME run exactly as
+# long; FS-UAE counts vertical blanks (the next whole frame). The programs must have finished and
+# parked by then. Compared: chip RAM, the result block at $10000 first (printed side by side), then
+# the whole 512 KB; the picture (--picture: the frame buffer, in low-res pixels and one row a line,
+# against each emulator's screenshot, at the offset where they agree best; FS-UAE's screenshot is
+# of the frame after the script's, vAmiga's and MAME's of the last); and MAME's instruction trace
+# from the reset PC (loops folded, as for the PlayStation; cycles reported, not compared). A chip
+# RAM difference fails for a tests/vm program, except in the KNOWN_*_DIFFERENCES; an example's are
+# reported. vAmiga is the reference the timing follows (its ESTIMATEs in crates/necro-vm/src/amiga
+# say "matches vAmiga v6.0b2"); where it and MAME disagree, FS-UAE is the third opinion.
+
+AMIGA_CPU_HZ = 7093790
+AMIGA_FRAME = 142102
+# vAmiga's RetroShell second: 28,000,000 master clocks, a quarter of them 68000 clocks
+VAMIGA_SECOND = 7000000
+AMIGA_FRAMES = 98
+AMIGA_RESULT = 0x10000
+AMIGA_RESULT_LEN = 48
+# the stacks: the ROM's supervisor stack below $80000 and the program's user stack below $7F000.
+# What an interrupt stacks there (its PC and SR) depends on the instruction it came at, which
+# depends on the emulator's timing: reported, never compared
+AMIGA_STACKS = (0x7E000, 0x80000)
+# Where each emulator's screenshot, in low-res pixels and one row a line (see `lores`), sits against
+# necro-vm's frame buffer (pixel $3C of line $1A at 0, 0): found with the full search on
+# examples/amiga/copper.s, whose bars and logo leave one answer (vAmiga with its viewport tracking
+# off, as amiga_vamiga.retrosh sets it). The comparison searches a few pixels around it, so a
+# picture placed a pixel or a line off shows as that offset. FS-UAE has none: it centres its
+# screenshot on the display window, so it is searched for everywhere.
+AMIGA_SHOT_OFFSETS = {"vAmiga": (-38, 0), "MAME": (80, -2), "FS-UAE": None}
+
+# Chip RAM where an emulator is known to differ from necro-vm, by program: (source file name,
+# ranges (end excluded), the number of 16-bit words that differ there, why and the reference that
+# decides it). Listed, not a failure; a different number of words is.
+# The result blocks are compared as tests/vm/amiga's programs store them (crates/necro-vm/tests/
+# amiga_programs.rs pins necro-vm's); MAME 0.276 has no chip-bus contention and its interrupts and
+# blitter take no time that matches, so its timing figures are not evidence (vAmiga v6.0b2 is the
+# reference, FS-UAE 3.1.66 the third opinion).
+def _every(start, count, step):
+    """`count` one-word ranges from `start`, `step` bytes apart."""
+    return [(start + k * step, start + k * step + 2) for k in range(count)]
+
+
+LINE_START = ("the beam the program first reads: necro-vm's 68000 starts 5 CCKs (one E period) before vAmiga's, "
+              "though the star takes as long (6,546 CCKs); unsettled: no E-clock phase tried moves necro-vm's start "
+              "(crates/necro-vm/src/amiga/timing.rs, CPU_START)")
+COPER_ACK = ("the COPER handler's second and third start: necro-vm syncs the interrupt acknowledge to the E clock, "
+             "so it starts a CCK or two later in some frames; vAmiga v6.0b2 has $8058 every time, FS-UAE 3.1.66 "
+             "$8056 $8055 $8055 (unsettled: no reference agrees with another)")
+CONTENTION = ("64 chip reads with 0 and 6 planes take a CCK and two more than in vAmiga v6.0b2 and FS-UAE 3.1.66 "
+              "($024C, $0365): each run starts after the vertical blank's interrupt, whose acknowledge necro-vm syncs "
+              "to the E clock, so the 68000's phase against the CCKs differs; 4 and 5 planes match")
+POTGOR = ("POTGOR with nothing connected: necro-vm and MAME 0.276 read $5500 (the HRM: the pot pins' data bits read "
+          "the pins, pulled up), vAmiga v6.0b2 $0000, FS-UAE 3.1.66 $0000 then $0500; the HRM is followed")
+KNOWN_VAMIGA_DIFFERENCES = [
+    ("blitter.s", [(0x10002, 0x10004)], 1,
+     "DMACONR polls until a 64 x 32 clear ends: 259 in vAmiga v6.0b2, 258 in necro-vm and FS-UAE 3.1.66 "
+     "(unsettled: the third opinion sides with necro-vm)"),
+    ("blitter_line.s", [(0x1000C, 0x1000E), (0x10010, 0x10012)], 2, LINE_START),
+    ("copper.s", [(0x10010, 0x10014)], 2, COPER_ACK),
+    ("cpu_contention.s", [(0x10002, 0x10004), (0x10008, 0x1000A)], 2, CONTENTION),
+    ("input.s", _every(0x1000A, 16, 8), 16, POTGOR),
+]
+KNOWN_MAME_AMIGA_DIFFERENCES = [
+    ("blitter.s", [(0x10000, 0x10008)], 4,
+     "MAME 0.276 fails check 11: its blitter's BBUSY and BLTPRI timing (vAmiga v6.0b2 and FS-UAE 3.1.66 pass)"),
+    ("blitter_line.s", [(0x1000A, 0x10012)], 4,
+     "the beam the program reads: MAME 0.276 reads VPOSR's LOF clear and its own beam position"),
+    ("copper.s", [(0x1000E, 0x10014)], 3, "the COPER handler starts at $80A8 $80A5 $80A6 in MAME 0.276: its "
+     "interrupts are late (vAmiga v6.0b2: $8058)"),
+    ("cpu_contention.s", [(0x10000, 0x1000A)], 5,
+     "MAME 0.276 has no chip-bus contention: every count is $01EB and check 1 fails"),
+    ("input.s", _every(0x10008, 16, 8), 16,
+     "CIA-A's port A with nothing pressed: MAME 0.276 reads $DA, necro-vm and vAmiga v6.0b2 $FE"),
+    ("sprites.s", [(0x10002, 0x10004)], 1,
+     "CLXDAT with CLXCON $00C3: MAME 0.276 counts each playfield on its own ($8206); vAmiga v6.0b2 and FS-UAE "
+     "3.1.66 have the odd planes' sprite collisions need the even planes' match too ($8200)"),
+]
+KNOWN_FSUAE_DIFFERENCES = [
+    ("blitter_line.s", [(0x1000A, 0x10012)], 4,
+     "the beam the program reads: FS-UAE 3.1.66 reads VPOSR as 0 here (vAmiga v6.0b2 is followed)"),
+    ("copper.s", [(0x1000E, 0x10014)], 3, COPER_ACK),
+    ("cpu_contention.s", [(0x10002, 0x10004), (0x10008, 0x1000A)], 2, CONTENTION),
+    ("input.s", _every(0x10008, 16, 8) + _every(0x1000A, 16, 8), 32,
+     "CIA-A's port A reads $E2 in FS-UAE 3.1.66 ($FE in necro-vm and vAmiga v6.0b2); " + POTGOR),
+    ("sprites.s", [(0x10004, 0x10006)], 1,
+     "CLXDAT with CLXCON 0: FS-UAE 3.1.66 leaves bit 0 clear ($83FE); vAmiga v6.0b2 and MAME 0.276 set it, as "
+     "the HRM's matching rule (no plane enabled: both playfields always match) does"),
+]
+# MAME traces known to part: (where, after folding loops; necro-vm's PC there; why).
+INTERRUPT_EARLY = "an interrupt comes an instruction earlier in necro-vm than in MAME 0.276, whose interrupts are late"
+KNOWN_AMIGA_TRACE_DIFFERENCES = {
+    ("MAME", "audio.s"): (107, 0x200CC, "the wait for AUD0's interrupts goes round once more in necro-vm: MAME "
+                                         "0.276's audio interrupts come at other times"),
+    ("MAME", "blitter.s"): (278, 0x201CC, "the DMACONR poll ends elsewhere: MAME 0.276's blitter timing "
+                                          "(it fails check 11)"),
+    ("MAME", "copper.s"): (77, 0x200D0, INTERRUPT_EARLY),
+    ("MAME", "cpu_contention.s"): (119, 0x2011E, INTERRUPT_EARLY),
+    ("MAME", "denise.s"): (19420, 0x201F8, INTERRUPT_EARLY),
+}
+
+
+def amiga_seconds(frames):
+    """vAmiga's whole seconds that cover `frames` frames."""
+    return max(1, -(-frames * AMIGA_FRAME // VAMIGA_SECOND))
+
+
+def parse_fsuae_chip(lines):
+    """Chip RAM from amiga_fsuae.lua's "CHIP <address> <bytes>" lines (decimal; anything before
+    "CHIP" on a line, such as a log prefix, is skipped), or None when a block is missing."""
+    chip = bytearray(0x80000)
+    seen = set()
+    for line in lines:
+        k = line.find("CHIP ")
+        if k < 0:
+            continue
+        f = line[k + 5:].split()
+        try:
+            base, data = int(f[0]), [int(x) for x in f[1:65]]
+        except ValueError:
+            continue
+        if len(data) == 64 and 0 <= base < len(chip):
+            chip[base:base + 64] = bytes(data)
+            seen.add(base)
+    return bytes(chip) if len(seen) == 0x80000 // 64 else None
+
+
+def amiga_frame_rows(fb):
+    """necro-vm's frame buffer (800x572 little-endian 12-bit colours, two columns a low-res pixel
+    and two rows a line) as 400x286 low-res rows of (r, g, b), each component 0-15 times 17."""
+    rows = []
+    for y in range(0, 572, 2):
+        row = []
+        for x in range(0, 800, 2):
+            p = fb[(y * 800 + x) * 2] | fb[(y * 800 + x) * 2 + 1] << 8
+            row.append(((p >> 8 & 15) * 17, (p >> 4 & 15) * 17, (p & 15) * 17))
+        rows.append(row)
+    return rows
+
+
+def lores(rows):
+    """A screenshot as low-res pixels and one row a line: every other column of one wider than
+    600 (high-res), every other row of one taller than 400 (two rows a line)."""
+    if len(rows) > 400:
+        rows = rows[::2]
+    if len(rows[0]) > 600:
+        rows = [r[::2] for r in rows]
+    return rows
+
+
+def raw_rgb(path, w):
+    """vAmiga's `screenshot save` .raw: RGB24 rows `w` pixels wide."""
+    data = open(path, "rb").read()
+    return [[tuple(data[(y * w + x) * 3:(y * w + x) * 3 + 3]) for x in range(w)] for y in range(len(data) // (w * 3))]
+
+
+def best_offset(ours, theirs, near=None, reach=6):
+    """The offset (dx, dy) of `theirs` against `ours` at which the most pixels agree, each of our
+    colours paired with the one of theirs it meets most (as compare_pictures; palettes differ).
+    Searched within `reach` of `near` (each emulator's screenshot sits at a fixed place: see
+    AMIGA_SHOT_OFFSETS), or everywhere, coarsely first, without it. Returns (differing pixels, dx,
+    dy, overlap in pixels, difference image, theirs cropped to ours)."""
+    def score(dx, dy, s):
+        pairs = collections.Counter()
+        for y in range(0, len(ours), s):
+            ty = y + dy
+            if not 0 <= ty < len(theirs):
+                continue
+            ra, rb = ours[y], theirs[ty]
+            for x in range(0, len(ra), s):
+                tx = x + dx
+                if 0 <= tx < len(rb):
+                    pairs[ra[x], rb[tx]] += 1
+        match, taken, same = {}, set(), 0
+        for (pa, pb), n in pairs.most_common():
+            if pa not in match and pb not in taken:
+                match[pa] = pb
+                taken.add(pb)
+                same += n
+        return sum(pairs.values()) - same, sum(pairs.values())
+
+    h, w = len(ours), len(ours[0])
+    th, tw = len(theirs), len(theirs[0])
+    if near is None:
+        coarse = []
+        for dy in range(-h // 3, th - 2 * h // 3 + 1, 8):
+            for dx in range(-w // 3, tw - 2 * w // 3 + 1, 8):
+                bad, n = score(dx, dy, 8)
+                if n:
+                    coarse.append((bad / n, dx, dy))
+        near = min(coarse)[1:]
+        reach = 8
+    best = None
+    for dy in range(near[1] - reach, near[1] + reach + 1):
+        for dx in range(near[0] - reach, near[0] + reach + 1):
+            bad, n = score(dx, dy, 2)
+            if n and (best is None or bad / n < best[0]):
+                best = (bad / n, dx, dy)
+    best = None if best is None else min(((score(dx, dy, 1), dx, dy) for dy in range(best[2] - 1, best[2] + 2)
+                                          for dx in range(best[1] - 1, best[1] + 2)),
+                                         key=lambda b: (b[0][0] / max(b[0][1], 1), -b[0][1]))
+    (bad, n), dx, dy = best
+    crop = [[theirs[y + dy][x + dx] if 0 <= y + dy < th and 0 <= x + dx < tw else (0, 0, 0) for x in range(w)]
+            for y in range(h)]
+    _, diff = compare_pictures(ours, crop)
+    return bad, dx, dy, n, diff, crop
+
+
+def autovectors(chip):
+    """The handlers of interrupt levels 1-7, from the vector table ($64-$7F) in chip RAM."""
+    return {int.from_bytes(chip[a:a + 4], "big") & 0xFFFFFF for a in range(0x64, 0x80, 4)}
+
+
+def drop_replaced_68k(mame, vectors):
+    """As drop_replaced, for the 68000: MAME logs the instruction an interrupt replaces (or the one
+    after a STOP the interrupt ends) before the handler's first; necro-vm lists only instructions
+    that finish. Drops MAME's entries followed by an interrupt handler's first instruction."""
+    return [e for k, e in enumerate(mame) if k + 1 == len(mame) or mame[k + 1][1] not in vectors]
+
+
+def amiga_block(chip):
+    """The result block's words, in hex."""
+    return " ".join(chip[AMIGA_RESULT + i:AMIGA_RESULT + i + 2].hex().upper() for i in range(0, AMIGA_RESULT_LEN, 2))
+
+
+def compare_chip(name, program, ours, theirs, known, strict):
+    """Compares chip RAM; prints the differences; returns False on an unexcused one when strict."""
+    if theirs is None:
+        print(f"{name}: no chip RAM")
+        return not strict
+    diffs = word_differences(ours, theirs)
+    stacks = [i for i in diffs if AMIGA_STACKS[0] <= i < AMIGA_STACKS[1]]
+    diffs = [i for i in diffs if not AMIGA_STACKS[0] <= i < AMIGA_STACKS[1]]
+    if stacks:
+        print(f"{name}: {len(stacks)} words differ in the stacks ({AMIGA_STACKS[0]:06X}-{AMIGA_STACKS[1]:06X}; "
+              "not compared)")
+    entries = [(ranges, count, why) for p, ranges, count, why in known if p == program]
+    diffs, ok = known_words(diffs, entries, 0, f"{name}: known difference (not a failure)",
+                            f"{name}: known difference changed")
+    if diffs:
+        print(f"{name}: chip RAM differs in {len(diffs)} words: " + ", ".join(
+            f"{i:06X} {ours[i:i + 2].hex().upper()}/{theirs[i:i + 2].hex().upper()}" for i in diffs[:8]))
+        ok = ok and not strict
+    else:
+        print(f"{name}: chip RAM matches")
+    return ok
+
+
+def run_fsuae(rom, frames, tmp, picture):
+    """Runs FS-UAE under Xvfb until amiga_fsuae.lua says it is done; returns (chip RAM or None,
+    the screenshot's path or None, the log's tail)."""
+    d = os.path.join(tmp, "fsuae")
+    shots = os.path.join(d, "shots")
+    os.makedirs(shots, exist_ok=True)
+    lua = os.path.join(d, "check.lua")
+    open(lua, "w").write(open(os.path.join(HERE, "amiga_fsuae.lua")).read().replace("{FRAMES}", str(frames)))
+    cfg = os.path.join(d, "necro.fs-uae")
+    open(cfg, "w").write("\n".join([
+        "[fs-uae]", "amiga_model = A500", f"kickstart_file = {rom}", "chip_memory = 512", "slow_memory = 0",
+        f"screenshots_output_dir = {shots}", "screenshots_output_prefix = fsuae", f"base_dir = {d}/base",
+        "fullscreen = 0", "uae_sound_output = none", f"uae_lua = {lua}", ""]))
+    with socket_free_display() as display:
+        env = dict(os.environ, DISPLAY=display, SDL_AUDIODRIVER="dummy", HOME=d)
+        xvfb = subprocess.Popen(["Xvfb", display, "-screen", "0", "1280x1024x24"], stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        try:
+            time.sleep(1)
+            p = subprocess.Popen(["fs-uae", "--stdout", cfg], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 env=env, text=True, errors="replace")
+            lines, done, deadline = [], False, time.time() + 120 + frames
+            try:
+                for line in p.stdout:
+                    lines.append(line)
+                    if "NECRO DONE" in line:
+                        done = True
+                        break
+                    if time.time() > deadline:
+                        break
+                shot = None
+                if done and picture:
+                    # no window manager runs: the window is given the focus, not activated
+                    win = subprocess.run(["xdotool", "search", "--sync", "--name", "FS-UAE"], env=env,
+                                         capture_output=True, text=True, timeout=30).stdout.split()
+                    if win:
+                        for keys in (["windowfocus", "--sync", win[0]], ["keydown", "F12"], ["key", "s"],
+                                     ["keyup", "F12"]):
+                            subprocess.run(["xdotool", *keys], env=env, capture_output=True, timeout=30)
+                            time.sleep(0.3)
+                    for _ in range(50):
+                        found = [f for f in os.listdir(shots) if "-full-" in f and f.endswith(".png")]
+                        if found:
+                            time.sleep(0.5)
+                            shot = os.path.join(shots, sorted(found)[0])
+                            break
+                        time.sleep(0.2)
+            finally:
+                p.kill()
+                p.wait()
+        finally:
+            xvfb.kill()
+            xvfb.wait()
+    chip = parse_fsuae_chip(lines) if done else None
+    tail = "".join(l for l in lines if "CHIP " not in l)[-1500:]
+    return chip, shot, tail
+
+
+@contextlib.contextmanager
+def socket_free_display():
+    """An X display number no server is using (no /tmp/.X<n>-lock)."""
+    n = 90
+    while os.path.exists(f"/tmp/.X{n}-lock"):
+        n += 1
+    yield f":{n}"
+
+
+def amiga_main(args):
+    program = os.path.basename(args.program)
+    strict = "tests/vm/" in os.path.abspath(args.program).replace("\\", "/")
+    seconds = amiga_seconds(args.frames)
+    cycles = seconds * VAMIGA_SECOND
+    frames = -(-cycles // AMIGA_FRAME)
+    print(f"running {seconds} s of vAmiga's time: {cycles} 68000 clocks ({cycles / AMIGA_FRAME:.2f} frames; "
+          f"FS-UAE {frames} frames)")
+    if args.keep:
+        os.makedirs(args.keep, exist_ok=True)
+    with (contextlib.nullcontext(args.keep) if args.keep else tempfile.TemporaryDirectory()) as tmp:
+        tmp = os.path.abspath(tmp)
+        exe, rom = os.path.join(tmp, "program.exe"), os.path.join(tmp, "rom.bin")
+        run([os.path.abspath(args.necro), "-t", "amiga", "-o", exe, args.program])
+        run([os.path.abspath(args.necro), "-t", "68000", "-I", tmp, "-o", rom,
+             os.path.join(ROOT, "tests", "emulator", "support", "amiga_boot.s")])
+        data = open(rom, "rb").read()
+        entry = int.from_bytes(data[4:8], "big")
+
+        vm_dir, vm_trace = os.path.join(tmp, "vm"), os.path.join(tmp, "vm.txt")
+        r = run([os.path.abspath(args.vm), "--target", "amiga", rom, "--cycles", str(cycles),
+                 "--trace", vm_trace, "--dump", vm_dir])
+        if r.stderr:
+            print(r.stderr.strip())
+        vm = parse_vm_trace(open(vm_trace).read().splitlines())
+        ours = open(os.path.join(vm_dir, "chip.bin"), "rb").read()
+
+        # MAME: our ROM as kick13's, empty ROMs for the keyboard's controller
+        roms, mame_dir = os.path.join(tmp, "roms"), os.path.join(tmp, "mame")
+        for d in ("a500", "a500kbd_us", mame_dir):
+            os.makedirs(os.path.join(roms, d) if d != mame_dir else d, exist_ok=True)
+        shutil.copy(rom, os.path.join(roms, "a500", "315093-02.u2"))
+        for d in ("a500", "a500kbd_us"):
+            open(os.path.join(roms, d, "6570-036"), "wb").write(bytes(2048))
+        mame_trace, snap = os.path.join(tmp, "mame.txt"), os.path.join(tmp, "snap")
+        lua = os.path.join(tmp, "amiga.lua")
+        script = open(os.path.join(HERE, "amiga_mame.lua")).read()
+        open(lua, "w").write(script.replace("{ENTRY}", f"{entry:X}").replace("{TRACE}", mame_trace)
+                             .replace("{CLOCK}", str(AMIGA_CPU_HZ)).replace("{OUT}", mame_dir)
+                             .replace("{CYCLES}", str(cycles)).replace("{SNAPSHOT}", "true" if args.picture else "false"))
+        subprocess.run(["mame", "a500", "-bios", "kick13", "-rompath", roms, "-debug", "-debugger", "none",
+                        "-video", "none", "-sound", "none", "-nothrottle", "-skip_gameinfo", "-seconds_to_run",
+                        str(seconds + 30), "-snapshot_directory", snap, "-autoboot_script", lua],
+                       capture_output=True, text=True, timeout=1800)
+        mame = parse_genesis_mame_trace(open(mame_trace).read().splitlines()) if os.path.exists(mame_trace) else []
+        p = os.path.join(mame_dir, "chip.bin")
+        mame_chip = open(p, "rb").read() if os.path.exists(p) else None
+
+        # vAmiga
+        va_dir = os.path.join(tmp, "vamiga")
+        os.makedirs(va_dir, exist_ok=True)
+        va_script = os.path.join(va_dir, "run.retrosh")
+        open(va_script, "w").write(open(os.path.join(HERE, "amiga_vamiga.retrosh")).read()
+                                   .replace("{ROM}", rom).replace("{SECONDS}", str(seconds)).replace("{OUT}", va_dir))
+        r = subprocess.run(["VAHeadless", va_script], capture_output=True, text=True, timeout=600)
+        p = os.path.join(va_dir, "chip.bin")
+        va_chip = open(p, "rb").read() if os.path.exists(p) else None
+        if va_chip is None:
+            print("vAmiga: no chip RAM; its output:\n" + (r.stdout + r.stderr)[-1500:])
+
+        # FS-UAE
+        fs_chip, fs_shot, fs_log = run_fsuae(rom, frames, tmp, args.picture)
+        if fs_chip is None:
+            print("FS-UAE: no chip RAM; its output:\n" + fs_log)
+
+        print("result block at $010000:")
+        for name, chip in (("necro-vm", ours), ("vAmiga", va_chip), ("MAME", mame_chip), ("FS-UAE", fs_chip)):
+            print(f"  {name:9} {amiga_block(chip) if chip else '(none)'}")
+
+        ok = True
+        ok &= compare_chip("vAmiga", program, ours, va_chip, KNOWN_VAMIGA_DIFFERENCES, strict)
+        ok &= compare_chip("MAME", program, ours, mame_chip, KNOWN_MAME_AMIGA_DIFFERENCES, strict)
+        ok &= compare_chip("FS-UAE", program, ours, fs_chip, KNOWN_FSUAE_DIFFERENCES, strict)
+        if not mame:
+            print("MAME wrote no trace: check tools/vm/amiga_mame.lua with `mame a500 -bios kick13 -debug`")
+            ok = False
+        else:
+            mame = drop_replaced_68k(mame, autovectors(ours))
+            ok &= trace_ok("MAME", program, compare_traces("MAME", vm, mame), strict, KNOWN_AMIGA_TRACE_DIFFERENCES)
+
+        if args.picture:
+            out = args.out or tmp
+            os.makedirs(out, exist_ok=True)
+            mine = amiga_frame_rows(open(os.path.join(vm_dir, "frame.bin"), "rb").read())
+            png_write(os.path.join(out, "necro-vm.png"), mine)
+            shots = sorted(os.path.join(dp, f) for dp, _, fs in os.walk(snap) for f in fs if f.endswith(".png"))
+            pictures = [("vAmiga", lambda: raw_rgb(os.path.join(va_dir, "shot.raw"), 716),
+                         os.path.exists(os.path.join(va_dir, "shot.raw"))),
+                        ("MAME", lambda: png_read(shots[-1])[2], bool(shots)),
+                        ("FS-UAE", lambda: png_read(fs_shot)[2], bool(fs_shot))]
+            for name, load, there in pictures:
+                if not there:
+                    print(f"picture: {name} took no screenshot")
+                    continue
+                theirs = lores(load())
+                bad, dx, dy, n, diff, crop = best_offset(mine, theirs, AMIGA_SHOT_OFFSETS[name])
+                tag = name.lower().replace("-", "")
+                png_write(os.path.join(out, f"{tag}.png"), crop)
+                png_write(os.path.join(out, f"{tag}-difference.png"), diff)
+                print(f"picture: {bad} of {n} pixels differ from {name}'s ({len(theirs[0])}x{len(theirs)} low-res, "
+                      f"at offset {dx},{dy}; report only; PNGs in {out})")
     return 0 if ok else 1
 
 
