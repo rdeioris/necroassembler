@@ -213,7 +213,7 @@ function colour(text) {
 
 function listing(r) {
   const rows = lineCycles.slice(0, 5000).map((c, i) => {
-    const b = Array.from(r.bytes.subarray(c.offset, c.offset + Math.min(c.length, 6)), (x) => x.toString(16).padStart(2, "0")).join(" ") + (c.length > 6 ? " …" : "");
+    const b = Array.from(r.bytes.subarray(c.offset, c.offset + Math.min(c.length, 6)), (x) => x.toString(16).padStart(2, "0")).join(" ") + (c.length > 6 && c.offset + 6 < r.bytes.length ? " …" : "");
     return `<span class="row" data-i="${i}"><span class="addr">${c.address.toString(16).toUpperCase().padStart(6, "0")}</span>  ${b.padEnd(19)} <span class="cyc">${esc(c.cycles).padEnd(12)}</span> ${colour(c.text)}</span>`;
   });
   if (lineCycles.length > 5000) rows.push(`<span class="addr">… ${lineCycles.length - 5000} more lines</span>`);

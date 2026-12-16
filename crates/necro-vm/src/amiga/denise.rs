@@ -109,6 +109,9 @@ impl Sprite {
     }
 }
 
+/// CLXDAT's bit 15, "not used" in the HRM, which reads 1.
+const CLXDAT_UNUSED: u16 = 0x8000;
+
 /// CLXDAT's bits 9-14: the sprite groups that collide with each other.
 const GROUP_PAIRS: [(u16, u16); 6] = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
 
@@ -195,10 +198,17 @@ impl Denise {
         self.spr_armed = self.spr_armed & !(1 << n) | (s.armed as u8) << n;
     }
 
-    /// A CLXDAT read: the collisions since the last read, which it clears. Bit 15, "not used" in
-    /// the HRM, reads 1: ESTIMATE, matches vAmiga v6.0b2 (and MAME 0.276 and FS-UAE 3.1.66).
+    /// A CLXDAT read: the collisions since the last read, which it clears.
     pub fn clxdat(&mut self) -> u16 {
-        std::mem::take(&mut self.clx) | 0x8000
+        let value = self.clxdat_peek();
+        self.clx = 0;
+        value
+    }
+
+    /// CLXDAT's value without clearing it (the debugger's view). Bit 15, "not used" in the HRM,
+    /// reads 1: ESTIMATE, matches vAmiga v6.0b2 (and MAME 0.276 and FS-UAE 3.1.66).
+    pub fn clxdat_peek(&self) -> u16 {
+        self.clx | CLXDAT_UNUSED
     }
 
     /// The sprites' pixels at counter `x`: sprite n's 2-bit value in bits 2n+1-2n. An armed

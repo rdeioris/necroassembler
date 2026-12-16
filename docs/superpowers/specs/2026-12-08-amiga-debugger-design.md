@@ -297,7 +297,7 @@ before the Mega Drive merge (`68k`, `bus`, `wait`, `exception`, `IRQ`, `slots`, 
 |---|---|
 | `68k` | one run per instruction |
 | `bus` | each bus cycle with address, value, open bus and strobe flags |
-| `wait` | why the 68000 waits: the DMA owner, `E clock`, `even cycle` (the real cause, from `m68k::causes`) |
+| `wait` | why the 68000 waits: the DMA owner, `E clock`, `colour clock` (the real cause, from `m68k::causes`) |
 | `exception` | exceptions taken |
 | `IRQ` | Paula's sources requested and cleared, the level on IPL |
 | `slots` | each DMA colour clock's owner; the colour clocks the 68000 took or left free as one run per stretch ("CPU and free") |

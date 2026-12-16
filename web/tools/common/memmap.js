@@ -96,29 +96,26 @@ export function memoryMap(result, sources = {}, target = "") {
   const textOf = (e) => (linesOf[e.file] || [])[e.line - 1];
   const size = result.bytes.length;
 
-  // Amiga executables: each hunk has its own addresses, starting at 0. Entries are put in hunks
-  // by following the section directives in the source. Their offsets are already in the file;
-  // the lines of a bss hunk have no bytes there (their offset is the file's end) but keep their length.
+  // Amiga executables: each hunk has its own addresses, starting at 0. Each entry's hunk is the
+  // listing's own `section`; the section directives in the source only name the hunks. Their
+  // offsets are already in the file; the lines of a bss hunk have no bytes there (their offset is
+  // the file's end) but keep their length.
   const hunks = target === "amiga" ? parseHunks(result.bytes) : null;
   const all = result.listing.map((e) => ({ ...e, space: 0, foff: e.offset }));
   let spaces = null;
   if (hunks) {
     const names = [];
-    let space = 0;
     let emitted = false;
     for (const e of all) {
       const m = SECTION_RE.exec(textOf(e) || "");
       if (m) {
         const name = (m[1] || m[2]).toLowerCase();
         if (!names.length && emitted) names.push("");       // code before the first section: hunk 0
-        let i = names.indexOf(name);
-        if (i < 0) { names.push(name); i = names.length - 1; }
-        space = i;
+        if (!names.includes(name)) names.push(name);
       }
       if (e.length) emitted = true;
-      e.space = space;
-      const h = hunks[space];
-      e.foff = h && h.data >= 0 ? e.offset : -1;
+      e.space = e.section ?? 0;
+      e.foff = hunks[e.space]?.data >= 0 ? e.offset : -1;
     }
     spaces = hunks.map((h, i) => ({ name: `hunk ${i} (${h.type}${names[i] ? ", " + names[i] : ""})`, type: h.type }));
   }

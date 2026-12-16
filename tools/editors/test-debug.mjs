@@ -132,7 +132,7 @@ test("engine: a launch that does not assemble throws with the error's line", asy
 /** An engine whose Debugger.load hands `wrap` the real debugger, to spy on or break it. */
 function wrapped(wrap, describe = (d) => d) {
   const events = [];
-  const necro = { Debugger: { describe: (t) => JSON.stringify(describe(JSON.parse(host.necro.Debugger.describe(t)))), load: (...a) => wrap(host.necro.Debugger.load(...a)) } };
+  const necro = { Debugger: { describe: (t) => JSON.stringify(describe(JSON.parse(host.necro.Debugger.describe(t)))), load: (...a) => wrap(host.necro.Debugger.load(...a)), listing: (...a) => host.necro.Debugger.listing(...a) } };
   const s = new Session({ necro, prepare: host.prepare, emit: (event, body) => events.push({ event, body }) });
   return { s, events };
 }
@@ -583,6 +583,24 @@ test("engine: a seek during Step Over ends it, and is the only stop", async () =
   assertEqual(later.at(-1).reason, "goto");
   assertEqual(s.status().cycle, 7);
   assert(!later.some((x) => x.reason === "pause"), "no pause stop");
+});
+
+test("engine: an Amiga listing reaches the machine and the line map with the addresses the CPU sees", async () => {
+  // the Amiga has no VS Code description yet: borrow the PlayStation's to get past describe
+  const program = join(root, "examples", "amiga", "bounce.s");
+  let loaded;
+  const necro = { Debugger: {
+    describe: () => host.necro.Debugger.describe("psx"),
+    listing: (...a) => host.necro.Debugger.listing(...a),
+    load: (t, exe, listing, o) => { loaded = listing; return host.necro.Debugger.load(t, exe, listing, o); },
+  } };
+  const s = new Session({ necro, prepare: host.prepare, emit: () => {} });
+  await s.launch({ program, target: "amiga", stopOnEntry: true }).catch(() => {}); // the borrowed frames do not fit
+  const raw = host.prepare({ program, target: "amiga" }).listing.find((e) => e.length);
+  const first = loaded.find((e) => e.length);
+  assertEqual(raw.address, 0, "the assembler lists the hunk from 0");
+  assert(first.address >= 0x400, `loaded at the hunk's runtime address: ${first.address.toString(16)}`);
+  assertEqual(s.code.get(String(program).replace(/\\/g, "/").toLowerCase()).get(first.line), first.address, "the line map");
 });
 
 const failed = await runTests();

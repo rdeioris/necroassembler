@@ -28,6 +28,9 @@ pub const E_MIN_WAIT: u64 = 4;
 /// one E period off in copper.s's second and third checks ($8057, $8056 against vAmiga's $8058
 /// and $8058; MAME 0.276 gives $80A8 $80A5 $80A6, FS-UAE 3.1.66 $8056 $8055 $8055): the VM, MAME
 /// and FS-UAE sync the interrupt acknowledge to the E clock, vAmiga's positions do not move.
+/// The value is fitted to that single figure (copper.s's first COPER start) and absorbs the
+/// copper's earlier wake; the other interrupt latencies are unsettled (cpu_contention.s's VERTB
+/// start is 1-2 CCKs off vAmiga), so a later reference check may move it.
 pub const IPL_DELAY: u8 = 6;
 /// CCKs between a WAIT matching and the copper's next fetch: 0, the fetch is in the CCK that
 /// matches. ESTIMATE, matches vAmiga v6.0b2 (was 2): its DMA debugger shows the copper's fetches

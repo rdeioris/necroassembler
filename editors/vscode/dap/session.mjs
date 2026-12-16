@@ -41,9 +41,11 @@ export class Session {
   async launch(args) {
     const p = this.prepare(args);
     this.desc = JSON.parse(this.necro.Debugger.describe(p.target));
-    this.d = this.necro.Debugger.load(p.target, p.exe, p.listing, p.bios ? { bios: p.bios } : {});
+    // the addresses the CPU sees (an Amiga hunk's are relative to the hunk until it is loaded)
+    const listing = this.necro.Debugger.listing(p.target, p.exe, p.listing);
+    this.d = this.necro.Debugger.load(p.target, p.exe, listing, p.bios ? { bios: p.bios } : {});
     this.symbols = p.symbols || {};
-    for (const e of p.listing) {
+    for (const e of listing) {
       if (!e.length) continue;
       const f = norm(e.file);
       if (!this.code.has(f)) this.code.set(f, new Map());

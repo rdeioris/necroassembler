@@ -265,7 +265,7 @@ impl System {
         self.denise.tick(a.v, a.h, self.cycle % TICKS_PER_CCK != 0, a.lof);
         let (c, a) = (self.cycle, &self.agnus);
         trace.span(Lane::Line, c, a.line_kind(), a.v as u64, || format!("line {}", a.v));
-        if trace.enabled && a.copper.state == CopState::Waiting {
+        if trace.enabled && matches!(a.copper.state, CopState::WaitRead | CopState::Waiting) {
             let (at, ir1, ir2) = (a.copper.pc.wrapping_sub(4) & CHIP_MASK, a.copper.ir1, a.copper.ir2);
             trace.span(Lane::Copper, c, "waiting", at as u64, || copper_text(ir1, ir2));
         }
@@ -435,7 +435,7 @@ impl System {
             Some(r) if r.dir == Dir::R && r.name == "DMACONR" => self.agnus.dmaconr(),
             Some(r) if r.dir == Dir::R && r.name == "VPOSR" => self.agnus.vposr(),
             Some(r) if r.dir == Dir::R && r.name == "VHPOSR" => self.agnus.vhposr(),
-            Some(r) if r.dir == Dir::R && r.name == "CLXDAT" => self.denise.clx | 0x8000,
+            Some(r) if r.dir == Dir::R && r.name == "CLXDAT" => self.denise.clxdat_peek(),
             Some(r) if r.dir == Dir::R && r.name == "ADKCONR" => self.paula.adkcon,
             Some(r) if r.dir == Dir::R && r.name == "JOY0DAT" => self.input.joy0dat(),
             Some(r) if r.dir == Dir::R && r.name == "JOY1DAT" => self.input.joy1dat(),

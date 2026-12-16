@@ -15,14 +15,18 @@
 //!   moment the copper's test follows; unsettled (no program here waits for the blitter with the
 //!   copper).
 //! - SKIP (both bit 0s set): the same comparison; if it holds, the next instruction is skipped.
+//!   It compares once, in the CCK of its second word, not from the second CCK after it as a WAIT
+//!   does. ESTIMATE, unsettled: no program here uses SKIP.
 //!
 //! A WAIT compares from the second CCK after its second word, and after it matches the copper's
 //! next fetch comes `COPPER_WAKE` CCKs later (0: in the CCK the WAIT matches, if it is the
 //! copper's: a WAIT for h $50 fetches the MOVE at $50 and writes at $52). The copper's CCKs are
 //! the even ones, but $E1 instead of $E0. ESTIMATE, matches vAmiga v6.0b2's DMA debugger, and
 //! makes the HRM's `$FFDF,$FFFE` work: the WAIT after it, read at $DE and $E1 on line 255, first
-//! compares on line 256. COPJMP1 and
-//! COPJMP2 restart it at COP1LC or COP2LC, and so does the start of every frame, at COP1LC.
+//! compares on line 256.
+//!
+//! COPJMP1 and COPJMP2 restart it at COP1LC or COP2LC, and so does the start of every frame, at
+//! COP1LC.
 
 use super::super::custom;
 use super::super::set_half;
@@ -40,7 +44,8 @@ pub enum CopState {
     WaitRead,
     /// A WAIT: the beam has not reached the position.
     Waiting,
-    /// A WAIT matched: CCKs left before it fetches again.
+    /// A WAIT matched: CCKs left before it fetches again. Unreached while `COPPER_WAKE` is 0
+    /// (apart from restoring an older snapshot); kept so the constant can be tuned again.
     Wake(u8),
     /// A MOVE to a register it may not write: nothing until a jump.
     Stopped,

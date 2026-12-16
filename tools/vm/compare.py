@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1245,7 +1246,7 @@ def run_fsuae(rom, frames, tmp, picture):
         "[fs-uae]", "amiga_model = A500", f"kickstart_file = {rom}", "chip_memory = 512", "slow_memory = 0",
         f"screenshots_output_dir = {shots}", "screenshots_output_prefix = fsuae", f"base_dir = {d}/base",
         "fullscreen = 0", "uae_sound_output = none", f"uae_lua = {lua}", ""]))
-    with socket_free_display() as display:
+    with free_x_display() as display:
         env = dict(os.environ, DISPLAY=display, SDL_AUDIODRIVER="dummy", HOME=d)
         xvfb = subprocess.Popen(["Xvfb", display, "-screen", "0", "1280x1024x24"], stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
@@ -1254,6 +1255,9 @@ def run_fsuae(rom, frames, tmp, picture):
             p = subprocess.Popen(["fs-uae", "--stdout", cfg], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  env=env, text=True, errors="replace")
             lines, done, deadline = [], False, time.time() + 120 + frames
+            # the deadline is also checked per line, but a silent hang prints none: kill it then
+            watchdog = threading.Timer(deadline - time.time(), p.kill)
+            watchdog.start()
             try:
                 for line in p.stdout:
                     lines.append(line)
@@ -1280,6 +1284,7 @@ def run_fsuae(rom, frames, tmp, picture):
                             break
                         time.sleep(0.2)
             finally:
+                watchdog.cancel()
                 p.kill()
                 p.wait()
         finally:
@@ -1291,7 +1296,7 @@ def run_fsuae(rom, frames, tmp, picture):
 
 
 @contextlib.contextmanager
-def socket_free_display():
+def free_x_display():
     """An X display number no server is using (no /tmp/.X<n>-lock)."""
     n = 90
     while os.path.exists(f"/tmp/.X{n}-lock"):

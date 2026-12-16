@@ -92,16 +92,9 @@ fn listing_addresses_map_to_the_loaded_hunks() {
         let rel = e.offset - body;
         let at = hunks.runtime(e.section, e.address as u32).expect("inside the hunk");
         for i in 0..e.len {
-            let patched =
-                bodies[e.section].relocs.iter().any(|&r| (r as usize..r as usize + 4).contains(&(rel + i)));
+            let patched = bodies[e.section].relocs.iter().any(|&r| (r as usize..r as usize + 4).contains(&(rel + i)));
             if !patched {
-                assert_eq!(
-                    m.sys.chip.read8(at as usize + i),
-                    exe[e.offset + i],
-                    "hunk {} +{:#X}",
-                    e.section,
-                    rel + i
-                );
+                assert_eq!(m.sys.chip.read8(at as usize + i), exe[e.offset + i], "hunk {} +{:#X}", e.section, rel + i);
             }
         }
         checked += 1;
@@ -110,7 +103,7 @@ fn listing_addresses_map_to_the_loaded_hunks() {
 }
 
 #[test]
-fn bitplanes_5_and_6_slow_the_68000_and_1_to_4_do_not() {
+fn each_plane_count_from_4_slows_the_68000_more_than_the_last() {
     let m = run_frames("tests/vm/amiga/cpu_contention.s", 10);
     let word = |at: usize| be16(&m.sys.chip, 0x10000 + at);
     let ccks: Vec<u16> = (1..5).map(|i| word(2 * i)).collect();
@@ -492,7 +485,12 @@ fn the_controllers_reach_the_68000_through_the_counters_cia_a_and_potgor() {
     assert_eq!(next[2] & 0xC0, 0x80, "left button only: PA6 low");
     assert_eq!(next[3] & 0x0400, 0x0400);
     let before = entry(first - 1);
-    assert_eq!((before[0], before[1], before[2] & 0xC0, before[3] & 0x0400), (0, 0, 0xC0, 0x0400));
+    assert_eq!((before[0], before[1]), (0, 0));
+    // idle, in full: CIA-A's PRA reads $FE (vAmiga v6.0b2 agrees, MAME 0.276 reads $DA) and POTGOR
+    // $5500, its pot pins' data bits reading the pulled-up pins as the HRM describes (vAmiga v6.0b2
+    // reads $0000, FS-UAE 3.1.66 $0000 then $0500): tools/vm/compare.py's known lists argue these
+    assert_eq!(before[2], 0x00FE, "CIA-A PRA with nothing pressed");
+    assert_eq!(before[3], 0x5500, "POTGOR with nothing connected");
     let pad: Vec<&str> = t.points.iter().filter(|p| p.lane == Lane::Pad).map(|p| p.text.as_str()).collect();
     assert_eq!(pad, ["joystick up left fire", "mouse +5,-2 right", "joystick centred", "mouse +3,+0 left"]);
 }

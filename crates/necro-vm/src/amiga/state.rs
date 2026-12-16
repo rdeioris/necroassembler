@@ -68,7 +68,7 @@ fn copper_json(m: &Amiga) -> String {
         CopState::Wake(n) => format!("woken, fetching in {n} CCKs"),
         CopState::Stopped => "stopped".to_string(),
     };
-    let waiting_for = if c.state == CopState::Waiting {
+    let waiting_for = if matches!(c.state, CopState::WaitRead | CopState::Waiting) {
         let (vp, hp) = (c.ir1 >> 8, c.ir1 & 0xFE);
         let (vm, hm) = (0x80 | (c.ir2 >> 8 & 0x7F), c.ir2 & 0xFE);
         // BFD (bit 15 of the second word) clear: it also waits for the blitter to finish

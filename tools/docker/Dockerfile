@@ -40,12 +40,15 @@ RUN hg clone -r v1.0.0 https://www.retrodev.com/repos/blastem /src/blastem \
 
 # vAmiga v6.0b2 (tagged 2026-12-07; MPL 2.0, its LICENSE is next to the binary): the headless
 # runner of its core, the Amiga's timing reference. Not the v5.1 release (2026-11-25): its runner
-# returns at a script's first `wait`, a race v6.0b2 fixes.
+# returns at a script's first `wait`, a race v6.0b2 fixes. Pinned to the tag's commit,
+# 3572a08cca5e9d322ba0133ec189cf4ad9062dff: a beta tag may move, and the build fails if it has,
+# rather than quietly changing the reference the known-difference lists are settled against.
 FROM debian:trixie-slim AS vamiga
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       git ca-certificates build-essential cmake zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 RUN git clone --depth 1 --branch v6.0b2 https://github.com/dirkwhoffmann/vAmiga.git /src/vamiga \
+    && test "$(git -C /src/vamiga rev-parse HEAD)" = 3572a08cca5e9d322ba0133ec189cf4ad9062dff \
     && cmake -S /src/vamiga/Core -B /src/build -DCMAKE_BUILD_TYPE=Release \
     && cmake --build /src/build -j"$(nproc)" --target VAHeadless \
     && mkdir -p /opt/vamiga && cp /src/build/VAHeadless /src/vamiga/LICENSE /opt/vamiga/
@@ -53,6 +56,7 @@ RUN git clone --depth 1 --branch v6.0b2 https://github.com/dirkwhoffmann/vAmiga.
 # FS-UAE 3.1.66 (tagged 2021-12-19, its last stable release; GPLv2) with its Lua scripting, which
 # Debian's package leaves out. Two build fixes, no source changes: its C++ files include Lua's
 # headers without extern "C" (forced in with -include), and liblua.a must come after libfsemu.a.
+# Pinned to the tag's commit, f5bf0271008d6c16eb255475345ee9af1ef3ce7c (checked after the clone).
 FROM debian:trixie-slim AS fsuae
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       git ca-certificates build-essential autoconf automake libtool gettext pkg-config zip \
@@ -60,6 +64,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
       libgl-dev zlib1g-dev libmpeg2-4-dev libsamplerate0-dev \
     && rm -rf /var/lib/apt/lists/*
 RUN git clone --depth 1 --branch v3.1.66 https://github.com/FrodeSolheim/fs-uae.git /src/fs-uae \
+    && test "$(git -C /src/fs-uae rev-parse HEAD)" = f5bf0271008d6c16eb255475345ee9af1ef3ce7c \
     && printf 'extern "C" {\n#include <lua.h>\n#include <lauxlib.h>\n#include <lualib.h>\n}\n' > /src/lua-c.h \
     && cd /src/fs-uae && ./bootstrap && ./configure --enable-lua \
     && make -j"$(nproc)" liblua.a \

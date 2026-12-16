@@ -328,6 +328,12 @@ test("common: memory map of Amiga hunks", () => {
   const one = " move.w #1,d0\nmsg: dc.b 1,2\n";
   const m1 = memoryMap(check("amiga", one), { "main.s": one }, "amiga");
   assertEqual(m1.labels[0].offset, 32 + 4, "single hunk: offsets past the hunk header");
+  // the hunks come from the listing, not from the source: without its text (an include, a macro)
+  // the bss line is still reserved space in hunk 2, not bytes at the end of the file
+  const blind = memoryMap(r, {}, "amiga");
+  const bss = blind.segments.filter((s) => s.space === 2);
+  assertEqual(bss.map((s) => [s.reserved, s.size]), [[true, 10]], "bss hunk without the source");
+  assertEqual(blind.segments.filter((s) => s.space === 0 && !s.reserved).reduce((n, s) => n + s.size, 0), 8, "code hunk");
 });
 
 // The windows themselves, opened under a tiny stand-in for the DOM: every tool opens on several

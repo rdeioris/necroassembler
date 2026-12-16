@@ -237,7 +237,8 @@ are missing; `M68K_ONLY=MOVE.w,LEA` runs only those files, `M68K_SHOW=5` prints 
 For the Amiga (`amiga`), **Debug** runs the program on a cycle-level A500 (OCS, PAL): the 68000,
 Agnus with its DMA slots, the copper and the blitter, Denise, Paula and the two CIAs. No Kickstart
 is shipped or loaded: it boots the project's stand-in ROM (`tests/emulator/support/amiga_boot.s`),
-which loads the program's hunks and jumps to the first. The CPU tab adds a System section (INTENA
+which loads the program's hunks and calls the first in user mode, as AmigaOS does (with its own
+user stack; use TRAP or an interrupt to reach supervisor mode). The CPU tab adds a System section (INTENA
 and INTREQ, the IPL level, the CIAs, the joystick and the mouse, the beam). The Chipset panel's
 tabs are Display (the picture with the beam marked), DMA (the slot map by owner), Copper (the list,
 its PC marked), Blitter, Bitplanes, Sprites and Colours. The Paula panel shows the interrupts and
@@ -248,7 +249,10 @@ the copper, the blitter, custom register writes, the line (vblank and display wi
 the Audio waveform, CIA-A, CIA-B and the input. A joystick in port 2 answers to the arrow keys and Z
 (fire), a gamepad and the Joystick tab; a mouse in port 1 follows the pointer once a click on the
 Display takes it. Both are recorded and replayed as on the PlayStation; `examples/amiga/input.s`
-moves a sprite with each.
+moves a sprite with each. The machine is checked by its own tests and by the test programs in
+`tests/vm/amiga`, and against vAmiga v6.0b2, FS-UAE 3.1.66 and MAME with
+`tools/vm/compare.py --target amiga`, which compares the programs' results, chip RAM, MAME's trace
+and with `--picture` the pictures; the timings no Commodore document gives are settled against vAmiga.
 
 ## Hardware reference
 
