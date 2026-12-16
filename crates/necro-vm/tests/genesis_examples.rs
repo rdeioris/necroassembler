@@ -16,7 +16,7 @@ mod common;
 
 use common::assemble_for;
 use necro_vm::genesis::Genesis;
-use necro_vm::{fnv64, Machine, Trace, FNV_START};
+use necro_vm::{fnv64, Lane, Machine, Trace, FNV_START};
 
 /// The run ends as the VDP starts this frame.
 const FRAMES: u64 = 31;
@@ -36,8 +36,10 @@ const EXPECTED: &[(&str, u64)] = &[
     // animation runs a frame behind MAME's. The rest of the start-up takes the same time in
     // both to within a few clocks (timed with MAME read taps at eight points)
     ("dma.s", 17009939551804458271),
-    // checked against MAME's snapshot, 2026-12-08: every pixel agrees
-    ("fm.s", 11888925954906789631),
+    // with the DAC drum and the step display, 2026-12-10: every pixel agrees with MAME's snapshot;
+    // work RAM, VRAM, CRAM and VSRAM agree with BlastEm 1.0's after 31 frames but for a stack word
+    // (the step an interrupt lands on: the DAC loop's timing)
+    ("fm.s", 8989762340156588203),
     // checked against MAME's snapshot, 2026-12-08: every pixel agrees
     ("hscroll.s", 8961777158100775791),
     // checked against MAME's snapshot, 2026-12-08: every pixel agrees
@@ -53,10 +55,12 @@ const EXPECTED: &[(&str, u64)] = &[
     ("sprites.s", 16107997880816244018),
     // checked against MAME's snapshot, 2026-12-08: every pixel agrees
     ("video.s", 5973504152266142647),
-    // checked against MAME's snapshot, 2026-12-08: every pixel agrees but the step display's 93
-    // (the two digits and the lit box): the Z80 does not run here (a stub, `genesis::z80`), so the
-    // step stays $00 and box 0 is lit; MAME's Z80 plays the tune and shows step $03
-    ("z80.s", 1407924220554227221),
+    // checked against MAME's snapshot, 2026-12-08: every pixel agreed but the step display's 93
+    // (the two digits and the lit box), the Z80 being a stub then (step $00, box 0 lit, where
+    // MAME's Z80 played the tune and showed step $03). 2026-12-10, the Z80 running: it plays the
+    // tune and the display shows step $03 with box 3 lit; the picture differs from the stub's in
+    // exactly those 93 pixels
+    ("z80.s", 7430494653391338961),
 ];
 
 /// The frame buffer as a PPM: each 3-bit level times 36, a shadow halving it, a highlight adding
@@ -118,4 +122,28 @@ fn every_example_runs_and_draws_its_picture() {
         runs.into_iter().filter_map(|r| r.join().unwrap()).collect()
     });
     assert!(changed.is_empty(), "pictures changed: {changed:?}");
+}
+
+/// z80.s's music is the Z80's: the 68000 never writes the PSG, so every PSG lane point there is a
+/// Z80 write through $7F11. The first steps play A4 (period 0FEh) on tone 0 and A2 (3F9h) on tone
+/// 1, then fade them, and the start silences all four channels.
+#[test]
+fn z80s_psg_writes_show_on_the_psg_lane() {
+    let mut g = Genesis::new(&assemble_for("genesis", "examples/genesis/z80.s")).unwrap();
+    let mut t = Trace::on();
+    let mut psg = vec![];
+    while g.sys.vdp.frame < 12 {
+        g.tick(&mut t);
+        assert!(g.take_stop().is_none() && g.halted().is_none());
+        if g.cycle().is_multiple_of(10_000) {
+            psg.extend(t.points.iter().filter(|p| p.lane == Lane::Psg).map(|p| p.text.clone()));
+            t.keep_open();
+        }
+    }
+    psg.extend(t.points.iter().filter(|p| p.lane == Lane::Psg).map(|p| p.text.clone()));
+    let psg: Vec<&str> = psg.iter().map(|s| s.as_str()).collect();
+    assert_eq!(psg[..4], ["volume 0 15", "volume 1 15", "volume 2 15", "noise volume 15"], "{psg:?}");
+    for text in ["tone 0 period 0FEh", "tone 1 period 3F9h", "volume 0 0", "volume 0 1", "volume 1 2"] {
+        assert!(psg.contains(&text), "{text} not on the PSG lane: {psg:?}");
+    }
 }

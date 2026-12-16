@@ -6,6 +6,16 @@
   registers, memory and the cycle count.
 - The Machine panel beside a debug session: the GPU's VRAM, the SPU's voices with playback, the
   pad and a timeline to click through, following every stop and refreshing while running.
+- Debug Mega Drive programs the same way: the 68000, VDP, Z80, YM2612 and PSG in Variables, Step
+  Over and Step Out through `bsr`, `jsr` and `rts`, and the VDP, Z80 and Sound views in the
+  Machine panel.
+- Debug NES, Atari 2600, Apple II and Commodore 64 programs too: the 6502 and each machine's
+  chips in Variables, Step Over and Step Out through `jsr` and `rts`, their chips' breakpoints, and
+  the PPU and APU, TIA and TIA sound, Video and Speaker, VIC-II, SID and CIAs, Keyboard and console
+  switches in the Machine panel. The Apple II and the C64 can boot with their own ROMs (`"rom"`,
+  `"charrom"`, `"kernal"`, `"basic"`, `"chargen"` in the launch configuration).
+- `*.atari2600`, `*.apple2` and `*.c64` sources (`.s`, `.asm`, `.inc`) open as 6502 assembly for
+  their machine.
 
 ## 0.2.0
 

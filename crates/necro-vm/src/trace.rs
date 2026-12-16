@@ -48,6 +48,42 @@ pub enum Lane {
     Ym,
     /// The SN76489 PSG.
     Psg,
+    /// The 6502 (the NES, the Atari 2600, the Apple II, the C64): one run per instruction.
+    Mos6502,
+    /// The NES's PPU: its register accesses, decoded.
+    Ppu,
+    /// The NES PPU's fetches over a line's dots.
+    PpuDots,
+    /// The NES's OAM DMA.
+    OamDma,
+    /// The NES APU's delta modulation channel: its sample fetches and IRQ.
+    Dmc,
+    /// The NES's APU: register writes, decoded, and the frame counter's steps.
+    Apu,
+    /// A cartridge mapper's bank switches.
+    Mapper,
+    /// The Atari 2600's TIA: its register writes, decoded, and collisions.
+    Tia,
+    /// The Atari 2600's RIOT: its timer and ports.
+    Riot,
+    /// The Atari 2600 TIA's sound registers.
+    TiaAudio,
+    /// The Apple II's soft switch accesses.
+    Switches,
+    /// The Apple II's speaker toggles.
+    Speaker,
+    /// The C64's VIC-II: its register accesses, decoded, and its interrupts.
+    Vic,
+    /// The VIC-II's DMA: the badlines' and the sprites' fetch windows, BA low.
+    VicDma,
+    /// The C64's CIA 1: register accesses, timer underflows, its interrupt.
+    Cia1,
+    /// The C64's CIA 2, the same.
+    Cia2,
+    /// The C64's SID: register accesses, decoded, and the gates.
+    Sid,
+    /// The C64's banking: the 6510's port and the VIC-II's bank.
+    Bank,
 }
 
 impl Lane {
@@ -83,6 +119,24 @@ impl Lane {
             Lane::Z80 => "Z80".into(),
             Lane::Ym => "YM".into(),
             Lane::Psg => "PSG".into(),
+            Lane::Mos6502 => "6502".into(),
+            Lane::Ppu => "PPU".into(),
+            Lane::PpuDots => "dots".into(),
+            Lane::OamDma => "OAM DMA".into(),
+            Lane::Dmc => "DMC".into(),
+            Lane::Apu => "APU".into(),
+            Lane::Mapper => "mapper".into(),
+            Lane::Tia => "TIA".into(),
+            Lane::Riot => "RIOT".into(),
+            Lane::TiaAudio => "TIA audio".into(),
+            Lane::Switches => "switches".into(),
+            Lane::Speaker => "speaker".into(),
+            Lane::Vic => "VIC-II".into(),
+            Lane::VicDma => "VIC DMA".into(),
+            Lane::Cia1 => "CIA 1".into(),
+            Lane::Cia2 => "CIA 2".into(),
+            Lane::Sid => "SID".into(),
+            Lane::Bank => "bank".into(),
         }
     }
     /// The lane of `lanes` called `s`.

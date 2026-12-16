@@ -7,10 +7,15 @@ const THREAD = 1;
 const COMMANDS = new Set(["initialize", "launch", "configurationDone", "setBreakpoints", "setExceptionBreakpoints", "threads", "stackTrace", "scopes", "variables", "continue", "pause", "next", "stepIn", "stepOut", "stepBack", "reverseContinue", "readMemory", "evaluate", "disconnect", "terminate"]);
 
 export class Adapter {
-  constructor({ client, send, description = null }) {
+  /** `description`: the machine's, known before launch (the Breakpoints view's filters); `error`:
+   *  why there is none (a target the debugger does not describe), which launch answers with. */
+  constructor({ client, send, description = null, error = null }) {
     this.client = client;
     this.sendRaw = send;
     this.description = description;
+    this.error = error;
+    /** The launch's target, as the engine resolved it (the lanes and the pad are its). */
+    this.target = null;
     this.seq = 1;
     // resolves once launch has loaded the program (or failed): breakpoints wait for it, since
     // VS Code may send them before the launch request
@@ -44,7 +49,8 @@ export class Adapter {
   }
 
   _filters(d) {
-    return d.breakpoints.map((b) => ({ filter: b.id, label: b.label, default: !!b.default, ...(b.condition ? { supportsCondition: true, conditionDescription: b.condition } : {}) }));
+    // a description without breakpoints has no filters; launch says what it lacks
+    return (d && Array.isArray(d.breakpoints) ? d.breakpoints : []).map((b) => ({ filter: b.id, label: b.label, default: !!b.default, ...(b.condition ? { supportsCondition: true, conditionDescription: b.condition } : {}) }));
   }
 
   async handle(req) {
@@ -76,7 +82,10 @@ export class Adapter {
     // load stopped at the entry; the run starts after configurationDone
     let description;
     try {
-      ({ description } = await this.client.call("launch", { ...args, stopOnEntry: true, quietEntry: true }));
+      if (this.error) throw new Error(this.error);
+      let target;
+      ({ description, target } = await this.client.call("launch", { ...args, stopOnEntry: true, quietEntry: true }));
+      this.target = target ?? null;
     } finally {
       this.markLoaded();
     }

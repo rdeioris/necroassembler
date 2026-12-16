@@ -292,3 +292,21 @@ test("session: a machine that throws while seeking, searching, setting the pad o
   delete h.s.dbg.state;
   h.s.close();
 });
+
+test("session: Ctrl shortcuts stay the browser's on the PlayStation and the Mega Drive", () => {
+  for (const [target, path, desc, keys] of [
+    ["psx", "examples/psx/interrupts.s", PSX, ["KeyZ", "KeyA", "KeyR"]],
+    ["genesis", "examples/genesis/fm.s", MD, ["KeyZ", "KeyC", "KeyX"]],
+  ]) {
+    const h = harness(target, path, desc);
+    h.s.restart();
+    h.s.run();
+    for (const code of keys) {
+      assert(h.s.pad.has(code), `${target} ${code} is a pad key`);
+      assert(!h.s.takesCtrl({ code, ctrlKey: true }, false), `${target} Ctrl+${code} is the browser's`);
+      assert(!h.s.takesCtrl({ code, ctrlKey: true }, true), `${target} Ctrl+${code} in a keyboard box too`);
+    }
+    h.s.stop();
+    h.s.close();
+  }
+});

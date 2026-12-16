@@ -1,8 +1,12 @@
-; FM: the YM2612 plays a three-channel tune with two instruments set up register by register.
-; The 68000 holds the Z80's bus so that it can reach the YM2612 at $A04000 itself. Each
-; instrument sets the four operators of a channel (frequency multiple, level, envelope) and
-; how they are connected (the algorithm); notes are a block (octave) and an 11-bit frequency
-; number, then a key-on. The screen shows each channel's note as it is played.
+; FM: the YM2612 plays a three-channel tune with two instruments set up register by register,
+; and a drum on channel 6 played as 8-bit samples through the chip's DAC. The 68000 holds the
+; Z80's bus so that it can reach the YM2612 at $A04000 itself, and waits for the chip's busy
+; flag before each write. Each instrument sets the four operators of a channel (frequency
+; multiple, level, envelope) and how they are connected (the algorithm); notes are a block
+; (octave) and an 11-bit frequency number, then a key-on. The drum is a kick, 768 samples at
+; about 8 kHz, which the 68000 writes to the DAC ($2A) one by one while it waits for the next
+; frame. The screen shows each channel's note as it is played, the drum's name lit when it
+; hits, and the bar and step playing: a row of 16 cells with the current step's lit.
 ;
 ;   necro -t genesis -o fm.bin examples/genesis/fm.s
 
@@ -22,8 +26,10 @@ SONG_STEPS      equ     64
 frame_count     rs.w    1
 tick            rs.w    1
 step            rs.w    1
-flash           rs.b    4               ; frames left to light each channel's name
+flash           rs.b    4               ; frames left to light each channel's name (3: the drum)
 notes           rs.b    4               ; the last note of each channel
+drum_ptr        rs.l    1               ; the drum's next sample
+drum_left       rs.w    1               ; samples left to play
 
                 dc.l    $00FFFE00, start
                 dcb.l   28, fault
@@ -103,12 +109,22 @@ start:          move.w  #$2700,sr
                 clr.w   frame_count
                 clr.l   flash
                 clr.l   notes
+                clr.w   drum_left
+.pan_address:   btst    #7,YM2612               ; part II $B6: channel 6 (the DAC) on both speakers
+                bne.s   .pan_address
+                move.b  #$B6,YM2612+2
+.pan:           btst    #7,YM2612
+                bne.s   .pan
+                move.b  #$C0,YM2612+3
                 move.w  #$8174,(a6)             ; display on, vblank interrupt on
                 move.w  #$2000,sr
 
 ; ---------------------------------------------------------------------------------------------
 main:           move.w  frame_count,d0
-.wait:          cmp.w   frame_count,d0
+.wait:          tst.w   drum_left               ; while waiting, the drum's samples to the DAC
+                beq.s   .idle
+                bsr     dac_next
+.idle:          cmp.w   frame_count,d0
                 beq.s   .wait
 
                 subq.w  #1,tick
@@ -133,9 +149,30 @@ play_step:      move.w  step,d5
                 addq.w  #1,d4
                 cmp.w   #3,d4
                 bne.s   .channel
+                lea     drums(pc),a0            ; the drum: a kick on this step?
+                tst.b   (a0,d5.w)
+                beq.s   .no_drum
+                move.b  #6,flash+3
+                move.l  #kick,drum_ptr
+                move.w  #KICK_LENGTH,drum_left
+.no_drum:       btst    #7,YM2612               ; $2A, the DAC's value, latched for dac_next
+                bne.s   .no_drum
+                move.b  #$2A,YM2612
                 addq.w  #1,d5
                 andi.w  #SONG_STEPS-1,d5
                 move.w  d5,step
+                rts
+
+; dac_next: the drum's next sample to the DAC (register $2A, already latched by play_step), then
+; a wait that sets the rate: about 960 clocks a sample, 8 kHz.
+dac_next:       movea.l drum_ptr,a0
+.busy:          btst    #7,YM2612
+                bne.s   .busy
+                move.b  (a0)+,YM2612+1          ; $A04001: the value, 0-255 (128 is silence)
+                move.l  a0,drum_ptr
+                subq.w  #1,drum_left
+                moveq   #80,d1
+.rate:          dbra    d1,.rate
                 rts
 
 ; ---------------------------------------------------------------------------------------------
@@ -255,6 +292,47 @@ show_notes:     moveq   #0,d4
                 addq.w  #1,d4
                 cmp.w   #3,d4
                 bne     .channel
+
+                move.w  d5,d0                   ; the drum's name, lit as it hits
+                bsr     vram_write
+                lea     flash+3,a1
+                move.w  #PAL1,d1
+                tst.b   (a1)
+                beq.s   .drum_dim
+                subq.b  #1,(a1)
+                move.w  #PAL0,d1
+.drum_dim:      lea     drum_name(pc),a1
+                moveq   #8-1,d3
+.drum:          moveq   #0,d0
+                move.b  (a1)+,d0
+                add.w   #FONT_TILE-32,d0
+                or.w    d1,d0
+                move.w  d0,(a5)
+                dbra    d3,.drum
+
+; the step playing (the one play_step last played): its bar's number, and the bar's 16 steps
+; as cells, the step's lit
+                move.w  step,d2
+                subq.w  #1,d2
+                andi.w  #SONG_STEPS-1,d2
+                move.w  #PLANE_A+(23*64+18)*2,d0
+                bsr     vram_write
+                move.w  d2,d0
+                lsr.w   #4,d0
+                add.w   #FONT_TILE+'1'-32,d0    ; the bar, 1-4
+                move.w  d0,(a5)
+                move.w  #PLANE_A+(24*64+12)*2,d0
+                bsr     vram_write
+                andi.w  #15,d2
+                moveq   #0,d3
+.cell:          move.w  #FONT_TILE+'-'-32+PAL1,d0
+                cmp.w   d2,d3
+                bne.s   .unlit
+                move.w  #FONT_TILE+'#'-32+PAL0,d0
+.unlit:         move.w  d0,(a5)
+                addq.w  #1,d3
+                cmp.w   #16,d3
+                bne.s   .cell
                 rts
 
 ; ---------------------------------------------------------------------------------------------
@@ -311,7 +389,7 @@ fault:          bra.s   fault
 ; ---------------------------------------------------------------------------------------------
 ym_init:        dc.b    $22,$00                 ; LFO off
                 dc.b    $27,$00                 ; timers off, channel 3 in normal mode
-                dc.b    $2B,$00                 ; DAC off: channel 6 is FM
+                dc.b    $2B,$80                 ; DAC on: channel 6 plays $2A's value
                 dc.b    $28,$00, $28,$01, $28,$02       ; key off all channels
                 dc.b    $28,$04, $28,$05, $28,$06
                 dc.b    0
@@ -356,6 +434,7 @@ fnums:          dc.w    644, 682, 723, 766, 811, 859, 910, 965, 1022, 1083, 1147
 
 note_names:     dc.b    "C C#D D#E F F#G G#A A#B "
 channel_names:  dc.b    "LEAD    BASS    CHORDS  "
+drum_name:      dc.b    "DRUM    "
 
 ; Notes: octave x 12 + semitone.
 A_2 equ 2*12+9
@@ -395,6 +474,64 @@ chords:         dc.b    C_4,0,0,0,0,0,0,0,E_4,0,0,0,0,0,0,0
                 dc.b    A_3,0,0,0,0,0,0,0,C_4,0,0,0,0,0,0,0
                 dc.b    E_4,0,0,0,0,0,0,0,G_4,0,0,0,0,0,0,0
                 dc.b    B_3,0,0,0,0,0,0,0,D_4,0,0,0,0,0,0,0
+; The drum: 1 = a kick on that step.
+drums:          dc.b    1,0,0,0,0,0,0,0,1,0,0,0,0,0,1,0
+                dc.b    1,0,0,0,0,0,0,0,1,0,0,0,0,0,1,0
+                dc.b    1,0,0,0,0,0,0,0,1,0,0,0,0,0,1,0
+                dc.b    1,0,0,0,0,0,0,0,1,0,0,0,1,0,1,0
+
+; The kick: a sine falling from 180 Hz to 50 Hz as it dies away (35 ms), 768 samples at 8 kHz
+; as unsigned 8-bit values, 128 the middle.
+KICK_LENGTH     equ     768
+kick:
+                dc.b    $92,$A3,$B3,$C2,$D0,$DC,$E6,$EE,$F4,$F8,$F9,$F9,$F6,$F1,$EA,$E1
+                dc.b    $D7,$CC,$BF,$B1,$A3,$94,$85,$76,$68,$5A,$4D,$40,$35,$2C,$23,$1C
+                dc.b    $17,$13,$11,$11,$12,$15,$19,$1F,$26,$2E,$37,$42,$4D,$58,$64,$70
+                dc.b    $7C,$88,$94,$A0,$AB,$B5,$BE,$C7,$CF,$D5,$DB,$DF,$E2,$E4,$E5,$E4
+                dc.b    $E3,$E0,$DC,$D8,$D2,$CB,$C4,$BC,$B3,$AA,$A1,$97,$8E,$84,$7A,$70
+                dc.b    $67,$5E,$56,$4E,$46,$40,$39,$34,$30,$2C,$29,$27,$26,$26,$26,$28
+                dc.b    $2A,$2D,$30,$34,$39,$3F,$45,$4B,$52,$59,$61,$68,$70,$78,$7F,$87
+                dc.b    $8E,$96,$9D,$A4,$AA,$B0,$B6,$BB,$BF,$C3,$C7,$CA,$CC,$CE,$CF,$D0
+                dc.b    $D0,$CF,$CE,$CC,$CA,$C8,$C4,$C1,$BD,$B8,$B4,$AF,$A9,$A4,$9E,$98
+                dc.b    $92,$8C,$86,$81,$7B,$75,$6F,$6A,$64,$5F,$5A,$56,$51,$4D,$4A,$47
+                dc.b    $44,$41,$3F,$3D,$3C,$3B,$3B,$3B,$3B,$3C,$3D,$3E,$40,$42,$44,$47
+                dc.b    $4A,$4D,$51,$54,$58,$5C,$61,$65,$69,$6E,$72,$77,$7C,$80,$85,$89
+                dc.b    $8D,$92,$96,$9A,$9D,$A1,$A5,$A8,$AB,$AE,$B0,$B2,$B4,$B6,$B8,$B9
+                dc.b    $BA,$BB,$BB,$BB,$BB,$BB,$BA,$B9,$B8,$B7,$B5,$B4,$B2,$AF,$AD,$AB
+                dc.b    $A8,$A5,$A2,$9F,$9C,$99,$96,$92,$8F,$8B,$88,$85,$81,$7E,$7B,$77
+                dc.b    $74,$71,$6E,$6B,$68,$65,$63,$60,$5E,$5C,$5A,$58,$56,$54,$53,$52
+                dc.b    $51,$50,$4F,$4F,$4F,$4F,$4F,$4F,$4F,$50,$50,$51,$52,$54,$55,$56
+                dc.b    $58,$5A,$5B,$5D,$5F,$61,$64,$66,$68,$6B,$6D,$6F,$72,$74,$77,$79
+                dc.b    $7C,$7F,$81,$84,$86,$88,$8B,$8D,$8F,$91,$94,$96,$98,$99,$9B,$9D
+                dc.b    $9E,$A0,$A1,$A2,$A4,$A5,$A6,$A6,$A7,$A8,$A8,$A8,$A8,$A9,$A8,$A8
+                dc.b    $A8,$A8,$A7,$A7,$A6,$A5,$A4,$A3,$A2,$A1,$A0,$9E,$9D,$9C,$9A,$99
+                dc.b    $97,$95,$93,$92,$90,$8E,$8C,$8A,$89,$87,$85,$83,$81,$7F,$7D,$7C
+                dc.b    $7A,$78,$76,$75,$73,$72,$70,$6F,$6D,$6C,$6A,$69,$68,$67,$66,$65
+                dc.b    $64,$63,$63,$62,$61,$61,$60,$60,$60,$60,$60,$60,$60,$60,$60,$60
+                dc.b    $61,$61,$61,$62,$63,$63,$64,$65,$66,$67,$68,$69,$6A,$6B,$6C,$6D
+                dc.b    $6F,$70,$71,$72,$74,$75,$76,$78,$79,$7A,$7C,$7D,$7F,$80,$81,$83
+                dc.b    $84,$85,$86,$88,$89,$8A,$8B,$8C,$8E,$8F,$90,$91,$92,$92,$93,$94
+                dc.b    $95,$95,$96,$97,$97,$98,$98,$99,$99,$99,$99,$99,$9A,$9A,$9A,$9A
+                dc.b    $99,$99,$99,$99,$98,$98,$98,$97,$97,$96,$96,$95,$94,$94,$93,$92
+                dc.b    $91,$91,$90,$8F,$8E,$8D,$8C,$8B,$8A,$89,$88,$87,$86,$85,$84,$83
+                dc.b    $82,$81,$80,$7F,$7E,$7D,$7C,$7B,$7A,$79,$78,$78,$77,$76,$75,$74
+                dc.b    $74,$73,$72,$72,$71,$70,$70,$6F,$6F,$6E,$6E,$6E,$6D,$6D,$6D,$6D
+                dc.b    $6C,$6C,$6C,$6C,$6C,$6C,$6C,$6C,$6C,$6D,$6D,$6D,$6D,$6E,$6E,$6E
+                dc.b    $6F,$6F,$70,$70,$70,$71,$72,$72,$73,$73,$74,$75,$75,$76,$77,$77
+                dc.b    $78,$79,$7A,$7A,$7B,$7C,$7D,$7D,$7E,$7F,$80,$80,$81,$82,$82,$83
+                dc.b    $84,$85,$85,$86,$86,$87,$88,$88,$89,$89,$8A,$8A,$8B,$8B,$8C,$8C
+                dc.b    $8D,$8D,$8D,$8E,$8E,$8E,$8E,$8F,$8F,$8F,$8F,$8F,$8F,$8F,$8F,$8F
+                dc.b    $8F,$8F,$8F,$8F,$8F,$8F,$8E,$8E,$8E,$8E,$8D,$8D,$8D,$8C,$8C,$8C
+                dc.b    $8B,$8B,$8A,$8A,$8A,$89,$89,$88,$88,$87,$86,$86,$85,$85,$84,$84
+                dc.b    $83,$83,$82,$82,$81,$80,$80,$7F,$7F,$7E,$7E,$7D,$7D,$7C,$7C,$7B
+                dc.b    $7B,$7A,$7A,$7A,$79,$79,$79,$78,$78,$78,$78,$77,$77,$77,$77,$77
+                dc.b    $77,$77,$77,$76,$76,$76,$76,$77,$77,$77,$77,$77,$77,$77,$77,$77
+                dc.b    $78,$78,$78,$78,$78,$79,$79,$79,$79,$79,$7A,$7A,$7A,$7B,$7B,$7B
+                dc.b    $7B,$7C,$7C,$7C,$7C,$7D,$7D,$7D,$7E,$7E,$7E,$7E,$7F,$7F,$7F,$7F
+                dc.b    $7F,$80,$80,$80,$80,$80,$81,$81,$81,$81,$81,$81,$81,$82,$82,$82
+                dc.b    $82,$82,$82,$82,$82,$82,$82,$82,$82,$82,$82,$82,$82,$82,$82,$82
+                dc.b    $82,$82,$82,$82,$82,$82,$82,$82,$82,$82,$82,$81,$81,$81,$81,$81
+                dc.b    $81,$81,$81,$81,$81,$81,$81,$81,$80,$80,$80,$80,$80,$80,$80,$80
 
 ; ---------------------------------------------------------------------------------------------
 vdp_registers:  dc.w    $8004, $8134, $8230, $8334, $8407, $8578, $8600
@@ -409,8 +546,11 @@ palettes:       dc.w    $0000,$0EEE,$0AEE,$06CE,$02AE,0,0,0,0,0,0,0,0,0,0,$0402
 texts:          dc.w    PLANE_A+(4*64+6)*2
                 dc.b    "YM2612: 4-OPERATOR FM SYNTH",0
                 even
-                dc.w    PLANE_A+(20*64+7)*2
-                dc.b    "ALGORITHM 4, 2 INSTRUMENTS",0
+                dc.w    PLANE_A+(6*64+5)*2
+                dc.b    "ALGORITHM 4 AND A DAC DRUM",0
+                even
+                dc.w    PLANE_A+(23*64+14)*2
+                dc.b    "BAR",0
                 even
                 dc.w    0
 

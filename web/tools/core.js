@@ -17,6 +17,7 @@ const DIALECTS = {
 // target name -> [dialect, CPU, console or null]
 export const TARGETS = {
   "6502": ["ca65", "6502", null], nes: ["ca65", "6502", "nes"],
+  atari2600: ["ca65", "6502", "atari2600"], apple2: ["ca65", "6502", "apple2"], c64: ["ca65", "6502", "c64"],
   "65816": ["ca65", "65816", null], snes: ["ca65", "65816", "snes"],
   spc700: ["ca65", "spc700", null],
   z80: ["z80", "z80", null], sms: ["z80", "z80", "sms"],

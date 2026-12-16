@@ -8,16 +8,57 @@
 //! of RAM. With --wav, the SPU's samples (one every 768 cycles) go to a 16-bit stereo 44 100 Hz
 //! WAV file. Stops early, with the reason on stderr, if the machine halts.
 //!
-//!     necro-vm --target genesis ROM.BIN [--frames N] [--trace FILE] [--dump DIR]
+//!     necro-vm --target genesis ROM.BIN [--frames N] [--trace FILE] [--dump DIR] [--wav FILE]
 //!
 //! Runs the Mega Drive from reset for N frames of time (default 2; a frame is 262 lines of 3420
 //! master clocks) and writes "cycle pc" for every instruction that finishes (the cycle of its last
 //! clock; a first line "# first instruction starts at cycle N" says when reset ended), then work
 //! RAM, VRAM, CRAM, VSRAM and the frame buffer to DIR as ram.bin, vram.bin, cram.bin, vsram.bin
-//! and frame.bin (320x240 big-endian words: bits 8-0 BBBGGGRRR, bits 10-9 the shade).
+//! and frame.bin (320x240 big-endian words: bits 8-0 BBBGGGRRR, bits 10-9 the shade). With
+//! --wav, the mix (one sample every 144 68000 clocks, the YM2612's rate) goes to a 16-bit stereo
+//! WAV file at 53 267 Hz.
+//!
+//!     necro-vm nes ROM.NES [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--wav FILE]
+//!
+//! Runs the NES from power-on until the PPU has begun N frames (default 2), then writes the frame
+//! buffer as a PPM (the 2C02's colours from `nes::palette`), the 2 KB of RAM, and the APU's samples
+//! (one every 40 CPU cycles) as a 16-bit stereo 44 744 Hz WAV.
+//!
+//!     necro-vm atari2600 ROM.BIN [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--wav FILE]
+//!
+//! Runs the Atari 2600 from power-on until N frames have ended (VSYNC turned off N times; default
+//! 2), then writes the frame buffer as a 160x312 PPM (the TIA's colours from `atari2600::palette`),
+//! the RIOT's 128 bytes of RAM, and the TIA's samples (one every 38 CPU cycles) as a 16-bit stereo
+//! 31 399 Hz WAV.
+//!
+//!     necro-vm apple2 FILE.BIN [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--wav FILE]
+//!                              [--key TEXT] [--key-frame N] [--rom FILE] [--charrom FILE]
+//!
+//! Runs the Apple II+ from power-on with the DOS 3.3 binary file in its RAM (the stub ROM jumps to
+//! it; or Apple's ROM and character ROM, when given) until N frames are complete (default 2), then
+//! writes the picture as a 560x384 PPM (`apple2::render`, each line twice), the 48 KB of RAM, and
+//! the speaker's samples (one every 23 CPU cycles) as a 16-bit stereo 44 370 Hz WAV. --key types
+//! TEXT's characters (`\n` for RETURN), one every 4 frames from frame N of --key-frame (default 10).
+//!
+//!     necro-vm c64 FILE.PRG [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--wav FILE]
+//!                           [--kernal FILE] [--basic FILE] [--chargen FILE]
+//!
+//! Runs the Commodore 64 (PAL) from power-on with the PRG in its RAM (the stub KERNAL jumps to its
+//! SYS address or its load address; or Commodore's ROMs, when given) until N frames have ended
+//! (default 2), then writes the frame's visible area, 403x284 (`c64::timing::VISIBLE_*`), as a PPM,
+//! the 64 KB of RAM, and the SID's samples (one every 22 CPU cycles) as a 16-bit stereo 44 784 Hz
+//! WAV.
+//!
+//! `--target nes` (or `atari2600`, `apple2`, `c64`) is the same as the machine's subcommand, as
+//! `--target genesis` and `--target psx` are for theirs.
 
+use necro_vm::apple2::Apple2;
+use necro_vm::atari2600::timing::{CPU_PER_LINE, LINES_NTSC};
+use necro_vm::atari2600::Atari2600;
+use necro_vm::c64::C64;
 use necro_vm::genesis::timing::{LINES, MCLK_PER_CPU, MCLK_PER_LINE};
 use necro_vm::genesis::Genesis;
+use necro_vm::nes::Nes;
 use necro_vm::psx::symbols::Symbols;
 use necro_vm::psx::{Bios, Psx};
 use necro_vm::{Machine, Trace};
@@ -52,7 +93,8 @@ fn genesis_cycles(frames: u64) -> u64 {
 }
 
 fn genesis(args: &[String]) {
-    const USAGE: &str = "usage: necro-vm --target genesis ROM.BIN [--frames N] [--trace FILE] [--dump DIR]";
+    const USAGE: &str =
+        "usage: necro-vm --target genesis ROM.BIN [--frames N] [--trace FILE] [--dump DIR] [--wav FILE]";
     let Some(rom) = args.first() else { fail(USAGE) };
     let opt = options(&args[1..]);
     let rom = std::fs::read(rom).unwrap_or_else(|e| fail(&format!("{rom}: {e}")));
@@ -64,8 +106,12 @@ fn genesis(args: &[String]) {
     let mut trace = Trace::default();
     let cycles = genesis_cycles(frames);
     let mut started = false;
+    let mut audio = Vec::new();
     while g.cycle() < cycles {
         g.tick(&mut trace);
+        if let Some((l, r)) = g.take_sample() {
+            audio.extend([l, r]);
+        }
         if !started && g.cpu.opcode().is_some() {
             started = true;
             if let Some(out) = out.as_mut() {
@@ -93,15 +139,209 @@ fn genesis(args: &[String]) {
             std::fs::write(&p, mem.bytes()).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
         }
     }
+    if let Some(p) = opt.get("wav") {
+        let rate = necro_vm::genesis::sound::SAMPLE_HZ.round() as u32;
+        std::fs::write(p, wav(&audio, rate)).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+}
+
+fn nes(args: &[String]) {
+    const USAGE: &str = "usage: necro-vm nes ROM.NES [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--wav FILE]";
+    let Some(rom) = args.first() else { fail(USAGE) };
+    let opt = options(&args[1..]);
+    let rom = std::fs::read(rom).unwrap_or_else(|e| fail(&format!("{rom}: {e}")));
+    let frames: u64 =
+        opt.get("frames").map(|c| c.parse().unwrap_or_else(|_| fail("--frames: not a number"))).unwrap_or(2);
+    let mut nes = Nes::new(&rom).unwrap_or_else(|e| fail(&e));
+    let mut trace = Trace::default();
+    let mut audio = vec![];
+    while nes.bus.ppu.frame_count < frames {
+        nes.tick(&mut trace);
+        if let Some((l, r)) = nes.take_sample() {
+            audio.extend([l, r]);
+        }
+        if let Some(why) = nes.halted() {
+            eprintln!("necro-vm: stopped at cycle {}: {why}", nes.cycle());
+            break;
+        }
+    }
+    if let Some(p) = opt.get("dump-frame") {
+        std::fs::write(p, nes_ppm(nes.bus.ppu.frame.bytes())).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("ram") {
+        std::fs::write(p, nes.bus.ram.bytes()).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("wav") {
+        let w = wav(&audio, necro_vm::nes::timing::SAMPLE_RATE);
+        std::fs::write(p, w).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+}
+
+/// The NES's frame buffer (256x240 little-endian pixels) as a PPM.
+fn nes_ppm(fb: &[u8]) -> Vec<u8> {
+    let mut out = b"P6 256 240 255\n".to_vec();
+    for w in fb.chunks(2) {
+        out.extend(necro_vm::nes::palette::rgb(u16::from_le_bytes([w[0], w[1]])));
+    }
+    out
+}
+
+fn atari2600(args: &[String]) {
+    const USAGE: &str =
+        "usage: necro-vm atari2600 ROM.BIN [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--wav FILE]";
+    let Some(rom) = args.first() else { fail(USAGE) };
+    let opt = options(&args[1..]);
+    let rom = std::fs::read(rom).unwrap_or_else(|e| fail(&format!("{rom}: {e}")));
+    let frames: u64 =
+        opt.get("frames").map(|c| c.parse().unwrap_or_else(|_| fail("--frames: not a number"))).unwrap_or(2);
+    let mut vcs = Atari2600::new(&rom).unwrap_or_else(|e| fail(&e));
+    let mut trace = Trace::default();
+    // a program that never ends a frame stops after as many frames' worth of cycles, plus one
+    let limit = (frames + 1) * LINES_NTSC * CPU_PER_LINE;
+    let mut audio = vec![];
+    while vcs.bus.tia.frame_count < frames && vcs.cycle() < limit {
+        vcs.tick(&mut trace);
+        if let Some((l, r)) = vcs.take_sample() {
+            audio.extend([l, r]);
+        }
+        if let Some(why) = vcs.halted() {
+            eprintln!("necro-vm: stopped at cycle {}: {why}", vcs.cycle());
+            break;
+        }
+    }
+    if let Some(p) = opt.get("dump-frame") {
+        let mut out = b"P6 160 312 255\n".to_vec();
+        for &c in vcs.bus.tia.frame.bytes() {
+            out.extend(necro_vm::atari2600::palette::rgb(c));
+        }
+        std::fs::write(p, out).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("ram") {
+        std::fs::write(p, vcs.bus.riot.ram.bytes()).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("wav") {
+        let w = wav(&audio, necro_vm::atari2600::timing::SAMPLE_RATE);
+        std::fs::write(p, w).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+}
+
+fn apple2(args: &[String]) {
+    const USAGE: &str = concat!(
+        "usage: necro-vm apple2 FILE.BIN [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--wav FILE] ",
+        "[--key TEXT] [--key-frame N] [--rom FILE] [--charrom FILE]"
+    );
+    let Some(file) = args.first() else { fail(USAGE) };
+    let opt = options(&args[1..]);
+    let read = |p: &str| std::fs::read(p).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    let number = |name: &str, default: u64| {
+        opt.get(name).map(|c| c.parse().unwrap_or_else(|_| fail(&format!("--{name}: not a number")))).unwrap_or(default)
+    };
+    let frames = number("frames", 2);
+    let key_frame = number("key-frame", 10);
+    let keys: Vec<u8> = opt.get("key").map(|k| k.replace("\\n", "\r").bytes().collect()).unwrap_or_default();
+    let rom = opt.get("rom").map(|p| read(p));
+    let charrom = opt.get("charrom").map(|p| read(p));
+    let mut a2 = Apple2::new(&read(file), rom.as_deref(), charrom.as_deref()).unwrap_or_else(|e| fail(&e));
+    let mut trace = Trace::default();
+    let mut audio = vec![];
+    while a2.bus.video.frame_count < frames {
+        let f = a2.bus.video.frame_count;
+        a2.tick(&mut trace);
+        if let Some((l, r)) = a2.take_sample() {
+            audio.extend([l, r]);
+        }
+        if let Some(why) = a2.halted() {
+            eprintln!("necro-vm: stopped at cycle {}: {why}", a2.cycle());
+            break;
+        }
+        let f2 = a2.bus.video.frame_count;
+        if f2 != f && f2 >= key_frame && (f2 - key_frame).is_multiple_of(4) {
+            if let Some(&k) = keys.get(((f2 - key_frame) / 4) as usize) {
+                a2.input(0, k as u32);
+            }
+        }
+    }
+    if let Some(p) = opt.get("dump-frame") {
+        let rgb = a2.picture();
+        let mut out = b"P6 560 384 255\n".to_vec();
+        for line in rgb.chunks(560 * 3) {
+            out.extend(line);
+            out.extend(line);
+        }
+        std::fs::write(p, out).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("ram") {
+        std::fs::write(p, a2.bus.ram.bytes()).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("wav") {
+        let w = wav(&audio, necro_vm::apple2::timing::SAMPLE_RATE);
+        std::fs::write(p, w).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+}
+
+fn c64(args: &[String]) {
+    const USAGE: &str = concat!(
+        "usage: necro-vm c64 FILE.PRG [--frames N] [--dump-frame OUT.PPM] [--ram FILE] [--wav FILE] ",
+        "[--kernal FILE] [--basic FILE] [--chargen FILE]"
+    );
+    let Some(file) = args.first() else { fail(USAGE) };
+    let opt = options(&args[1..]);
+    let read = |p: &str| std::fs::read(p).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    let frames: u64 =
+        opt.get("frames").map(|c| c.parse().unwrap_or_else(|_| fail("--frames: not a number"))).unwrap_or(2);
+    let [kernal, basic, chargen] = ["kernal", "basic", "chargen"].map(|n| opt.get(n).map(|p| read(p)));
+    let roms = necro_vm::c64::Roms { kernal: kernal.as_deref(), basic: basic.as_deref(), chargen: chargen.as_deref() };
+    let mut m = C64::new(&read(file), roms).unwrap_or_else(|e| fail(&e));
+    let mut trace = Trace::default();
+    let mut audio = vec![];
+    while m.bus.vic.frame_count < frames {
+        m.tick(&mut trace);
+        if let Some((l, r)) = m.take_sample() {
+            audio.extend([l, r]);
+        }
+        if let Some(why) = m.halted() {
+            eprintln!("necro-vm: stopped at cycle {}: {why}", m.cycle());
+            break;
+        }
+    }
+    if let Some(p) = opt.get("dump-frame") {
+        use necro_vm::c64::timing::{VISIBLE_HEIGHT, VISIBLE_WIDTH};
+        let mut out = format!("P6 {VISIBLE_WIDTH} {VISIBLE_HEIGHT} 255\n").into_bytes();
+        out.extend(m.picture());
+        std::fs::write(p, out).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("ram") {
+        std::fs::write(p, m.bus.mem.ram.bytes()).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("wav") {
+        let w = wav(&audio, necro_vm::c64::timing::SAMPLE_RATE);
+        std::fs::write(p, w).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("c64") {
+        return c64(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("apple2") {
+        return apple2(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("atari2600") {
+        return atari2600(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("nes") {
+        return nes(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("--target") {
         match args.get(1).map(String::as_str) {
             Some("genesis") => return genesis(&args[2..]),
+            Some("nes") => return nes(&args[2..]),
+            Some("atari2600") => return atari2600(&args[2..]),
+            Some("apple2") => return apple2(&args[2..]),
+            Some("c64") => return c64(&args[2..]),
             Some("psx") => {}
-            _ => fail("--target: genesis or psx"),
+            _ => fail("--target: psx, genesis, nes, atari2600, apple2 or c64"),
         }
     }
     let args: Vec<String> =
@@ -152,12 +392,12 @@ fn main() {
         std::fs::write(p, psx.sys.ram.bytes()).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
     }
     if let Some(p) = opt.get("wav") {
-        std::fs::write(p, wav(&audio)).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+        std::fs::write(p, wav(&audio, 44_100)).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
     }
 }
 
-/// A 16-bit stereo 44 100 Hz WAV file of interleaved left, right samples.
-fn wav(samples: &[i16]) -> Vec<u8> {
+/// A 16-bit stereo WAV file of interleaved left, right samples at `rate` Hz.
+fn wav(samples: &[i16], rate: u32) -> Vec<u8> {
     let data = samples.len() as u32 * 2;
     let mut w = Vec::with_capacity(44 + data as usize);
     w.extend(b"RIFF");
@@ -166,8 +406,8 @@ fn wav(samples: &[i16]) -> Vec<u8> {
     w.extend(16u32.to_le_bytes());
     w.extend(1u16.to_le_bytes()); // PCM
     w.extend(2u16.to_le_bytes()); // channels
-    w.extend(44_100u32.to_le_bytes());
-    w.extend((44_100u32 * 4).to_le_bytes()); // bytes a second
+    w.extend(rate.to_le_bytes());
+    w.extend((rate * 4).to_le_bytes()); // bytes a second
     w.extend(4u16.to_le_bytes()); // bytes a frame
     w.extend(16u16.to_le_bytes()); // bits a sample
     w.extend(b"data");
@@ -188,7 +428,7 @@ mod tests {
 
     #[test]
     fn a_wav_header_and_the_samples_after_it() {
-        let w = wav(&[1, -1, 0x1234, 0]);
+        let w = wav(&[1, -1, 0x1234, 0], 44_100);
         assert_eq!(&w[..4], b"RIFF");
         assert_eq!(u32::from_le_bytes(w[4..8].try_into().unwrap()), 36 + 8);
         assert_eq!(&w[8..16], b"WAVEfmt ");
@@ -201,5 +441,8 @@ mod tests {
         assert_eq!(&w[36..40], b"data");
         assert_eq!(u32::from_le_bytes(w[40..44].try_into().unwrap()), 8);
         assert_eq!(&w[44..], &[1, 0, 0xFF, 0xFF, 0x34, 0x12, 0, 0]);
+        let w = wav(&[], 53_267);
+        assert_eq!(u32::from_le_bytes(w[24..28].try_into().unwrap()), 53_267, "the Mega Drive's rate");
+        assert_eq!(u32::from_le_bytes(w[28..32].try_into().unwrap()), 53_267 * 4);
     }
 }

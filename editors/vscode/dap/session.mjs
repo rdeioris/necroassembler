@@ -5,9 +5,27 @@
 
 const norm = (p) => String(p).replace(/\\/g, "/").toLowerCase();
 const hex8 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(8, "0");
-/** The most instructions one Step Over runs before giving up and stopping. */
-const STEP_LIMIT = 100_000;
+const hexN = (v, n) => (v >>> 0).toString(16).toUpperCase().padStart(n, "0");
+/** The most instructions one Step Over runs on its line (one of several instructions: a macro, a
+ *  pseudo-instruction) before it stops. */
+const LINE_LIMIT = 256;
 const tick = () => new Promise((r) => setImmediate(r));
+/** The value at a dotted path of the state ("cpu.retired.after"), or undefined. */
+const at = (o, path) => String(path).split(".").reduce((v, k) => (v === null || v === undefined ? undefined : v[k]), o);
+/** A view's memories in the description: one [space, size], or a list of them. */
+export const spacesOf = (m) => (!m ? [] : Array.isArray(m[0]) ? m : [m]);
+/** The most cycles the entry stop is moved forward to reach the program's first instruction. */
+const ENTRY_LIMIT = 10_000;
+
+/** The description of `target` (Debugger.describe), with what the adapter needs: the machine's
+ *  name and its breakpoints. Any other target fails with a message the launch can report. */
+export function describeTarget(necro, target) {
+  const none = `the VS Code debugger does not describe '${target}' yet`;
+  let d;
+  try { d = JSON.parse(necro.Debugger.describe(target)); } catch { throw new Error(none); }
+  if (!d || typeof d.machine !== "string" || !Array.isArray(d.breakpoints)) throw new Error(none);
+  return d;
+}
 
 export class Session {
   constructor({ necro, prepare, emit }) {
@@ -16,11 +34,15 @@ export class Session {
     this.emit = emit;
     this.d = null;
     this.desc = null;
+    /** The launch's target ("psx", "genesis"): the lanes and the pad are the target's. */
+    this.target = null;
     this.symbols = {};
     /** normalised file -> Map(line -> first address) */
     this.code = new Map();
     this.sourceBps = new Map(); // normalised file -> ["pc:..."]
     this.filterBps = [];
+    /** The Machine panel's breakpoints (its Z80 lines, its "break on" menus), by the view that set them. */
+    this.panelBps = new Map();
     /** Breakpoints of the run in flight (Step Over's return address, the sideload), kept across _apply. */
     this.temp = [];
     /** While set, only `temp` is armed: the launch's run to the sideload hears nothing else. */
@@ -31,6 +53,15 @@ export class Session {
     this.seeking = false;
     this.lastStop = 0;
     this.refs = [];
+    /** The typed keys' inputs ([port, value]) waiting for their chunk: one a chunk, so each
+     *  reaches the machine on a cycle of its own (web/debugger.js's typeKeys). */
+    this.typed = [];
+  }
+
+  /** The hex digits of an address on this machine: the description's `addressDigits` (the 6502
+   *  machines' 4), 8 by default. */
+  get _digits() {
+    return this.desc?.addressDigits ?? 8;
   }
 
   call(method, params) {
@@ -40,8 +71,10 @@ export class Session {
 
   async launch(args) {
     const p = this.prepare(args);
-    this.desc = JSON.parse(this.necro.Debugger.describe(p.target));
-    this.d = this.necro.Debugger.load(p.target, p.exe, p.listing, p.bios ? { bios: p.bios } : {});
+    this.desc = describeTarget(this.necro, p.target);
+    this.target = p.target;
+    // the BIOS (the PlayStation's), the real ROMs (the Apple II's, the C64's): stubs without them
+    this.d = this.necro.Debugger.load(p.target, p.exe, p.listing, { ...(p.roms || {}), ...(p.bios ? { bios: p.bios } : {}) });
     this.symbols = p.symbols || {};
     for (const e of p.listing) {
       if (!e.length) continue;
@@ -69,6 +102,7 @@ export class Session {
       if (stop.kind === "breakpoint") entry();
       else this._reportStop(stop);
     } else if (args.stopOnEntry !== false) {
+      if (Array.isArray(this.desc.frames)) this._toFirstFrame();
       entry();
     } else {
       this.continue().catch((e) => {
@@ -77,7 +111,15 @@ export class Session {
         this._stopped("exception", text);
       });
     }
-    return { description: this.desc };
+    return { description: this.desc, target: this.target };
+  }
+
+  /** A machine whose frames are state paths (the Mega Drive, the 6502 machines) has no
+   *  instruction to show while still in its reset (the 68000 reading its vectors, the 6502's
+   *  RESET sequence, a frame that is a `sequence`): the entry stop moves on to the first one.
+   *  The PlayStation's (a pipeline) stays at cycle 0. */
+  _toFirstFrame() {
+    for (let n = 0; n < ENTRY_LIMIT && !this.frames().some((f) => !f.sequence); n++) this.d.step_cycle(1);
   }
 
   // ---------------------------------------------------------------- breakpoints
@@ -112,10 +154,26 @@ export class Session {
     return out;
   }
 
-  /** The VM's breakpoints: the gutter's, the filters', and the temporary ones of the run in flight. */
+  /** The Machine panel's breakpoints for `owner` (a view) replace those it set before; an empty
+   *  list takes them away, and no owner takes every view's (the panel closed). */
+  setPanelBreakpoints({ owner = null, list = [] } = {}) {
+    if (owner === null || owner === undefined) this.panelBps.clear();
+    else if (list.length) {
+      try {
+        this.d.set_breakpoints(list); // a bad one fails here, before it is kept
+      } finally {
+        this._apply();
+      }
+      this.panelBps.set(owner, [...list]);
+    } else this.panelBps.delete(owner);
+    this._apply();
+  }
+
+  /** The VM's breakpoints: the gutter's, the filters', the panel's, and the temporary ones of the run in flight. */
   _apply() {
     if (!this.d) return;
-    this.d.set_breakpoints(this.isolate ? [...this.temp] : [...[...this.sourceBps.values()].flat(), ...this.filterBps, ...this.temp]);
+    this.d.set_breakpoints(this.isolate ? [...this.temp]
+      : [...[...this.sourceBps.values()].flat(), ...this.filterBps, ...[...this.panelBps.values()].flat(), ...this.temp]);
   }
 
   // ---------------------------------------------------------------- running and stepping
@@ -146,21 +204,38 @@ export class Session {
     this.d.set_buttons(buttons >>> 0);
   }
 
+  /** Input port `port` set to `value` from the cursor on (the 2600's console switches): running,
+   *  from where the machine is; paused, at the cursor, what was recorded after it being gone. */
+  setInput({ port, value }) {
+    this.d.input(port >>> 0, value >>> 0);
+  }
+
+  /** Keys typed (the Apple II's, the C64's): `list` is the inputs ([port, value]) a key event
+   *  makes, sent one a chunk from the next. Paused (a key let go after a breakpoint), they wait
+   *  for the next run, so no key stays held. */
+  typeKeys({ list = [] } = {}) {
+    this.typed.push(...list);
+    return true;
+  }
+
   audio({ from, to }) {
     return this.d.audio(from, to);
   }
 
   lanes() {
-    return this.necro.Debugger.lanes(this.desc.machine);
+    return this.necro.Debugger.lanes(this.target);
   }
 
-  /** What a panel draws: the state, the memories of the views asked for, and a timeline window. */
+  /** What a panel draws: the state, the memories of the views asked for (by space), the
+   *  disassembly a view asks for (the description's `disassembly`: the state path of the PC to
+   *  disassemble around, with the Debugger's z80_dasm), and a timeline window. */
   snapshot({ views = [], timeline = null } = {}) {
     const state = JSON.parse(this.d.state());
-    const memories = {};
+    const memories = {}, disassembly = {};
     for (const v of views) {
-      const m = this.desc.memories && this.desc.memories[v];
-      if (m) memories[v] = this.d.memory(0, m[1], m[0]);
+      for (const [space, size] of spacesOf(this.desc.memories && this.desc.memories[v])) memories[space] = this.d.memory(0, size, space);
+      const pc = this.desc.disassembly && at(state, this.desc.disassembly[v]);
+      if (typeof pc === "string") disassembly[v] = this._around(parseInt(pc, 16));
     }
     let tl = null;
     if (timeline) {
@@ -171,7 +246,24 @@ export class Session {
         peaks: this.d.audio_peaks(from, to, Math.max(1, width)),
       };
     }
-    return { state, memories, timeline: tl };
+    return { state, memories, disassembly, timeline: tl };
+  }
+
+  /** `count` instructions around `pc`, about `before` of them before it, as web/md-view.js's
+   *  dasmAround finds them (the furthest start up to 4 bytes an instruction back that lands on
+   *  the PC): the one block the panel's own dasmAround then reads, in the same order. */
+  _around(pc, before = 8, count = 24) {
+    const dasm = (a, n) => (n > 0 ? JSON.parse(this.d.z80_dasm(a, n)) : []);
+    let prefix = [];
+    for (let back = Math.min(4 * before, pc); back > 0; back--) {
+      const lines = dasm(pc - back, back + 1);
+      const i = lines.findIndex((l) => parseInt(l.pc, 16) === pc);
+      if (i >= 0) {
+        prefix = lines.slice(Math.max(0, i - before), i);
+        break;
+      }
+    }
+    return [...prefix, ...dasm(pc, count - prefix.length)];
   }
 
   stepIn() {
@@ -191,40 +283,75 @@ export class Session {
   }
 
   /** Until an instruction of another line retires. The highlighted instruction has already
-   *  retired, so when it is a call, its delay slot and the callee are run through at once (to
-   *  its return address); a call met on the way is a new line, and stops there. */
+   *  retired, so when it is a call, the callee (and a delay slot) is run through at once, to its
+   *  return address; a call met on the way is a new line, and stops there. An instruction that
+   *  branches to itself (`bra.s *`) is one step. */
   async next() {
     const start = this.frames()[0];
-    const call = new RegExp(this.desc.step.call);
     let top = start;
-    for (let n = 0; n < STEP_LIMIT; n++) {
-      if (top && top.text && call.test(top.text)) {
-        if (await this._runTo(top.pc + this.desc.step.returnAfter)) return;
+    for (let n = 0; n < LINE_LIMIT; n++) {
+      const ret = this._returnOf(top);
+      if (ret !== undefined) {
+        if (await this._runTo(ret)) return;
       } else {
         this.d.step_instr(1);
       }
+      const was = top;
       top = this.frames()[0];
       if (!top || !start || top.file !== start.file || top.line !== start.line) break;
+      if (was && top.pc === was.pc) break;
     }
     this._stopped("step");
   }
 
+  /** Where the call `top` (a frame whose instruction has retired) returns to, or undefined when it
+   *  is no call. The description's `step` says how: `returnAfter`, bytes after the call (the
+   *  PlayStation's, past the delay slot), or `returnAt`, a state path holding the address. */
+  _returnOf(top) {
+    const step = this.desc.step;
+    if (!top || !top.text || !new RegExp(step.call).test(top.text)) return undefined;
+    if (step.returnAt === undefined) return (top.pc + step.returnAfter) >>> 0;
+    const v = at(JSON.parse(this.d.state()), step.returnAt);
+    return typeof v === "string" ? parseInt(v, 16) >>> 0 : undefined;
+  }
+
+  /** Until the function returns, and the instruction at its return address retires: a run to the
+   *  description's `returnRegister` (the PlayStation's $ra) or, for a machine that returns through
+   *  the stack, a run to the VM's `return:SP` breakpoint, SP from `returnStack` (a return that
+   *  leaves the stack above where it is now: deeper calls and recursion don't stop it), then one
+   *  step. Stopped on a return (`step.return`) itself, it is that one step. The runs are Continue's:
+   *  chunked, paused by Pause, ended by a seek. */
   async stepOut() {
+    const step = this.desc.step;
     const state = JSON.parse(this.d.state());
-    const ra = parseInt(this.desc.step.returnRegister.split(".").reduce((o, k) => o && o[k], state), 16);
-    if (!(await this._runTo(ra))) this._stopped("step");
+    if (step.returnRegister) {
+      if (!(await this._runTo(parseInt(at(state, step.returnRegister), 16)))) this._stopped("step");
+      return;
+    }
+    const top = this.frames()[0];
+    if (!(top && top.text && step.return && new RegExp(step.return).test(top.text))) {
+      const sp = parseInt(at(state, step.returnStack), 16) >>> 0;
+      if (await this._runWith("return:" + hex8(sp), (stop) => /^returned at /.test(stop.text))) return;
+    }
+    this.d.step_instr(1);
+    this._stopped("step");
   }
 
   /** Runs until the instruction at `addr` retires. True if something else stopped it first
    *  (a breakpoint, an error or Pause), which is then reported. */
   async _runTo(addr) {
-    const target = "pc:" + hex8(addr);
-    this.temp = [target];
+    return this._runWith("pc:" + hex8(addr), () => this.frames()[0]?.pc === (addr >>> 0) && !this._userBreakAt(addr));
+  }
+
+  /** Runs with the temporary breakpoint `bp` until it stops: false when `reached(stop)` says the
+   *  stop is `bp`'s own (not reported), true when something else stopped it (reported). */
+  async _runWith(bp, reached) {
+    this.temp = [bp];
     this._apply();
     try {
       const stop = await this._run();
       if (this.seeking) return true; // a seek ended this step: it reports the one stop
-      if (stop && stop.kind === "breakpoint" && this.frames()[0]?.pc === (addr >>> 0) && !this._userBreakAt(addr)) return false;
+      if (stop && stop.kind === "breakpoint" && reached(stop)) return false;
       if (stop) this._reportStop(stop);
       return !!stop;
     } finally {
@@ -243,9 +370,12 @@ export class Session {
     return this.running;
   }
 
+  /** The keys still to type when it stops wait for the next run: a release among them must reach
+   *  the machine. */
   async _runLoop() {
     this.paused = false;
     for (;;) {
+      if (this.typed.length) this.d.input(...this.typed.shift());
       const r = JSON.parse(this.d.run(this.desc.chunk));
       if (r.stop) return r.stop;
       this.emit("status", this.status());
@@ -282,13 +412,19 @@ export class Session {
     return { cycle, frame: Number(s[k.frame]), line: Number(s[k.line]), delta: cycle - this.lastStop, back: 0 };
   }
 
+  /** The Call Stack: the description's `frames` is the key of the state's pipeline stages (shown
+   *  last stage first), or a list of `{ name, key }`, a state path each, top first. */
   frames() {
     const s = JSON.parse(this.d.state());
-    return [...s[this.desc.frames]].reverse().map((st, id) => ({
+    const f = this.desc.frames;
+    const stages = Array.isArray(f) ? f.map(({ name, key }) => ({ ...(at(s, key) || {}), stage: name })) : [...s[f]].reverse();
+    // a 6502's frame may be an interrupt sequence (RESET, NMI, IRQ) rather than an instruction
+    return stages.map((st, id) => ({
       id,
-      name: st.pc ? `${st.stage} ${st.text}` : `${st.stage} (empty)`,
+      name: st.pc ? `${st.stage} ${st.text ?? (st.sequence ? `${String(st.sequence).toUpperCase()} ${st.pc}` : st.pc)}` : `${st.stage} (empty)`,
       pc: st.pc ? parseInt(st.pc, 16) >>> 0 : undefined,
       text: st.text,
+      sequence: st.sequence,
       file: st.file,
       line: st.line ? Number(st.line) : undefined,
       label: st.label,
@@ -298,14 +434,16 @@ export class Session {
   scopes() {
     const s = JSON.parse(this.d.state());
     this.refs = [];
-    return this.desc.scopes.map((sc) => ({ name: sc.name, ref: this._ref(sc.keys.flatMap((k) => this._members(k, s[k]))) }));
+    // a key may be a path ("sound.ym"): a value that isn't spread is named by its last part
+    return this.desc.scopes.map((sc) => ({ name: sc.name, ref: this._ref(sc.keys.flatMap((k) => this._members(k.split(".").pop(), at(s, k)))) }));
   }
 
   variables({ ref }) {
     return (this.refs[ref - 1] || []).map(([name, value]) => {
       if (value !== null && typeof value === "object") return { name, value: Array.isArray(value) ? `[${value.length}]` : "{…}", ref: this._ref(this._members(null, value)) };
       const v = { name, value: String(value), ref: 0 };
-      if (/^[0-9A-F]{8}$/.test(v.value)) v.memoryReference = v.value;
+      // a value as wide as an address is one (8 hex digits; the 6502 machines' 4)
+      if (new RegExp(`^[0-9A-F]{${this._digits}}$`).test(v.value)) v.memoryReference = v.value;
       return v;
     });
   }
@@ -325,12 +463,18 @@ export class Session {
     return this.d.memory(address >>> 0, count, this.desc.memory);
   }
 
+  /** A symbol's address and what is there: a 32-bit word on a machine of 8-digit addresses; on
+   *  one of 4 (the 6502's) the byte there and the 16-bit word it starts. */
   evaluate({ expression }) {
     if (!Object.hasOwn(this.symbols, expression)) return null;
-    const addr = this.symbols[expression] >>> 0;
+    const digits = this._digits, addr = this.symbols[expression] >>> 0;
+    const n = digits > 4 ? 4 : 2;
     let b;
-    try { b = this.readMemory({ address: addr, count: 4 }); } catch { return null; }
-    const word = (b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0;
-    return { result: `${expression} = ${hex8(addr)}: ${hex8(word)}`, memoryReference: hex8(addr) };
+    try { b = this.readMemory({ address: addr, count: n }); } catch { return null; }
+    // the description's `endian`: "big" for the 68000, little by default
+    const word = [...b].reduce((w, x, i) => (this.desc.endian === "big" ? (w << 8) | x : w | (x << (8 * i))), 0) >>> 0;
+    const at = hexN(addr, digits);
+    const result = n === 4 ? `${expression} = ${at}: ${hex8(word)}` : `${expression} = ${at}: ${hexN(b[0], 2)} (word ${hexN(word, 4)})`;
+    return { result, memoryReference: at };
   }
 }

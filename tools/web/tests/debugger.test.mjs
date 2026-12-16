@@ -90,8 +90,11 @@ test("debugger: the events window is at most 500,000 cycles wide", () => {
 
 test("debugger: known targets only, lanes and spaces per target, bad breakpoints refused", () => {
   let err = "";
+  try { necro.Debugger.load("gameboy", new Uint8Array(4), [], {}); } catch (e) { err = String(e); }
+  assert(err.includes("gameboy"), "an unknown target is refused: " + err);
+  err = "";
   try { necro.Debugger.load("nes", new Uint8Array(4), [], {}); } catch (e) { err = String(e); }
-  assert(err.includes("nes"), "an unknown target is refused: " + err);
+  assert(err.length > 0, "a file that isn't an iNES cartridge is refused");
   assertEqual(necro.Debugger.lanes("psx")[0], "IF", "PlayStation lanes");
   assertEqual(necro.Debugger.spaces("psx").join(), "cpu,vram,spu", "PlayStation spaces");
   const { d } = session();
@@ -134,6 +137,8 @@ test("debugger view: helpers", () => {
   assertEqual(zoom([0, 1000], 500, 0.5, 10_000), [250, 750], "zoom in around the mouse");
   assertEqual(zoom([0, 1000], 0, 2, 1500), [0, 2000], "zoom out, clamped at 0");
   assertEqual(dumpLines(0x80010000, new Uint8Array([0x41, 0x42, 0, 0xff])), ["80010000  41 42 00 ff  AB.."], "dump");
+  assertEqual(dumpLines(0x0200, new Uint8Array([0x41]), 4), ["0200  41  A"], "the 6502 machines' 4 digits");
+  assertEqual(dumpLines(0x12340, new Uint8Array([0x41]), 4), ["12340  41  A"], "more where the address needs them");
   assertEqual(colourOf("stall"), "#ff6b5b", "stalls are red");
   assertEqual(colourOf("gp0"), colourOf("gp0"), "stable colours");
   assertEqual(EVENTS_MAX, 500_000, "the same widest view as necro-vm's");
@@ -204,11 +209,11 @@ test("debugger: runs back to the previous breakpoint, and describes the machine"
   assertEqual(desc.views, ["gpu", "spu", "pad", "timeline"]);
   assertEqual(desc.memories.gpu, ["vram", 1048576]);
   assert(desc.breakpoints.some((b) => b.id === "unmapped" && b.default), "unmapped on by default");
-  for (const t of ["genesis", "nes"]) {
-    let threw = false;
-    try { necro.Debugger.describe(t); } catch { threw = true; }
-    assert(threw, `${t}: no description throws`);
-  }
+  assertEqual(desc.audio, { cycles: 768, rate: 44100 }, "the SPU's audio log");
+  assertEqual(JSON.parse(necro.Debugger.describe("genesis")).audio, { cycles: 144, rate: 53267 }, "the YM2612's");
+  let threw = false;
+  try { necro.Debugger.describe("gameboy"); } catch { threw = true; }
+  assert(threw, "an unknown target throws");
   d.free();
 });
 
@@ -274,4 +279,71 @@ test("debugger (Mega Drive): the pad is recorded and replayed", () => {
   assertEqual(s0.cpu.d[7].slice(-2), "00", "nothing read");
   assertEqual(ballPal(none), "0000", "the ball's palette unchanged");
   none.free();
+});
+
+// The 6502 machines: each loads an example as the playground assembles it, runs a frame, and has
+// its state, its description and its audio.
+const MOS6502 = [
+  // [target, example, the description's audio, a lane of its own, its spaces]
+  ["nes", "audio", { cycles: 40, rate: 44744 }, "PPU", "cpu,ppu,oam,palette,frame"],
+  ["atari2600", "sound", { cycles: 38, rate: 31399 }, "TIA", "cpu,tia,frame"],
+  ["apple2", "speaker", { cycles: 23, rate: 44370 }, "speaker", "cpu,frame"],
+  ["c64", "sid", { cycles: 22, rate: 44784 }, "SID", "cpu,ram,vic,color,frame"],
+];
+
+for (const [target, example, audio, lane, spaces] of MOS6502) {
+  test(`debugger (${target}): loads ${example}.s, runs a frame, has its state and audio`, () => {
+    const r = check(target, readFileSync(join(root, `examples/${target}/${example}.s`), "utf8"));
+    const d = necro.Debugger.load(target, r.bytes, r.listing, {});
+    const desc = JSON.parse(necro.Debugger.describe(target));
+    assertEqual(desc.machine, target, "described");
+    assertEqual(desc.audio, audio, "the audio log's rate");
+    assertEqual(desc.endian, "little", "little-endian");
+    assert(necro.Debugger.lanes(target).includes(lane), `the ${lane} lane`);
+    assertEqual(necro.Debugger.lanes(target)[0], "6502", "the 6502's lane first");
+    assertEqual(necro.Debugger.spaces(target).join(), spaces, "spaces");
+    const res = JSON.parse(d.run(desc.chunk));
+    assertEqual(res.stop, null, "a frame without a stop");
+    const s = JSON.parse(d.state());
+    assertEqual(s.machine, target, "machine");
+    assertEqual(s.cycle, desc.chunk, "cycle");
+    assert(/^[0-9A-F]{4}$/.test(s.cpu.pc), "the 6502's PC: " + s.cpu.pc);
+    // more frames, so every example has started its sound
+    d.run(desc.chunk * 30);
+    const to = d.cycle(), a = d.audio(0, to);
+    assertEqual(a.length, 2 * Math.floor(to / audio.cycles), "a stereo sample every " + audio.cycles + " cycles");
+    assert(a.some((v) => v !== 0), "not silent");
+    assertEqual(d.memory(0, 16, "cpu").length, 16, "memory");
+    d.free();
+  });
+}
+
+test("debugger (apple2, c64): ROM options of the wrong size are refused", () => {
+  const a2 = check("apple2", readFileSync(join(root, "examples/apple2/text.s"), "utf8"));
+  let err = "";
+  try { necro.Debugger.load("apple2", a2.bytes, a2.listing, { rom: new Uint8Array(100) }); } catch (e) { err = String(e); }
+  assert(err.includes("12288"), "the Apple II's ROM: " + err);
+  err = "";
+  try { necro.Debugger.load("apple2", a2.bytes, a2.listing, { charrom: new Uint8Array(100) }); } catch (e) { err = String(e); }
+  assert(err.includes("512 or 2048"), "the character ROM: " + err);
+  const c64 = check("c64", readFileSync(join(root, "examples/c64/text.s"), "utf8"));
+  for (const [key, size] of [["kernal", 8192], ["basic", 8192], ["chargen", 4096]]) {
+    err = "";
+    try { necro.Debugger.load("c64", c64.bytes, c64.listing, { [key]: new Uint8Array(10) }); } catch (e) { err = String(e); }
+    assert(err.includes(String(size)), `${key}: ${err}`);
+  }
+  // a character ROM of the right size is taken, as an array too
+  necro.Debugger.load("c64", c64.bytes, c64.listing, { chargen: new Uint8Array(4096), kernal: null }).free();
+  necro.Debugger.load("c64", c64.bytes, c64.listing, { chargen: Array(4096).fill(0) }).free();
+});
+
+test("debugger (apple2, c64): a ROM option that isn't bytes is refused, not zero-filled", () => {
+  const a2 = check("apple2", readFileSync(join(root, "examples/apple2/text.s"), "utf8"));
+  const c64 = check("c64", readFileSync(join(root, "examples/c64/text.s"), "utf8"));
+  for (const [target, bin, key, value] of [["apple2", a2, "rom", 12288], ["apple2", a2, "charrom", "2048"],
+    ["c64", c64, "kernal", 8192], ["c64", c64, "chargen", { length: 4096 }]]) {
+    let err = "";
+    try { necro.Debugger.load(target, bin.bytes, bin.listing, { [key]: value }); } catch (e) { err = String(e); }
+    assert(err.includes(`${key}: expected bytes`), `${target} ${key} = ${JSON.stringify(value)}: ${err}`);
+  }
 });

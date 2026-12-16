@@ -48,6 +48,11 @@ pub trait CpuBus {
     /// Another master wants the bus (BR). The 68000 gives it up before its next bus cycle and
     /// waits until this is false again.
     fn bus_requested(&self) -> bool;
+    /// Who holds the bus while `bus_requested`, as the wait cause on the `wait` lane: a DMA by
+    /// default. It must be one of the 68000's known causes (`M68k`'s `CAUSES`).
+    fn bus_request_cause(&self) -> &'static str {
+        super::BUS_GRANTED
+    }
     /// The word at `addr` (24 bits, even) as a read would see it, without the read's side
     /// effects, for the debugger: the `68k` lane disassembles the instruction with it. None when
     /// the bus can't tell; the lane then shows the opcode in hex.

@@ -1,4 +1,8 @@
 //! MOS 6502 (NES, Commodore 64, Atari 2600/8-bit, Apple II, BBC Micro).
+//!
+//! Besides the 151 documented opcodes, the NMOS chip's stable and unstable undocumented ones are
+//! assembled under the names of "NMOS 6510 Unintended Opcodes": SLO, RLA, SRE, RRA, SAX, LAX, DCP,
+//! ISC, ANC, ALR, ARR, SBX, LAS, SHA, SHX, SHY, TAS, ANE, LXA, JAM, and NOP with an operand.
 
 use crate::asm::{Ctx, Value};
 use crate::cpu::{bad_operands, Cpu};
@@ -82,7 +86,7 @@ const TABLE: &[Row] = &[
     ("LDX", [0xA2,0xA6,N,   0xB6,0xAE,N,   0xBE,N,   N,   N,   N,   N,   N   ]),
     ("LDY", [0xA0,0xA4,0xB4,N,   0xAC,0xBC,N,   N,   N,   N,   N,   N,   N   ]),
     ("LSR", [N,   0x46,0x56,N,   0x4E,0x5E,N,   N,   N,   N,   0x4A,N,   N   ]),
-    ("NOP", [N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   0xEA,N   ]),
+    ("NOP", [0x80,0x04,0x14,N,   0x0C,0x1C,N,   N,   N,   N,   N,   0xEA,N   ]),
     ("ORA", [0x09,0x05,0x15,N,   0x0D,0x1D,0x19,N,   0x01,0x11,N,   N,   N   ]),
     ("PHA", [N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   0x48,N   ]),
     ("PHP", [N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   0x08,N   ]),
@@ -105,6 +109,30 @@ const TABLE: &[Row] = &[
     ("TXA", [N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   0x8A,N   ]),
     ("TXS", [N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   0x9A,N   ]),
     ("TYA", [N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   0x98,N   ]),
+    // The NMOS undocumented opcodes, named and laid out as in "NMOS 6510 Unintended Opcodes"
+    // ("No More Secrets"). NOP's operand forms are in its row above; the duplicate encodings
+    // ($EB = SBC #imm, $2B = ANC #imm, $1A/$3A/... = NOP, the other JAMs) are not assembled.
+    //        IMM   ZP   ZPX  ZPY  ABS  ABSX ABSY IND  INDX INDY ACC  IMP  REL
+    ("SLO", [N,   0x07,0x17,N,   0x0F,0x1F,0x1B,N,   0x03,0x13,N,   N,   N   ]),
+    ("RLA", [N,   0x27,0x37,N,   0x2F,0x3F,0x3B,N,   0x23,0x33,N,   N,   N   ]),
+    ("SRE", [N,   0x47,0x57,N,   0x4F,0x5F,0x5B,N,   0x43,0x53,N,   N,   N   ]),
+    ("RRA", [N,   0x67,0x77,N,   0x6F,0x7F,0x7B,N,   0x63,0x73,N,   N,   N   ]),
+    ("SAX", [N,   0x87,N,   0x97,0x8F,N,   N,   N,   0x83,N,   N,   N,   N   ]),
+    ("LAX", [N,   0xA7,N,   0xB7,0xAF,N,   0xBF,N,   0xA3,0xB3,N,   N,   N   ]),
+    ("DCP", [N,   0xC7,0xD7,N,   0xCF,0xDF,0xDB,N,   0xC3,0xD3,N,   N,   N   ]),
+    ("ISC", [N,   0xE7,0xF7,N,   0xEF,0xFF,0xFB,N,   0xE3,0xF3,N,   N,   N   ]),
+    ("ANC", [0x0B,N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N   ]),
+    ("ALR", [0x4B,N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N   ]),
+    ("ARR", [0x6B,N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N   ]),
+    ("SBX", [0xCB,N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N   ]),
+    ("ANE", [0x8B,N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N   ]),
+    ("LXA", [0xAB,N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N   ]),
+    ("LAS", [N,   N,   N,   N,   N,   N,   0xBB,N,   N,   N,   N,   N,   N   ]),
+    ("TAS", [N,   N,   N,   N,   N,   N,   0x9B,N,   N,   N,   N,   N,   N   ]),
+    ("SHA", [N,   N,   N,   N,   N,   N,   0x9F,N,   N,   0x93,N,   N,   N   ]),
+    ("SHX", [N,   N,   N,   N,   N,   N,   0x9E,N,   N,   N,   N,   N,   N   ]),
+    ("SHY", [N,   N,   N,   N,   N,   0x9C,N,   N,   N,   N,   N,   N,   N   ]),
+    ("JAM", [N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   N,   0x02,N   ]),
 ];
 
 fn opcode(row: &Row, mode: Mode) -> Option<u8> {
@@ -370,6 +398,78 @@ mod tests {
     #[test]
     fn repeat_relocations_fixed() {
         assert_eq!(asm(".org $1000\n.repeat 2\nJMP end\n.endrepeat\nend: NOP"), [0x4C, 0x06, 0x10, 0x4C, 0x06, 0x10, 0xEA]);
+    }
+
+    /// Every undocumented opcode in every mode it has, against the opcode matrix of
+    /// "NMOS 6510 Unintended Opcodes".
+    #[test]
+    fn undocumented_opcodes() {
+        #[rustfmt::skip]
+        let rmw: &[(&str, [u8; 7])] = &[
+            //        zp    zp,X  abs   abs,X abs,Y (zp,X) (zp),Y
+            ("SLO", [0x07, 0x17, 0x0F, 0x1F, 0x1B, 0x03, 0x13]),
+            ("RLA", [0x27, 0x37, 0x2F, 0x3F, 0x3B, 0x23, 0x33]),
+            ("SRE", [0x47, 0x57, 0x4F, 0x5F, 0x5B, 0x43, 0x53]),
+            ("RRA", [0x67, 0x77, 0x6F, 0x7F, 0x7B, 0x63, 0x73]),
+            ("DCP", [0xC7, 0xD7, 0xCF, 0xDF, 0xDB, 0xC3, 0xD3]),
+            ("ISC", [0xE7, 0xF7, 0xEF, 0xFF, 0xFB, 0xE3, 0xF3]),
+        ];
+        for (m, o) in rmw {
+            assert_eq!(asm(&format!("{} $12", m)), [o[0], 0x12], "{} zp", m);
+            assert_eq!(asm(&format!("{} $12,X", m)), [o[1], 0x12], "{} zp,X", m);
+            assert_eq!(asm(&format!("{} $1234", m)), [o[2], 0x34, 0x12], "{} abs", m);
+            assert_eq!(asm(&format!("{} $1234,X", m)), [o[3], 0x34, 0x12], "{} abs,X", m);
+            assert_eq!(asm(&format!("{} $1234,Y", m)), [o[4], 0x34, 0x12], "{} abs,Y", m);
+            // abs,Y has no zero page form: a small address still takes two bytes
+            assert_eq!(asm(&format!("{} $12,Y", m)), [o[4], 0x12, 0x00], "{} abs,Y from zp", m);
+            assert_eq!(asm(&format!("{} ($12,X)", m)), [o[5], 0x12], "{} (zp,X)", m);
+            assert_eq!(asm(&format!("{} ($12),Y", m)), [o[6], 0x12], "{} (zp),Y", m);
+        }
+
+        assert_eq!(asm("SAX $12"), [0x87, 0x12]);
+        assert_eq!(asm("SAX $12,Y"), [0x97, 0x12]);
+        assert_eq!(asm("SAX $1234"), [0x8F, 0x34, 0x12]);
+        assert_eq!(asm("SAX ($12,X)"), [0x83, 0x12]);
+        assert!(assemble_str("SAX $1234,Y", "6502", &NoFs).is_err());
+        assert!(assemble_str("SAX #1", "6502", &NoFs).is_err());
+
+        assert_eq!(asm("LAX $12"), [0xA7, 0x12]);
+        assert_eq!(asm("LAX $12,Y"), [0xB7, 0x12]);
+        assert_eq!(asm("LAX $1234"), [0xAF, 0x34, 0x12]);
+        assert_eq!(asm("LAX $1234,Y"), [0xBF, 0x34, 0x12]);
+        assert_eq!(asm("LAX ($12,X)"), [0xA3, 0x12]);
+        assert_eq!(asm("LAX ($12),Y"), [0xB3, 0x12]);
+        assert!(assemble_str("LAX $12,X", "6502", &NoFs).is_err());
+        assert!(assemble_str("LAX #1", "6502", &NoFs).is_err()); // that is LXA
+
+        assert_eq!(asm("ANC #$12"), [0x0B, 0x12]);
+        assert_eq!(asm("ALR #$12"), [0x4B, 0x12]);
+        assert_eq!(asm("ARR #$12"), [0x6B, 0x12]);
+        assert_eq!(asm("SBX #$12"), [0xCB, 0x12]);
+        assert_eq!(asm("ANE #$12"), [0x8B, 0x12]);
+        assert_eq!(asm("LXA #$12"), [0xAB, 0x12]);
+        assert!(assemble_str("ANC $12", "6502", &NoFs).is_err());
+
+        assert_eq!(asm("LAS $1234,Y"), [0xBB, 0x34, 0x12]);
+        assert_eq!(asm("TAS $1234,Y"), [0x9B, 0x34, 0x12]);
+        assert_eq!(asm("SHA $1234,Y"), [0x9F, 0x34, 0x12]);
+        assert_eq!(asm("SHA ($12),Y"), [0x93, 0x12]);
+        assert_eq!(asm("SHX $1234,Y"), [0x9E, 0x34, 0x12]);
+        assert_eq!(asm("SHX $12,Y"), [0x9E, 0x12, 0x00]);
+        assert_eq!(asm("SHY $1234,X"), [0x9C, 0x34, 0x12]);
+        assert_eq!(asm("SHY $12,X"), [0x9C, 0x12, 0x00]);
+        assert!(assemble_str("SHX $1234,X", "6502", &NoFs).is_err());
+        assert!(assemble_str("SHY $1234,Y", "6502", &NoFs).is_err());
+
+        assert_eq!(asm("JAM"), [0x02]);
+
+        assert_eq!(asm("NOP"), [0xEA]);
+        assert_eq!(asm("NOP #$12"), [0x80, 0x12]);
+        assert_eq!(asm("NOP $12"), [0x04, 0x12]);
+        assert_eq!(asm("NOP $12,X"), [0x14, 0x12]);
+        assert_eq!(asm("NOP $1234"), [0x0C, 0x34, 0x12]);
+        assert_eq!(asm("NOP $1234,X"), [0x1C, 0x34, 0x12]);
+        assert_eq!(asm("NOP a:$12"), [0x0C, 0x12, 0x00]);
     }
 
     #[test]

@@ -110,7 +110,7 @@ pub struct Temps {
 
 /// The wait causes the 68000 and the buses give, so `waiting` can be saved as an index. A cause
 /// missing here can't be saved: add it.
-const CAUSES: &[&str] = &[BUS_GRANTED, "test", STOPPED, VPA, VDP_FIFO_FULL, VDP_READ, REFRESH];
+const CAUSES: &[&str] = &[BUS_GRANTED, "test", STOPPED, VPA, VDP_FIFO_FULL, VDP_READ, REFRESH, Z80_BANK, Z80_VDP_PORT];
 
 /// The cause shown while STOP waits for an interrupt or a trace.
 pub const STOPPED: &str = "stopped";
@@ -133,6 +133,13 @@ pub const VDP_READ: &str = "VDP read";
 
 /// The cause shown while another master holds the bus.
 pub const BUS_GRANTED: &str = "bus granted to DMA";
+
+/// The cause the Mega Drive's bus gives while the Z80's bank window holds the 68000's bus.
+pub const Z80_BANK: &str = "Z80 bank access";
+
+/// The cause the Mega Drive's bus gives while a Z80 access to the VDP's ports ($7F00-$7F1F)
+/// holds the 68000's bus.
+pub const Z80_VDP_PORT: &str = "Z80 VDP port access";
 
 /// SR's bits the 68000 has: T, S, I2-I0, X, N, Z, V, C.
 const SR_MASK: u16 = 0xA71F;
@@ -677,7 +684,7 @@ impl M68k {
             // the write of a read-modify-write keeps the bus, and its span starts at the read
             let rmw_write = matches!(op, Op::RmwWrite { .. });
             if !rmw_write && bus.bus_requested() {
-                self.wait(BUS_GRANTED, trace, cycle);
+                self.wait(bus.bus_request_cause(), trace, cycle);
                 return false;
             }
             self.waiting = None;

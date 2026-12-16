@@ -10,7 +10,7 @@ Assemblers for old CPUs and consoles, written in Rust, with bindings for Python 
 
 | Target | Kind | Notes |
 |---|---|---|
-| `6502` | CPU | MOS 6502, all official opcodes |
+| `6502` | CPU | MOS 6502, the official opcodes and the undocumented ones (`LAX`, `SLO`, `NOP #imm`...) |
 | `65816` | CPU | WDC 65C816 (Super Nintendo), ca65 syntax, tracks the M/X flags with `.smart`; `.spc700` switches to the sound CPU |
 | `spc700` | CPU | Sony SPC700, the Super Nintendo's sound CPU |
 | `z80` | CPU | Zilog Z80, documented and undocumented instructions (IXH/IXL, SLL, DDCB copies) |
@@ -23,6 +23,9 @@ Assemblers for old CPUs and consoles, written in Rust, with bindings for Python 
 | `8086` | CPU | Intel 8086 / 8088, NASM syntax |
 | `sh2` | CPU | Hitachi SH-2 (Saturn, 32X), big-endian, GNU syntax, literal pools |
 | `nes` | platform | 6502 + iNES header, CHR tiles from BMP/PNG |
+| `atari2600` | platform | 6507 + Atari 2600 cartridge (2K or 4K raw ROM), TIA and RIOT register symbols |
+| `apple2` | platform | 6502 + Apple II+ DOS 3.3 binary file, soft switch symbols |
+| `c64` | platform | 6510 + Commodore 64 PRG with `.basic_sys` for the BASIC `SYS` line, VIC-II, SID and CIA symbols |
 | `gameboy` | platform | LR35902 + cartridge header, logo, header and global checksums, 2bpp tiles |
 | `snes` | platform | 65C816 + Super Nintendo cartridge (LoROM / HiROM) with header, vectors and checksum, hardware register symbols |
 | `sms` | platform | Z80 + `TMR SEGA` header with checksum, 4bpp tiles |
@@ -210,29 +213,167 @@ and a VDP with the timing of its access slots. The editor tints the line of the 
 strongly and the one already prefetched faintly; the CPU tab shows the instruction with its bus
 cycle and what the 68000 waits for, D0-D7, A0-A7, USP, SSP, SR with its flags, IRD and IRC, the
 system's lines (the interrupt level, the bus owner, the Z80's bus, reset and bank, the pad, TMSS),
-and Memory tabs show memory (the 68000's space, VRAM, CRAM, VSRAM, the Z80's RAM and the frame
-buffer). The VDP panel switches between views over one canvas: Display, with the beam's line and pixel marked;
-Plane A, Plane B and the window, unscrolled; Sprites, outlined over the display and listed in link
-order; the 2048 tiles in a chosen palette; and CRAM. Hovering shows the pixel with the tile, palette
-and priority of the plane or sprite it comes from, and resizing the tab enlarges the view. Under
-it are the 24 registers decoded, the command latch, the FIFO's entries and the DMA in progress. The
-timeline's lanes are the 68000, the bus (with its owner: the 68000 or a VDP DMA), its waits and
-exceptions, interrupts, VDP commands and register writes, the access slots, the FIFO, DMA, the line
-(active, hblank, vblank), the Z80, the YM2612, the PSG and the pad. Its 3-button pad answers to the
-arrow keys, Z X C (A, B, C) and Enter (Start), a gamepad and the Pad 1 tab's buttons, recorded
-and replayed as on the PlayStation; `examples/genesis/input.s` lights a label per button. The Z80
-and the sound chips record what the 68000 gives them (bus requests, resets, banks, register writes)
-but don't run or play yet. A TAS instruction's write is lost, as on the console. The breakpoints
-`unmapped` and `tmss` (the VDP touched before TMSS is unlocked) are always on. The machine is
-checked by its own tests and by the test programs in `tests/vm/genesis`, and against MAME and
-BlastEm 1.0 with `tools/vm/compare.py --target genesis`, which compares the instructions executed,
-the cycles they took, work RAM, VRAM, CRAM and VSRAM, and with `--picture` MAME's picture; the
-timings no Sega document gives (DRAM refresh, the V counter's step) are measured against BlastEm.
+and Memory tabs show memory (the 68000's space, VRAM, CRAM, VSRAM, the Z80's 64 KB as it sees
+them and the frame buffer). The VDP panel switches between views over one canvas: Display, with the beam's line
+and pixel marked; Plane A, Plane B and the window, unscrolled; Sprites, outlined over the display
+and listed in link order; the 2048 tiles in a chosen palette; and CRAM. Hovering shows the pixel
+with the tile, palette and priority of the plane or sprite it comes from, and resizing the tab
+enlarges the view. Under it are the 24 registers decoded, the command latch, the FIFO's entries and
+the DMA in progress. The Z80 tab shows the Z80's instruction, whether it runs, is halted, waits
+for the 68000's bus or is stopped by the bus request or held in reset, its registers with the
+alternate set, I, R, IM, the interrupt enables, MEMPTR and the INT line, and 24 lines of disassembly
+around the PC with the current one marked: a click on a line sets or clears a `z80pc` breakpoint,
+**Step Z80** runs until the next Z80 instruction retires (while the Z80 is held in reset or the
+68000 holds its bus, until it runs again: the button's tooltip says so), an address opens a Memory
+tab there, and "break on" adds `z80int` and `z80bank`. The Sound tab shows the YM2612's LFO,
+its timers with their counters, channel 3's mode, the DAC and the busy flag; a row per channel with
+its algorithm drawn as a small diagram (the carriers filled), feedback, pan, note and Hz, AMS and
+FMS, and each operator's key, envelope phase and level as a bar; the DAC; and the PSG's three tones
+(period, Hz, volume) and its noise (white or periodic, rate, volume). Silent channels and operators
+are dimmed. Its ▶, ▶|, ■, loop and WAV play and save the sound as the PlayStation's SPU tab does
+(Shift+drag on the timeline selects it), at the YM2612's 53,267 Hz, and its "break on" adds `ymkey`
+(any channel or one) and `ymtimer` (A, B or both). The timeline's lanes are the 68000, the bus (with
+its owner: the 68000 or a VDP DMA), its waits and exceptions, interrupts, VDP commands and register
+writes, the access slots, the FIFO, DMA, the line (active, hblank, vblank), the Z80, the YM2612, the
+PSG, an Audio lane with the YM2612's and the PSG's output, and the pad. Its 3-button pad answers to
+the arrow keys, Z X C (A, B, C) and Enter (Start), a gamepad and the Pad 1 tab's buttons,
+recorded and replayed as on the PlayStation; `examples/genesis/input.s` lights a label per button.
+The Z80 runs T-state by T-state, with the 68000's bus shared through its bank window, and the YM2612
+and the PSG play, mixed at the YM2612's 53,267 Hz; [the Mega Drive
+reference](docs/reference/genesis.md) describes them, the timings still estimated and every
+breakpoint. A TAS instruction's write is lost, as on the console. The breakpoints `unmapped` and
+`tmss` (the VDP touched before TMSS is unlocked) are always on. The machine is checked by its own
+tests and by the test programs in `tests/vm/genesis`, and against MAME and BlastEm 1.0 with
+`tools/vm/compare.py --target genesis`, which compares the instructions executed, the cycles they
+took, work RAM, VRAM, CRAM and VSRAM, with `--picture` MAME's picture, and with `--wav` both
+references' sound; the timings no Sega document gives (DRAM refresh, the V counter's step) are
+measured against BlastEm.
 
 The Mega Drive's 68000 is also checked against SingleStepTests' vectors, which are never committed:
 `python3 tools/vm/fetch-68000-tests.py` downloads them into `target/68000-tests`, and
 `cargo test -p necro-vm --release --test m68k_vectors -- --nocapture` runs them (it skips when they
 are missing; `M68K_ONLY=MOVE.w,LEA` runs only those files, `M68K_SHOW=5` prints five failures per file).
+Its Z80 is checked the same way: `python3 tools/vm/fetch-z80-tests.py` downloads SingleStepTests' Z80
+vectors into `target/z80-tests` and zexdoc and zexall into `target/zex`, and
+`cargo test -p necro-vm --release --test z80_vectors --test z80_zex -- --nocapture` runs them
+(`Z80_ONLY=00,ed_b0` runs only those files, `Z80_SHOW=5` prints five failures per file).
+
+The NES (`nes`), the Atari 2600 (`atari2600`), the Apple II+ (`apple2`) and the PAL Commodore 64
+(`c64`) run on one 6502 core that is exact to the bus cycle, dummy reads and writes included, with
+the undocumented opcodes (the unstable ANE and LXA as the vectors define them); a JAM stops the run
+with an error. It is checked against SingleStepTests' 65x02 vectors, the NMOS `6502` set and the
+NES's `nes6502` set (no decimal mode), 10,000 tests for each of the 256 opcodes in each, comparing
+the registers, RAM and every cycle's bus access, and against Klaus Dormann's functional test and
+Bruce Clark's decimal test. None of them is committed: `python3 tools/vm/fetch-6502-tests.py`
+downloads them into `target/6502-tests`, and
+`cargo test -p necro-vm --release --test mos6502_vectors --test mos6502_klaus -- --ignored` runs
+them (`M6502_ONLY=a9,ad` runs only those opcodes, `M6502_SHOW=5` prints five failures per file). On every
+machine **Debug** tints the line of the instruction running, and the CPU tab shows the instruction
+that has run or is running with its cycle, the next one, the cycle's bus access (fetch, read, write
+or dummy, and whether RDY holds the CPU), A, X, Y, S, P with its flags and PC, and the machine's
+system. The timeline's lanes start with the 6502's: the instruction, the bus, RDY's stalls with
+their cause and the interrupts, and end with an Audio lane and the pad. Besides F9 on a line, the
+breakpoints are the chips' events, set from the windows' "break on" menus (and VS Code's
+Breakpoints view); `set_breakpoints` also takes `read:A-B` and `write:A-B` address ranges, `irq` and
+`nmi`. A sound window plays and saves its machine's sound as the SPU tab does. The playground runs
+these machines a frame at a time. No copyrighted ROM is needed, and none is
+downloaded: the Apple II and the C64 start from small stub ROMs written for necroassembler, with the
+public-domain font8x8 as their characters. `necro-vm nes|atari2600|apple2|c64 FILE --frames N
+--dump-frame OUT.PPM --ram OUT.BIN --wav OUT.WAV` runs them from the command line, and VS Code debugs
+them too.
+
+The NES is an NTSC console: the 2A03 at 1,789,773 Hz, the 2C02 PPU drawn dot by dot (three a CPU
+cycle, the background's fetches and shifters, sprite evaluation with its overflow bug, sprite 0
+hit, the $2002 read race, the odd frame's skipped dot), the APU's five channels with the frame
+counter and the non-linear mixer, OAM DMA (513 or 514 cycles) and the DMC's DMA stalls, and
+cartridges with mappers 0 to 3 (NROM, MMC1, UxROM, CNROM). Its PPU tab switches between the
+picture with the beam, the sprites, the pattern tables in a chosen palette, the nametables with the
+scroll window, and palette RAM, with OAM, the registers, loopy's v/t/x/w and the dot's fetch under
+it; its APU tab shows the frame counter and each channel (the pulses' duty, envelope and sweep, the
+triangle's linear counter, the noise's mode, the DMC's sample) and plays the sound at 44,744 Hz.
+Memory tabs show the CPU's space, the PPU's 16 KB, OAM, palette RAM and the frame. The lanes are
+the PPU's register accesses, its dots, the line, OAM DMA, the DMC, the APU and the mapper, and the
+breakpoints `ppureg:N`, `vblank`, `sprite0`, `oamdma`, `apureg:NN`, `frameirq`, `dmcirq` and
+`mapper`. Pad 1 is the arrow keys, Z (A), X (B), Enter (Start) and Shift (Select), or a gamepad.
+`tests/vm/nes` measures the timings to the cycle (power-on, the $2002 race, NMI, sprite 0 hit,
+overflow, the frame IRQ, OAM and DMC DMA, the odd frame), and `tools/vm/compare.py --target nes`
+compares RAM, the picture and the sound with MAME, or with `--ref mesen` with Mesen2 2.1.1. Where
+the two disagree with the NESdev wiki, the wiki is followed. MAME 0.276 is too coarse to settle the
+fine timings (it sets sprite 0 hit once a line and has no $2002 race or DMC stalls); Mesen2 agrees
+with necro-vm everywhere but the first $2002 read and vertical blank after power-on and a dot of
+sprite 0 hit, it confirmed the DMA alignment and the DMC's delays, and every example's picture is
+identical to Mesen2's. Estimates remain, marked in `nes/timing.rs` and `nes/apu/frame.rs`: where the PPU is at
+power-on, the open bus's decay, sprite 0 hit's one-dot lag, which dot decides the odd frame's skip,
+and the frame counter's state at power-on.
+
+The Atari 2600 is an NTSC VCS: the 6507 at 1,193,182 Hz, the TIA at three colour clocks a cycle
+(the playfield, the players with their copies and sizes, the missiles, the ball, HMOVE with its
+comb and late moves, the collisions, WSYNC holding RDY, the two sound channels with their poly
+counters, played at 31,399 Hz) and the RIOT's RAM, timer and ports, with a 2K or 4K cartridge. Its
+TIA tab shows the picture with the beam and, under it, the current line as the registers make it
+(the playfield's 40 bits and where each object draws), the registers decoded, the objects'
+positions and motions, the collisions, HMOVE and the RIOT's timer; its TIA sound tab the two
+channels' AUDC modes, dividers, volumes and counters. The lanes are the TIA's writes, the line, the
+RIOT and the TIA's sound, the breakpoints `tiareg:NN`, `wsync`, `vsync`, `timer` and `collision`.
+The joystick is the arrow keys and Space (fire), or a gamepad, and the Pad 1 tab has the console's
+switches: RESET and SELECT are held as long as the click, the colour/B&W and difficulty switches
+flip. `tests/vm/atari2600` measures objects' positions, RSYNC, the RIOT's timer and the collisions,
+and `tools/vm/compare.py --target atari2600` compares them, the picture and the sound with MAME,
+whose runs confirmed the TIA's write delay and where a reset during HBLANK puts an object, and set
+HMOVE's first compare, when its latch clears, the HBLANK decode and the RESMP offsets; where no
+document says, the collisions during VBLANK and under the HMOVE comb follow MAME. Estimates remain,
+marked in `atari2600/timing.rs` and the TIA's files: a wide player's extra pixel, a double player's RESMP
+offset, an HMOVE in cycle 17 (a clock off MAME's), the HMOVE counter after its last compare and the
+motion pulses lost outside HBLANK, RSYNC, the timer's first decrement (MAME's timer runs 2 cycles
+ahead), where the audio clocks fall in a line and the poly counters' power-on state.
+
+The Apple II+ is a 48 KB machine without cards: the 6502 at 1,020,484 Hz with the line's long
+cycle, the video scanner that reads RAM on every cycle (so reading a soft switch other than KBD,
+or an empty slot, gives the floating bus), text, lo-res and hi-res with the NTSC artifact colours, mixed mode and both pages,
+the speaker and the keyboard. A program (`necro -t apple2` writes a DOS 3.3 binary) starts from a
+stub ROM that sets the text mode, blanks page 1 and jumps to its load address. Its Video tab shows
+the picture with the beam, or the text page as characters, the lo-res page or the hi-res page (1 or
+2) read from memory whatever the switches say, with the switches and each line's mode; its Speaker
+tab the cone, the toggles and the filtered output, played at 44,370 Hz. Keys typed into the Keyboard
+tab, or on the picture, while the program runs reach KBD: upper case, Return, the arrows, Esc and
+Ctrl+A to Z. The lanes are the soft switches, the line and the speaker, the breakpoints
+`switch:C0NN` and `speaker`. The CLI's `--rom` takes Apple's 12 KB ROM, which boots as a real II+
+into Applesoft, and `--charrom` the character ROM (512 bytes or 2 KB); `Debugger.load` takes them
+as `{ rom, charrom }`, VS Code's launch configuration as `"rom"` and `"charrom"` (file paths), and
+the playground finds them at `web/roms/apple2.rom` and `web/roms/apple2-char.rom` (its "real ROMs"
+box, beside Run, then restarts with them). MAME won't run the Apple II without Apple's ROM, so it isn't checked against
+a reference run: its timings come from Sather's *Understanding the Apple II*, and the estimates are
+marked in `apple2/timing.rs`: the scanner's position at power-on, the flashing characters' rate and
+the speaker's DC-blocking filter.
+
+The Commodore 64 is a PAL machine: the 6510 at 985,248 Hz with its port's banking, the 6569 VIC-II
+cycle by cycle (badlines and sprite DMA holding BA, the border flip-flops, every graphics mode, eight
+sprites with their collisions, the raster interrupt) drawing 504 x 312 pixels, of which the 403 x 284
+visible are shown, the 6581 SID (three voices, the ADSR envelopes with their delay bug, the filter,
+the volume register's digis) at 44,784 Hz, and two 6526 CIAs (timers, time of day, the keyboard
+matrix, the joysticks, IRQ and NMI). A PRG (`necro -t c64`, with `.basic_sys`) runs from its `SYS`
+address, or its load address, through a stub KERNAL that sets the machine up as the KERNAL leaves
+it (CIA 1's 60 Hz IRQ, the screen at $0400) and sends the interrupts through $0314, $0316 and
+$0318; the stub BASIC is empty. Its VIC-II tab shows the picture with the beam and the sprites
+outlined, the screen as the mode draws it, the character set and each sprite, with the registers,
+the sequencer (badline, display or idle, VC, RC), BA and the border; its SID tab each voice, its
+envelope and the filter; its CIAs tab both CIAs' ports, timers, clocks and interrupts, the banking
+and what the CPU sees at $A000, $D000 and $E000. Memory tabs show the CPU's view, the RAM, the
+VIC-II's 16 KB, colour RAM and the frame. The lanes are the VIC-II, its DMA, the line, the SID, CIA
+1, CIA 2 and the banking, the breakpoints `vicreg:NN`, `raster:NNN`, `badline`, `sidreg:NN`,
+`gate:V`, `cia1:N`, `cia2:N`, `underflow:1A` to `2B` and `bank`. Joystick 2 is the arrow keys and
+Ctrl (fire), or a gamepad; keys typed into the Keyboard tab, or on the picture, reach the matrix by
+position (Shift+2 is `"`, Tab is CTRL, the left Alt C=, Esc RUN/STOP, Home CLR/HOME, F1 to F8), the
+arrows there being the cursor keys. The CLI's `--kernal`, `--basic` and `--chargen` take
+Commodore's ROMs, with which it boots into BASIC as a real C64 does; `Debugger.load` takes them as
+`{ kernal, basic, chargen }`, VS Code's launch configuration as `"kernal"`, `"basic"` and
+`"chargen"` (file paths), and the playground finds them at `web/roms/kernal.rom`, `basic.rom` and
+`chargen.rom` (its "real ROMs" box). MAME won't run the C64 without them, so it isn't checked against a
+reference run: its timings come from Bauer's VIC-II article and the CIA and SID datasheets, and those
+only one document states are estimates, marked in `c64/timing.rs` and the chips' files: the CIAs'
+start, load and interrupt delays and serial port, the cycle the raster compare and the sprite
+display check happen in, the graphics' pixel delay, the SID's envelope periods, rate counter, bus
+fade, cutoff curve, combined waveforms and output filter.
 
 ## Hardware reference
 
@@ -269,8 +410,8 @@ node tools/editors/compare.mjs          # the grammars colour like the playgroun
 one language per CPU picked from the file name (`game.nes.s`, `demo.amiga.s`), and the assembler
 built in as WebAssembly: it builds, shows errors as you type and each line's address, bytes and
 cycles, runs the output in an emulator, and has hover help from the hardware reference. It also
-debugs PlayStation programs in the necro-vm with VS Code's own debugger, stepping backwards
-included.
+debugs PlayStation, Mega Drive, NES, Atari 2600, Apple II+ and Commodore 64 programs in the
+necro-vm with VS Code's own debugger, stepping backwards included.
 
 ## Syntax
 

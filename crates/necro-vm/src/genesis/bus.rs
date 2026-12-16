@@ -45,15 +45,22 @@
 //! `REFRESH_EVERY` clocks, and the first access to ROM or work RAM that starts on or after one
 //! waits `REFRESH_CLOCKS` (`DRAM refresh`), once however many went by since the last such access.
 //! The rest of the bus (the VDP, I/O, the Z80's space) doesn't wait for it.
+//!
+//! The Z80 (`z80.rs`, its bus in `z80bus.rs`) ticks here too, once every 15 master clocks
+//! (`z80_tick`). Its bank window takes the 68000's bus: while it holds it (and for
+//! `timing::M68K_BANK_STALL` clocks from the take) the bus is requested from the 68000, whose next
+//! bus cycle waits with the cause "Z80 bank access", as it does for a DMA.
 
 use super::io::Io;
 use super::m68k::bus::{Access, CpuBus, Kind, Reply};
-use super::m68k::{kind_name, REFRESH, VDP_FIFO_FULL, VDP_READ, VPA};
+use super::m68k::{kind_name, BUS_GRANTED, REFRESH, VDP_FIFO_FULL, VDP_READ, VPA, Z80_BANK, Z80_VDP_PORT};
 use super::sound::Sound;
-use super::timing::{DTACK_CLOCK, IACK_VPA_WAIT, REFRESH_CLOCKS, REFRESH_EVERY, REFRESH_FIRST};
+use super::timing::{DTACK_CLOCK, IACK_VPA_WAIT, MCLK_PER_CPU, REFRESH_CLOCKS, REFRESH_EVERY, REFRESH_FIRST};
 use super::vdp::Vdp;
-use super::z80::{RAM_SIZE as Z80_RAM_SIZE, Z80};
+use super::z80::{BankAccess, RAM_SIZE as Z80_RAM_SIZE, Z80};
+use super::z80bus::Z80Side;
 use super::{be16, set_be16};
+use crate::z80::{dasm::dasm, Program, Tick, Wait};
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 /// What the last cycle did that breakpoints look at. Cleared at the start of every tick.
@@ -70,6 +77,17 @@ pub struct Happened {
     pub vdp_reg: Option<u8>,
     /// A VDP DMA started.
     pub dma: bool,
+    /// The address of the Z80 instruction that retired.
+    pub z80_pc: Option<u16>,
+    /// The Z80 took an interrupt: its handler's address.
+    pub z80_int: Option<u16>,
+    /// The Z80 accessed the 68000's bus through its bank window: its address, the 68000 address
+    /// and whether it wrote.
+    pub z80_bank: Option<(u16, u32, bool)>,
+    /// A YM2612 sample ended: the operators keyed on in it (bit channel × 4 + operator) and the
+    /// timers that overflowed at its end (bit 0 A, bit 1 B).
+    pub ym_key_on: u32,
+    pub ym_overflow: u8,
 }
 
 pub struct System {
@@ -165,6 +183,102 @@ impl System {
         word
     }
 
+    /// The byte the Z80 sees at `addr` without side effects, for the disassembler and the
+    /// debugger: its RAM, the bank window as the 68000's `peek8` sees it; $FF elsewhere.
+    pub fn z80_peek(&self, addr: u16) -> u8 {
+        match addr {
+            0x0000..=0x3FFF => self.z80.ram.read8(addr as usize & (Z80_RAM_SIZE - 1)),
+            0x8000..=0xFFFF => self.peek8(self.z80.bank_address() | (addr as u32 & 0x7FFF)),
+            _ => 0xFF,
+        }
+    }
+
+    /// One 68000 clock's worth of the Z80: 7 master clocks, a T-state for every 15. `m68k_free`:
+    /// the 68000 is between bus cycles and no DMA holds its bus, so a bank window access may take
+    /// it. A Z80 held in reset doesn't run (its clock does).
+    pub fn z80_tick(&mut self, m68k_free: bool, trace: &mut Trace, cycle: u64) {
+        let due = self.z80.due(MCLK_PER_CPU);
+        // the PSG runs on the Z80's clock whether or not the Z80 is held in reset
+        for _ in 0..due {
+            self.sound.psg_step();
+        }
+        if self.z80.reset {
+            return;
+        }
+        for _ in 0..due {
+            // the core is copied out while it runs, so its bus can have the rest of the system
+            let mut core = self.z80.core.clone();
+            let program = core.program();
+            let tick = core.tick(&mut Z80Side { sys: self, m68k_free, trace, cycle });
+            self.z80.core = core;
+            match tick {
+                // a HALT's idle cycles ended: an interrupt's processing starts
+                Tick::Busy if program == Program::Halted && self.z80.core.program() != Program::Halted => {
+                    self.z80.run_start = cycle + 1;
+                }
+                Tick::Busy => {}
+                Tick::BusStopped => {
+                    if self.z80.stopped() {
+                        let pc = self.z80.core.instr_pc();
+                        trace.point(Lane::Z80, cycle, "z80", || {
+                            format!("BUSREQ granted: the Z80 stopped before its next bus cycle, at ${pc:04X}")
+                        });
+                    }
+                }
+                Tick::Retired { pc } => {
+                    self.happened.z80_pc = Some(pc);
+                    self.z80.run_start = cycle + 1;
+                }
+                Tick::Interrupt { vector } => {
+                    self.happened.z80_int = Some(vector);
+                    self.z80.run_start = cycle + 1;
+                    let name = match program {
+                        Program::Int(m) => format!("mode {m} interrupt"),
+                        _ => "NMI".to_string(),
+                    };
+                    trace.point(Lane::Z80, cycle, "int", || {
+                        format!("interrupt taken: {name}, handler at ${vector:04X}")
+                    });
+                }
+            }
+        }
+        self.z80_lane(trace, cycle);
+    }
+
+    /// The `Z80` lane at this clock: the instruction running (a run each), the Z80 stopped for
+    /// the bus request, or its bank window or VDP port access waiting for the 68000's bus or
+    /// holding it.
+    fn z80_lane(&self, trace: &mut Trace, cycle: u64) {
+        if !trace.enabled {
+            return;
+        }
+        let z = &self.z80;
+        match (z.core.wait, z.bank_access) {
+            (Some(Wait::BusReq), _) => {
+                trace.span(Lane::Z80, cycle, "busreq", 0, || "stopped: the 68000 has the Z80's bus".to_string())
+            }
+            (_, BankAccess::Waiting) => trace.span(Lane::Z80, cycle, "wait", 1, || {
+                format!("{}: waiting for the 68000 to end its bus cycle", z.bus_via())
+            }),
+            (_, BankAccess::Holding(_)) => {
+                trace.span(Lane::Z80, cycle, "wait", 2, || format!("{}: holding the 68000's bus", z.bus_via()))
+            }
+            _ => trace.span(Lane::Z80, cycle, "instr", z.run_start, || self.z80_instr_text()),
+        }
+    }
+
+    /// The Z80's instruction running, as the `Z80` lane shows it: `$0038 RST $38`, or the
+    /// interrupt being processed.
+    pub fn z80_instr_text(&self) -> String {
+        let core = &self.z80.core;
+        let pc = core.instr_pc();
+        match core.program() {
+            Program::Int(_) | Program::Nmi => core.program_name(),
+            Program::Halted => format!("${pc:04X} HALT (halted, waiting for an interrupt)"),
+            _ => format!("${pc:04X} {}", dasm(|a| self.z80_peek(a), pc).0),
+        }
+    }
+
     /// The first refresh after clock `after`.
     fn next_refresh(after: u64) -> u64 {
         match after.checked_sub(REFRESH_FIRST) {
@@ -221,7 +335,7 @@ impl System {
 
     /// A read at `raw`, with its side effects: the word at `raw & !1`; a byte read takes its half.
     /// The Z80's 8-bit bus answers a word read with the byte at `raw` on both halves.
-    fn read_word(&mut self, kind: Kind, raw: u32, trace: &mut Trace, cycle: u64) -> u16 {
+    pub(super) fn read_word(&mut self, kind: Kind, raw: u32, trace: &mut Trace, cycle: u64) -> u16 {
         let addr = raw & !1;
         match addr {
             0..=0x3F_FFFF => {
@@ -295,24 +409,25 @@ impl System {
         };
         if !reset {
             self.z80.write_busreq(word);
-            let (asked, granted) = (self.z80.busreq, self.z80.granted);
+            let (asked, granted, reset) = (self.z80.busreq, self.z80.granted, self.z80.reset);
             trace.point(Lane::Z80, cycle, "z80", || {
-                match (asked, granted) {
-                    (true, true) => "BUSREQ: the 68000 takes the Z80's bus",
-                    (true, false) => "BUSREQ: asked, but the Z80 is held in reset: not granted until it is released",
+                match (asked, granted, reset) {
+                    (true, true, _) => "BUSREQ: asked again, still granted",
+                    (true, false, true) => {
+                        "BUSREQ: asked, but the Z80 is held in reset: not granted until it is released"
+                    }
+                    (true, false, false) => "BUSREQ: asked, granted when the Z80 stops before its next bus cycle",
                     _ => "BUSREQ: the Z80 has its bus back",
                 }
                 .to_string()
             });
         } else {
-            let was_granted = self.z80.granted;
             if self.z80.write_reset(word) {
-                // a BUSREQ asked while in reset is granted now
-                let grants = !was_granted && self.z80.granted;
+                let asked = self.z80.busreq;
                 trace.point(Lane::Z80, cycle, "z80", || {
-                    let text = "Z80 released from reset: the Z80 isn't emulated yet, it stays stopped";
-                    if grants {
-                        format!("{text}; the pending bus request is granted")
+                    let text = "Z80 released from reset: it runs from $0000";
+                    if asked {
+                        format!("{text}, and stops for the pending bus request at its first fetch")
                     } else {
                         text.to_string()
                     }
@@ -348,7 +463,7 @@ impl System {
     }
 
     /// A write: a byte (in the low 8 bits of `value`) or a word at `addr`.
-    fn write(&mut self, addr: u32, byte: bool, value: u16, trace: &mut Trace, cycle: u64) {
+    pub(super) fn write(&mut self, addr: u32, byte: bool, value: u16, trace: &mut Trace, cycle: u64) {
         match addr {
             // no mapper: the cartridge ignores writes
             0..=0x3F_FFFF => {}
@@ -455,9 +570,21 @@ impl CpuBus for System {
         self.vdp.ipl()
     }
 
-    /// The VDP's DMA from the 68000's bus.
+    /// The VDP's DMA from the 68000's bus, or the Z80's bank window or VDP port access.
     fn bus_requested(&self) -> bool {
-        self.vdp.wants_bus()
+        self.vdp.wants_bus() || self.z80.holds_68k_bus()
+    }
+
+    fn bus_request_cause(&self) -> &'static str {
+        if self.z80.holds_68k_bus() {
+            if self.z80.vdp_port {
+                Z80_VDP_PORT
+            } else {
+                Z80_BANK
+            }
+        } else {
+            BUS_GRANTED
+        }
     }
 
     fn peek(&self, addr: u32) -> Option<u16> {
@@ -496,6 +623,7 @@ impl Component for System {
 mod tests {
     use super::*;
     use crate::genesis::m68k::bus::{Access, Kind};
+    use crate::genesis::timing::YM_BUSY_TICKS;
 
     fn read(sys: &mut System, addr: u32, byte: bool) -> u16 {
         let a = Access { kind: Kind::Read, addr, byte, fc: 5, value: 0, rmw: false };
@@ -685,6 +813,11 @@ mod tests {
         assert_eq!(sys.peek8(0xA0_0010), 0, "peek agrees");
 
         write(&mut sys, 0xA1_1100, true, 0x01, &mut t); // byte write of 1 to the high byte
+        assert_eq!(read(&mut sys, 0xA1_1100, false) & 0x0100, 0x0100, "the Z80 hasn't stopped yet");
+        // the Z80 stops at its next bus cycle: its first fetch, a T-state or so in
+        for k in 0..4 {
+            sys.z80_tick(true, &mut t, k);
+        }
         assert_eq!(read(&mut sys, 0xA1_1100, false) & 0x0100, 0, "granted");
         write(&mut sys, 0xA0_0010, true, 0x5A, &mut t);
         write(&mut sys, 0xA0_2011, true, 0xA5, &mut t); // the mirror
@@ -702,6 +835,24 @@ mod tests {
     }
 
     #[test]
+    fn the_psg_is_stepped_by_z80_ticks_in_reset_and_out_of_it() {
+        let mut t = Trace::default();
+        let mut sys = System::new(&[0; 0x200]);
+        assert!(sys.z80.reset);
+        for _ in 0..15 * 16 * 10 {
+            sys.z80_tick(false, &mut t, 0);
+        }
+        let in_reset = sys.sound.synth.count;
+        // 7/15 of a Z80 clock per tick, 16 clocks per PSG step: 15*16*10 ticks are 70 steps
+        assert!((69..=71).contains(&in_reset), "{in_reset}");
+        sys.z80.reset = false;
+        for _ in 0..15 * 16 * 10 {
+            sys.z80_tick(false, &mut t, 0);
+        }
+        let both = sys.sound.synth.count;
+        assert!((139..=141).contains(&both), "{both}");
+    }
+    #[test]
     fn the_yms_ports_the_bank_and_the_psg_are_reached_and_traced() {
         let mut sys = System::new(&[0; 0x200]);
         let mut t = Trace::on();
@@ -710,8 +861,13 @@ mod tests {
         write(&mut sys, 0xA0_4001, true, 0x01, &mut t);
         write(&mut sys, 0xA0_4002, true, 0xB4, &mut t);
         write(&mut sys, 0xA0_4003, true, 0xC0, &mut t);
-        assert_eq!((sys.sound.ym[0][0x28], sys.sound.ym[1][0xB4]), (1, 0xC0));
-        assert_eq!(read(&mut sys, 0xA0_4000, true), 0, "status: not busy");
+        assert_eq!((sys.sound.ym.regs[0][0x28], sys.sound.ym.regs[1][0xB4]), (1, 0xC0));
+        assert_eq!(read(&mut sys, 0xA0_4000, true), 0x80, "status: busy after a data write");
+        assert_eq!(read(&mut sys, 0xA0_4003, true), 0x80, "the same at port 1's addresses");
+        for _ in 0..YM_BUSY_TICKS {
+            sys.sound.ym_tick(&mut Trace::default(), 0);
+        }
+        assert_eq!(read(&mut sys, 0xA0_4002, false), 0x0000, "status: not busy, on both halves of a word");
         for b in [0u16, 0, 0, 1, 1, 1, 1, 1, 1] {
             write(&mut sys, 0xA0_6000, true, b, &mut t);
         }
@@ -738,11 +894,20 @@ mod tests {
         write(&mut sys, 0xA1_1100, false, 0x0100, &mut t);
         assert!(sys.z80.busreq && !sys.z80.granted, "held in reset: not granted");
         write(&mut sys, 0xA1_1200, false, 0x0100, &mut t);
+        assert_eq!(
+            t.points.last().unwrap().text,
+            "Z80 released from reset: it runs from $0000, and stops for the pending bus request at its first fetch"
+        );
+        assert!(!sys.z80.granted, "not before the Z80 has stopped");
+        for k in 0..4 {
+            sys.z80_tick(true, &mut t, k);
+        }
         assert!(sys.z80.granted);
         assert_eq!(
             t.points.last().unwrap().text,
-            "Z80 released from reset: the Z80 isn't emulated yet, it stays stopped; the pending bus request is granted"
+            "BUSREQ granted: the Z80 stopped before its next bus cycle, at $0000"
         );
+        assert_eq!(sys.z80.core.pc, 0, "stopped before its first fetch");
     }
 
     #[test]

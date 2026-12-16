@@ -199,6 +199,22 @@ mod tests {
     use crate::psx::Psx;
     use crate::{Machine, PagedMem, Reader, Trace, Writer};
 
+    /// Every machine's description gives its EVENTS_MAX as `eventsMax`, which the playground's and
+    /// VS Code's timelines read: the two can't drift apart.
+    #[test]
+    fn descriptions_give_their_events_max() {
+        fn check<M: Debuggable>() {
+            let d = M::DESCRIPTION.expect(M::TARGET);
+            assert!(d.contains(&format!(r#""eventsMax":{},"#, M::EVENTS_MAX)), "{}: {d}", M::TARGET);
+        }
+        check::<Psx>();
+        check::<crate::genesis::Genesis>();
+        check::<crate::nes::Nes>();
+        check::<crate::atari2600::Atari2600>();
+        check::<crate::apple2::Apple2>();
+        check::<crate::c64::C64>();
+    }
+
     /// A machine that only counts cycles, with its own snapshot interval and search budget.
     struct Counter {
         cycle: u64,
@@ -301,6 +317,8 @@ mod tests {
         assert!(back.contains("\"kind\":\"breakpoint\"") && back.contains("80010008"), "{back}");
         assert_eq!(s.step_cycle(0), hit);
         assert!(Psx::DESCRIPTION.unwrap().contains("\"machine\":\"psx\""));
+        let audio = format!(r#""audio":{{"cycles":{},"rate":44100}}"#, Psx::SAMPLE_CYCLES);
+        assert!(Psx::DESCRIPTION.unwrap().contains(&audio), "the SPU's 44,100 Hz, a sample every 768 cycles");
     }
 
     #[test]

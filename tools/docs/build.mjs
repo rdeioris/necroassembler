@@ -228,13 +228,25 @@ if (!check) {
   for (const [f, text] of docs) writeFileSync(join(webDir, f), text);
   if (!only.length) {
     const targets = {};
+    // A CPU target several platforms share opens the first one's document (alphabetically), but
+    // these are pinned, so a platform added later can't move them: `6502` is the Apple II's,
+    // the plain NMOS part with decimal mode (the NES's 2A03 has none).
+    const PINNED = { "6502": "apple2" };
+    const sectionOf = (p, c) => {
+      const cpu = checkCpu(c.cpu);
+      return { target: cpu.target || c.cpu, section: slug(cpu.title + (c.role ? " — " + c.role : "")) };
+    };
     for (const p of platforms) {
       targets[p] = { doc: p };
       for (const c of load("platform", p).cpus) {
-        const cpu = checkCpu(c.cpu);
-        const t = cpu.target || c.cpu;
-        targets[t] ??= { doc: p, section: slug(cpu.title + (c.role ? " — " + c.role : "")) };
+        const { target: t, section } = sectionOf(p, c);
+        if (PINNED[t] === undefined) targets[t] ??= { doc: p, section };
       }
+    }
+    for (const [t, p] of Object.entries(PINNED)) {
+      const c = load("platform", p).cpus.find((c) => sectionOf(p, c).target === t);
+      if (!c) throw new Error(`${t} is pinned to ${p}, which has no such CPU`);
+      targets[t] = { doc: p, section: sectionOf(p, c).section };
     }
     const titles = Object.fromEntries(platforms.map((p) => [p, load("platform", p).title]));
     // The cycle table behind the playground's listing: every single-line form with the bytes

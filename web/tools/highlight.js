@@ -11,7 +11,7 @@ import { candidates } from "./refsearch.js";
 
 /** How each CPU's source is written. `targets` are the necro targets that use it. */
 export const CPUS = {
-  "6502": { title: "6502", targets: ["6502", "nes"], comment: ";", dollarHex: true, percentBin: true, atOctal: true, atWord: true, registers: "a|x|y" },
+  "6502": { title: "6502", targets: ["6502", "nes", "atari2600", "apple2", "c64"], comment: ";", dollarHex: true, percentBin: true, atOctal: true, atWord: true, registers: "a|x|y" },
   "65816": { title: "65816", targets: ["65816", "snes"], comment: ";", dollarHex: true, percentBin: true, atOctal: true, atWord: true, registers: "a|x|y|s" },
   spc700: { title: "SPC700", targets: ["spc700"], comment: ";", dollarHex: true, percentBin: true, atOctal: true, atWord: true, registers: "a|x|y|ya|sp|psw|c" },
   z80: { title: "Z80", targets: ["z80", "sms"], comment: ";", dollarHex: true, percentBin: true, suffixes: true, quoteSuffix: true, registers: "af'|af|bc|de|hl|sp|ixh|ixl|iyh|iyl|ix|iy|a|b|c|d|e|h|l|i|r" },

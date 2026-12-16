@@ -6,7 +6,9 @@
 ;  1  BUSREQ reads 1 in bit 8 before anything asked for the bus
 ;  2  asking for the bus: bit 8 still reads 1 while the Z80 is held in reset, and 0 (granted)
 ;     once the reset is released
-;  3  the Z80's RAM: 32 bytes written and read back, and the mirror at $A02000
+;  3  the Z80's RAM: 32 bytes written and read back, and the mirror at $A02000; then JR $ at
+;     $0000 parks the Z80 once it runs (the pattern run as code would depend on the reset
+;     registers, which MAME, BlastEm and necro-vm leave differently)
 ;  4  the YM2612: registers written through both ports, then the status's busy bit clears (it
 ;     reads 0 at once here; BlastEm 1.0 sets it for a while after a write)
 ;  5  the bank register: nine writes
@@ -36,7 +38,7 @@ start:          move.w  #$2700,sr
                 move.w  #$0100,BUSREQ
                 btst    #0,BUSREQ               ; the Z80 is in reset: not granted
                 beq.w   fail
-                move.w  #$0100,RESET            ; released: the Z80 isn't emulated, it stays stopped
+                move.w  #$0100,RESET            ; released: the Z80 stops for the request at its first fetch
 .wait:          btst    #0,BUSREQ
                 bne.s   .wait
 
@@ -59,6 +61,8 @@ start:          move.w  #$2700,sr
                 bne.w   fail
                 cmp.b   #$11+5*7,d0
                 bne.w   fail
+                move.b  #$18,Z80_RAM            ; JR $ at $0000, for the Z80 to run once it has
+                move.b  #$FE,Z80_RAM+1          ; the bus back (the pattern isn't a program)
 
                 moveq   #4,d7                   ; check 4
                 move.b  #$28,YM                 ; port 0: key on/off

@@ -58,3 +58,25 @@ fn genesis_traces_from_reset_and_dumps_the_memories() {
     assert_eq!(u16::from_be_bytes([ram[0], ram[1]]) as u32, common::PASS);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// `--target nes` (and the other 6502 machines) runs the machine's subcommand; an unknown target
+/// names them all.
+#[test]
+fn the_6502_machines_answer_to_target_too() {
+    let dir = std::env::temp_dir().join(format!("necro-vm-cli-6502-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rom = dir.join("c64.prg");
+    std::fs::write(&rom, common::assemble_for("c64", "examples/c64/text.s")).unwrap();
+    let ram = dir.join("ram.bin");
+    let out = Command::new(env!("CARGO_BIN_EXE_necro-vm"))
+        .args(["--target", "c64", rom.to_str().unwrap(), "--frames", "1", "--ram", ram.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::metadata(&ram).unwrap().len(), 65536, "the C64's RAM");
+    let out = Command::new(env!("CARGO_BIN_EXE_necro-vm")).args(["--target", "snes", "x"]).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("psx, genesis, nes, atari2600, apple2 or c64"), "{err}");
+    std::fs::remove_dir_all(&dir).ok();
+}

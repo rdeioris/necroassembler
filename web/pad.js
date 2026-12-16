@@ -37,7 +37,48 @@ export const PADS = {
     layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"],
       ["A", "A", "Z"], ["B", "B", "X"], ["C", "C", "C"], ["Start", "Start", "Enter"]],
   },
+  // the NES's standard controller: 8 bits in the order of the machine's input
+  // (crates/necro-vm/src/nes/pad.rs), the order the pad shifts them out in
+  nes: {
+    buttons: ["A", "B", "Select", "Start", "Up", "Down", "Left", "Right"],
+    keys: { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
+      KeyZ: "A", KeyX: "B", Enter: "Start", ShiftLeft: "Select", ShiftRight: "Select" },
+    // the face buttons where the NES has them: B left of A
+    gamepad: ["B", "A", null, null, null, null, null, null, "Select", "Start", null, null,
+      "Up", "Down", "Left", "Right"],
+    never: [],
+    layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"],
+      ["Select", "SELECT", "Shift"], ["Start", "START", "Enter"], ["B", "B", "X"], ["A", "A", "Z"]],
+  },
+  // the Atari 2600's joystick 0: port 0's low 5 bits (crates/necro-vm/src/atari2600/input.rs);
+  // the console's switches are port 1's, `switches` below
+  atari2600: {
+    buttons: ["Up", "Down", "Left", "Right", "Fire"],
+    keys: { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Space: "Fire" },
+    gamepad: ["Fire", "Fire", null, null, null, null, null, null, null, null, null, null,
+      "Up", "Down", "Left", "Right"],
+    never: [],
+    layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"], ["Fire", "FIRE", "Space"]],
+    // [label, bit, momentary]: RESET and SELECT are held while pressed, the others stay
+    switches: {
+      port: 1,
+      list: [["RESET", 1, true], ["SELECT", 2, true], ["B/W", 4, false], ["left A", 8, false], ["right A", 16, false]],
+    },
+  },
+  // the C64's joystick in port 2: port 0's 5 bits (crates/necro-vm/src/c64/keyboard.rs); typed
+  // keys go to the keyboard matrix instead (web/c64-view.js keyOf)
+  c64: {
+    buttons: ["Up", "Down", "Left", "Right", "Fire"],
+    keys: { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", ControlLeft: "Fire", ControlRight: "Fire" },
+    gamepad: ["Fire", "Fire", null, null, null, null, null, null, null, null, null, null,
+      "Up", "Down", "Left", "Right"],
+    never: [],
+    layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"], ["Fire", "FIRE", "Ctrl"]],
+  },
 };
+
+/** The bit of switch `label` of a machine's console switches (`PADS[kind].switches`). */
+export const switchBit = (label, kind) => PADS[kind]?.switches?.list.find(([l]) => l === label)?.[1] ?? 0;
 
 /** The PlayStation's buttons and keys, as the module exported them before it knew other pads. */
 export const BUTTONS = PADS.psx.buttons;
@@ -47,8 +88,8 @@ export const bit = (name, kind = "psx") => 1 << PADS[kind].buttons.indexOf(name)
 
 // The buttons a gamepad holds; its left stick works as the d-pad too.
 export function gamepadButtons(gp, kind = "psx") {
-  if (!gp) return 0;
   const pad = PADS[kind];
+  if (!gp || !pad) return 0; // a machine without a pad (the Apple II) takes none
   let m = 0;
   gp.buttons.forEach((b, i) => {
     if (pad.gamepad[i] && (b.pressed || b.value > 0.5)) m |= bit(pad.gamepad[i], kind);
@@ -80,9 +121,11 @@ export function drawPad(el, mask, kind = "psx") {
 
 // Tracks the keys and on-screen buttons held; `held()` adds the gamepads'.
 export function padInput(kind = "psx") {
-  const keymap = PADS[kind].keys;
+  const keymap = PADS[kind]?.keys ?? {}; // a machine without a pad (the Apple II) takes no key
   let keys = 0, mouse = 0;
   return {
+    /** Whether the key `code` is one of the pad's. */
+    has: (code) => code in keymap,
     key(code, down) {
       const b = keymap[code];
       if (!b) return false;
