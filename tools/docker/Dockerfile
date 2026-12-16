@@ -7,6 +7,11 @@
 # xdotool (DOSBox starts its sound capture and reads its keys from key presses).
 # BlastEm runs under xvfb-run with its debugger (-d) reading commands from stdin (-t; tools/vm/compare.py).
 # OpenBIOS is built with the MIPS cross compiler (tools/bios/build-openbios.sh).
+# The Amiga's references run our stand-in boot ROM (tests/emulator/support/amiga_boot.s), never a
+# Kickstart. vAmiga runs a RetroShell script with `VAHeadless <script>` (`regression setup A500_OCS_1MB
+# <rom>`, `wait <seconds>`, `mem save bin`, `screenshot save`). FS-UAE runs under Xvfb with
+# `uae_lua = <script>` in its config: the script's on_uae_vsync() reads memory with uae_read_u8() and
+# writes it with uae_log(); F12+S (xdotool) saves its screenshots.
 
 FROM debian:trixie-slim AS rgbds
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -33,16 +38,48 @@ RUN hg clone -r v1.0.0 https://www.retrodev.com/repos/blastem /src/blastem \
     && cp -r blastem termhelper default.cfg systems.cfg rom.db gamecontrollerdb.txt shaders images \
          COPYING /opt/blastem/
 
+# vAmiga v6.0b2 (tagged 2026-12-07; MPL 2.0, its LICENSE is next to the binary): the headless
+# runner of its core, the Amiga's timing reference. Not the v5.1 release (2026-11-25): its runner
+# returns at a script's first `wait`, a race v6.0b2 fixes.
+FROM debian:trixie-slim AS vamiga
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      git ca-certificates build-essential cmake zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch v6.0b2 https://github.com/dirkwhoffmann/vAmiga.git /src/vamiga \
+    && cmake -S /src/vamiga/Core -B /src/build -DCMAKE_BUILD_TYPE=Release \
+    && cmake --build /src/build -j"$(nproc)" --target VAHeadless \
+    && mkdir -p /opt/vamiga && cp /src/build/VAHeadless /src/vamiga/LICENSE /opt/vamiga/
+
+# FS-UAE 3.1.66 (tagged 2021-12-19, its last stable release; GPLv2) with its Lua scripting, which
+# Debian's package leaves out. Two build fixes, no source changes: its C++ files include Lua's
+# headers without extern "C" (forced in with -include), and liblua.a must come after libfsemu.a.
+FROM debian:trixie-slim AS fsuae
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      git ca-certificates build-essential autoconf automake libtool gettext pkg-config zip \
+      libsdl2-dev libglib2.0-dev libpng-dev libopenal-dev libfreetype-dev libxi-dev libx11-dev \
+      libgl-dev zlib1g-dev libmpeg2-4-dev libsamplerate0-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch v3.1.66 https://github.com/FrodeSolheim/fs-uae.git /src/fs-uae \
+    && printf 'extern "C" {\n#include <lua.h>\n#include <lauxlib.h>\n#include <lualib.h>\n}\n' > /src/lua-c.h \
+    && cd /src/fs-uae && ./bootstrap && ./configure --enable-lua \
+    && make -j"$(nproc)" liblua.a \
+    && libs="$(printf 'print:\n\t@echo $(LIBS)\n' | make -s -f Makefile -f - print)" \
+    && make -j"$(nproc)" CXXFLAGS="-g -O2 -include /src/lua-c.h" LIBS="/src/fs-uae/liblua.a $libs" \
+    && mkdir -p /opt/fs-uae && cp fs-uae fs-uae.dat COPYING /opt/fs-uae/
+
 FROM debian:trixie-slim
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       cc65 binutils-z80 binutils-m68k-linux-gnu binutils-mips-linux-gnu g++-mipsel-linux-gnu make git \
       binutils-powerpc-linux-gnu binutils-arm-none-eabi binutils-sh-elf llvm nasm \
-      mame fs-uae mednafen mgba-sdl dolphin-emu dosbox xvfb xauth xdotool ffmpeg python3 ca-certificates libpng16-16t64 \
-      libsdl2-2.0-0 libglew2.2 \
+      mame mednafen mgba-sdl dolphin-emu dosbox xvfb xauth xdotool ffmpeg python3 ca-certificates libpng16-16t64 \
+      libsdl2-2.0-0 libglew2.2 libglib2.0-0t64 libopenal1 libfreetype6 libxi6 libx11-6 libgl1 \
+      libmpeg2-4 libsamplerate0 zlib1g \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=rgbds /opt/rgbds /usr/local
 COPY --from=wladx /opt/wla /usr/local
 # BlastEm 1.0 (GPLv3: its COPYING is next to the binary), the reference for the Mega Drive's timing.
 COPY --from=blastem /opt/blastem /opt/blastem
-ENV PATH="/opt/blastem:/usr/games:${PATH}"
+COPY --from=vamiga /opt/vamiga /opt/vamiga
+COPY --from=fsuae /opt/fs-uae /opt/fs-uae
+ENV PATH="/opt/blastem:/opt/vamiga:/opt/fs-uae:/usr/games:${PATH}"
 WORKDIR /work
