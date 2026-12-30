@@ -397,10 +397,26 @@ Details the spec leaves open, chosen while planning:
   checker can follow is an error. Being named in an `asm` block counts as an assignment (Task 5).
 - The 6502's `INC` and `DEC` write twice. They are used on variables the compiler places in RAM, and
   never through pointers or on `@` variables, which may be hardware (Task 17).
+- A constant without a type, `const N = 3` or `-D N=3`, is a bare number: it takes the type of where it
+  is used, as `3` would. `const A = $C000` is an `addr` (Task 5).
+- `~` of a bare number fits an unsigned type that holds the number: `x & ~0x0F` works on a `u8` (Task 5).
+- A local can't have the name of a top-level one or of another local in reach. A program's name may be
+  one of the machine's registers; the register is then out of reach, and `asm` can't use the name (Task 5).
+- Initial values and constants can also hold addresses: `&ball`, `&tiles[16]`, a handler's name (Task 5).
+- In `a..b` both bounds are worked out once, before the loop, and `i` can't be assigned. A handler's name
+  is a value of type `addr`; a function's name is not a value (Tasks 5 and 6).
+- `x op= v` finds `x`'s place, works out `v`, then reads and writes `x`. Everything else goes from left to
+  right (Task 7).
+- Expressions, types and blocks nest at most 64 deep (Task 3).
 
 ## As built
 
-(Filled in as tasks land: what differs from the plan and why.)
+What differs from the plan, and why:
+
+- Task 4: one file, `src/target.rs`. A register's name and address are read from the assembler's own table
+  instead of being repeated, so only its width and access are written here. `BLTDDAT` and `DSKDATR`, which
+  only the DMA writes, are left out with the chip bases and the library calls.
+- Tasks 5 and 6: `src/check/{mod,expr,stmt,calls,asm,fold}.rs`, tests in `check/tests.rs`.
 
 ## Appendix: the programs agreed with the user
 

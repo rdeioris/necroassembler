@@ -401,6 +401,9 @@ fn tokens_text(tokens: &[Token]) -> Option<String> {
     Some(s)
 }
 
+/// From a line of a file on, the file and line it came from; None ends the mapping.
+type Mark = (u32, Option<(String, u32)>);
+
 /// Expands includes, macros, repeats and textual defines into a flat statement list.
 pub struct Preprocessor<'a> {
     pub dialect: Dialect,
@@ -421,7 +424,7 @@ pub struct Preprocessor<'a> {
     /// Motorola `name equr d0` / `name reg d0-d3/a0` aliases.
     aliases: HashMap<String, Vec<Token>>,
     /// The `.srcline` marks of each file.
-    marks: HashMap<u32, Vec<(u32, Option<(String, u32)>)>>,
+    marks: HashMap<u32, Vec<Mark>>,
 }
 
 struct ConstLookup<'a>(&'a HashMap<String, i64>);
