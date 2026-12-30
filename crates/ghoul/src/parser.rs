@@ -25,7 +25,7 @@ fn file(source: &str, id: u32, fs: &dyn FileProvider, parsed: &mut Parsed) {
         Ok(toks) => toks,
         Err(e) => return parsed.errors.push(e),
     };
-    let mut p = Parser { toks, pos: 0, errors: Vec::new(), no_struct: false };
+    let mut p = Parser { toks, pos: 0, errors: Vec::new(), no_struct: false, depth: 0 };
     while p.peek() != &Tok::End {
         if p.eat_newline() {
             continue;
@@ -59,7 +59,12 @@ struct Parser {
     errors: Vec<Diagnostic>,
     /// In the header of an `if`, `while` or `for`, where `name {` starts the body.
     no_struct: bool,
+    /// How many brackets, prefixes and blocks are open around the current token.
+    depth: u32,
 }
+
+/// Far beyond what anyone writes, and what the stack can take.
+const MAX_DEPTH: u32 = 64;
 
 const ITEMS: &[&str] = &["cartridge", "use", "struct", "const", "let", "fn", "interrupt"];
 
@@ -132,6 +137,17 @@ impl Parser {
         let is = self.is_word(word);
         self.pos += is as usize;
         is
+    }
+
+    /// Parses something that can hold more of its kind.
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.depth == MAX_DEPTH {
+            return err(self.span(), "this is nested too deeply");
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
     }
 
     fn eat_newline(&mut self) -> bool {
@@ -358,6 +374,10 @@ impl Parser {
     }
 
     fn ty(&mut self) -> Result<Type> {
+        self.nested(Self::ty_inside)
+    }
+
+    fn ty_inside(&mut self) -> Result<Type> {
         let start = self.span();
         let kind = if self.eat("*") {
             TypeKind::Ptr(Box::new(self.ty()?))
@@ -378,6 +398,10 @@ impl Parser {
     // --- statements -----------------------------------------------------------------------------
 
     fn block(&mut self) -> Result<Block> {
+        self.nested(Self::block_inside)
+    }
+
+    fn block_inside(&mut self) -> Result<Block> {
         self.need("{")?;
         let mut stmts = Vec::new();
         loop {
@@ -542,6 +566,10 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Result<Expr> {
+        self.nested(Self::unary_inside)
+    }
+
+    fn unary_inside(&mut self) -> Result<Expr> {
         let start = self.span();
         let Tok::Op(op) = *self.peek() else { return self.postfix() };
         let make: fn(Box<Expr>) -> ExprKind = match op {
@@ -728,7 +756,12 @@ mod tests {
             StmtKind::Assign(t, op, v) => format!("{} {}= {}", dump(t), op.map_or("", |o| o.text()), dump(v)),
             StmtKind::Expr(e) => dump(e),
             StmtKind::If(c, y, n) => {
-                format!("if {} {}{}", dump(c), block(y), n.as_ref().map_or(String::new(), |n| format!(" else {}", block(n))))
+                format!(
+                    "if {} {}{}",
+                    dump(c),
+                    block(y),
+                    n.as_ref().map_or(String::new(), |n| format!(" else {}", block(n)))
+                )
             }
             StmtKind::While(c, b) => format!("while {} {}", dump(c), block(b)),
             StmtKind::ForRange(n, a, b, body) => format!("for {} in {}..{} {}", n.text, dump(a), dump(b), block(body)),
@@ -758,8 +791,10 @@ mod tests {
 
     #[test]
     fn precedence_from_loosest_to_tightest() {
-        assert_eq!(expr("a || b && c == d | e ^ f & g << h + i * -j as u8"),
-            "(a || (b && (c == (d | (e ^ (f & (g << (h + (i * ((-j) as u8))))))))))");
+        assert_eq!(
+            expr("a || b && c == d | e ^ f & g << h + i * -j as u8"),
+            "(a || (b && (c == (d | (e ^ (f & (g << (h + (i * ((-j) as u8))))))))))"
+        );
         assert_eq!(expr("flags & 1 == 0"), "((flags & 1) == 0)");
         assert_eq!(expr("a - b - c"), "((a - b) - c)");
         assert_eq!(expr("a << 1 >> 2"), "((a << 1) >> 2)");
@@ -781,11 +816,19 @@ mod tests {
 
     #[test]
     fn statements() {
-        assert_eq!(body("let a: u8 in x = 1\nlet b: *u8 in zp\nlet c = d"), "let a: u8 in x = 1\nlet b: *u8 in zp\nlet c = d");
+        assert_eq!(
+            body("let a: u8 in x = 1\nlet b: *u8 in zp\nlet c = d"),
+            "let a: u8 in x = 1\nlet b: *u8 in zp\nlet c = d"
+        );
         assert_eq!(body("*VDP = 1\na[1] <<= 2\nb->c -= d\nf(x)"), "(*VDP) = 1\na[1] <<= 2\nb->c -= d\nf(x)");
-        assert_eq!(body("if a { b = 1 }\n\nelse if c { }\nelse { return }"), "if a {b = 1} else {if c {} else {return}}");
-        assert_eq!(body("while a == b {}\nfor i in 0..n + 1 { break }\nfor e in list { continue }"),
-            "while (a == b) {}\nfor i in 0..(n + 1) {break}\nfor e in list {continue}");
+        assert_eq!(
+            body("if a { b = 1 }\n\nelse if c { }\nelse { return }"),
+            "if a {b = 1} else {if c {} else {return}}"
+        );
+        assert_eq!(
+            body("while a == b {}\nfor i in 0..n + 1 { break }\nfor e in list { continue }"),
+            "while (a == b) {}\nfor i in 0..(n + 1) {break}\nfor e in list {continue}"
+        );
         assert_eq!(body("if (P { x: 1 }).x == 1 { return 2 }"), "if (P { x: 1 }.x == 1) {return 2}");
         assert_eq!(body("asm {\n  LDA #1\n}\n{ a = 1 }"), "asm \"LDA #1\"\n{a = 1}");
         assert_eq!(body("a = b +\n    c\nf(\n  1,\n  2\n)"), "a = (b + c)\nf(1, 2)");
@@ -814,7 +857,13 @@ mod tests {
         let p = parse("main.ghoul", "use \"a.ghoul\"\nuse \"b.ghoul\"\nuse \"c.ghoul\"\nlet m: u8", &fs);
         assert_eq!(p.files, ["main.ghoul", "a.ghoul", "b.ghoul"]);
         let e: Vec<String> = p.errors.iter().map(|e| e.render(&p.files)).collect();
-        assert_eq!(e, ["b.ghoul:2:12: error: expected a value, found the end of the line", "main.ghoul:3:5: error: cannot open file 'c.ghoul'"]);
+        assert_eq!(
+            e,
+            [
+                "b.ghoul:2:12: error: expected a value, found the end of the line",
+                "main.ghoul:3:5: error: cannot open file 'c.ghoul'"
+            ]
+        );
         assert_eq!(p.items.len(), 2);
     }
 
@@ -837,11 +886,22 @@ mod tests {
 
     #[test]
     fn errors_that_explain() {
-        assert_eq!(errors("interrupt v() @ $78 {}"), ["1:12: a handler takes no parameters: interrupt name @ $address { ... }"]);
+        assert_eq!(
+            errors("interrupt v() @ $78 {}"),
+            ["1:12: a handler takes no parameters: interrupt name @ $address { ... }"]
+        );
         assert_eq!(errors("interrupt v {}"), ["1:13: expected '@' and the address of the handler's vector, found '{'"]);
-        assert_eq!(errors("fn if() {}"), ["1:4: expected the function's name, found 'if', which is a word of the language"]);
+        assert_eq!(
+            errors("fn if() {}"),
+            ["1:4: expected the function's name, found 'if', which is a word of the language"]
+        );
         assert_eq!(errors("fn f() { const a = 1 }"), ["1:10: 'const' belongs at the top level, outside functions"]);
         assert_eq!(errors("fn f() { a = 1; b = 2 }"), ["1:15: expected the end of the line, found ';'"]);
-        assert_eq!(errors("fn f() { a = &&b }"), ["1:14: '&&' joins two conditions, and an address has no address of its own"]);
+        let deep = format!("fn f() {{ a = {}1{} }}", "(".repeat(5000), ")".repeat(5000));
+        assert_eq!(errors(&deep), ["1:77: this is nested too deeply"]);
+        assert_eq!(
+            errors("fn f() { a = &&b }"),
+            ["1:14: '&&' joins two conditions, and an address has no address of its own"]
+        );
     }
 }

@@ -1,0 +1,394 @@
+//! The machines: their memory, their interrupt vectors and their registers.
+//!
+//! A register's name and address come from the assembler's own table (`Platform::symbols`). What is
+//! added here is what the assembler doesn't know: how wide each one is, and whether it can be read or
+//! written.
+
+use necroassembler::platform;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cpu {
+    M68000,
+    Mos6502,
+}
+
+impl Cpu {
+    /// Bytes in a pointer or an `addr`.
+    pub fn pointer_size(self) -> u32 {
+        match self {
+            Cpu::M68000 => 4,
+            Cpu::Mos6502 => 2,
+        }
+    }
+
+    pub fn big_endian(self) -> bool {
+        self == Cpu::M68000
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+    Both,
+}
+
+/// What a register holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holds {
+    U8,
+    U16,
+    U32,
+    Addr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Register {
+    pub address: i64,
+    pub holds: Holds,
+    pub access: Access,
+}
+
+/// What has been pushed when the handler starts, besides what the CPU pushes itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Direct,
+    /// The C64's KERNAL has pushed A, X and Y.
+    AxyPushed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Vector {
+    pub address: i64,
+    pub in_rom: bool,
+    pub entry: Entry,
+    /// Handlers of a higher level interrupt those of a lower one. The 6502's NMI is 7 and its IRQ 1.
+    pub level: u8,
+}
+
+/// `end` is the first address after the region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region {
+    pub start: u32,
+    pub end: u32,
+}
+
+#[derive(Debug)]
+pub struct Target {
+    pub name: &'static str,
+    pub cpu: Cpu,
+    pub vectors: &'static [Vector],
+    pub program: Region,
+    /// RAM for variables. Where `start` is 0 it follows the program.
+    pub variables: Region,
+    pub zero_page: Option<Region>,
+    /// The fields `cartridge { ... }` accepts; none where there is no header.
+    pub cartridge: &'static [&'static str],
+    describe: Describe,
+}
+
+/// From the assembler's name and value: the address, what it holds and how it can be used.
+type Describe = fn(&str, i64) -> Option<(i64, Holds, Access)>;
+
+const fn vector(address: i64, in_rom: bool, level: u8) -> Vector {
+    Vector { address, in_rom, entry: Entry::Direct, level }
+}
+
+const fn levels(in_rom: bool) -> [Vector; 7] {
+    let mut all = [vector(0x64, in_rom, 1); 7];
+    let mut i = 0;
+    while i < 7 {
+        all[i] = vector(0x64 + 4 * i as i64, in_rom, i as u8 + 1);
+        i += 1;
+    }
+    all
+}
+
+const fn region(start: u32, end: u32) -> Region {
+    Region { start, end }
+}
+
+pub static TARGETS: &[Target] = &[
+    Target {
+        name: "genesis",
+        cpu: Cpu::M68000,
+        vectors: &levels(true),
+        program: region(0x200, 0x40_0000),
+        variables: region(0xFF_0000, 0x100_0000),
+        zero_page: None,
+        cartridge: &[
+            "title",
+            "system",
+            "copyright",
+            "domestic_name",
+            "overseas_name",
+            "serial",
+            "io",
+            "sram",
+            "modem",
+            "notes",
+            "region",
+        ],
+        describe: genesis,
+    },
+    Target {
+        name: "amiga",
+        cpu: Cpu::M68000,
+        vectors: &levels(false),
+        program: region(0, 0x20_0000),
+        variables: region(0, 0x20_0000),
+        zero_page: None,
+        cartridge: &[],
+        describe: amiga,
+    },
+    Target {
+        name: "nes",
+        cpu: Cpu::Mos6502,
+        vectors: &[vector(0xFFFA, true, 7), vector(0xFFFE, true, 1)],
+        program: region(0xC000, 0xFFFA),
+        variables: region(0x200, 0x800),
+        zero_page: Some(region(0, 0x100)),
+        cartridge: &["prg_roms", "chr_roms", "mapper", "mirroring", "battery"],
+        describe: nes,
+    },
+    Target {
+        name: "c64",
+        cpu: Cpu::Mos6502,
+        vectors: &[
+            Vector { address: 0x314, in_rom: false, entry: Entry::AxyPushed, level: 1 },
+            vector(0x318, false, 7),
+            vector(0xFFFA, false, 7),
+            vector(0xFFFE, false, 1),
+        ],
+        program: region(0x801, 0xA000),
+        variables: region(0, 0xA000),
+        zero_page: Some(region(0x02, 0x90)),
+        cartridge: &[],
+        describe: c64,
+    },
+    Target {
+        name: "atari2600",
+        cpu: Cpu::Mos6502,
+        vectors: &[],
+        program: region(0xF000, 0xFFFA),
+        variables: region(0x80, 0x100),
+        zero_page: Some(region(0x80, 0x100)),
+        cartridge: &[],
+        describe: atari2600,
+    },
+    Target {
+        name: "apple2",
+        cpu: Cpu::Mos6502,
+        vectors: &[],
+        program: region(0x803, 0x6000),
+        variables: region(0x6000, 0x9600),
+        zero_page: Some(region(0, 0x100)),
+        cartridge: &[],
+        describe: apple2,
+    },
+];
+
+pub fn by_name(name: &str) -> Option<&'static Target> {
+    TARGETS.iter().find(|t| t.name == name)
+}
+
+impl Target {
+    /// The predefined register of that name. None for the assembler's other names, which are not
+    /// registers a program reaches through a pointer.
+    pub fn register(&self, name: &str) -> Option<(&'static str, Register)> {
+        let (name, value) = *platform::by_name(self.name)?.symbols().iter().find(|s| s.0 == name)?;
+        let (address, holds, access) = (self.describe)(name, value)?;
+        Some((name, Register { address, holds, access }))
+    }
+
+    pub fn vector(&self, address: i64) -> Option<&'static Vector> {
+        self.vectors.iter().find(|v| v.address == address)
+    }
+}
+
+use Access::*;
+use Holds::*;
+
+fn genesis(name: &str, at: i64) -> Option<(i64, Holds, Access)> {
+    let (holds, access) = match name {
+        // the variables' own memory
+        "RAM" => return None,
+        "IO_VERSION" => (U8, Read),
+        "Z80_RAM" | "YM2612" => (U8, Both),
+        _ if name.starts_with("IO_") => (U8, Both),
+        "PSG" => (U8, Write),
+        "TMSS" => (U32, Write),
+        "VDP_HV" => (U16, Read),
+        _ => (U16, Both),
+    };
+    Some((at, holds, access))
+}
+
+fn amiga(name: &str, at: i64) -> Option<(i64, Holds, Access)> {
+    match name {
+        // the bases of the custom chips and the CIAs, whose registers have their own names
+        "CUSTOM" | "CIAA" | "CIAB" => return None,
+        // written by the DMA alone
+        "BLTDDAT" | "DSKDATR" => return None,
+        // library calls
+        _ if name.starts_with("_LVO") => return None,
+        "EXECBASE" => return Some((at, Addr, Read)),
+        "CIAAPRA" | "CIABPRA" => return Some((at, U8, Both)),
+        _ => {}
+    }
+    let read = matches!(name, "JOY0DAT" | "JOY1DAT" | "POT0DAT" | "POT1DAT" | "CLXDAT" | "DENISEID")
+        || matches!(name, "DMACONR" | "VPOSR" | "VHPOSR" | "ADKCONR" | "POTGOR" | "SERDATR" | "DSKBYTR")
+        || matches!(name, "INTENAR" | "INTREQR" | "HHPOSR");
+    let holds = match name {
+        "BLTCON0L" => U8,
+        _ if name.ends_with("LC") || name.ends_with("PT") => Addr,
+        _ => U16,
+    };
+    Some((0xDF_F000 + at, holds, if read { Read } else { Write }))
+}
+
+fn nes(name: &str, at: i64) -> Option<(i64, Holds, Access)> {
+    let access = match name {
+        "PPUSTATUS" => Read,
+        "OAMDATA" | "PPUDATA" | "SND_CHN" | "JOY1" | "JOY2" => Both,
+        _ => Write,
+    };
+    Some((at, U8, access))
+}
+
+fn c64(name: &str, at: i64) -> Option<(i64, Holds, Access)> {
+    let (holds, access) = match name {
+        "CINV" | "CBINV" | "NMINV" => (Addr, Both),
+        "LPENX" | "LPENY" | "SPSPCL" | "SPBGCL" => (U8, Read),
+        _ if (0xD400..0xD419).contains(&at) => (U8, Write),
+        _ if (0xD419..0xD41D).contains(&at) => (U8, Read),
+        _ => (U8, Both),
+    };
+    Some((at, holds, access))
+}
+
+fn atari2600(name: &str, at: i64) -> Option<(i64, Holds, Access)> {
+    let access = match name {
+        "INTIM" | "TIMINT" => Read,
+        _ if name.starts_with("CX") && name != "CXCLR" || name.starts_with("INPT") => Read,
+        _ if !(0x80..0x294).contains(&at) => Write,
+        _ => Both,
+    };
+    Some((at, U8, access))
+}
+
+fn apple2(name: &str, at: i64) -> Option<(i64, Holds, Access)> {
+    let read = name == "KBD" || (0xC060..0xC070).contains(&at);
+    Some((at, U8, if read { Read } else { Both }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all(target: &str) -> Vec<(&'static str, Option<Register>)> {
+        let t = by_name(target).unwrap();
+        platform::by_name(target).unwrap().symbols().iter().map(|s| (s.0, t.register(s.0).map(|r| r.1))).collect()
+    }
+
+    fn with(target: &str, access: Access) -> String {
+        let names: Vec<_> =
+            all(target).iter().filter(|r| r.1.is_some_and(|r| r.access == access)).map(|r| r.0).collect();
+        names.join(" ")
+    }
+
+    fn holding(target: &str, holds: Holds) -> String {
+        let names: Vec<_> = all(target).iter().filter(|r| r.1.is_some_and(|r| r.holds == holds)).map(|r| r.0).collect();
+        names.join(" ")
+    }
+
+    #[test]
+    fn every_target_is_one_of_the_assemblers() {
+        for t in TARGETS {
+            let p = platform::by_name(t.name).unwrap();
+            assert_eq!(p.cpu().big_endian(), t.cpu.big_endian(), "{}", t.name);
+        }
+        assert!(by_name("psx").is_none());
+    }
+
+    #[test]
+    fn names_that_are_not_registers() {
+        let left: Vec<String> = TARGETS
+            .iter()
+            .flat_map(|t| all(t.name).into_iter().filter(|r| r.1.is_none()).map(move |r| format!("{} {}", t.name, r.0)))
+            .filter(|n| !n.contains("_LVO"))
+            .collect();
+        assert_eq!(left, ["genesis RAM", "amiga CUSTOM", "amiga CIAA", "amiga CIAB", "amiga BLTDDAT", "amiga DSKDATR"]);
+    }
+
+    #[test]
+    fn addresses() {
+        let at = |t: &str, n: &str| by_name(t).unwrap().register(n).unwrap().1.address;
+        assert_eq!(at("amiga", "COLOR00"), 0xDFF180);
+        assert_eq!(at("amiga", "CIAAPRA"), 0xBFE001);
+        assert_eq!(at("amiga", "EXECBASE"), 4);
+        assert_eq!(at("genesis", "VDP_CTRL"), 0xC00004);
+        assert_eq!(at("nes", "JOY2"), 0x4017);
+    }
+
+    #[test]
+    fn accesses() {
+        assert_eq!(with("genesis", Read), "IO_VERSION VDP_HV");
+        assert_eq!(with("genesis", Write), "TMSS PSG");
+        assert_eq!(with("nes", Read), "PPUSTATUS");
+        assert_eq!(with("nes", Both), "OAMDATA PPUDATA SND_CHN JOY1 JOY2");
+        assert_eq!(with("c64", Read), "LPENX LPENY SPSPCL SPBGCL POTX POTY RANDOM ENV3");
+        assert_eq!(all("c64").iter().filter(|r| r.1.unwrap().access == Write).count(), 25);
+        assert_eq!(
+            with("atari2600", Read),
+            "CXM0P CXM1P CXP0FB CXP1FB CXM0FB CXM1FB CXBLPF CXPPMM INPT0 INPT1 INPT2 INPT3 INPT4 INPT5 INTIM TIMINT"
+        );
+        assert_eq!(with("atari2600", Both), "SWCHA SWACNT SWCHB SWBCNT");
+        assert_eq!(with("apple2", Read), "KBD TAPEIN BUTN0 BUTN1 BUTN2 PADDL0 PADDL1 PADDL2 PADDL3");
+        assert_eq!(
+            with("amiga", Read),
+            "EXECBASE DMACONR VPOSR VHPOSR JOY0DAT JOY1DAT CLXDAT ADKCONR POT0DAT POT1DAT POTGOR SERDATR DSKBYTR \
+             INTENAR INTREQR DENISEID HHPOSR"
+        );
+        assert_eq!(with("amiga", Both), "CIAAPRA CIABPRA");
+    }
+
+    #[test]
+    fn widths() {
+        assert_eq!(
+            holding("genesis", U8),
+            "Z80_RAM YM2612 IO_VERSION IO_DATA1 IO_DATA2 IO_DATA3 IO_CTRL1 IO_CTRL2 IO_CTRL3 PSG"
+        );
+        assert_eq!(holding("genesis", U32), "TMSS");
+        assert_eq!(holding("amiga", U8), "CIAAPRA CIABPRA BLTCON0L");
+        assert_eq!(
+            holding("amiga", Addr),
+            "EXECBASE COP1LC COP2LC AUD0LC AUD1LC AUD2LC AUD3LC BPL1PT BPL2PT BPL3PT BPL4PT BPL5PT BPL6PT \
+             SPR0PT SPR1PT SPR2PT SPR3PT SPR4PT SPR5PT SPR6PT SPR7PT"
+        );
+        assert_eq!(holding("c64", Addr), "CINV CBINV NMINV");
+    }
+
+    #[test]
+    fn the_assembler_knows_every_cartridge_field() {
+        for t in TARGETS {
+            for field in t.cartridge {
+                let start = if t.name == "nes" { ".cartridge" } else { ".goto $100\n.cartridge" };
+                let value = if t.name == "nes" { "1" } else { "\"U\"" };
+                let source = format!("{start}\n.cartridge_{field} {value}\n");
+                let r = necroassembler::assemble_str(&source, t.name, &necroassembler::source::NoFs);
+                assert!(r.is_ok(), "{} {field}: {:?}", t.name, r.err().map(|e| e.diagnostics));
+            }
+        }
+    }
+
+    #[test]
+    fn vectors() {
+        let at = |t: &str| by_name(t).unwrap().vectors.iter().map(|v| (v.address, v.level)).collect::<Vec<_>>();
+        assert_eq!(at("genesis"), [(0x64, 1), (0x68, 2), (0x6C, 3), (0x70, 4), (0x74, 5), (0x78, 6), (0x7C, 7)]);
+        assert_eq!(at("amiga"), at("genesis"));
+        assert_eq!(at("nes"), [(0xFFFA, 7), (0xFFFE, 1)]);
+        assert_eq!(at("c64"), [(0x314, 1), (0x318, 7), (0xFFFA, 7), (0xFFFE, 1)]);
+        assert!(at("atari2600").is_empty() && at("apple2").is_empty());
+    }
+}

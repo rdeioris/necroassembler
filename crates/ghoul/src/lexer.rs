@@ -162,7 +162,9 @@ impl Lexer<'_> {
                     let s = self.quoted(b'\'')?;
                     match s.as_slice() {
                         [c] => self.push(Tok::Num(*c as i64), start),
-                        _ => return err(self.span(start), "a character needs exactly one character between its quotes"),
+                        _ => {
+                            return err(self.span(start), "a character needs exactly one character between its quotes")
+                        }
                     }
                 }
                 b'"' => {
