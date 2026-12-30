@@ -1,0 +1,16 @@
+cartridge { prg_roms: 1, chr_roms: 1 }
+
+let frames: u8
+
+interrupt nmi @ $FFFA { frames += 1 }
+
+fn main() {
+    *JOY2 = 0x40
+    *DMC_FREQ = 0
+    *PPUCTRL = 0
+    *PPUMASK = 0
+    while *PPUSTATUS & 0x80 == 0 {}
+    while *PPUSTATUS & 0x80 == 0 {}
+    *PPUCTRL = 0x80
+    while true {}
+}

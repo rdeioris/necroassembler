@@ -1,0 +1,69 @@
+cartridge { title: "MOVING SPRITE" }
+
+const VDP_COMMAND: *u32 = $C00004
+const VDP_LONG: *u32 = $C00000
+const SPRITES: u16 = 0xF000
+const BALL_TILE: u16 = 1
+
+const vdp_setup: [u16; 14] = [
+    0x8004, 0x8104, 0x8230, 0x8300, 0x8407, 0x8578, 0x8700,
+    0x8B00, 0x8C81, 0x8D3D, 0x8F02, 0x9001, 0x9100, 0x9200,
+]
+const palette: [u16; 4] = [0x0400, 0x0000, 0x000E, 0x0EEE]
+const ball_art: [u32; 8] = [
+    0x00111100, 0x01222210, 0x12332221, 0x12322221,
+    0x12222221, 0x12222221, 0x01222210, 0x00111100,
+]
+
+struct Ball { x: i16, y: i16, dx: i16, dy: i16 }
+
+let ball: Ball = Ball { x: 100, y: 60, dx: 2, dy: 1 }
+let frames: u16
+
+interrupt vblank @ $78 { frames += 1 }
+
+fn vram(address: u16) {
+    *VDP_COMMAND = 0x40000000 | ((address & 0x3FFF) as u32 << 16) | ((address >> 14) as u32)
+}
+
+fn setup() {
+    if *IO_VERSION & 0x0F != 0 { *TMSS = 0x53454741 }   // "SEGA"
+    let status = *VDP_CTRL
+    for r in vdp_setup { *VDP_CTRL = *r }
+    vram(0)
+    for i in 0..0x8000 { *VDP_DATA = 0 }
+    *VDP_COMMAND = 0x40000010
+    for i in 0..40 { *VDP_DATA = 0 }
+    *VDP_COMMAND = 0xC0000000
+    for c in palette { *VDP_DATA = *c }
+    vram(BALL_TILE * 32)
+    for row in ball_art { *VDP_LONG = *row }
+}
+
+fn update(b: *Ball) {
+    b->x += b->dx
+    b->y += b->dy
+    if b->x <= 0 || b->x >= 312 { b->dx = -b->dx }
+    if b->y <= 0 || b->y >= 216 { b->dy = -b->dy }
+}
+
+fn draw(b: *Ball) {
+    vram(SPRITES)
+    *VDP_DATA = (b->y + 128) as u16
+    *VDP_DATA = 0
+    *VDP_DATA = BALL_TILE
+    *VDP_DATA = (b->x + 128) as u16
+}
+
+fn main() {
+    setup()
+    draw(&ball)
+    *VDP_CTRL = 0x8164
+    asm { andi.w #$F8FF,sr }
+    while true {
+        update(&ball)
+        let now = frames
+        while frames == now {}
+        draw(&ball)
+    }
+}

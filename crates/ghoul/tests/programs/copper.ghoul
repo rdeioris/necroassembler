@@ -1,0 +1,50 @@
+const LEVEL3: *addr = $6C
+const TOP: u16 = 60
+const END: u32 = 0xFFFFFFFE
+const bar: [u16; 6] = [0x0040, 0x0080, 0x00F0, 0x0080, 0x0040, 0x0113]
+
+let copper: [u32; 14]
+let bar_y: u16 = TOP
+let down: bool = true
+
+fn move(reg: addr, value: u16) -> u32 { return ((reg as u32 & 0x1FE) << 16) | value as u32 }
+fn wait(line: u16) -> u32 { return (line as u32 << 24) | 0x0007FFFE }
+
+fn build_copper() {
+    copper[0] = move(COLOR00, 0x0113)
+    for i in 0..6 {
+        copper[i * 2 + 1] = wait(TOP + i as u16)
+        copper[i * 2 + 2] = move(COLOR00, bar[i])
+    }
+    copper[13] = END
+}
+
+interrupt vblank @ $6C {
+    *INTREQ = 0x0020
+    if down { bar_y += 1 } else { bar_y -= 1 }
+    if bar_y == 200 { down = false }
+    if bar_y == TOP { down = true }
+    for i in 0..6 { copper[i * 2 + 1] = wait(bar_y + i as u16) }
+}
+
+fn main() {
+    *INTENA = 0x7FFF
+    *DMACON = 0x7FFF
+    asm {
+        move.l #.super,$80
+        trap #0
+    .super:
+        move.w #$2700,sr
+        move.l usp,a0
+        move.l a0,sp
+    }
+    *LEVEL3 = vblank
+    build_copper()
+    *BPLCON0 = 0x0200
+    *COP1LC = &copper
+    *COPJMP1 = 0
+    *DMACON = 0x8280
+    *INTENA = 0xC020
+    asm { andi.w #$F8FF,sr }
+    while true {}
+}
