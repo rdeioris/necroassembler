@@ -177,8 +177,9 @@ impl Breakpoint {
             }),
             Breakpoint::Return(sp) => {
                 let pc = g.cpu.retired? & MASK;
-                let a7 = g.cpu.a[7] & MASK;
-                (RETURNS.contains(&g.sys.peek(pc)?) && a7 > sp).then(|| format!("returned at {pc:06X}"))
+                // the last byte of the free stack: a stack from the very top of RAM ($01000000) is 0 in 24 bits
+                let free = g.cpu.a[7].wrapping_sub(1) & MASK;
+                (RETURNS.contains(&g.sys.peek(pc)?) && free >= sp).then(|| format!("returned at {pc:06X}"))
             }
             Breakpoint::YmTimer(timers) => [(1, "A"), (2, "B")]
                 .iter()
@@ -377,6 +378,18 @@ mod tests {
         assert_eq!(why, "returned at 000208", "g's return leaves A7 at f's: not f's return");
         assert_eq!(t.m.cpu.a[7] & MASK, 0xFF_FE00);
         assert_eq!(t.run(1000), None, "nothing returns above $FFFE00 after it");
+    }
+
+    #[test]
+    fn return_stops_with_a_stack_from_the_very_top_of_ram() {
+        // 200: bsr.s f ; 202: bra.s * ; f, 204: rts
+        let mut rom = rom(&[0x61, 0x02, 0x60, 0xFE, 0x4E, 0x75]);
+        rom[0..4].copy_from_slice(&[0x01, 0x00, 0x00, 0x00]);
+        let mut t = Timeline::new(Genesis::new(&rom).unwrap());
+        t.m.breakpoints = vec![Breakpoint::Return(0xFF_FFFC)];
+        let Some(Stop::Breakpoint(why)) = t.run(1000) else { panic!("no stop") };
+        assert_eq!(why, "returned at 000204");
+        assert_eq!(t.m.cpu.a[7] & MASK, 0);
     }
 
     #[test]
