@@ -132,7 +132,7 @@ pub const VINT_LINE: [u16; 2] = [224, 240];
 /// BlastEm 1.0 (4 sooner). From the Z80, 18 T-states apart, all three see 5.
 pub const YM_BUSY_TICKS: u16 = 32 * 6;
 /// The YM2612 DAC's ladder offsets, in 9-bit levels: `YM_LADDER` added to a channel's output ≥ 0
-/// and `YM_LADDER_NEGATIVE` taken from one < 0 (`genesis::sound::ym::dac`), so the step from 0
+/// and `YM_LADDER_NEGATIVE` taken from one < 0 (`genesis::sound::dac`), so the step from 0
 /// down to −1 is 1 + 4 + 3 = 8 levels where every other step is 1. The die reading (SpritesMind
 /// p=19743) gives the cause, a sign bit that switches the resistor matrix's references, but no
 /// size. Measured: tools/vm/compare.py --wav with tests/vm/genesis/sound_levels.s (2026-12-10)
@@ -187,7 +187,7 @@ pub const PSG_LEVEL: i32 = 5;
 // 1.0, every address reads it ($80 busy, $03 both flags, at $A04000-$A04003 and $4000-$4003);
 // MAME 0.276 reads 0 at all but $A04000 and $4000 (a KNOWN difference in compare.py).
 //
-// The LFO, from sound_levels.s (compare.py --wav, 2026-12-10; `genesis::sound::ym::lfo`):
+// The LFO, from sound_levels.s (compare.py --wav, 2026-12-10; `chips::opn::lfo`):
 // - Settled: the AM triangle starts at its peak (the most attenuation) and falls. An AM-on
 //   operator at AMS 3 with the LFO never enabled (segment 12) plays at 0.271 of its level with AM
 //   off in MAME 0.276 and 0.270 in BlastEm 1.0 (−11.4 dB; 0.265 here at the documented 11.8 dB),
@@ -214,7 +214,7 @@ pub const PSG_LEVEL: i32 = 5;
 //   MAME 0.276 shares one between the channels (220 Hz, channel 1's block). The hardware's is kept.
 //
 // What the recordings can't settle stays ESTIMATE (reasons in the module docs:
-// `genesis::sound::ym`, `ym::slot`, `ym::tables`): one-sample timings (a channel's sum taken from
+// `chips::opn`, `opn::slot`, `opn::tables`): one-sample timings (a channel's sum taken from
 // the carriers begun in the sample rather than those leaving the pipeline in it, a register write
 // between two slots, which phase and attenuation an operator reads within its slot, the EG
 // counter's skipped value, its power-on value and where in an EG clock the phase changes are

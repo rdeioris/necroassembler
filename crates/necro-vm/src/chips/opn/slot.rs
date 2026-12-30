@@ -97,7 +97,7 @@
 //! to 2 turns, 4π, and each step down halves it, to FB 1's π/16, the depths of the OPN manual's
 //! feedback table. (Summing the two and shifting by `10 − FB` is the average shifted by `9 − FB`.)
 //! Which operator modulates which is the algorithm's ([`MODULATORS`], [`CARRIERS`], the OPN
-//! manual's eight diagrams); the delays are the pipeline's (`Ym2612::slot_order`).
+//! manual's eight diagrams); the delays are the pipeline's (`Opn::slot_order`).
 //!
 //! A channel's output is the sum of its carriers clamped to 14 bits signed ([`clamp_channel`]),
 //! after Eke's report that clipping "each channel output to 14-bits fixes a bug in Sonic 3"

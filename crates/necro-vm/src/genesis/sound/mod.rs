@@ -1,9 +1,9 @@
-//! The sound chips: the YM2612 (`ym/`), clocked by `Sound::ym_tick` once per 68000 tick, and the
+//! The sound chips: the YM2612 (`chips::opn`, with its DAC in `dac`), clocked by `Sound::ym_tick` once per 68000 tick, and the
 //! PSG (`crate::chips::sn76489`), clocked by `Sound::psg_step` on the Z80's clock; their writes
 //! decoded into text on the `YM` and `PSG` lanes; and the mix into the audio sample.
 //!
 //! At the end of each YM2612 sample (144 ticks, about 53,267 Hz) `ym_tick` returns the stereo
-//! sample: the YM2612's left and right (`ym::dac`: the six channels' 9-bit outputs with the ladder
+//! sample: the YM2612's left and right (`dac`: the six channels' 9-bit outputs with the ladder
 //! offset, the DAC in place of channel 6 if $2B bit 7 is set, panned by $B4 bits 7-6, summed, in
 //! 9-bit levels) times [`FM_GAIN`], plus the PSG's centred average over the sample times
 //! [`PSG_LEVEL`]/16 on both sides, clamped to 16 bits. The `YM` lane gets the sample's key on and
@@ -21,14 +21,25 @@
 //! gives a tone's high 6 bits (a volume's or the noise's data are in the 4 or 3 low bits).
 //! Channel 3 is the noise: its `t` = 0 register is the noise control.
 
-pub mod ym;
+pub mod dac;
 
-use super::timing::PSG_LEVEL;
+use super::timing::{PSG_LEVEL, YM_BUSY_TICKS, YM_PAN_POWER_ON};
+use crate::chips::opn::slot::{EgPhase, MAX_ATT};
+use crate::chips::opn::{Ch3Mode, Config, Opn, OP_OFFSET};
 use crate::chips::sn76489::Psg;
 use crate::json::{arr, obj, str};
 use crate::{Component, Lane, Reader, Trace, Writer};
-use ym::slot::EgPhase;
-use ym::{dac, Ch3Mode, Ym2612, OP_OFFSET, SAMPLE_TICKS};
+
+/// The YM2612 on the 68000's clock: a prescaler of 6, six channels.
+pub const YM2612: Config = Config {
+    ticks_per_slot: 6,
+    busy_after_address: 0,
+    busy_after_data: YM_BUSY_TICKS,
+    pan_power_on: YM_PAN_POWER_ON,
+    channels: 0x3F,
+};
+/// 68000 ticks per sample.
+pub const SAMPLE_TICKS: u32 = YM2612.sample_ticks();
 
 /// The YM2612's sum of 9-bit levels to the 16-bit sample: 16 puts six channels at full scale
 /// (±259 levels each with the ladder) just inside 16 bits.
@@ -56,7 +67,7 @@ fn num(v: f64) -> String {
 
 pub struct Sound {
     /// The YM2612: its registers (and the register each port selected last), timers and status.
-    pub ym: Ym2612,
+    pub ym: Opn,
     /// The PSG's last latch byte.
     pub psg_latch: u8,
     /// The PSG's registers: tone periods 0-2, noise control, volumes of tones 0-2 and of the noise.
@@ -68,7 +79,7 @@ pub struct Sound {
 impl Default for Sound {
     fn default() -> Sound {
         // the PSG powers up with every volume off (15)
-        Sound { ym: Ym2612::default(), psg_latch: 0, psg: [0, 0, 0, 0, 15, 15, 15, 15], synth: Psg::default() }
+        Sound { ym: Opn::new(YM2612), psg_latch: 0, psg: [0, 0, 0, 0, 15, 15, 15, 15], synth: Psg::default() }
     }
 }
 
@@ -340,7 +351,7 @@ impl Sound {
                     EgPhase::Attack => "attack",
                     EgPhase::Decay => "decay",
                     EgPhase::Sustain => "sustain",
-                    EgPhase::Release if slot.att >= ym::slot::MAX_ATT => "off",
+                    EgPhase::Release if slot.att >= MAX_ATT => "off",
                     EgPhase::Release => "release",
                 };
                 obj(&[
