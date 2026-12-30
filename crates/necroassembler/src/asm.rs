@@ -39,7 +39,7 @@ pub struct Section {
 pub struct ListingEntry {
     pub span: Span,
     pub address: i64,
-    /// Offset of the statement's bytes in the output; the output's length for a statement whose bytes
+    /// Offset of the statement's bytes in the output (in [`Output::image`] when there is one); the output's length for a statement whose bytes
     /// the output does not hold (an Amiga bss hunk), so reading `offset..offset + len` must allow for that.
     pub offset: usize,
     pub len: usize,
@@ -54,6 +54,9 @@ pub struct ListingEntry {
 #[derive(Clone, Debug)]
 pub struct Output {
     pub bytes: Vec<u8>,
+    /// The program's bytes in the order it wrote them, when the output file holds them in another (a Neo
+    /// Geo `.neo` file, whose 68000 program is byte-swapped): the listing's offsets are then into this.
+    pub image: Option<Vec<u8>>,
     /// Labels and assignments, sorted by name.
     pub symbols: Vec<(String, i64)>,
     pub listing: Vec<ListingEntry>,
@@ -61,6 +64,13 @@ pub struct Output {
     /// File names indexed by `Span::file`.
     pub files: Vec<String>,
     pub passes: u32,
+}
+
+impl Output {
+    /// The bytes the listing's offsets are into.
+    pub fn listed(&self) -> &[u8] {
+        self.image.as_deref().unwrap_or(&self.bytes)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -117,6 +127,8 @@ pub struct Ctx<'a> {
     assigned: HashMap<String, u32>,
     /// Names defined as labels in this pass and the previous one.
     labels: std::collections::HashSet<String>,
+    /// The labels at the current address: nothing was emitted since them.
+    here: Vec<String>,
     prev_labels: &'a std::collections::HashSet<String>,
     predefined: &'a HashMap<String, i64>,
     unknown_used: bool,
@@ -292,6 +304,9 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn emit(&mut self, data: &[u8]) {
+        if !data.is_empty() {
+            self.here.clear();
+        }
         self.bytes.extend_from_slice(data);
         self.pc += data.len() as i64;
     }
@@ -318,7 +333,23 @@ impl<'a> Ctx<'a> {
 
     /// Moves the address forward without emitting bytes (reserved RAM).
     pub fn skip(&mut self, n: i64) {
+        if n != 0 {
+            self.here.clear();
+        }
         self.pc += n;
+    }
+
+    /// Fills up to `address` before data that must start there, and brings the labels written just
+    /// before it along (`shot: .adpcm_a "shot.wav"` names the sample, not the filling).
+    pub(crate) fn start_at(&mut self, address: i64) {
+        let gap = address - self.pc;
+        debug_assert!(gap >= 0);
+        let labels = std::mem::take(&mut self.here);
+        self.emit(&vec![0; gap as usize]);
+        for l in &labels {
+            self.symbols.insert(l.clone(), address);
+        }
+        self.here = labels;
     }
 
     /// Reads a file for `.incbin` and friends (cached across passes).
@@ -346,6 +377,7 @@ impl<'a> Ctx<'a> {
         }
         if is_label {
             self.labels.insert(full.clone());
+            self.here.push(full.clone());
         } else {
             *self.assigned.entry(full.clone()).or_insert(0) += 1;
         }
@@ -353,7 +385,7 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
-    fn finish_region(&mut self, span: Span) -> Result<()> {
+    pub(crate) fn finish_region(&mut self, span: Span) -> Result<()> {
         if let Some((_, end)) = self.region.take() {
             if self.pc > end + 1 {
                 return Err(self.error(span, format!("code overflows the .org region (ends at ${:X}, reached ${:X})", end, self.pc - 1)));
@@ -482,8 +514,11 @@ impl<'a> Assembler<'a> {
         };
         let done = self.assemble_at(&stmts, &files, &predefined, 0).map_err(fail)?;
         let mut bytes = done.bytes;
+        let mut image = None;
         let mut listing = done.listing;
-        if let Some(p) = self.platform.filter(|p| p.relocatable()) {
+        let err = |m: String| fail(vec![Diagnostic::error(Span::default(), m)]);
+        let mut sections = done.sections;
+        if self.platform.is_some_and(|p| p.relocatable()) {
             // Assemble again with every address moved by RELOC_PROBE: the 32-bit values that
             // moved by exactly that much are the ones the loader has to relocate.
             let moved = self.assemble_at(&stmts, &files, &predefined, RELOC_PROBE).map_err(|mut d| {
@@ -492,9 +527,8 @@ impl<'a> Assembler<'a> {
                 }
                 fail(d)
             })?;
-            let err = |m: String| fail(vec![Diagnostic::error(Span::default(), m)]);
             let one = |bytes: Vec<u8>, base: i64| vec![Section { kind: "code".into(), base, bytes, ..Default::default() }];
-            let mut a = if done.sections.is_empty() { one(bytes, 0) } else { done.sections };
+            let mut a = if sections.is_empty() { one(std::mem::take(&mut bytes), 0) } else { sections };
             let b = if moved.sections.is_empty() { one(moved.bytes, RELOC_PROBE) } else { moved.sections };
             if a.len() != b.len() {
                 return Err(err("the sections depend on the load address".into()));
@@ -504,22 +538,26 @@ impl<'a> Assembler<'a> {
                 let name = if x.name.is_empty() { String::new() } else { format!(" in section '{}'", x.name) };
                 x.relocs = find_relocations(&x.bytes, &y.bytes, &deltas).map_err(|m| err(format!("{}{}", m, name)))?;
             }
-            let (packaged, placed) = p.package(a).map_err(err)?;
-            bytes = packaged;
+            sections = a;
+        }
+        if let Some(p) = self.platform.filter(|_| !sections.is_empty()) {
+            let package = p.package(sections).map_err(err)?;
+            (bytes, image) = (package.bytes, package.image);
+            let end = image.as_ref().unwrap_or(&bytes).len();
             // the listing's offsets are into each section's bytes: move them to where the
             // package put that section; the lines of a section the file holds none of (bss) keep
             // what they reserve, at the file's end, where there are no bytes to read
             for (l, &sec) in listing.iter_mut().zip(&done.listing_sections) {
-                l.offset = match placed.get(sec).copied().flatten() {
+                l.offset = match package.placed.get(sec).copied().flatten() {
                     Some(at) => l.offset + at,
-                    None => bytes.len(),
+                    None => end,
                 };
             }
         }
         let mut symbols: Vec<(String, i64)> =
             done.symbols.into_iter().filter(|(k, _)| !crate::parse::is_numeric_label_name(k)).collect();
         symbols.sort();
-        Ok(Output { bytes, symbols, listing, warnings: done.warnings, files, passes: done.passes })
+        Ok(Output { bytes, image, symbols, listing, warnings: done.warnings, files, passes: done.passes })
     }
 
     /// Runs passes until the symbols settle, then the final pass, with the code starting at `base`.
@@ -603,6 +641,7 @@ impl<'a> Assembler<'a> {
             vars,
             assigned: HashMap::new(),
             labels: Default::default(),
+            here: Vec::new(),
             prev_labels,
             predefined,
             unknown_used: false,
@@ -732,7 +771,12 @@ impl<'a> Assembler<'a> {
                 }
                 Ok(())
             }
-            StmtKind::Instruction(m, ops) => ctx.cpu.encode(m, ops, s.span, ctx),
+            StmtKind::Instruction(m, ops) => {
+                if let Some(p) = self.platform {
+                    p.check_instruction(m, ctx).map_err(|e| ctx.error(s.span, e))?;
+                }
+                ctx.cpu.encode(m, ops, s.span, ctx)
+            }
             StmtKind::Directive(name, args) if name == Z80_BEGIN => self.z80_begin(args, s.span, ctx),
             StmtKind::Directive(name, _) if name == Z80_END => self.z80_end(s.span, ctx),
             StmtKind::Directive(name, args) => {
@@ -810,6 +854,7 @@ impl<'a> Assembler<'a> {
 impl Ctx<'_> {
     pub(crate) fn set_org(&mut self, start: i64, end: Option<i64>, span: Span) -> Result<()> {
         self.finish_region(span)?;
+        self.here.clear();
         self.pc = start;
         self.stmt_pc = start;
         self.region_start = start;
@@ -825,6 +870,7 @@ impl Ctx<'_> {
     /// `.logical addr`: the code that follows is assembled for `addr`, while its bytes still go
     /// where they were going (code copied elsewhere before it runs).
     pub(crate) fn begin_logical(&mut self, addr: i64) {
+        self.here.clear();
         self.logical.push((self.pc, addr));
         self.pc = addr;
         self.stmt_pc = addr;
@@ -835,9 +881,20 @@ impl Ctx<'_> {
         let Some((real, start)) = self.logical.pop() else {
             return Err(self.error(span, "'.endlogical' without '.logical'"));
         };
+        self.here.clear();
         self.pc = real + (self.pc - start);
         self.stmt_pc = self.pc;
         Ok(())
+    }
+
+    /// Whether the code being assembled is a `.z80` file's.
+    pub(crate) fn in_z80(&self) -> bool {
+        self.cpu.name() == Z80.name()
+    }
+
+    /// Whether a `.logical` block (or a `.z80` file) is open.
+    pub(crate) fn in_logical(&self) -> bool {
+        !self.logical.is_empty()
     }
 
     pub(crate) fn region_start(&self) -> i64 {
@@ -853,6 +910,7 @@ impl Ctx<'_> {
             self.sections.push(Section { name: String::new(), kind: first.0.into(), mem: first.1, base: self.base, ..Default::default() });
             self.section = 0;
         }
+        self.here.clear();
         let cur = self.section;
         self.sections[cur].bytes = std::mem::take(&mut self.bytes);
         self.sections[cur].pc = self.pc;

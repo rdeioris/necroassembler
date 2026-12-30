@@ -657,11 +657,11 @@ mod tests {
         let mut y = ym2610();
         y.write(0, 0x30);
         assert!(y.busy());
-        (0..26).for_each(|_| drop(y.tick()));
+        (0..26).for_each(|_| { y.tick(); });
         assert!(!y.busy());
         y.write(1, 0);
         y.write(0, 0x31);
-        (0..124).for_each(|_| drop(y.tick()));
+        (0..124).for_each(|_| { y.tick(); });
         assert!(y.busy());
         y.tick();
         assert!(!y.busy());

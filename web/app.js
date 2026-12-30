@@ -235,7 +235,7 @@ function cyclesOf(r) {
     let cycles = "";
     const w = table && e.length ? mnemonicOf(text, comment) : null;
     if (w) {
-      const m = matchForm(table, cpu, w.words, w.rests, r.bytes.subarray(e.offset, e.offset + e.length));
+      const m = matchForm(table, cpu, w.words, w.rests, (r.image || r.bytes).subarray(e.offset, e.offset + e.length));
       if (m) cycles = formCycles(m.form, m.word);
     }
     return { file: e.file, line: e.line, address: e.address, offset: e.offset, length: e.length, text, cycles, unit: table?.unit || "Cycles" };
@@ -249,8 +249,9 @@ function colour(text) {
 }
 
 function listing(r) {
+  const bytes = r.image || r.bytes; // the offsets are into the image, where a target has one
   const rows = lineCycles.slice(0, 5000).map((c, i) => {
-    const b = Array.from(r.bytes.subarray(c.offset, c.offset + Math.min(c.length, 6)), (x) => x.toString(16).padStart(2, "0")).join(" ") + (c.length > 6 && c.offset + 6 < r.bytes.length ? " …" : "");
+    const b = Array.from(bytes.subarray(c.offset, c.offset + Math.min(c.length, 6)), (x) => x.toString(16).padStart(2, "0")).join(" ") + (c.length > 6 && c.offset + 6 < bytes.length ? " …" : "");
     return `<span class="row" data-i="${i}"><span class="addr">${c.address.toString(16).toUpperCase().padStart(6, "0")}</span>  ${b.padEnd(19)} <span class="cyc">${esc(c.cycles).padEnd(12)}</span> ${colour(c.text)}</span>`;
   });
   if (lineCycles.length > 5000) rows.push(`<span class="addr">… ${lineCycles.length - 5000} more lines</span>`);

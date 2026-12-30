@@ -377,6 +377,24 @@ pub fn core_directive(name: &str, args: &[Operand], span: Span, ctx: &mut Ctx) -
     }
 }
 
+/// `.org address[, end]` in a ROM, whose every byte is in the file: fills up to the address, which can't
+/// be one already passed.
+pub(crate) fn rom_org(ctx: &mut Ctx, args: &[Operand], span: Span) -> Result<()> {
+    want_args(args, 1, 2, "org", span, ctx)?;
+    ctx.finish_region(span)?;
+    let v = ctx.value(&args[0])?;
+    let start = known(ctx, v, args[0].span, "the .org address")?;
+    if start < ctx.cursor() {
+        if ctx.final_pass {
+            return Err(ctx.error(span, format!("'.org' cannot go back to ${:X}: the ROM is at ${:X}", start, ctx.cursor())));
+        }
+        return Ok(());
+    }
+    let fill = fill_value(ctx, None)?;
+    ctx.emit(&vec![fill; (start - ctx.cursor()) as usize]);
+    core_directive("org", args, span, ctx)
+}
+
 fn parse_int(s: &str) -> Option<i64> {
     let s = s.trim();
     let (neg, s) = match s.strip_prefix('-') {

@@ -14,11 +14,22 @@ pub mod gamecube;
 pub mod gameboy;
 pub mod gba;
 pub mod genesis;
+pub mod neogeo;
 pub mod nes;
 pub mod psx;
 pub mod saturn;
 pub mod sms;
 pub mod snes;
+
+/// The output file made of a program's sections (see [`Platform::package`]).
+pub struct Package {
+    pub bytes: Vec<u8>,
+    /// See [`crate::asm::Output::image`].
+    pub image: Option<Vec<u8>>,
+    /// For each section, where its bytes are in the image, or in the file when there is no image; None
+    /// when neither holds them (an Amiga bss hunk).
+    pub placed: Vec<Option<usize>>,
+}
 
 pub trait Platform: Sync {
     fn name(&self) -> &'static str;
@@ -37,6 +48,11 @@ pub trait Platform: Sync {
 
     fn directive(&self, _name: &str, _args: &[Operand], _span: Span, _ctx: &mut Ctx) -> Option<Result<()>> {
         None
+    }
+
+    /// Whether an instruction may be at the current place (`Err` says why not).
+    fn check_instruction(&self, _mnemonic: &str, _ctx: &Ctx) -> std::result::Result<(), String> {
+        Ok(())
     }
 
     /// Whether `.z80 "file"` assembles a file of Z80 code into the target's second CPU's program.
@@ -66,22 +82,31 @@ pub trait Platform: Sync {
         false
     }
 
-    /// Wraps relocatable code into the executable format: one entry per section (just one
-    /// when the platform created none), with its relocations. Returns the file and, for each
-    /// section, the offset of its bytes in it (None when the file does not hold them, as bss).
-    fn package(&self, sections: Vec<crate::asm::Section>) -> std::result::Result<(Vec<u8>, Vec<Option<usize>>), String> {
+    /// Makes the output file of a program with sections, or of a relocatable one: one entry per section
+    /// (just one when the platform created none), with its relocations.
+    fn package(&self, sections: Vec<crate::asm::Section>) -> std::result::Result<Package, String> {
         let mut out = Vec::new();
         let mut placed = Vec::new();
         for s in sections {
             placed.push(Some(out.len()));
             out.extend(s.bytes);
         }
-        Ok((out, placed))
+        Ok(Package { bytes: out, image: None, placed })
+    }
+
+    /// Whether the output is made of several ROM chips, which `split` takes apart.
+    fn splits(&self) -> bool {
+        false
+    }
+
+    /// The output file as one file per ROM chip: (name, bytes).
+    fn split(&self, _bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+        Vec::new()
     }
 }
 
 pub fn all() -> Vec<&'static dyn Platform> {
-    vec![&gameboy::GameBoy, &nes::Nes, &sms::MasterSystem, &snes::Snes, &genesis::Genesis, &saturn::Saturn, &amiga::Amiga, &gba::Gba, &psx::Psx, &gamecube::GameCube, &dos::Dos, &atari2600::Atari2600, &apple2::Apple2, &c64::C64]
+    vec![&gameboy::GameBoy, &nes::Nes, &sms::MasterSystem, &snes::Snes, &genesis::Genesis, &neogeo::NeoGeo, &saturn::Saturn, &amiga::Amiga, &gba::Gba, &psx::Psx, &gamecube::GameCube, &dos::Dos, &atari2600::Atari2600, &apple2::Apple2, &c64::C64]
 }
 
 pub fn by_name(name: &str) -> Option<&'static dyn Platform> {
@@ -95,6 +120,7 @@ pub fn by_name(name: &str) -> Option<&'static dyn Platform> {
         "sfc" | "superfamicom" | "supernes" | "supernintendo" => "snes",
         "mastersystem" | "gg" | "gamegear" => "sms",
         "megadrive" | "md" | "megadriv" => "genesis",
+        "aes" | "mvs" | "ng" | "neo-geo" => "neogeo",
         "agb" | "gameboyadvance" => "gba",
         "ps1" | "psone" | "playstation" | "psexe" => "psx",
         "ss" | "segasaturn" | "sat" => "saturn",

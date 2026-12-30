@@ -70,6 +70,8 @@ impl Platform for Genesis {
 
     fn directive(&self, name: &str, args: &[Operand], span: Span, ctx: &mut Ctx) -> Option<Result<()>> {
         Some(match name {
+            // the Z80's program is copied whole to its RAM, so its bytes are all in the file
+            "org" if ctx.in_z80() => crate::directives::rom_org(ctx, args, span),
             "cartridge" => cartridge(ctx, args, span),
             "tiles" => tile_directive(ctx, args, span, 4, TileLayout::Packed),
             "cartridge_title" => set_field(ctx, args, span, "domestic_name").and_then(|_| set_field(ctx, args, span, "overseas_name")),
@@ -191,6 +193,13 @@ mod tests {
         let z: Vec<_> = o.listing.iter().filter(|l| l.cpu == Some("z80") && l.len > 0).map(|l| (l.span.line, l.address, l.offset)).collect();
         assert_eq!(z, [(2, 0, 6), (3, 3, 9), (4, 5, 11), (5, 8, 14), (6, 10, 16)]);
         assert!(o.listing.iter().filter(|l| l.span.file == 0).all(|l| l.cpu.is_none()));
+    }
+
+    #[test]
+    fn org_in_a_z80_file_fills_up_to_it() {
+        let o = files(".z80 \"sound.s\"\ndc.w irq", " JP irq\n .org $38\nirq: RETI").unwrap();
+        assert_eq!((o.bytes.len(), &o.bytes[0x38..0x3C]), (0x3C, &[0xED, 0x4D, 0, 0x38][..]));
+        assert!(files(".z80 \"sound.s\"", " NOP\n NOP\n .org 1").unwrap_err().render().contains("cannot go back to $1"));
     }
 
     #[test]

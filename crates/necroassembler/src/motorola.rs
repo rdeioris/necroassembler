@@ -35,6 +35,7 @@ const DOTTED: &[&str] = &[
     "db_to_ascii", "db_to_asciiz", "dw_to_ascii", "dw_to_asciiz", "inccsv_le16", "error", "warning", "log", "export",
     "macro", "endmacro", "repeat", "endrepeat", "define", "undef", "ifdef", "ifndef", "elif", "set", "equ", "tiles", "chr",
     "chr_pattern_table", "ds.b", "ds.w", "ds.l", "dcb.b", "dcb.w", "dcb.l", "rs.b", "rs.w", "rs.l",
+    "logical", "endlogical", "z80", "prom", "srom", "mrom", "vrom", "crom", "adpcm_a", "adpcm_b",
 ];
 
 /// Statements without operands: anything after them is a comment.

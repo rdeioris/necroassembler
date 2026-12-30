@@ -60,6 +60,10 @@ fn assemble<'py>(
         Ok(o) => {
             out.set_item("ok", true)?;
             out.set_item("bytes", PyBytes::new(py, &o.bytes))?;
+            // what the listing's offsets are into, where the file holds the bytes in another order (neogeo)
+            if let Some(image) = &o.image {
+                out.set_item("image", PyBytes::new(py, image))?;
+            }
             let syms = PyDict::new(py);
             for (k, v) in &o.symbols {
                 syms.set_item(k, v)?;
