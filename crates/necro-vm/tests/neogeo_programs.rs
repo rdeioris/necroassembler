@@ -178,6 +178,53 @@ fn autoanim() {
     passes("autoanim", 80);
 }
 
+#[test]
+fn z80_banks() {
+    passes("z80_banks", 80);
+}
+
+#[test]
+fn sound_cmd() {
+    passes("sound_cmd", 80);
+}
+
+#[test]
+fn ym_timers() {
+    for m in passes("ym_timers", 80) {
+        // turns of 66 clocks of the YM2610: 512 samples of 144 are 1117, 256 are 558, less the flag's reset
+        // (where in a turn the flag comes up is a turn either way)
+        let (a, b) = (result(&m, 0), result(&m, 2));
+        assert!((1113..=1114).contains(&a) && b == 555, "{a} {b}");
+    }
+}
+
+// Their sound is compared with MAME's by tools/vm/compare.py --target neogeo --wav
+
+#[test]
+fn ssg() {
+    passes("ssg", 80);
+}
+
+#[test]
+fn fm() {
+    passes("fm", 80);
+}
+
+#[test]
+fn adpcm_a() {
+    passes("adpcm_a", 80);
+}
+
+#[test]
+fn mix() {
+    passes("mix", 80);
+}
+
+#[test]
+fn adpcm_b() {
+    passes("adpcm_b", 80);
+}
+
 /// The scenes' pictures, looked at and the same in MAME (tools/vm/compare.py --target neogeo --picture).
 #[test]
 fn pictures() {

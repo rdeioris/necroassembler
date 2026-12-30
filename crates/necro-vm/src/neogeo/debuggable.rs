@@ -49,10 +49,11 @@ impl Debuggable for NeoGeo {
         }
     }
     /// "cpu" is the 68000's 24 bits, with no side effect; "rom" the P ROM by offset; "ram" work RAM; "vram"
-    /// VRAM's words, two bytes each, high byte first ($8000 at $10000); "palette" both banks; "srom" and
-    /// "crom" the cartridge's tiles; "backup" the MVS's RAM; "frame" the frame buffer (`lspc/render.rs`).
+    /// VRAM's words, two bytes each, high byte first ($8000 at $10000); "palette" both banks; "z80" the
+    /// Z80's 64 KB as it sees them; "mrom" the cartridge's sound program; "srom" and "crom" its tiles; "vrom"
+    /// its samples, V1 and then V2; "backup" the MVS's RAM; "frame" the frame buffer (`lspc/render.rs`).
     fn spaces() -> &'static [&'static str] {
-        &["cpu", "rom", "ram", "vram", "palette", "srom", "crom", "backup", "frame"]
+        &["cpu", "rom", "ram", "vram", "palette", "z80", "mrom", "srom", "crom", "vrom", "backup", "frame"]
     }
     fn peek(&self, space: &str, a: u32) -> u8 {
         let s = &self.sys;
@@ -61,6 +62,12 @@ impl Debuggable for NeoGeo {
             "ram" => s.ram.bytes(),
             "vram" => s.lspc.vram.bytes(),
             "palette" => s.lspc.palette.bytes(),
+            "z80" => return if a < 0x1_0000 { s.z80_peek(a as u16) } else { 0 },
+            "mrom" => &s.cart.m,
+            "vrom" => {
+                let (v1, a) = (&s.cart.v1, a as usize);
+                return v1.get(a).or_else(|| s.cart.v2.get(a - v1.len())).copied().unwrap_or(0);
+            }
             "srom" => &s.cart.s,
             "crom" => &s.cart.c,
             "backup" => s.backup.bytes(),

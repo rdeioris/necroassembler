@@ -19,6 +19,8 @@ pub mod options;
 pub mod state;
 pub mod system;
 pub mod timing;
+pub mod ym2610;
+pub mod z80bus;
 
 pub use self::breakpoint::Breakpoint;
 pub use self::bus::System;
@@ -27,6 +29,7 @@ pub use self::options::{Model, Options, Region, Roms};
 
 use self::cart::Cart;
 use self::options::Board;
+use self::timing::TICKS_PER_SAMPLE;
 use crate::m68k::M68k;
 use crate::{Component, Machine, PagedMem, Reader, Stop, Trace, Writer};
 
@@ -93,9 +96,12 @@ impl Machine for NeoGeo {
         }
         if let Some(why) = self.breakpoints.iter().find_map(|b| b.hit(self)) {
             self.stop = Some(Stop::Breakpoint(why));
-            // `step` is one-shot
+            // `step` and `z80step` are one-shot
             if self.cpu.retired.is_some() {
                 self.breakpoints.retain(|b| *b != Breakpoint::Step);
+            }
+            if self.sys.happened.z80_pc.is_some() {
+                self.breakpoints.retain(|b| *b != Breakpoint::Z80Step);
             }
         }
     }
@@ -106,6 +112,15 @@ impl Machine for NeoGeo {
 
     fn take_stop(&mut self) -> Option<Stop> {
         self.stop.take()
+    }
+
+    fn take_sample(&mut self) -> Option<(i16, i16)> {
+        self.sys.sample.take()
+    }
+
+    /// A sample ends every 216 ticks from power-on: a reset doesn't stop the YM2610's clock.
+    fn samples_before(&self, cycle: u64) -> usize {
+        (cycle / TICKS_PER_SAMPLE as u64) as usize
     }
 
     fn halted(&self) -> Option<String> {
@@ -148,14 +163,14 @@ impl Machine for NeoGeo {
         self.stop = None;
     }
 
-    /// Work RAM, backup RAM, VRAM, the palettes and the frame buffer.
+    /// Work RAM, backup RAM, the Z80's RAM, VRAM, the palettes and the frame buffer.
     fn memories(&self) -> Vec<&PagedMem> {
         let v = &self.sys.lspc;
-        vec![&self.sys.ram, &self.sys.backup, &v.vram, &v.palette, &v.frame_buffer]
+        vec![&self.sys.ram, &self.sys.backup, &self.sys.z80.ram, &v.vram, &v.palette, &v.frame_buffer]
     }
 
     fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
         let s = &mut self.sys;
-        vec![&mut s.ram, &mut s.backup, &mut s.lspc.vram, &mut s.lspc.palette, &mut s.lspc.frame_buffer]
+        vec![&mut s.ram, &mut s.backup, &mut s.z80.ram, &mut s.lspc.vram, &mut s.lspc.palette, &mut s.lspc.frame_buffer]
     }
 }

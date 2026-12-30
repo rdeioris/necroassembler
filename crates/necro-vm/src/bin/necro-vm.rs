@@ -78,14 +78,15 @@
 //!     necro-vm --target neogeo GAME.NEO [--model aes|mvs] [--region japan|us|europe] [--dips HEX]
 //!                                       [--system FILE] [--sm1 FILE] [--sfix FILE] [--lo FILE]
 //!                                       [--frames N] [--trace FILE] [--dump DIR] [--picture OUT.PPM]
-//!                                       [--input F:N:BITS,...] [--state]
+//!                                       [--wav FILE] [--input F:N:BITS,...] [--state]
 //!
 //! Runs the Neo Geo from reset for N frames of time (default 2; a frame is 202,752 68000 clocks)
 //! with our system ROM, or the real files given, and writes "cycle pc" for every 68000
-//! instruction that finishes, as for the Mega Drive, then work RAM, backup RAM, VRAM, both
-//! palette banks and the frame buffer (384x264 pixels of 4 bytes, `neogeo::lspc::render`) to DIR
-//! as ram.bin, backup.bin, vram.bin, palette.bin and frame.bin; --picture writes the 320x224
-//! picture, --state prints the machine's state as JSON. --input as the Master System's, a bit a
+//! instruction that finishes, as for the Mega Drive, then work RAM, backup RAM, the Z80's RAM,
+//! VRAM, both palette banks and the frame buffer (384x264 pixels of 4 bytes,
+//! `neogeo::lspc::render`) to DIR as ram.bin, backup.bin, z80.bin, vram.bin, palette.bin and
+//! frame.bin; --picture writes the 320x224 picture, --wav the sound, a stereo sample every 216
+//! clocks (55,944 Hz on the AES, 55,556 Hz on the MVS), --state prints the machine's state as JSON. --input as the Master System's, a bit a
 //! button as `NeoGeo::input` takes them.
 //!
 //! `--target nes` (or `atari2600`, `apple2`, `c64`) is the same as the machine's subcommand, as
@@ -515,7 +516,7 @@ fn neogeo(args: &[String]) {
     const USAGE: &str = concat!(
         "usage: necro-vm --target neogeo GAME.NEO [--model aes|mvs] [--region japan|us|europe] [--dips HEX] ",
         "[--system FILE] [--sm1 FILE] [--sfix FILE] [--lo FILE] [--frames N] [--trace FILE] [--dump DIR] ",
-        "[--picture OUT.PPM] [--input F:N:BITS,...] [--state]"
+        "[--picture OUT.PPM] [--wav FILE] [--input F:N:BITS,...] [--state]"
     );
     let state = args.iter().any(|a| a == "--state");
     let args: Vec<String> = args.iter().filter(|a| *a != "--state").cloned().collect();
@@ -540,6 +541,7 @@ fn neogeo(args: &[String]) {
     let mut out = opt.get("trace").map(|p| create(p));
     let mut trace = Trace::default();
     let mut started = false;
+    let mut audio = Vec::new();
     const FRAME: u64 = neogeo::timing::TICKS_PER_FRAME;
     while m.cycle() < frames * FRAME {
         if m.cycle() % FRAME == 0 {
@@ -549,6 +551,9 @@ fn neogeo(args: &[String]) {
             }
         }
         m.tick(&mut trace);
+        if let Some((l, r)) = m.take_sample() {
+            audio.extend([l, r]);
+        }
         if !started && m.cpu.opcode().is_some() {
             started = true;
             if let Some(out) = out.as_mut() {
@@ -572,6 +577,7 @@ fn neogeo(args: &[String]) {
         for (name, mem) in [
             ("ram", &s.ram),
             ("backup", &s.backup),
+            ("z80", &s.z80.ram),
             ("vram", &v.vram),
             ("palette", &v.palette),
             ("frame", &v.frame_buffer),
@@ -584,6 +590,10 @@ fn neogeo(args: &[String]) {
         let mut ppm = b"P6 320 224 255\n".to_vec();
         ppm.extend(neogeo::lspc::render::picture(v.frame_buffer.bytes()));
         std::fs::write(p, ppm).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if let Some(p) = opt.get("wav") {
+        let rate = neogeo::timing::audio_rate(opts.model);
+        std::fs::write(p, wav(&audio, rate)).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
     }
     if state {
         println!("{}", m.state_json(&|_| None));

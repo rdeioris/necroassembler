@@ -31,7 +31,7 @@
 //! 3 reads operators 1 and 2 of the previous sample, and operator 1's feedback its own last two.
 //!
 //! A channel's output ([`Opn::channel_output`]) is the sum of the carriers its operators
-//! computed in a sample, clamped to 14 bits, made available at the sample's end for the DAC and
+//! computed in a sample, clamped to the chip's limit (14 bits on the YM2612), made available at the sample's end for the DAC and
 //! the mixing.
 //! ESTIMATE: the sum is of the carriers begun in the sample, where the chip's accumulator takes
 //! each result as it leaves the pipeline 12 slots later (operator 4's in the next sample). Two
@@ -84,6 +84,7 @@
 pub mod lfo;
 pub mod slot;
 pub mod tables;
+pub mod text;
 
 use crate::{Component, Reader, Writer};
 use lfo::Lfo;
@@ -103,6 +104,8 @@ pub struct Config {
     pub pan_power_on: u8,
     /// The channels fitted, bit n channel n + 1 of the six.
     pub channels: u8,
+    /// The most a channel's output reaches ([`slot::clamp_channel`]).
+    pub channel_limit: i16,
 }
 
 impl Config {
@@ -221,6 +224,12 @@ impl Opn {
             ch_acc: [0; 6],
             ch_out: [0; 6],
         }
+    }
+
+    /// The reset line: as at power-on, but the pipeline keeps its place in the sample, as its clock never
+    /// stops (a machine's samples stay a sample apart).
+    pub fn reset(&mut self) {
+        *self = Opn { prescale: self.prescale, slot: self.slot, ..Opn::new(self.config) };
     }
 
     /// The chip's configuration.
@@ -482,7 +491,7 @@ impl Opn {
         self.csm_key = false;
         self.overflows = 0;
         for ch in 0..6 {
-            self.ch_out[ch] = slot::clamp_channel(self.ch_acc[ch]);
+            self.ch_out[ch] = slot::clamp_channel(self.ch_acc[ch], self.config.channel_limit);
         }
         self.lfo.sample(self.regs[0][0x22]);
         if self.eg_div == 0 {
@@ -603,6 +612,7 @@ mod tests {
             busy_after_data: BUSY_TICKS,
             pan_power_on: 0xC0,
             channels: 0x3F,
+            channel_limit: slot::LIMIT_14,
         })
     }
 
@@ -614,6 +624,7 @@ mod tests {
             busy_after_data: 125,
             pan_power_on: 0xC0,
             channels: 0b110110,
+            channel_limit: i16::MAX,
         })
     }
 

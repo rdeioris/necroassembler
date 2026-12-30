@@ -12,7 +12,7 @@ dumps and runs them. The cartridge goes to MAME as an entry of a software list o
 - the 68000's instructions from the reset on, loops folded as for the other machines (a loop waiting for the
   beam runs another number of times), the interrupt handlers' apart from the rest;
 - work RAM, the MVS's backup RAM, VRAM and both palette banks, word by word;
-- with --picture, the last frame, pixel by pixel; with --wav, the audio, by correlation (reported only).
+- with --picture, the last frame, pixel by pixel; with --wav, the audio, a video frame at a time (reported only).
 
 A tests/vm/neogeo program fails on any difference that KNOWN_NEOGEO_DIFFERENCES doesn't list; an example's
 are reported. MAME doesn't time VRAM accesses or the sprites' slots, and gives the 68000 no wait clocks
@@ -26,18 +26,22 @@ import os
 import subprocess
 import sys
 import tempfile
+import wave
 import zlib
 
-from compare import (HERE, ROOT, compare_pictures, compare_traces, known_words, parse_vm_trace,
-                     png_read, png_write, ppm_read, report_audio, run, trace_ok, trace_verdict,
+from compare import (HERE, ROOT, compare_pictures, compare_traces, correlation, known_words, parse_vm_trace,
+                     png_read, png_write, ppm_read, run, trace_ok, trace_verdict,
                      word_differences)
 
 NEOGEO_FRAMES = 60
-NEOGEO_RATE = {"aes": 55944, "mvs": 55556}
+# A sample each 144 clocks of the YM2610. MAME gives the AES the MVS's 24 MHz, not its crystal's 24.167829, so
+# both sides have as many samples in a video frame: 202752 clocks of the 68000 of 216 a sample
+NEOGEO_RATE = 55556
+NEOGEO_FRAME_SAMPLES = 202752 / 216
 # MAME's driver, the BIOS option it needs named and that option's file
 NEOGEO_DRIVERS = {"aes": ("aes", "asia", "neo-epo.bin"), "mvs": ("neogeo", "us-e", "sp-e.sp1")}
 # (memory, the address its first byte has for the 68000 or in VRAM's bytes)
-NEOGEO_MEMORIES = [("ram", 0x100000), ("backup", 0xD00000), ("vram", 0), ("palette", 0x400000)]
+NEOGEO_MEMORIES = [("ram", 0x100000), ("backup", 0xD00000), ("z80", 0xF800), ("vram", 0), ("palette", 0x400000)]
 
 # Where MAME is known to differ, by program ("" for all): (source file name, memory, ranges (end excluded),
 # the number of words that differ there or None for any number, why and what decides it).
@@ -47,6 +51,7 @@ KNOWN_NEOGEO_DIFFERENCES = [
      "vertical blank, as it does here (ESTIMATE); MAME leaves the last picture lines' there"),
     ("", "ram", [(0x10F200, 0x10F300)], None,
      "the stack: what an interrupt left there depends on the instruction it came at"),
+    ("", "z80", [(0xFFE0, 0x10000)], None, "the Z80's stack: the flags as a command's NMI came, some instructions apart"),
     ("bios_calls.s", "ram", [(0x10FE88, 0x10FE8C)], None, "BIOS_FRAME_COUNTER: the program ends a frame apart"),
     ("pads.s", "ram", [(0x100012, 0x100016)], 2,
      "REG_STATUS_A, REG_SYSTYPE and REG_DIPSW on the AES, which has none: $FF here, 0 in MAME (no document says)"),
@@ -55,6 +60,53 @@ KNOWN_NEOGEO_DIFFERENCES = [
 KNOWN_NEOGEO_TRACES = {}
 # Buttons, by program: (frame, necro-vm's port and bits, MAME's port tag, its field, 1 or 0).
 NEOGEO_INPUTS = {}
+
+
+def wav_sides(path):
+    """A 16-bit stereo WAV file's left and right channels."""
+    if not os.path.exists(path) or os.path.getsize(path) <= 44:
+        return [], []
+    with wave.open(path, "rb") as w:
+        pcm = memoryview(w.readframes(w.getnframes())).cast("h")
+    return list(pcm[::2]), list(pcm[1::2])
+
+
+def audio_windows(ours, theirs, frame=NEOGEO_FRAME_SAMPLES, max_lag=100):
+    """Two channels a video frame at a time: [(frame, correlation, level of theirs over ours)], each frame's
+    constant taken away; None for the correlation when one of them is silent there and the other isn't.
+    Frames where both are silent are left out."""
+    out = []
+    for f in range(int(min(len(ours), len(theirs)) / frame)):
+        a = ours[int(f * frame):int((f + 1) * frame)]
+        b = theirs[int(f * frame):int((f + 1) * frame)]
+        a, b = ([v - sum(x) / len(x) for v in x] for x in (a, b))
+        ra, rb = ((sum(v * v for v in x) / len(x)) ** 0.5 for x in (a, b))
+        if max(ra, rb) < 8:
+            continue
+        if min(ra, rb) < 1:
+            out.append((f, None, rb / ra if ra else 0.0))
+        else:
+            out.append((f, abs(correlation(a, b, max_lag)[0]), rb / ra))
+    return out
+
+
+def report_neogeo_audio(vm_wav, mame_wav):
+    """Prints how the audio of each video frame correlates with MAME's, and its level; never a failure."""
+    ours, theirs = wav_sides(vm_wav), wav_sides(mame_wav)
+    if not theirs[0]:
+        print("audio: MAME wrote none (report only)")
+        return
+    for side, a, b in zip(("left", "right"), ours, theirs):
+        frames = audio_windows(a, b)
+        if not frames:
+            print(f"audio, {side}: both silent (report only)")
+            continue
+        c = sorted(x or 0.0 for _, x, _ in frames)
+        low = [f"{f} ({'silent in one' if x is None else format(x, '.2f')})" for f, x, _ in frames if (x or 0) < 0.9]
+        levels = sorted(r for _, _, r in frames)
+        print(f"audio, {side}: {len(frames)} frames that sound, correlation {c[len(c) // 2]:.3f} in the middle one, "
+              f"MAME's level {levels[len(levels) // 2]:.2f} of necro-vm's (report only)"
+              + ("; below 0.9: " + ", ".join(low) if low else ""))
 
 
 def split_files(folder):
@@ -254,7 +306,7 @@ def neogeo_main(args):
                             ("OUT", at("mame")), ("SNAPSHOT", str(args.picture).lower()), ("INPUTS", presses)]:
             script = script.replace("{" + name + "}", value)
         open(at("neogeo.lua"), "w").write(script)
-        sound = ["-wavwrite", at("mame.wav"), "-samplerate", str(NEOGEO_RATE[args.model])] if args.wav else []
+        sound = ["-wavwrite", at("mame.wav"), "-samplerate", str(NEOGEO_RATE)] if args.wav else []
         r = subprocess.run(["mame", driver, "-bios", bios, "necro", "-rompath", at("roms"), "-hashpath", at("hash"),
                             "-debug", "-debugger", "none", "-video", "none", "-sound", "none", *sound, "-nothrottle",
                             "-skip_gameinfo", "-seconds_to_run", str(args.frames // 59 + 30), "-snapshot_directory",
@@ -279,7 +331,7 @@ def neogeo_main(args):
         ok = compare_memories(program, at("vm"), at("mame"), args.model, strict) and ok
 
         if args.wav:
-            report_audio(at("vm.wav"), at("mame.wav"))
+            report_neogeo_audio(at("vm.wav"), at("mame.wav"))
         if args.picture:
             shots = sorted(os.path.join(d, f) for d, _, fs in os.walk(at("snap")) for f in fs if f.endswith(".png"))
             if not shots:

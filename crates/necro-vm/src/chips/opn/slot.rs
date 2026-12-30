@@ -102,7 +102,9 @@
 //! A channel's output is the sum of its carriers clamped to 14 bits signed ([`clamp_channel`]),
 //! after Eke's report that clipping "each channel output to 14-bits fixes a bug in Sonic 3"
 //! (SpritesMind, "New Documentation: An authoritative reference on the YM2612", p=9005, 2009), an
-//! emulator's observation rather than a hardware test.
+//! emulator's observation rather than a hardware test. The YM2610 has its DAC outside, after all the
+//! channels are summed: its channels have no limit of their own (`Config::channel_limit`), as MAME 0.276
+//! plays FM 2 with four carriers (tests/vm/neogeo/fm.s).
 //!
 //! ESTIMATE (under one 9-bit DAC level, which the references' recordings don't resolve:
 //! `timing.rs`): the negative half as the two's complement of the magnitude (rather than its one's
@@ -414,10 +416,13 @@ pub const MODULATORS: [[u8; 4]; 8] = [
 /// By algorithm, the operators heard (the carriers), bit n operator n + 1.
 pub const CARRIERS: [u8; 8] = [0b1000, 0b1000, 0b1000, 0b1000, 0b1010, 0b1110, 0b1110, 0b1111];
 
-/// A channel's output: the sum of its carriers clamped to 14 bits signed (Eke, SpritesMind p=9005).
-/// ESTIMATE: see the module doc.
-pub fn clamp_channel(sum: i32) -> i16 {
-    sum.clamp(-0x2000, 0x1FFF) as i16
+/// The YM2612's [`clamp_channel`] limit: 14 bits signed.
+pub const LIMIT_14: i16 = 0x1FFF;
+
+/// A channel's output: the sum of its carriers clamped to `limit`, on the YM2612 14 bits signed (Eke,
+/// SpritesMind p=9005). ESTIMATE: see the module doc.
+pub fn clamp_channel(sum: i32, limit: i16) -> i16 {
+    sum.clamp(-(limit as i32) - 1, limit as i32) as i16
 }
 
 /// An operator's total attenuation (10 bits, saturating at $3FF): its envelope output, its TL
@@ -870,8 +875,9 @@ mod tests {
 
     #[test]
     fn a_channel_clamps_to_14_bits() {
-        assert_eq!(clamp_channel(8168 * 4), 0x1FFF);
-        assert_eq!(clamp_channel(-8168 * 4), -0x2000);
-        assert_eq!(clamp_channel(-1234), -1234);
+        assert_eq!(clamp_channel(8168 * 4, LIMIT_14), 0x1FFF);
+        assert_eq!(clamp_channel(-8168 * 4, LIMIT_14), -0x2000);
+        assert_eq!(clamp_channel(-1234, LIMIT_14), -1234);
+        assert_eq!(clamp_channel(8168 * 4, i16::MAX), 8168 * 4);
     }
 }

@@ -365,8 +365,9 @@ it as `audiorate`, as the Master System does.
 
 - **FM**: `chips/opn` with four of the core's six channels fitted (key codes 1, 2, 5 and 6, called FM 1-4),
   the LFO, FM 2's per-operator mode and CSM, timers A and B with their interrupts.
-- **SSG** (`chips/ssg.rs`): three tones, noise, the envelope's shapes, volumes in 3 dB steps; one tone step
-  every 16 of its input clocks (YM2610 clock / 2).
+- **SSG** (`chips/ssg.rs`): three tones, noise, the envelope's shapes, volumes in 3 dB steps. A tone
+  is M / 64 TP, the noise M / 64 NP and an envelope's cycle M / 1024 EP, as the YM2608's manual and MAME have them
+  (the wiki's page gives twice these).
 - **ADPCM-A** (`chips/adpcm_a.rs`): six channels at 8 MHz / 432, one nibble each in turn; start and stop in
   256-byte units, the master and channel volumes, pan, a 12-bit accumulator that wraps.
 - **ADPCM-B** (`chips/adpcm_b.rs`): Delta-T at the rate Delta-N sets, up to one step a sample, 16 bits,
@@ -379,14 +380,17 @@ The codecs, both high nibble first, each nibble `n` a change of `(2 * (n & 7) + 
 bit 3:
 
 - **ADPCM-A**: 49 steps from 16 to 1552, the step's index moving by -1, -1, -1, -1, 2, 5, 7 or 9; the 12-bit sum
-  wraps (the wiki's and a public-domain encoder's account; one other says it saturates, so the comparison
-  checks it).
+  wraps (the wiki's and a public-domain encoder's account, and MAME's sound; one other says it saturates).
 - **ADPCM-B**: the step starts at 127, is multiplied by 57, 57, 57, 57, 77, 102, 128 or 153 over 64 and kept in
   127-24576; the 16-bit sum saturates (Yamaha's manuals). The interpolation is linear, its rounding an ESTIMATE.
 
 The timers count once a sample (A) and once every 16 (B), as on the YM2612 and as the wiki gives them;
-Yamaha's YM2608 manual reads as twice that rate, so `ym_timers.s` settles it against MAME. The manual asks
-for 17 clocks after an FM address write and 83 after its data.
+Yamaha's YM2608 manual reads as twice that rate; MAME runs `ym_timers.s` as here. The manual asks for 17 clocks
+after an FM or ADPCM-A address write and 83 after its data (47 from $A0 on, 576 after ADPCM-A's keys); the SSG
+and ADPCM-B need none.
+
+The YM2610's DAC is outside the chip, after the sum of all channels, so an FM channel is not limited to 14 bits
+as on the YM2612: MAME's sound of FM 2 with four carriers agrees.
 
 The mix is 16-bit stereo: FM and ADPCM panned, SSG in the middle, at levels set from MAME's recordings
 (ESTIMATE). One entry per sample goes to the audio log.

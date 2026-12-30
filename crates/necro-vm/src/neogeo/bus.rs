@@ -23,6 +23,8 @@ use super::io::Io;
 use super::latch::{self, Latch};
 use super::lspc::{Events, Gfx, Lspc};
 use super::options::{Board, Model, Options};
+use super::ym2610::Ym2610;
+use super::z80bus::SoundCpu;
 use super::timing::{CARD_WAIT, IACK_VPA_WAIT, P1_WAIT, P2_WAIT, WATCHDOG_TICKS};
 use crate::m68k::bus::{Access, CpuBus, Kind, Reply};
 use crate::m68k::causes::{MEMORY_CARD, P2_ROM, P_ROM, VPA};
@@ -47,6 +49,17 @@ pub struct Happened {
     pub bank: Option<u8>,
     /// The watchdog ran out: the machine resets on the next tick.
     pub watchdog: bool,
+    /// The 68000's command, and the Z80's reply.
+    pub command: Option<u8>,
+    pub reply: Option<u8>,
+    /// The Z80's instruction that retired, the interrupts it took, a byte of data it read or wrote, and the
+    /// window whose bank it chose (its place in `z80bus::WINDOWS`).
+    pub z80_pc: Option<u16>,
+    pub nmi: bool,
+    pub z80_int: bool,
+    pub z80_read: Option<u16>,
+    pub z80_write: Option<u16>,
+    pub z80_bank: Option<u8>,
 }
 
 pub struct System {
@@ -59,6 +72,10 @@ pub struct System {
     pub latch: Latch,
     pub io: Io,
     pub lspc: Lspc,
+    pub z80: SoundCpu,
+    pub ym: Ym2610,
+    /// The audio sample the last tick ended.
+    pub sample: Option<(i16, i16)>,
     pub happened: Happened,
     /// The last word a read carried.
     pub open_bus: u16,
@@ -79,6 +96,9 @@ impl System {
             latch: Latch::default(),
             io: Io::default(),
             lspc: Lspc::default(),
+            z80: SoundCpu::default(),
+            ym: Ym2610::default(),
+            sample: None,
             happened: Happened::default(),
             open_bus: 0,
             waited: 0,
@@ -86,7 +106,7 @@ impl System {
         }
     }
 
-    fn mvs(&self) -> bool {
+    pub fn mvs(&self) -> bool {
         self.opts.model == Model::Mvs
     }
 
@@ -96,6 +116,8 @@ impl System {
         self.latch = Latch::default();
         self.cart.bank = 0;
         self.lspc.irq = super::lspc::IRQ_RESET;
+        self.z80.reset();
+        self.ym.reset();
         self.waited = 0;
         self.watchdog = 0;
     }
@@ -120,6 +142,8 @@ impl System {
         };
         self.lspc.events = Events::default();
         self.lspc.tick(&gfx, trace, cycle);
+        self.sample = self.ym.tick(&self.cart.v1, &self.cart.v2, trace, cycle);
+        self.z80_tick(trace, cycle);
     }
 
     fn palette_index(&self, addr: u32) -> usize {
@@ -154,7 +178,7 @@ impl System {
                 self.io.pad(0),
                 if addr & 0x80 == 0 { self.io.dips(&self.opts) } else { self.io.system_type(&self.opts) },
             ),
-            0x32_0000 => (0, self.io.status_a(&self.opts) | 0xC0),
+            0x32_0000 => (self.z80.reply, self.io.status_a(&self.opts) | 0xC0),
             // UNVERIFIED: the other half of these reads as the open bus
             0x34_0000 => (self.io.pad(1), self.open_bus as u8),
             0x38_0000 => (self.io.status_b(&self.opts, 0x70), self.open_bus as u8),
@@ -233,7 +257,7 @@ impl System {
                 });
             }
             0x30_0000..=0x31_FFFF if odd && addr & 0x80 == 0 => self.watchdog = 0,
-            0x32_0000..=0x33_FFFF if !byte || addr & 1 == 0 => {}
+            0x32_0000..=0x33_FFFF if !byte || addr & 1 == 0 => self.send_command((word >> 8) as u8, trace, cycle),
             0x38_0000..=0x39_FFFF if odd => {
                 if let Some(text) = self.io.write(addr, low, &self.opts) {
                     trace.point(Lane::System, cycle, "output", || text);
@@ -343,6 +367,8 @@ impl Component for System {
         w.u8(self.latch.bits);
         self.io.save(w);
         self.lspc.save(w);
+        self.z80.save(w);
+        self.ym.save(w);
         w.u16(self.open_bus);
         w.u8(self.waited);
         w.u64(self.watchdog);
@@ -353,6 +379,9 @@ impl Component for System {
         self.latch.bits = r.u8();
         self.io.restore(r);
         self.lspc.restore(r);
+        self.z80.restore(r);
+        self.ym.restore(r);
+        self.sample = None;
         self.open_bus = r.u16();
         self.waited = r.u8();
         self.watchdog = r.u64();

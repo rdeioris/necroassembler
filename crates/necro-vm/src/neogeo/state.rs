@@ -3,9 +3,11 @@
 //! outputs, the watchdog.
 
 use super::lspc::{mode_text, render, sprites};
-use super::timing::audio_rate;
+use super::timing::{audio_rate, master_hz, TICKS_PER_SAMPLE};
+use super::z80bus::WINDOWS;
 use super::{latch, NeoGeo};
 use crate::json::{arr, obj, str};
+use crate::z80::dasm::dasm;
 
 fn h2(v: u8) -> String {
     format!("\"{v:02X}\"")
@@ -67,9 +69,42 @@ impl NeoGeo {
             ("latch", latches),
             ("lspc", self.lspc_json()),
             ("irq", obj(&[("ipl", sys.lspc.ipl().to_string()), ("pending", sys.lspc.irq.to_string())])),
+            ("z80", self.z80_json()),
+            ("ym", sys.ym.state_json(master_hz(o.model) as f64 / (2 * TICKS_PER_SAMPLE) as f64)),
             ("io", io),
             ("watchdog", sys.watchdog.to_string()),
         ])
+    }
+
+    /// The core's registers, then the instruction running and the next in address order, the windows and the
+    /// line to the 68000.
+    fn z80_json(&self) -> String {
+        let sys = &self.sys;
+        let z = &sys.z80;
+        let core = z.core.state_json();
+        let pc = z.core.instr_pc();
+        let next = pc.wrapping_add(dasm(|a| sys.z80_peek(a), pc).1);
+        let at = |pc: u16, text: String| obj(&[("pc", h4(pc)), ("text", str(&text))]);
+        let banks = arr(WINDOWS.iter().zip(z.banks).map(|(&(start, size), bank)| {
+            obj(&[
+                ("start", h4(start)),
+                ("bank", bank.to_string()),
+                ("offset", (bank as usize * size).to_string()),
+                ("size", size.to_string()),
+            ])
+        }));
+        let more = obj(&[
+            ("instr", at(pc, sys.z80_instr_text())),
+            ("next", at(next, format!("${next:04X} {}", dasm(|a| sys.z80_peek(a), next).0))),
+            ("banks", banks),
+            ("rom", str(if sys.mvs() && !sys.latch.on(latch::CART_ROMS) { "board" } else { "cartridge" })),
+            ("command", h2(z.command)),
+            ("reply", h2(z.reply)),
+            ("pending", z.pending.to_string()),
+            ("nmi", z.nmi_on.to_string()),
+            ("int", sys.ym.irq().to_string()),
+        ]);
+        format!("{},{}", core.trim_end_matches('}'), &more[1..])
     }
 
     fn lspc_json(&self) -> String {

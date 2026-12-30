@@ -34,3 +34,27 @@ fn stepping_back_matches_forwards() {
     let rom = assemble_for("neogeo", "tests/vm/neogeo/irq.s");
     snapshots::stepping_back_matches_forwards(|| make(&rom, Model::Aes), 30_000, 1_000);
 }
+
+/// mix.s has all fourteen channels sounding. A replay from a snapshot in the middle of a sample (100,000 isn't a
+/// multiple of 216) makes the same audio log and the same state.
+#[test]
+fn a_replay_from_a_snapshot_mid_sample_makes_the_same_audio() {
+    use necro_vm::{Machine, Timeline};
+    let rom = assemble_for("neogeo", "tests/vm/neogeo/mix.s");
+    let mut t = Timeline::new(make(&rom, Model::Aes));
+    const RUN: u64 = 2_150_000;
+    t.run(RUN);
+    let (first, hash) = (t.audio.clone(), t.m.state_hash());
+    assert_eq!(first.len(), 2 * (RUN / 216) as usize);
+    let snap = 2_000_000;
+    assert_ne!(snap % 216, 0);
+    assert!(t.snapshot_cycles().contains(&snap), "{:?}", t.snapshot_cycles());
+    let from = 2 * (snap / 216) as usize;
+    assert!(first[from..].iter().filter(|&&v| v.unsigned_abs() > 500).count() > 1000, "mix.s is playing");
+    t.seek(snap + 20);
+    t.set_input(0, 0);
+    assert_eq!(t.audio.len(), from);
+    t.run(RUN - snap - 20);
+    assert!(t.audio == first, "the audio after the snapshot differs");
+    assert_eq!(t.m.state_hash(), hash);
+}
