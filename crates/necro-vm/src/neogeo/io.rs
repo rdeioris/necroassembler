@@ -95,8 +95,9 @@ impl Io {
         if opts.model == Model::Aes {
             return 0x3F;
         }
-        // coins 1 and 2 in bits 0 and 1, the service button 2, coins 3 and 4 in 3 and 4
-        let c = self.cabinet;
+        // coins 1 and 2 in bits 0 and 1, the service button 2, coins 3 and 4 in 3 and 4. A lockout that is on
+        // rejects its coin (which way round no document says: MAME's REG_SETCL1 and 2 do)
+        let c = self.cabinet & !(self.coin_outputs >> 2 & 3);
         !(c & 3 | (c >> 4 & 1) << 2 | (c & 0xC) << 1) & 0x3F
     }
 
@@ -244,6 +245,8 @@ mod tests {
         assert_eq!(io.coin_outputs, 0b0110);
         io.write(0x38_0063, 0, &MVS);
         assert_eq!(io.coin_outputs, 0b0100);
+        io.input(2, 0b11, &MVS);
+        assert_eq!(io.status_a(&MVS), 0x3D, "coin 1 is locked out");
         assert_eq!(io.write(0x38_0041, 1, &Options::default()), None, "the AES has no LEDs");
     }
 }

@@ -9,6 +9,7 @@
 
 pub mod breakpoint;
 pub mod bus;
+pub mod card;
 pub mod cart;
 pub mod debuggable;
 pub mod io;
@@ -128,10 +129,12 @@ impl Machine for NeoGeo {
     }
 
     /// Ports 0 and 1 are the pads (bits 0 Up, 1 Down, 2 Left, 3 Right, 4 A, 5 B, 6 C, 7 D, 8 Start, 9
-    /// Select), port 2 the MVS's cabinet (bits 0-3 coins 1-4, 4 the service button, 5 the test button).
+    /// Select), port 2 the MVS's cabinet (bits 0-3 coins 1-4, 4 the service button, 5 the test button), ports 3
+    /// and 4 the memory card (`card.rs`).
     fn input(&mut self, port: u32, value: u32) {
         let opts = self.sys.opts;
         self.sys.io.input(port, value, &opts);
+        self.sys.card.input(port, value);
     }
 
     fn save(&self, w: &mut Writer) {
@@ -163,14 +166,23 @@ impl Machine for NeoGeo {
         self.stop = None;
     }
 
-    /// Work RAM, backup RAM, the Z80's RAM, VRAM, the palettes and the frame buffer.
+    /// Work RAM, backup RAM, the card, the Z80's RAM, VRAM, the palettes and the frame buffer.
     fn memories(&self) -> Vec<&PagedMem> {
         let v = &self.sys.lspc;
-        vec![&self.sys.ram, &self.sys.backup, &self.sys.z80.ram, &v.vram, &v.palette, &v.frame_buffer]
+        vec![&self.sys.ram, &self.sys.backup, &self.sys.card.mem, &self.sys.z80.ram, &v.vram, &v.palette, &v.frame_buffer]
     }
 
     fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
         let s = &mut self.sys;
-        vec![&mut s.ram, &mut s.backup, &mut s.z80.ram, &mut s.lspc.vram, &mut s.lspc.palette, &mut s.lspc.frame_buffer]
+        let v = &mut s.lspc;
+        vec![
+            &mut s.ram,
+            &mut s.backup,
+            &mut s.card.mem,
+            &mut s.z80.ram,
+            &mut v.vram,
+            &mut v.palette,
+            &mut v.frame_buffer,
+        ]
     }
 }

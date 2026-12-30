@@ -4,7 +4,7 @@
 --   {TRACE}     the 68000's trace, each instruction from reset on with totalcycles before it
 --   {Z80TRACE}  the Z80's, or empty for none
 --   {FRAMES}    how many frames to run
---   {OUT}       where ram.bin, backup.bin (MVS), vram.bin, palette.bin and z80.bin go
+--   {OUT}       where ram.bin, backup.bin (MVS), card.bin, vram.bin, palette.bin and z80.bin go
 --   {SNAPSHOT}  true to save a snapshot of the last frame
 --   {INPUTS}    buttons to press: a table of {frame, port tag, field name, value}
 --
@@ -64,6 +64,15 @@ sub = emu.add_machine_frame_notifier(function()
         bytes("{OUT}/backup.bin", mem, 0xD00000, 0xD0FFFF)
     end
     bytes("{OUT}/z80.bin", machine.devices[":audiocpu"].spaces["program"], 0xF800, 0xFFFF)
+    local card = machine.devices[":memcard"].items["0/m_memcard_data"]
+    if card then
+        local item = emu.item(card)
+        local f = assert(io.open("{OUT}/card.bin", "wb"))
+        for k = 0, item.count - 1 do
+            f:write(string.char(item:read(k)))
+        end
+        f:close()
+    end
     words("{OUT}/vram.bin", ":spritegen", "0/m_videoram")
     words("{OUT}/palette.bin", ":", "0/m_paletteram")
     if {SNAPSHOT} then

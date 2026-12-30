@@ -6,6 +6,7 @@ use super::lspc::{mode_text, render, sprites};
 use super::timing::{audio_rate, master_hz, TICKS_PER_SAMPLE};
 use super::z80bus::WINDOWS;
 use super::{latch, NeoGeo};
+use crate::chips::upd4990a::COMMANDS;
 use crate::json::{arr, obj, str};
 use crate::z80::dasm::dasm;
 
@@ -56,6 +57,11 @@ impl NeoGeo {
             ("leds", arr(io.leds.iter().map(|v| h2(*v)))),
             ("coinoutputs", io.coin_outputs.to_string()),
         ]);
+        let card = obj(&[
+            ("inserted", sys.card.inserted.to_string()),
+            ("protected", sys.card.protected.to_string()),
+            ("unlocked", sys.latch.card_unlocked().to_string()),
+        ]);
         obj(&[
             ("machine", str("neogeo")),
             ("cycle", self.cycle.to_string()),
@@ -72,6 +78,8 @@ impl NeoGeo {
             ("z80", self.z80_json()),
             ("ym", sys.ym.state_json(master_hz(o.model) as f64 / (2 * TICKS_PER_SAMPLE) as f64)),
             ("io", io),
+            ("card", card),
+            ("rtc", self.rtc_json()),
             ("watchdog", sys.watchdog.to_string()),
         ])
     }
@@ -105,6 +113,27 @@ impl NeoGeo {
             ("int", sys.ym.irq().to_string()),
         ]);
         format!("{},{}", core.trim_end_matches('}'), &more[1..])
+    }
+
+    /// The MVS's clock chip.
+    fn rtc_json(&self) -> String {
+        if !self.sys.mvs() {
+            return "null".into();
+        }
+        let c = &self.sys.rtc;
+        let t = c.time;
+        let day = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+        obj(&[
+            ("date", str(&format!("{:02}-{:02}-{:02}", t.year, t.month, t.day))),
+            ("weekday", str(day.get(t.weekday as usize).unwrap_or(&"none"))),
+            ("time", str(&format!("{:02}:{:02}:{:02}", t.hour, t.minute, t.second))),
+            ("mode", str(COMMANDS[c.mode as usize])),
+            ("pulse", str(COMMANDS[c.pulse as usize])),
+            ("shift", format!("\"{:012X}\"", c.shift)),
+            ("command", c.command.to_string()),
+            ("out", c.data_out().to_string()),
+            ("tp", c.tp().to_string()),
+        ])
     }
 
     fn lspc_json(&self) -> String {

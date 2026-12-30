@@ -18,14 +18,16 @@
 //! Nothing else answers: the access completes with the open bus's value (the last word read) and
 //! `happened.unmapped` says where, which the `unmapped` breakpoint, on from the start, turns into a stop.
 
+use super::card::Card;
 use super::cart::Cart;
 use super::io::Io;
 use super::latch::{self, Latch};
 use super::lspc::{Events, Gfx, Lspc};
 use super::options::{Board, Model, Options};
+use super::timing::{master_hz, CARD_WAIT, IACK_VPA_WAIT, P1_WAIT, P2_WAIT, WATCHDOG_TICKS};
 use super::ym2610::Ym2610;
 use super::z80bus::SoundCpu;
-use super::timing::{CARD_WAIT, IACK_VPA_WAIT, P1_WAIT, P2_WAIT, WATCHDOG_TICKS};
+use crate::chips::upd4990a::{self, Time, Upd4990a};
 use crate::m68k::bus::{Access, CpuBus, Kind, Reply};
 use crate::m68k::causes::{MEMORY_CARD, P2_ROM, P_ROM, VPA};
 use crate::m68k::kind_name;
@@ -34,6 +36,9 @@ use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 pub const RAM_SIZE: usize = 0x1_0000;
 pub const BACKUP_SIZE: usize = 0x1_0000;
+/// What the MVS's clock says at power-on, always the same so that a run can be repeated: noon of Thursday 26
+/// April 1990, the day the console came out.
+const START_TIME: Time = Time { year: 90, month: 4, day: 26, weekday: 4, hour: 12, minute: 0, second: 0 };
 
 /// What the last cycle did that breakpoints look at. Cleared at the start of every tick.
 #[derive(Default, Clone, Debug, PartialEq)]
@@ -69,6 +74,10 @@ pub struct System {
     /// Work RAM, and the MVS's backup RAM.
     pub ram: PagedMem,
     pub backup: PagedMem,
+    pub card: Card,
+    /// The MVS's clock chip, and the fraction of its crystal's cycle gone by, in units of `master_hz`.
+    pub rtc: Upd4990a,
+    rtc_phase: u32,
     pub latch: Latch,
     pub io: Io,
     pub lspc: Lspc,
@@ -93,6 +102,9 @@ impl System {
             board,
             ram: PagedMem::new(RAM_SIZE),
             backup: PagedMem::new(BACKUP_SIZE),
+            card: Card::default(),
+            rtc: Upd4990a::new(START_TIME),
+            rtc_phase: 0,
             latch: Latch::default(),
             io: Io::default(),
             lspc: Lspc::default(),
@@ -126,10 +138,19 @@ impl System {
     pub fn tick(&mut self, trace: &mut Trace, cycle: u64) {
         self.happened = Happened::default();
         self.io.trace_inputs(trace, cycle);
+        self.card.trace_inputs(trace, cycle);
         self.watchdog += 1;
         if self.watchdog == WATCHDOG_TICKS {
             self.happened.watchdog = true;
             trace.point(Lane::System, cycle, "watchdog", || "the watchdog ran out: reset".into());
+        }
+        if self.mvs() {
+            // a tick is 2 mclk
+            self.rtc_phase += 2 * upd4990a::CRYSTAL_HZ;
+            if self.rtc_phase >= master_hz(Model::Mvs) {
+                self.rtc_phase -= master_hz(Model::Mvs);
+                self.rtc.tick();
+            }
         }
         // the board's fix tiles are the MVS's only
         let board = self.mvs() && !self.latch.on(latch::CART_ROMS);
@@ -178,10 +199,10 @@ impl System {
                 self.io.pad(0),
                 if addr & 0x80 == 0 { self.io.dips(&self.opts) } else { self.io.system_type(&self.opts) },
             ),
-            0x32_0000 => (self.z80.reply, self.io.status_a(&self.opts) | 0xC0),
+            0x32_0000 => (self.z80.reply, self.io.status_a(&self.opts) | self.clock_bits()),
             // UNVERIFIED: the other half of these reads as the open bus
             0x34_0000 => (self.io.pad(1), self.open_bus as u8),
-            0x38_0000 => (self.io.status_b(&self.opts, 0x70), self.open_bus as u8),
+            0x38_0000 => (self.io.status_b(&self.opts, self.card.status()), self.open_bus as u8),
             0x3A_0000 => return Some(self.open_bus),
             0x3C_0000 => return Some(self.lspc.peek(addr)),
             _ => return None,
@@ -189,10 +210,22 @@ impl System {
         Some(u16::from_be_bytes([even, odd]))
     }
 
+    /// REG_STATUS_A's bits 7 and 6: the clock's DATA OUT and TP. The AES has none.
+    fn clock_bits(&self) -> u8 {
+        if self.mvs() {
+            (self.rtc.data_out() as u8) << 7 | (self.rtc.tp() as u8) << 6
+        } else {
+            0xC0
+        }
+    }
+
     /// The byte the 68000 would read at `addr`, with no side effect; 0 where nothing answers.
     pub fn peek8(&self, addr: u32) -> u8 {
         let addr = addr & 0xFF_FFFF;
-        let word = self.memory(addr).or_else(|| self.registers(addr)).unwrap_or(0);
+        let word = match addr {
+            0x80_0000..=0xBF_FFFF => self.card.read(addr, self.latch.on(latch::CARD_NORMAL)),
+            _ => self.memory(addr).or_else(|| self.registers(addr)).unwrap_or(0),
+        };
         word.to_be_bytes()[addr as usize & 1]
     }
 
@@ -200,7 +233,7 @@ impl System {
         self.happened.unmapped = Some(format!("{} at {addr:06X}: {what}", kind_name(kind)));
     }
 
-    fn read_word(&mut self, kind: Kind, addr: u32, trace: &mut Trace, cycle: u64) -> u16 {
+    fn read_word(&mut self, kind: Kind, addr: u32, byte: bool, trace: &mut Trace, cycle: u64) -> u16 {
         if let Some(v) = self.memory(addr) {
             return v;
         }
@@ -210,13 +243,20 @@ impl System {
         match addr & 0xFE_0000 {
             0x30_0000 if addr & 1 == 0 => pad(trace, "REG_P1CNT", self.io.pad(0)),
             0x34_0000 if addr & 1 == 0 => pad(trace, "REG_P2CNT", self.io.pad(1)),
-            0x38_0000 if addr & 1 == 0 => pad(trace, "REG_STATUS_B", self.io.status_b(&self.opts, 0x70)),
+            0x38_0000 if addr & 1 == 0 => pad(trace, "REG_STATUS_B", self.io.status_b(&self.opts, self.card.status())),
             0x3C_0000 => return self.lspc.read(addr, trace, cycle),
             _ => {}
         }
         if (0x80_0000..=0xBF_FFFF).contains(&addr) {
-            // no card in the slot
-            return 0xFFFF;
+            // an odd byte doesn't reach the card
+            if kind == Kind::Read && byte && addr & 1 == 1 {
+                return 0xFFFF;
+            }
+            let v = self.card.read(addr, self.latch.on(latch::CARD_NORMAL));
+            trace.point(Lane::System, cycle, "card", || {
+                format!("card byte ${:03X} read: ${:02X}", Card::offset(addr), v as u8)
+            });
+            return v;
         }
         self.registers(addr).unwrap_or_else(|| {
             let why = match addr {
@@ -258,6 +298,13 @@ impl System {
             }
             0x30_0000..=0x31_FFFF if odd && addr & 0x80 == 0 => self.watchdog = 0,
             0x32_0000..=0x33_FFFF if !byte || addr & 1 == 0 => self.send_command((word >> 8) as u8, trace, cycle),
+            0x38_0000..=0x39_FFFF if odd && addr & 0xF0 == 0x50 && self.mvs() => {
+                if let Some(c) = self.rtc.pins(low & 1 != 0, low & 2 != 0, low & 4 != 0) {
+                    trace.point(Lane::System, cycle, "clock", || {
+                        format!("the clock takes command {c}: {}", upd4990a::COMMANDS[c as usize])
+                    });
+                }
+            }
             0x38_0000..=0x39_FFFF if odd => {
                 if let Some(text) = self.io.write(addr, low, &self.opts) {
                     trace.point(Lane::System, cycle, "output", || text);
@@ -281,6 +328,22 @@ impl System {
                     let (bank, index) = (at >> 13, at >> 1 & 0xFFF);
                     let when = if snow { " (during the picture: snow on a console)" } else { "" };
                     format!("palette {} colour {} of bank {bank} = ${word:04X}{when}", index >> 4, index & 15)
+                });
+            }
+            0x80_0000..=0xBF_FFFF if !byte || addr & 1 == 0 => {
+                let (at, card) = (Card::offset(addr), &mut self.card);
+                let why = match () {
+                    _ if !card.inserted => ": no card in the slot",
+                    _ if !self.latch.on(latch::CARD_NORMAL) => ": the card's registers are selected",
+                    _ if !self.latch.card_unlocked() => ": the card is locked",
+                    _ if card.protected => ": the card is write-protected",
+                    _ => {
+                        card.mem.write8(at, low);
+                        ""
+                    }
+                };
+                trace.point(Lane::System, cycle, if why.is_empty() { "card" } else { "locked" }, || {
+                    format!("card byte ${at:03X} written: ${low:02X}{why}")
                 });
             }
             0x80_0000..=0xBF_FFFF => {}
@@ -336,7 +399,7 @@ impl CpuBus for System {
                 if kind == Kind::Read {
                     self.happened.read = range;
                 }
-                let word = self.read_word(kind, addr, trace, cycle);
+                let word = self.read_word(kind, addr, a.byte, trace, cycle);
                 self.open_bus = word;
                 Reply::Ready(match (a.byte, addr & 1) {
                     (false, _) => word,
@@ -372,6 +435,9 @@ impl Component for System {
         w.u16(self.open_bus);
         w.u8(self.waited);
         w.u64(self.watchdog);
+        self.card.save(w);
+        self.rtc.save(w);
+        w.u32(self.rtc_phase);
     }
 
     fn restore(&mut self, r: &mut Reader) {
@@ -385,6 +451,9 @@ impl Component for System {
         self.open_bus = r.u16();
         self.waited = r.u8();
         self.watchdog = r.u64();
+        self.card.restore(r);
+        self.rtc.restore(r);
+        self.rtc_phase = r.u32();
         self.happened = Happened::default();
     }
 }

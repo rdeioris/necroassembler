@@ -3,7 +3,7 @@
 * MVS: REG_STATUS_B says which it is on.
 *
 * It sets the hardware up, starts the cartridge's USER and answers its calls. Left out: the boot animation,
-* the service and soft DIP menus, the bookkeeping, and the saving of a game's data in backup RAM.
+* the service and soft DIP menus, HOW_TO_PLAY's and CARD_ERROR's screens, the bookkeeping, and the saving of a game's data in backup RAM.
 *
 * What no document says is marked ESTIMATE.
 *
@@ -79,6 +79,9 @@ power_on
 
 	move.b	d0,REG_NOSHADOW
 	move.b	d0,REG_SRAMLOCK
+	move.b	d0,REG_CRDNORMAL
+	move.b	d0,REG_CRDLOCK1
+	move.b	d0,REG_CRDLOCK2
 	move.b	d0,REG_PALBANK1
 	bsr.w	black
 	move.b	d0,REG_PALBANK0
@@ -105,6 +108,8 @@ power_on
 	beq.s	.home
 	bsr.w	backup_setup
 	bsr.w	sound_handover
+	move.b	d0,REG_RESETCL1			the lockouts off: coins are taken
+	move.b	d0,REG_RESETCL2
 .home	move.b	d0,REG_CRTFIX
 	move.b	d0,REG_SWPROM
 	tst.b	BIOS_MVS_FLAG
@@ -688,17 +693,580 @@ put_data
 	rts
 
 * ---------------------------------------------------------------------------------------------------
-* The memory card and the clock
+* The memory card, 2 KB in blocks of 64 bytes, as the wiki describes SNK's format: block 0 the header, 1 and 2
+* the directory (32 entries of 4 bytes: the sub-number or $FF, the game's number, the first block), 3 and 4 the
+* FAT and its copy (a byte a block: 0 free, 1 a chain's last, 2 the system's, or the next), then the data.
+* ESTIMATE: a FAT's checksum is the sum of its 64 bytes, and the entries past the card's end are the system's.
 
-* CARD: no card.
-card	move.b	#$80,BIOS_CARD_ANSWER
+CARD_BASE	equ	$800000
+DIRECTORY	equ	64
+FAT		equ	3*64
+FAT2		equ	4*64
+FIRST_BLOCK	equ	5
+BLOCKS		equ	32
+
+* CARD: BIOS_CARD_COMMAND's work, its answer in BIOS_CARD_ANSWER.
+card	movem.l	d0-d7/a0-a6,-(sp)
+	bsr.s	card_work
+	move.b	d0,REG_CRDLOCK1
+	move.b	d0,REG_CRDLOCK2
+	move.b	d0,BIOS_CARD_ANSWER
+	movem.l	(sp)+,d0-d7/a0-a6
 	rts
 
-* Not here: the messages of CARD_ERROR and HOW_TO_PLAY's pictures.
-read_calendar
-setup_calendar
+* CARD_ERROR: a card that isn't formatted is, and the command runs again. ESTIMATE: SNK's asks first on the
+* console, and shows what went wrong; this one has no screens.
 card_error
+	cmp.b	#$81,BIOS_CARD_ANSWER
+	bne.s	.done
+	move.b	BIOS_CARD_COMMAND,-(sp)
+	clr.b	BIOS_CARD_COMMAND
+	bsr.s	card
+	move.b	(sp)+,BIOS_CARD_COMMAND
+	tst.b	BIOS_CARD_ANSWER
+	beq.s	card
+.done	rts
+
+* The answer in d0
+card_work
+	lea	CARD_BASE,a6
+	move.b	REG_STATUS_B,d6
+	moveq	#$30,d0
+	and.b	d6,d0
+	beq.s	.in
+	move.b	#$80,d0				no card
+	rts
+.in	moveq	#0,d7
+	move.b	BIOS_CARD_COMMAND,d7
+	cmp.b	#7,d7
+	bhi.w	card_missing			ESTIMATE
+	move.w	#%01011001,d0			0, 3, 4 and 6 write
+	btst	d7,d0
+	beq.s	.reads
+	btst	#6,d6
+	beq.s	.writes
+	move.b	#$85,d0
+	rts
+.writes	move.b	d0,REG_CRDUNLOCK1
+	move.b	d0,REG_CRDUNLOCK2
+	tst.b	d7
+	beq.w	card_format
+.reads	lea	card_magic(pc),a0
+	move.w	#$20,d0
+.magic	bsr.w	card_get
+	cmp.b	(a0)+,d1
+	bne.s	.blank
+	addq.w	#2,d0
+	cmp.w	#$30,d0
+	bne.s	.magic
+	bsr.w	card_check
+	bne.s	.broken
+	add.w	d7,d7
+	move.w	card_jobs(pc,d7.w),d7
+	move.w	BIOS_CARD_FCB,d5
+	move.b	BIOS_CARD_SUB,d6
+	move.l	BIOS_CARD_START,a1
+	jmp	card_jobs(pc,d7.w)
+.blank	move.b	#$81,d0
+	rts
+.broken	move.b	#$83,d0
+	rts
+
+card_jobs
+	dc.w	card_format-card_jobs,card_search-card_jobs,card_load-card_jobs,card_save-card_jobs
+	dc.w	card_delete-card_jobs,card_title-card_jobs,card_name_save-card_jobs,card_name_load-card_jobs
+card_magic
+	dc.b	"NEO-GEO",$80
+
+* The card's byte d0: in d1.
+card_get
+	move.w	d0,-(sp)
+	add.w	d0,d0
+	move.w	(a6,d0.w),d1
+	and.w	#$FF,d1
+	move.w	(sp)+,d0
+	rts
+* d1 to the card's byte d0.
+card_put
+	move.w	d0,-(sp)
+	add.w	d0,d0
+	move.w	d1,(a6,d0.w)
+	move.w	(sp)+,d0
+	rts
+
+* The sum of the FAT at d0, in d2.
+card_sum
+	moveq	#64-1,d3
+	moveq	#0,d2
+.next	bsr.s	card_get
+	add.b	d1,d2
+	addq.w	#1,d0
+	dbra	d3,.next
+	rts
+
+* Not equal when both FATs are wrong; the copy is used instead of a wrong first one, and the other way round.
+card_check
+	move.w	#FAT,d0
+	bsr.s	card_sum
+	move.w	#$0D,d0
+	bsr.s	card_get
+	cmp.b	d1,d2
+	beq.s	.second
+	move.w	#FAT2,d0
+	bsr.s	card_sum
+	move.w	#$0E,d0
+	bsr.s	card_get
+	cmp.b	d1,d2
+	bne.s	.done
+	move.w	#FAT2,d0
+	move.w	#FAT,d4
+	bra.s	.repair
+.second	move.w	#FAT2,d0
+	bsr.s	card_sum
+	move.w	#$0E,d0
+	bsr.s	card_get
+	cmp.b	d1,d2
+	beq.s	.done
+	move.w	#FAT,d0
+	move.w	#FAT2,d4
+.repair	move.b	d0,REG_CRDUNLOCK1
+	move.b	d0,REG_CRDUNLOCK2
+	bsr.s	card_copy
+	cmp.w	d0,d0
+.done	rts
+
+* The FAT at d0 to the one at d4, and both checksums.
+card_copy
+	moveq	#64-1,d3
+	moveq	#0,d2
+.next	bsr.w	card_get
+	add.b	d1,d2
+	exg	d0,d4
+	bsr.s	card_put
+	exg	d0,d4
+	addq.w	#1,d0
+	addq.w	#1,d4
+	dbra	d3,.next
+	move.w	#$0D,d0
+	move.b	d2,d1
+	bsr.w	card_put
+	addq.w	#1,d0
+	bra.w	card_put
+
+* The FAT has changed: its copy and the checksums. Answers 0.
+card_done
+	move.w	#FAT,d0
+	move.w	#FAT2,d4
+	bsr.s	card_copy
+	moveq	#0,d0
+	rts
+
+* Command 0: a card with nothing on it.
+card_format
+	moveq	#0,d0
+	moveq	#0,d1
+.clear	bsr.w	card_put
+	addq.w	#1,d0
+	cmp.w	#BLOCKS*64,d0
+	bne.s	.clear
+	move.w	#$0A,d0
+	moveq	#BLOCKS*128>>8,d1		the addresses the card takes
+	bsr.w	card_put
+	move.w	#$10,d0				the user's name
+	moveq	#$20,d1
+.name	bsr.w	card_put
+	addq.w	#1,d0
+	cmp.w	#$20,d0
+	bne.s	.name
+	lea	card_magic(pc),a0
+.magic	move.b	(a0)+,d1
+	bsr.w	card_put
+	addq.w	#2,d0
+	cmp.w	#$30,d0
+	bne.s	.magic
+	move.b	BIOS_COUNTRY_CODE,d1
+	bsr.w	card_put
+	move.w	#DIRECTORY,d0
+	move.w	#$FF,d1
+.free	bsr.w	card_put
+	addq.w	#4,d0
+	cmp.w	#FAT,d0
+	bne.s	.free
+	moveq	#2,d1
+.system	bsr.w	card_put
+	addq.w	#1,d0
+	cmp.w	#FAT+FIRST_BLOCK,d0
+	bne.s	.system
+	move.w	#FAT+BLOCKS,d0
+.past	bsr.w	card_put
+	addq.w	#1,d0
+	cmp.w	#FAT+64,d0
+	bne.s	.past
+	bra.w	card_done
+
+* The directory entry at d0: its sub-number in d1, its game in d2; equal when it is free.
+card_entry
+	addq.w	#1,d0
+	bsr.w	card_get
+	move.w	d1,d2
+	lsl.w	#8,d2
+	addq.w	#1,d0
+	bsr.w	card_get
+	move.b	d1,d2
+	subq.w	#2,d0
+	bsr.w	card_get
+	cmp.b	#$FF,d1
+	rts
+
+* The entry of game d5, sub-number d6: equal and its offset in d0, or not equal.
+card_find
+	move.w	#DIRECTORY,d0
+.next	bsr.s	card_entry
+	beq.s	.no
+	cmp.w	d2,d5
+	bne.s	.no
+	cmp.b	d1,d6
+	beq.s	.done
+.no	addq.w	#4,d0
+	cmp.w	#FAT,d0
+	bne.s	.next
+	moveq	#1,d1
+.done	rts
+
+card_missing
+	move.b	#$82,d0
+	rts
+
+* Command 1: the sub-numbers game d5 has, a bit each.
+card_search
+	moveq	#0,d3
+	move.w	#DIRECTORY,d0
+.next	bsr.s	card_entry
+	beq.s	.no
+	cmp.w	d2,d5
+	bne.s	.no
+	and.w	#15,d1
+	bset	d1,d3
+.no	addq.w	#4,d0
+	cmp.w	#FAT,d0
+	bne.s	.next
+	move.w	d3,BIOS_CARD_SUB
+	moveq	#0,d0
+	rts
+
+* Command 2: the data to a1, BIOS_CARD_SIZE bytes of it at the most.
+card_load
+	bsr.s	card_find
+	bne.s	card_missing
+	addq.w	#3,d0
+	bsr.w	card_get
+	move.w	BIOS_CARD_SIZE,d4
+.block	move.w	d1,d3				d3: the block
+	move.w	d3,d0
+	lsl.w	#6,d0
+	moveq	#64-1,d2
+.byte	tst.w	d4
+	beq.s	.done
+	bsr.w	card_get
+	move.b	d1,(a1)+
+	addq.w	#1,d0
+	subq.w	#1,d4
+	dbra	d2,.byte
+	move.w	d3,d0
+	add.w	#FAT,d0
+	bsr.w	card_get
+	cmp.b	#FIRST_BLOCK,d1
+	bcc.s	.block
+.done	moveq	#0,d0
+	rts
+
+* The blocks a chain has, from the entry at d0: in d3.
+card_length
+	moveq	#0,d3
+	addq.w	#3,d0
+.next	bsr.w	card_get
+	cmp.b	#FIRST_BLOCK,d1
+	bcs.s	.done
+	addq.w	#1,d3
+	move.w	d1,d0
+	add.w	#FAT,d0
+	bra.s	.next
+.done	rts
+
+* Frees the entry at d0 and its blocks.
+card_free
+	moveq	#0,d1
+	addq.w	#3,d0
+	bsr.w	card_get
+	move.w	d1,d3
+	subq.w	#3,d0
+	move.w	#$FF,d1
+	bsr.w	card_put
+.next	cmp.b	#FIRST_BLOCK,d3
+	bcs.s	.done
+	move.w	d3,d0
+	add.w	#FAT,d0
+	bsr.w	card_get
+	move.w	d1,d3
+	moveq	#0,d1
+	bsr.w	card_put
+	bra.s	.next
+.done	rts
+
+* Command 4: the entry and its blocks are free again.
+card_delete
+	bsr.w	card_find
+	bne.w	card_missing
+	bsr.s	card_free
+	bra.w	card_done
+
+* Command 3: BIOS_CARD_SIZE bytes from a1, instead of the same game's and sub-number's data. (SNK's deletes
+* the old data after it has saved the new when both fit.)
+card_save
+	moveq	#0,d4				d4: the blocks it needs
+	move.w	BIOS_CARD_SIZE,d4
+	add.l	#63,d4
+	lsr.l	#6,d4
+	bne.s	.count
+	moveq	#1,d4
+.count	moveq	#0,d2				d2: the free ones
+	move.w	#FAT+FIRST_BLOCK,d0
+.block	bsr.w	card_get
+	tst.b	d1
+	bne.s	.used
+	addq.w	#1,d2
+.used	addq.w	#1,d0
+	cmp.w	#FAT+BLOCKS,d0
+	bne.s	.block
+	move.w	d2,a2
+	bsr.w	card_find
+	bne.s	.room
+	move.w	d0,a3
+	bsr.w	card_length
+	add.w	d3,a2
+	move.w	a2,d2
+	cmp.w	d4,d2
+	bcs.s	.full
+	move.w	a3,d0
+	bsr.w	card_free
+.room	move.w	a2,d2
+	cmp.w	d4,d2
+	bcs.s	.full
+	move.w	#DIRECTORY,d0
+.entry	bsr.w	card_entry
+	beq.s	.make
+	addq.w	#4,d0
+	bra.s	.entry				(there are more entries than blocks)
+.full	move.b	#$84,d0
+	rts
+.make	move.b	d6,d1
+	bsr.w	card_put
+	addq.w	#1,d0
+	move.w	d5,d1
+	lsr.w	#8,d1
+	bsr.w	card_put
+	addq.w	#1,d0
+	move.b	d5,d1
+	bsr.w	card_put
+	addq.w	#1,d0				d0: where the next block's number goes
+	moveq	#0,d5
+	move.w	BIOS_CARD_SIZE,d5		d5: the bytes left
+	moveq	#FIRST_BLOCK,d3			d3: the block
+	bra.s	.next
+.look	addq.w	#1,d3
+.next	move.w	d0,-(sp)
+	move.w	d3,d0
+	add.w	#FAT,d0
+	bsr.w	card_get
+	move.w	(sp)+,d0
+	tst.b	d1
+	bne.s	.look
+	move.b	d3,d1
+	bsr.w	card_put
+	move.w	d3,d0
+	add.w	#FAT,d0
+	moveq	#1,d1				the last, until there is another
+	bsr.w	card_put
+	move.w	d0,-(sp)
+	move.w	d3,d0
+	lsl.w	#6,d0
+	moveq	#64-1,d2
+.byte	moveq	#0,d1
+	tst.w	d5
+	beq.s	.pad
+	move.b	(a1)+,d1
+	subq.w	#1,d5
+.pad	bsr.w	card_put
+	addq.w	#1,d0
+	dbra	d2,.byte
+	move.w	(sp)+,d0
+	subq.w	#1,d4
+	bne.s	.look
+	bra.w	card_done
+
+* Command 5: the title of the card's data number BIOS_CARD_SIZE, 20 bytes to a1, and what it is.
+card_title
+	move.w	BIOS_CARD_SIZE,d3
+	move.w	#DIRECTORY,d0
+.next	bsr.w	card_entry
+	beq.s	.no
+	dbra	d3,.no
+	move.b	d1,BIOS_CARD_SUB
+	move.w	d2,BIOS_CARD_FCB
+	addq.w	#1,BIOS_CARD_SIZE
+	addq.w	#3,d0
+	bsr.w	card_get
+	move.w	d1,d0
+	lsl.w	#6,d0
+	moveq	#20-1,d2
+	bra.s	card_to_ram
+.no	addq.w	#4,d0
+	cmp.w	#FAT,d0
+	bne.s	.next
+	bra.w	card_missing
+
+* Command 7: the user's name to a1.
+card_name_load
+	move.w	#$10,d0
+	moveq	#16-1,d2
+card_to_ram
+.next	bsr.w	card_get
+	move.b	d1,(a1)+
+	addq.w	#1,d0
+	dbra	d2,.next
+	moveq	#0,d0
+	rts
+
+* Command 6: the user's name from a1.
+card_name_save
+	move.w	#$0F,d0
+	moveq	#1,d1
+	bsr.w	card_put
+	moveq	#16-1,d2
+.next	addq.w	#1,d0
+	move.b	(a1)+,d1
+	bsr.w	card_put
+	dbra	d2,.next
+	moveq	#0,d0
+	rts
+
+* ---------------------------------------------------------------------------------------------------
+* The clock chip, on the MVS: REG_RTCCTRL has its data in bit 0, clock 1 and strobe 2; REG_STATUS_A its data
+* out in bit 7. It wants a microsecond between two edges.
+
+* READ_CALENDAR: the date and time to BIOS_YEAR and on, in BCD.
+read_calendar
+	tst.b	BIOS_MVS_FLAG
+	beq.s	clock_none
+	movem.l	d0-d3/a0,-(sp)
+	moveq	#3,d0				time read
+	bsr.w	clock_command
+	moveq	#1,d0				register shift
+	bsr.w	clock_command
+	lea	BIOS_SECOND+1,a0
+	moveq	#4-1,d2
+.byte	moveq	#8,d3				seconds, minutes, hours, the day
+	bsr.s	clock_bits
+	move.b	d1,-(a0)
+	cmp.w	#1,d2				the weekday's place comes before the day's
+	bne.s	.next
+	subq.l	#1,a0
+.next	dbra	d2,.byte
+	moveq	#4,d3
+	bsr.s	clock_bits
+	move.b	d1,BIOS_WEEKDAY
+	moveq	#4,d3
+	bsr.s	clock_bits
+	cmp.b	#10,d1				the month is binary in the chip
+	bcs.s	.month
+	addq.b	#6,d1
+.month	move.b	d1,BIOS_MONTH
+	moveq	#8,d3
+	bsr.s	clock_bits
+	move.b	d1,BIOS_YEAR
+	movem.l	(sp)+,d0-d3/a0
+clock_none
 how_to_play
+	rts
+
+* The chip's next d3 bits, in d1.
+clock_bits
+	moveq	#0,d1
+	moveq	#0,d0
+.next	btst	#7,REG_STATUS_A
+	beq.s	.zero
+	bset	d0,d1
+.zero	move.b	#0,REG_RTCCTRL
+	nop
+	nop
+	move.b	#2,REG_RTCCTRL
+	nop
+	nop
+	move.b	#0,REG_RTCCTRL
+	addq.w	#1,d0
+	cmp.w	d3,d0
+	bne.s	.next
+	rts
+
+* SETUP_CALENDAR: the date and time at BIOS_YEAR to the chip.
+setup_calendar
+	tst.b	BIOS_MVS_FLAG
+	beq.s	clock_none
+	movem.l	d0-d3,-(sp)
+	moveq	#1,d0				register shift
+	bsr.s	clock_command
+	move.b	BIOS_SECOND,d0
+	bsr.s	clock_byte
+	move.b	BIOS_MINUTE,d0
+	bsr.s	clock_byte
+	move.b	BIOS_HOUR,d0
+	bsr.s	clock_byte
+	move.b	BIOS_DAY,d0
+	bsr.s	clock_byte
+	move.b	BIOS_MONTH,d0
+	cmp.b	#$10,d0
+	bcs.s	.month
+	subq.b	#6,d0
+.month	lsl.b	#4,d0
+	or.b	BIOS_WEEKDAY,d0
+	bsr.s	clock_byte
+	move.b	BIOS_YEAR,d0
+	bsr.s	clock_byte
+	moveq	#2,d0				time set
+	bsr.s	clock_command
+	moveq	#0,d0				register hold: the counters run
+	bsr.s	clock_command
+	movem.l	(sp)+,d0-d3
+	rts
+
+* Four bits of d0, then the strobe.
+clock_command
+	moveq	#4,d3
+	bsr.s	clock_send
+	move.b	#4,REG_RTCCTRL
+	nop
+	nop
+	move.b	#0,REG_RTCCTRL
+	moveq	#30,d3				time read takes 20 microseconds
+.wait	dbra	d3,.wait
+	rts
+
+clock_byte
+	moveq	#8,d3
+* d3 bits of d0, the lowest first; changes d0-d3.
+clock_send
+.next	moveq	#1,d1
+	and.b	d0,d1
+	move.b	d1,REG_RTCCTRL
+	nop
+	nop
+	addq.b	#2,d1
+	move.b	d1,REG_RTCCTRL
+	nop
+	nop
+	lsr.b	#1,d0
+	subq.w	#1,d3
+	bne.s	.next
 	rts
 
 system_end

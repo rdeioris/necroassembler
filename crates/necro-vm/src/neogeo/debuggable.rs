@@ -51,9 +51,10 @@ impl Debuggable for NeoGeo {
     /// "cpu" is the 68000's 24 bits, with no side effect; "rom" the P ROM by offset; "ram" work RAM; "vram"
     /// VRAM's words, two bytes each, high byte first ($8000 at $10000); "palette" both banks; "z80" the
     /// Z80's 64 KB as it sees them; "mrom" the cartridge's sound program; "srom" and "crom" its tiles; "vrom"
-    /// its samples, V1 and then V2; "backup" the MVS's RAM; "frame" the frame buffer (`lspc/render.rs`).
+    /// its samples, V1 and then V2; "backup" the MVS's RAM; "card" the memory
+    /// card's bytes; "frame" the frame buffer (`lspc/render.rs`).
     fn spaces() -> &'static [&'static str] {
-        &["cpu", "rom", "ram", "vram", "palette", "z80", "mrom", "srom", "crom", "vrom", "backup", "frame"]
+        &["cpu", "rom", "ram", "vram", "palette", "z80", "mrom", "srom", "crom", "vrom", "backup", "card", "frame"]
     }
     fn peek(&self, space: &str, a: u32) -> u8 {
         let s = &self.sys;
@@ -71,6 +72,7 @@ impl Debuggable for NeoGeo {
             "srom" => &s.cart.s,
             "crom" => &s.cart.c,
             "backup" => s.backup.bytes(),
+            "card" => s.card.mem.bytes(),
             "frame" => s.lspc.frame_buffer.bytes(),
             _ => return s.peek8(a),
         };

@@ -7,4 +7,5 @@ pub mod font;
 pub mod opn;
 pub mod sn76489;
 pub mod ssg;
+pub mod upd4990a;
 pub mod ym2413;

@@ -285,3 +285,61 @@ fn sprites_dropped_stop_at_their_breakpoint() {
     // the table's later sprites aren't there yet: the 97th alone crosses the line
     assert!(why.contains("picture line"), "{why}");
 }
+
+#[test]
+fn card() {
+    use necro_vm::neogeo::card::INPUT_CARD;
+    let o = assemble("card");
+    for model in MODELS {
+        let mut m = machine(&o, model);
+        m.input(INPUT_CARD, 1);
+        finish(&mut m, "card", 120);
+        assert_eq!(be16(&m.sys.ram, 0) as u32, PASS, "on {}: the check that failed", model.name());
+        assert_eq!(&m.sys.card.mem.bytes()[0x20..0x30], b"N\0E\0O\0-\0G\0E\0O\0\x80\0");
+    }
+}
+
+#[test]
+fn mvs_io() {
+    let [_, m] = passes("mvs_io", 200);
+    // four cycles of 64 Hz are 750,000 ticks: 976.6 lines
+    assert!((976..=977).contains(&result(&m, 0)), "{}", result(&m, 0));
+}
+
+#[test]
+fn watchdog() {
+    use necro_vm::neogeo::timing::WATCHDOG_TICKS;
+    let mut m = machine(&assemble("watchdog"), Model::Mvs);
+    m.breakpoints.clear();
+    finish(&mut m, "watchdog", 80);
+    assert_eq!(be16(&m.sys.ram, 0) as u32, PASS);
+    let turns = (result(&m, 0) as u64) << 16 | result(&m, 2) as u64;
+    // as in MAME
+    assert_eq!(turns, 38_619);
+    assert!((WATCHDOG_TICKS / 42).abs_diff(turns) <= 2);
+    // and on both, a program that stops writing REG_DIPSW is stopped at that breakpoint
+    let src = " dc.l $10F300,$C00402\n .org $100\n .cartridge start\nstart: move.b d0,REG_DIPSW\n move.w #1,$100000\n\
+               .done: bra.s .done\n";
+    let fs = StdFs { include_paths: vec![] };
+    let o = assembler_for("neogeo", &fs).unwrap().assemble_source("w.s", src);
+    let o = o.unwrap_or_else(|f| panic!("{:?}", f.diagnostics));
+    for model in MODELS {
+        let mut m = machine(&o, model);
+        finish(&mut m, "w", 60);
+        let (from, mut t) = (m.cycle(), Trace::default());
+        let why = loop {
+            m.tick(&mut t);
+            if let Some(why) = m.take_stop() {
+                break why;
+            }
+        };
+        assert!(matches!(&why, Stop::Breakpoint(w) if w.contains("watchdog")), "{why:?}");
+        let ticks = m.cycle() - from;
+        assert!((WATCHDOG_TICKS - 40..WATCHDOG_TICKS).contains(&ticks), "{ticks}");
+        // the machine starts over: work RAM is cleared, then the program runs again
+        m.breakpoints.clear();
+        (0..500_000).for_each(|_| m.tick(&mut t));
+        assert_eq!(be16(&m.sys.ram, 0), 0);
+        finish(&mut m, "w again", 60);
+    }
+}

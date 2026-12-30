@@ -78,15 +78,16 @@
 //!     necro-vm --target neogeo GAME.NEO [--model aes|mvs] [--region japan|us|europe] [--dips HEX]
 //!                                       [--system FILE] [--sm1 FILE] [--sfix FILE] [--lo FILE]
 //!                                       [--frames N] [--trace FILE] [--dump DIR] [--picture OUT.PPM]
-//!                                       [--wav FILE] [--input F:N:BITS,...] [--state]
+//!                                       [--wav FILE] [--card FILE] [--input F:N:BITS,...] [--state]
 //!
 //! Runs the Neo Geo from reset for N frames of time (default 2; a frame is 202,752 68000 clocks)
 //! with our system ROM, or the real files given, and writes "cycle pc" for every 68000
-//! instruction that finishes, as for the Mega Drive, then work RAM, backup RAM, the Z80's RAM,
-//! VRAM, both palette banks and the frame buffer (384x264 pixels of 4 bytes,
-//! `neogeo::lspc::render`) to DIR as ram.bin, backup.bin, z80.bin, vram.bin, palette.bin and
+//! instruction that finishes, as for the Mega Drive, then work RAM, backup RAM, the memory card, the
+//! Z80's RAM, VRAM, both palette banks and the frame buffer (384x264 pixels of 4 bytes,
+//! `neogeo::lspc::render`) to DIR as ram.bin, backup.bin, card.bin, z80.bin, vram.bin, palette.bin and
 //! frame.bin; --picture writes the 320x224 picture, --wav the sound, a stereo sample every 216
-//! clocks (55,944 Hz on the AES, 55,556 Hz on the MVS), --state prints the machine's state as JSON. --input as the Master System's, a bit a
+//! clocks (55,944 Hz on the AES, 55,556 Hz on the MVS), --card puts a memory
+//! card of 2 KB in, --state prints the machine's state as JSON. --input as the Master System's, a bit a
 //! button as `NeoGeo::input` takes them.
 //!
 //! `--target nes` (or `atari2600`, `apple2`, `c64`) is the same as the machine's subcommand, as
@@ -198,7 +199,7 @@ fn sms_options(rom: &[u8], opt: &std::collections::HashMap<String, String>, fm: 
 }
 
 /// --input's list: "F:N:BITS" items, comma-separated, BITS in binary with a 0b prefix or decimal.
-fn sms_inputs(s: &str) -> Vec<(u64, u32, u32)> {
+fn sms_inputs(s: &str, ports: u32) -> Vec<(u64, u32, u32)> {
     let num = |v: &str| match v.strip_prefix("0b") {
         Some(b) => u32::from_str_radix(b, 2).ok(),
         None => v.parse().ok(),
@@ -207,7 +208,7 @@ fn sms_inputs(s: &str) -> Vec<(u64, u32, u32)> {
         .map(|item| {
             let f: Vec<&str> = item.split(':').collect();
             match f[..] {
-                [frame, port, bits] => (frame.parse().ok(), port.parse().ok().filter(|p| *p <= 2), num(bits)),
+                [frame, port, bits] => (frame.parse().ok(), port.parse().ok().filter(|p| *p < ports), num(bits)),
                 _ => (None, None, None),
             }
         })
@@ -249,7 +250,7 @@ fn sms(args: &[String]) {
     let rom = std::fs::read(&rom).unwrap_or_else(|e| fail(&format!("{rom}: {e}")));
     let frames: u64 =
         opt.get("frames").map(|c| c.parse().unwrap_or_else(|_| fail("--frames: not a number"))).unwrap_or(2);
-    let inputs = opt.get("input").map(|s| sms_inputs(s)).unwrap_or_default();
+    let inputs = opt.get("input").map(|s| sms_inputs(s, 3)).unwrap_or_default();
     let opts = sms_options(&rom, &opt, fm);
     let mut m = Sms::new(&rom, opts).unwrap_or_else(|e| fail(&e));
     m.breakpoints.clear();
@@ -516,7 +517,7 @@ fn neogeo(args: &[String]) {
     const USAGE: &str = concat!(
         "usage: necro-vm --target neogeo GAME.NEO [--model aes|mvs] [--region japan|us|europe] [--dips HEX] ",
         "[--system FILE] [--sm1 FILE] [--sfix FILE] [--lo FILE] [--frames N] [--trace FILE] [--dump DIR] ",
-        "[--picture OUT.PPM] [--wav FILE] [--input F:N:BITS,...] [--state]"
+        "[--picture OUT.PPM] [--wav FILE] [--card FILE] [--input F:N:BITS,...] [--state]"
     );
     let state = args.iter().any(|a| a == "--state");
     let args: Vec<String> = args.iter().filter(|a| *a != "--state").cloned().collect();
@@ -525,7 +526,7 @@ fn neogeo(args: &[String]) {
     let read = |p: &String| std::fs::read(p).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
     let frames: u64 =
         opt.get("frames").map(|c| c.parse().unwrap_or_else(|_| fail("--frames: not a number"))).unwrap_or(2);
-    let inputs = opt.get("input").map(|s| sms_inputs(s)).unwrap_or_default();
+    let inputs = opt.get("input").map(|s| sms_inputs(s, 5)).unwrap_or_default();
     let mut opts = neogeo::Options::default();
     if let Some(s) = opt.get("model") {
         opts.model = neogeo::Model::parse(s).unwrap_or_else(|e| fail(&e));
@@ -538,6 +539,16 @@ fn neogeo(args: &[String]) {
     let roms = neogeo::Roms { system: file("system"), sm1: file("sm1"), sfix: file("sfix"), lo: file("lo") };
     let mut m = NeoGeo::new(&read(rom), opts, roms).unwrap_or_else(|e| fail(&e));
     m.breakpoints.clear();
+    if let Some(p) = opt.get("card") {
+        let card = read(p);
+        if card.len() != neogeo::card::SIZE {
+            fail(&format!("{p}: a memory card is {} bytes, not {}", neogeo::card::SIZE, card.len()));
+        }
+        for (k, v) in card.iter().enumerate() {
+            m.input(neogeo::card::INPUT_BYTE, (k as u32) << 8 | *v as u32);
+        }
+        m.input(neogeo::card::INPUT_CARD, 1);
+    }
     let mut out = opt.get("trace").map(|p| create(p));
     let mut trace = Trace::default();
     let mut started = false;
@@ -577,6 +588,7 @@ fn neogeo(args: &[String]) {
         for (name, mem) in [
             ("ram", &s.ram),
             ("backup", &s.backup),
+            ("card", &s.card.mem),
             ("z80", &s.z80.ram),
             ("vram", &v.vram),
             ("palette", &v.palette),

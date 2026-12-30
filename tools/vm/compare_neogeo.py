@@ -11,7 +11,8 @@ dumps and runs them. The cartridge goes to MAME as an entry of a software list o
 
 - the 68000's instructions from the reset on, loops folded as for the other machines (a loop waiting for the
   beam runs another number of times), the interrupt handlers' apart from the rest;
-- work RAM, the MVS's backup RAM, VRAM and both palette banks, word by word;
+- work RAM, the MVS's backup RAM, the memory card (blank at the start), the Z80's RAM, VRAM and both palette
+  banks, word by word;
 - with --picture, the last frame, pixel by pixel; with --wav, the audio, a video frame at a time (reported only).
 
 A tests/vm/neogeo program fails on any difference that KNOWN_NEOGEO_DIFFERENCES doesn't list; an example's
@@ -24,6 +25,7 @@ import contextlib
 import hashlib
 import os
 import subprocess
+import shutil
 import sys
 import tempfile
 import wave
@@ -38,10 +40,13 @@ NEOGEO_FRAMES = 60
 # both sides have as many samples in a video frame: 202752 clocks of the 68000 of 216 a sample
 NEOGEO_RATE = 55556
 NEOGEO_FRAME_SAMPLES = 202752 / 216
+# The cartridge header's jump to its program
+NEOGEO_USER = 0x122
 # MAME's driver, the BIOS option it needs named and that option's file
 NEOGEO_DRIVERS = {"aes": ("aes", "asia", "neo-epo.bin"), "mvs": ("neogeo", "us-e", "sp-e.sp1")}
 # (memory, the address its first byte has for the 68000 or in VRAM's bytes)
-NEOGEO_MEMORIES = [("ram", 0x100000), ("backup", 0xD00000), ("z80", 0xF800), ("vram", 0), ("palette", 0x400000)]
+NEOGEO_MEMORIES = [("ram", 0x100000), ("backup", 0xD00000), ("card", 0), ("z80", 0xF800), ("vram", 0),
+                   ("palette", 0x400000)]
 
 # Where MAME is known to differ, by program ("" for all): (source file name, memory, ranges (end excluded),
 # the number of words that differ there or None for any number, why and what decides it).
@@ -53,13 +58,33 @@ KNOWN_NEOGEO_DIFFERENCES = [
      "the stack: what an interrupt left there depends on the instruction it came at"),
     ("", "z80", [(0xFFE0, 0x10000)], None, "the Z80's stack: the flags as a command's NMI came, some instructions apart"),
     ("bios_calls.s", "ram", [(0x10FE88, 0x10FE8C)], None, "BIOS_FRAME_COUNTER: the program ends a frame apart"),
+    *((p, "z80", [(0xF800, 0x10000)], None,
+       "it has no Z80 program: the empty ROM is RST $38 over and over, stopped somewhere in its stack")
+      for p in ("watchdog.s", "mvs_io.s")),
+    ("mvs_io.s", "ram", [(0x100010, 0x100012)], None,
+     "the lines in four cycles of the clock's 64 Hz: 976.6 of them, so one more or less"),
     ("pads.s", "ram", [(0x100012, 0x100016)], 2,
      "REG_STATUS_A, REG_SYSTYPE and REG_DIPSW on the AES, which has none: $FF here, 0 in MAME (no document says)"),
 ]
 # Traces: (name, program) to (index, PC, why), as compare.py's.
-KNOWN_NEOGEO_TRACES = {}
-# Buttons, by program: (frame, necro-vm's port and bits, MAME's port tag, its field, 1 or 0).
-NEOGEO_INPUTS = {}
+_SECOND = ("MAME's first second after the time is set is over within 2 ms (the next ones are whole); the uPD4990A's data "
+           "sheet restarts the second, so the program waits all of it here")
+KNOWN_NEOGEO_TRACES = {("MAME", "mvs_io.s"): (3500, 0xC01136, _SECOND)}
+# Programs the watchdog restarts. MAME's script, and so its trace, starts over there: necro-vm's is compared
+# from its last start on
+NEOGEO_RESTARTS = {"watchdog.s"}
+# Programs that get a blank memory card
+NEOGEO_CARDS = {"card.s"}
+# Buttons, by program and model: (frame, necro-vm's port and bits, MAME's port tag, its field, 1 or 0).
+NEOGEO_INPUTS = {
+    # a coin in the demo, then Start in the title
+    ("bios_calls.s", "mvs"): [
+        (30, 2, 1, ":AUDIO_COIN", "Coin 1", 1),
+        (33, 2, 0, ":AUDIO_COIN", "Coin 1", 0),
+        (36, 0, 256, ":edge:joy:START", "1 Player Start", 1),
+        (39, 0, 0, ":edge:joy:START", "1 Player Start", 0),
+    ],
+}
 
 
 def wav_sides(path):
@@ -190,14 +215,28 @@ def system_files(folder, model):
         write("sfix.sfix", data + bytes(0x20000 - len(data)), 0x20000)
 
 
+def drop_last_turn(trace):
+    """Drops the last turn of the loop a trace ends in, from the last step back on: how far an interrupt that
+    never returns let it go is chance."""
+    for k in range(len(trace) - 1, max(len(trace) - 100, 0), -1):
+        if trace[k][1] < trace[k - 1][1]:
+            del trace[k:]
+            return
+
+
 def split_interrupts(trace, handlers, returns, replaced=False):
     """A trace without its interrupt handlers' instructions, and those alone: an interrupt that comes some
     instructions sooner or later in a loop changes neither. A handler runs from its first instruction to
-    an RTE (`returns`: their addresses). `replaced`: the trace may have the instruction an interrupt came
+    an RTE (`returns`: their addresses), or until the system ROM starts the game anew from it, at the header's
+    USER (the interrupted loop's unfinished turn is dropped then). `replaced`: the trace may have the instruction an interrupt came
     in place of twice, before the handler and after it (MAME's); the first is dropped."""
     program, inside = [], []
     stack, back = [], None                      # who was interrupted: (list, its length then)
     for e in trace:
+        if e[1] == NEOGEO_USER:
+            if stack:
+                drop_last_turn(program)
+            stack, back = [], None
         if e[1] in handlers:
             now = inside if stack else program
             stack.append((now, len(now)))
@@ -245,7 +284,7 @@ def interrupt_handlers(neo):
 def compare_memories(program, vm_dir, mame_dir, model, strict):
     ok = True
     for mem, base in NEOGEO_MEMORIES:
-        if mem == "backup" and model == "aes":
+        if mem == "backup" and model == "aes" or mem == "card" and program not in NEOGEO_CARDS:
             continue
         a = open(os.path.join(vm_dir, mem + ".bin"), "rb").read()
         path = os.path.join(mame_dir, mem + ".bin")
@@ -284,13 +323,19 @@ def neogeo_main(args):
         neo, cart = at("program.neo"), at("roms", "necro")
         os.makedirs(cart, exist_ok=True)
         run([os.path.abspath(args.necro), "-t", "neogeo", "-o", neo, "--split", cart, args.program])
-        inputs = NEOGEO_INPUTS.get(program, [])
+        inputs = NEOGEO_INPUTS.get((program, args.model), [])
         print(f"{program}: {args.model}, {args.frames} frames")
 
         cmd = [os.path.abspath(args.vm), "--target", "neogeo", neo, "--model", args.model, "--region", "us", "--frames",
                str(args.frames), "--trace", at("vm.txt"), "--dump", at("vm"), "--picture", at("vm.ppm")]
         if inputs:
             cmd += ["--input", ",".join(f"{f}:{port}:{bits}" for f, port, bits, *_ in inputs)]
+        card = []
+        if program in NEOGEO_CARDS:
+            for name in ("card.bin", "mame.mcd"):
+                open(at(name), "wb").write(bytes(2048))
+            cmd += ["--card", at("card.bin")]
+            card = ["-memcard", at("mame.mcd")]
         r = run(cmd + (["--wav", at("vm.wav")] if args.wav else []))
         if r.stderr:
             print(r.stderr.strip())
@@ -298,6 +343,7 @@ def neogeo_main(args):
         system_files(at("roms"), args.model)
         os.makedirs(at("hash"), exist_ok=True)
         os.makedirs(at("mame"), exist_ok=True)
+        shutil.rmtree(at("nvram"), ignore_errors=True)    # the backup RAM of the run before, with --keep
         open(at("hash", "neogeo.xml"), "w").write(softlist(cart))
         driver, bios, _ = NEOGEO_DRIVERS[args.model]
         script = open(os.path.join(HERE, "neogeo_mame.lua")).read()
@@ -307,7 +353,7 @@ def neogeo_main(args):
             script = script.replace("{" + name + "}", value)
         open(at("neogeo.lua"), "w").write(script)
         sound = ["-wavwrite", at("mame.wav"), "-samplerate", str(NEOGEO_RATE)] if args.wav else []
-        r = subprocess.run(["mame", driver, "-bios", bios, "necro", "-rompath", at("roms"), "-hashpath", at("hash"),
+        r = subprocess.run(["mame", driver, "-bios", bios, "necro", *card, "-rompath", at("roms"), "-hashpath", at("hash"),
                             "-debug", "-debugger", "none", "-video", "none", "-sound", "none", *sound, "-nothrottle",
                             "-skip_gameinfo", "-seconds_to_run", str(args.frames // 59 + 30), "-snapshot_directory",
                             at("snap"), "-nvram_directory", at("nvram"), "-cfg_directory", at("cfg"),
@@ -320,6 +366,8 @@ def neogeo_main(args):
         if not mame:
             print("MAME wrote no trace:\n" + "\n".join((r.stdout + r.stderr).splitlines()[-8:]))
             return 1
+        if program in NEOGEO_RESTARTS:
+            vm = vm[max(k for k, (_, pc) in enumerate(vm) if pc == 0xC00402):]
         handlers, returns = interrupt_handlers(neo), rte_addresses(at("mame.txt"))
         vm, vm_inside = split_interrupts(vm, handlers, returns)
         mame, mame_inside = split_interrupts(mame, handlers, returns, True)
