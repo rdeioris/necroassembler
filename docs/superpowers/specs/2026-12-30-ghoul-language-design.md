@@ -222,11 +222,13 @@ interrupt tick @ $FFFA { frames += 1 }
 
 ### What the compiler adds
 
-- Before `main`: set the stack, clear the top-level variables and store their initial values. In ROM, also
+- Before `main`: set the stack, turn off the 6502's decimal mode, clear the top-level variables and store their initial values. In ROM, also
   the reset vector and the other vectors, those without a handler pointing at an endless loop.
-- After `main`: an endless loop, if it returns.
 - In handlers: the saving, restoring and return described above.
 - Multiply, divide and shift routines, when the CPU has no instruction for the operation.
+
+The code before `main` runs straight into it, so `main` has nowhere to return to. It must have no `return`
+and finish with a `while true` that has no `break`; anything else is an error.
 
 Everything else a machine needs is written in the program, usually at the top of `main`:
 
