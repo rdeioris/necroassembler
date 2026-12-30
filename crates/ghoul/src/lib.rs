@@ -5,7 +5,12 @@ pub mod check;
 #[doc(hidden)]
 pub mod eval;
 pub mod hir;
+pub mod ir;
+#[cfg(test)]
+mod ir_tests;
 pub mod lexer;
+pub mod lower;
+pub mod opt;
 pub mod parser;
 pub mod target;
 

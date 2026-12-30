@@ -28,6 +28,8 @@ pub struct Run {
     pub accesses: Vec<Access>,
     /// Where each variable is.
     pub addresses: Vec<u32>,
+    /// Memory as it was before `main`, and where the data is in it.
+    pub start: (HashMap<u32, u8>, Vec<u32>),
 }
 
 /// Why a program has no result: it goes on for too long, or does something not defined.
@@ -119,12 +121,13 @@ pub fn run(p: &Program, steps: u64) -> Out<Run> {
     for (i, v) in p.vars.iter().enumerate() {
         m.initial(m.vars[i], &v.ty, v.value.as_ref())?;
     }
+    let start = (m.memory.clone(), m.data.clone());
     let main = &p.funcs[p.main];
     let body = main.body.split_last().map_or(&[][..], |(_, rest)| rest);
     let mut frame = m.frame(main, &[]);
     m.block(body, &mut frame)?;
     let vars = p.vars.iter().zip(&m.vars).map(|(v, at)| m.bytes(*at, p.size(&v.ty))).collect::<Out<_>>()?;
-    Ok(Run { vars, accesses: m.accesses, addresses: m.vars })
+    Ok(Run { vars, accesses: m.accesses, addresses: m.vars, start })
 }
 
 fn after(at: u32, size: u32, even: bool) -> u32 {
@@ -290,6 +293,8 @@ impl Machine<'_> {
             if let Some(n) = args.get(i) {
                 let bytes = self.encode(*n, &l.ty);
                 self.store(address, &bytes);
+                let size = bytes.len() as u32;
+                self.accesses.push(Access { write: true, address, bytes: size, value: *n as u32 });
             }
             frame.push(Slot::Memory(address, l.addressed));
         }
