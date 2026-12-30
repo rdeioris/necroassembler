@@ -54,6 +54,47 @@ fn the_agreed_programs() {
     assert_eq!(nes.funcs[0].vector.unwrap().address, 0xFFFA);
 }
 
+/// The programs in the design document's language section.
+#[test]
+fn the_designs_examples() {
+    let p = ok(
+        "genesis",
+        r#"cartridge { title: "BOUNCE" }
+
+struct Ball { x: i16, y: i16, dx: i16, dy: i16 }
+
+const SPEED: i16 = 2
+const tiles: [u8; 128] = asm { .tiles "ball.bmp" }
+
+let balls: [Ball; 8]
+let frames: u16
+
+interrupt tick @ $78 { frames += 1 }
+
+fn move(b: *Ball) {
+    b->x += b->dx
+    if b->x > 304 || b->x < 0 { b->dx = -b->dx }
+}
+
+fn main() {
+    for i in 0..8 { balls[i].dx = SPEED }
+    asm { andi.w #$F8FF,sr }            // let the 68000 take interrupts
+    while true {
+        let now = frames
+        while frames == now {}
+        for b in balls { move(b) }
+    }
+}"#,
+    );
+    assert_eq!(p.data[0].value, Value::Asm(0));
+    ok(
+        "nes",
+        "const STEP: u8 = 4\nconst font: [u8; 8192] in chr = asm { .tiles \"font.png\" }\nconst sprite: [u8; 2] @ $C800 = [1, 2]\n\
+         fn put(t: u8 in a, col: u8 in x) { }\nfn step() {\nlet tile: u8 = 65\nlet next: u8\n\
+         asm {\n    LDA tile\n    CLC\n    ADC #STEP\n    STA next\n}\nput(next, 3)\n}",
+    );
+}
+
 #[test]
 fn names() {
     each_fails(&[
