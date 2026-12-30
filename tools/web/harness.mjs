@@ -33,6 +33,15 @@ export function check(target, source, files = {}) {
   return r;
 }
 
+/** The assembled output in the program's byte order: a Neo Geo cartridge's file has the P ROM's words swapped, as
+ *  dumps do. */
+export function inOrder(target, bytes) {
+  if (target !== "neogeo") return bytes;
+  const out = bytes.slice(), end = 4096 + new DataView(out.buffer, out.byteOffset).getUint32(4, true);
+  for (let i = 4096; i < end; i += 2) [out[i], out[i + 1]] = [out[i + 1], out[i]];
+  return out;
+}
+
 const tests = [];
 /** Registers a test; run with tools/web/run_tests.mjs. */
 export function test(name, fn) { tests.push([name, fn]); }

@@ -30,6 +30,7 @@ Assemblers for old CPUs and consoles, written in Rust, with bindings for Python 
 | `snes` | platform | 65C816 + Super Nintendo cartridge (LoROM / HiROM) with header, vectors and checksum, hardware register symbols |
 | `sms` | platform | Z80 + `TMR SEGA` header with checksum, 4bpp tiles |
 | `genesis` | platform | 68000 + Mega Drive / Genesis header, ROM end and checksum, 4bpp tiles |
+| `neogeo` | platform | 68000 and Z80 + Neo Geo cartridge (`.neo`, or a file for each ROM), fix and sprite tiles, ADPCM samples from WAV, register and system ROM symbols |
 | `amiga` | platform | 68000 + AmigaOS executable (code, data and bss hunks) with relocations, custom chip symbols |
 | `gba` | platform | ARM7TDMI + Game Boy Advance header and complement check, 4bpp/8bpp tiles, I/O register symbols |
 | `psx` | platform | R3000A + PlayStation executable (PS-X EXE), hardware register symbols |
@@ -61,8 +62,8 @@ Every CPU of the legacy Python version is now ported (x86 as the 16-bit 8086 onl
 * **Examples** ([examples](examples)): every platform has a short, commented program for each
   feature: `video`, `sprites`, `scroll`, `input`, `audio`, `interrupts` and `dma`, plus the
   platform's own specialities (Mode 7 and HDMA on the SNES, the copper and the blitter on the
-  Amiga, the GTE on the PlayStation, the YM2612 and the Z80 on the Mega Drive, the slave SH-2 on
-  the Saturn, the AdLib on MS-DOS...). Where a platform has no such hardware (DMA on the Master
+  Amiga, the GTE on the PlayStation, the YM2612 and the Z80 on the Mega Drive, the YM2610's samples
+  and the coins on the Neo Geo, the slave SH-2 on the Saturn, the AdLib on MS-DOS...). Where a platform has no such hardware (DMA on the Master
   System, sprites on a VGA card) the example shows the usual alternative and says so. Each one
   assembles in the playground's Examples menu, which the web tests check, and was run in its
   emulator with [tools/emulator/snap.py](tools/emulator/snap.py): it runs a program for a few
@@ -73,7 +74,7 @@ Every CPU of the legacy Python version is now ported (x86 as the 16-bit 8086 onl
   python3 tools/emulator/snap.py --necro target/release/necro examples/nes/input.s \
       -o out/nes-input --seconds 6 --at 1,3,5 --press "P1 Right@2-4"
   ```
-* **The debuggers' machines** (PlayStation, Mega Drive, Master System and Game Gear): unit tests
+* **The debuggers' machines** (PlayStation, Mega Drive, Neo Geo, Master System and Game Gear): unit tests
   per component, test programs, and an instruction-by-instruction comparison with MAME, and BlastEm
   for the Sega machines (tools/vm/compare.py)
 
@@ -258,6 +259,24 @@ Its Z80 is checked the same way: `python3 tools/vm/fetch-z80-tests.py` downloads
 vectors into `target/z80-tests` and zexdoc and zexall into `target/zex`, and
 `cargo test -p necro-vm --release --test z80_vectors --test z80_zex -- --nocapture` runs them
 (`Z80_ONLY=00,ed_b0` runs only those files, `Z80_SHOW=5` prints five failures per file).
+
+For the Neo Geo (`neogeo`), **Debug** runs the program on the home console (AES) or the arcade board
+(MVS), with the region and the MVS's DIP switches, chosen in the Debug bar: the Mega Drive's 68000 and
+Z80 cores with the Neo Geo's buses, the video chip with its slots, sprite lists, chains, shrinking
+and timer, the YM2610 with its FM, SSG, ADPCM-A and ADPCM-B, the memory card, and on the MVS the
+coins, backup RAM and clock. No ROM of SNK's is included: the system ROM, the board's sound program and
+the shrink table are this project's own, and the real ones, given as files, take their place. The Video
+window shows the picture with each pixel's sprite, the sprites with their chains, the fix map, the tiles
+and the palettes; the Z80 window (the Mega Drive's, shared) its banks and the bytes between it and the
+68000; the Sound window the YM2610's channels and each sample of the V ROM, plays and saves at 55,944 Hz
+(55,556 on the MVS); the System window the latch, the watchdog, the cabinet, the system ROM's variables
+and a memory card to put in, take out or load. The pad is on the arrows, Z X C V (A, B, C, D), Enter
+(Start) and Backspace (Select). An access nothing answers, a video RAM access too soon after another and
+the watchdog stop the run from the start. [The Neo Geo reference](docs/reference/neogeo.md) describes the
+directives, the hardware, every breakpoint, the timings still estimated and the differences from MAME,
+with which `tools/vm/compare.py --target neogeo` compares every program in `tests/vm/neogeo` and
+`examples/neogeo` on both models: instructions, memories, picture and sound; with `--ref geolith` it
+compares all but the instructions with Geolith 0.5.1.
 
 For the Master System and the Game Gear (`sms`), **Debug** runs the program on a machine stepped
 one Z80 T-state at a time: the first Master System, the Master System II or the Game Gear, NTSC or
@@ -452,7 +471,7 @@ node tools/editors/compare.mjs          # the grammars colour like the playgroun
 one language per CPU picked from the file name (`game.nes.s`, `demo.amiga.s`), and the assembler
 built in as WebAssembly: it builds, shows errors as you type and each line's address, bytes and
 cycles, runs the output in an emulator, and has hover help from the hardware reference. It also
-debugs PlayStation, Mega Drive, Master System, Game Gear, NES, Atari 2600, Apple II+ and Commodore
+debugs PlayStation, Mega Drive, Neo Geo, Master System, Game Gear, NES, Atari 2600, Apple II+ and Commodore
 64 programs in the necro-vm with VS Code's own debugger, stepping backwards included.
 
 ## Syntax

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <!-- The Machine panel: the playground's views (the PlayStation's GPU and SPU, the Mega Drive's and
-     the Master System's VDP, Z80 and Sound windows, the 6502 machines' chips and keyboard), the
+     the Master System's VDP, Z80 and Sound windows, the Neo Geo's, the 6502 machines' chips and keyboard), the
      pads and the timeline in a VS Code webview.
      A template: debug.js fills in the placeholders cspSource, nonce, baseHref (the webview URI of
      the extension's lib/views/, where the build copies the scripts) and machineJs. -->
@@ -120,6 +120,18 @@
   .c64-sprites[hidden] { display:none; }
   .c64-view pre, .c64-cia pre { margin:4px 0 0; white-space:pre; font-size:11px; }
   .c64-break, .c64-break select { font-size:11px; }
+  /* the Neo Geo's windows, as the playground's; a webview saves no files, so no card saved */
+  .neo-view canvas { width:100%; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  .neo-view [hidden] { display:none; }
+  .neo-controls { font-size:11px; } .neo-controls input[type=text] { width:5em; font:inherit; }
+  .neo-info { min-height:1.4em; }
+  .neo-sprites { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:14em; overflow:auto; font-size:11px; }
+  .neo-sprites li { cursor:pointer; } .neo-sprites li.on { color:var(--glow); } .neo-sprites li.off { color:var(--dim); }
+  .neo-lines, .neo-state { margin:4px 0 0; white-space:pre-wrap; font-size:11px; }
+  .neo-break, .neo-break select { font-size:11px; }
+  .neo-vars { border-collapse:collapse; font-size:11px; } .neo-vars td { padding:0 10px 0 0; white-space:pre; } .neo-vars .chg { color:var(--glow); }
+  .neo-sample { font-size:9px; padding:0 4px; }
+  .card-save { display:none; }
   #dbgpad, #dbgpad2, #dbgswitches { display:flex; flex-wrap:wrap; gap:3px; }
   #dbgswitches[hidden] { display:none; }
   #dbgpad button, #dbgpad2 button, #dbgswitches button { min-width:2.2em; padding:2px 5px; font-size:11px; border:1px solid var(--line); border-radius:4px; background:transparent; color:var(--dim); cursor:pointer; touch-action:none; }
@@ -144,9 +156,11 @@
   <div id="dbgspu"></div>
 </section>
 
+<section id="lspc" hidden></section>
 <section id="vdp" hidden></section>
 <section id="z80" hidden></section>
 <section id="sound" hidden></section>
+<section id="system" hidden></section>
 <section id="ppu" hidden></section>
 <section id="apu" hidden></section>
 <section id="tia" hidden></section>

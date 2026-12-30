@@ -1,0 +1,523 @@
+{
+ "title": "SNK Neo Geo (AES and MVS)",
+ "summary": "The Neo Geo's home console (AES) and its arcade board (MVS) are the same machine: a 68000 runs the game from the cartridge, a video chip draws a picture made of sprites alone, with a layer of text over them, and a Z80 with a program of its own plays a YM2610. There are no background planes and no tile RAM: the chips read their tiles and samples straight from the cartridge's ROMs. A system ROM starts the game, reads the pads and, on the MVS, keeps the coins.",
+ "addressDigits": 6,
+ "hardware": [
+  {
+   "part": "Main CPU",
+   "details": "Motorola 68000 at 12.0839 MHz (AES: master clock 24.167829 MHz / 2) or 12 MHz (MVS: 24 MHz / 2), with 64 KB of work RAM."
+  },
+  {
+   "part": "Sound CPU",
+   "details": "Zilog Z80 at a third of the 68000's clock (4 MHz), with 2 KB of RAM. It runs the cartridge's M ROM; the 68000 can only send it a byte and read one back."
+  },
+  {
+   "part": "Frame timing",
+   "details": "A line is 384 pixels, 768 68000 clocks; a frame 264 lines, 202752 clocks: 59.19 Hz on the MVS, 59.60 on the AES. The picture is 224 of the lines."
+  },
+  {
+   "part": "RAM",
+   "details": "64 KB for the 68000, 2 KB for the Z80, 68 KB of video RAM behind the video chip's registers, 16 KB of palettes in two banks; on the MVS 64 KB of battery-backed RAM."
+  },
+  {
+   "part": "Video",
+   "details": "320x224 pixels. 381 sprites, each a column 16 pixels wide and up to 32 tiles (512 lines) high, which can be shrunk either way and chained side by side; up to 96 on a line. The fix layer: a map of 40x32 tiles of 8x8 pixels, always in front. 16 colours a tile, 256 palettes, 65536 colours. A timer that counts pixels can interrupt the 68000 anywhere on the screen."
+  },
+  {
+   "part": "Sound",
+   "details": "Yamaha YM2610 at 8 MHz: four FM channels, three square wave channels with noise (the SSG, an AY-3-8910's), six channels of ADPCM-A samples at 18.5 kHz and one of ADPCM-B at up to 55.5 kHz, stereo. Samples are read from the V ROM."
+  },
+  {
+   "part": "Cartridge",
+   "details": "The P ROM (68000, 1 MB and banks of 1 MB), S ROM (fix tiles, up to 128 KB), M ROM (Z80), V ROM (samples, up to 16 MB) and C ROM (sprite tiles, up to 128 MB). `.cartridge` writes the P ROM's header; the output is a `.neo` file with all of them."
+  },
+  {
+   "part": "Interrupts",
+   "details": "68000: level 1 the vertical blank (vector $64), level 2 the timer ($68), level 3 after a reset ($6C). Each ends with a write to REG_IRQACK. Z80: an NMI for each command, INT (use mode 1: RST $38) for the YM2610's timers."
+  },
+  {
+   "part": "Controllers",
+   "details": "Two pads with a stick, A, B, C, D, start and select. The MVS adds the coin slots, a service and a test button, and eight DIP switches."
+  }
+ ],
+ "memoryMaps": [
+  {
+   "title": "68000 address space",
+   "addressDigits": 6,
+   "notes": "The areas from $100000 on repeat their contents to their end. Word and long accesses must be at even addresses.",
+   "regions": [
+    {
+     "start": "0x000000",
+     "end": "0x00007F",
+     "name": "Vectors",
+     "notes": "the system ROM's after a reset, the cartridge's once REG_SWPROM is written"
+    },
+    {
+     "start": "0x000080",
+     "end": "0x0FFFFF",
+     "name": "P ROM, first MB",
+     "notes": "the cartridge's header at $100"
+    },
+    {
+     "start": "0x100000",
+     "end": "0x10F2FF",
+     "name": "Work RAM: the program's"
+    },
+    {
+     "start": "0x10F300",
+     "end": "0x10FFFF",
+     "name": "Work RAM: the system ROM's",
+     "notes": "the stack starts at $10F300 and goes down"
+    },
+    {
+     "start": "0x200000",
+     "end": "0x2FFFFF",
+     "name": "P ROM bank",
+     "notes": "1 MB; a word (or odd byte) written here chooses it: 0 for `.prom 1`, 1 for `.prom 2`..."
+    },
+    {
+     "start": "0x300000",
+     "end": "0x3BFFFF",
+     "name": "Pads, sound, switches, system latch"
+    },
+    {
+     "start": "0x3C0000",
+     "end": "0x3DFFFF",
+     "name": "Video chip"
+    },
+    {
+     "start": "0x400000",
+     "end": "0x401FFF",
+     "name": "Palettes",
+     "notes": "one of two banks, of 256 palettes; repeats to $7FFFFF"
+    },
+    {
+     "start": "0x800000",
+     "end": "0xBFFFFF",
+     "name": "Memory card"
+    },
+    {
+     "start": "0xC00000",
+     "end": "0xC1FFFF",
+     "name": "System ROM",
+     "notes": "repeats to $CFFFFF"
+    },
+    {
+     "start": "0xD00000",
+     "end": "0xD0FFFF",
+     "name": "Backup RAM (MVS)",
+     "notes": "writable after REG_SRAMUNLOCK; repeats to $DFFFFF"
+    }
+   ]
+  },
+  {
+   "title": "Video RAM (word addresses)",
+   "unit": 2,
+   "addressDigits": 4,
+   "notes": "Reached through REG_VRAMADDR and REG_VRAMRW. An address is a word's.",
+   "regions": [
+    {
+     "start": "0x0000",
+     "end": "0x6FFF",
+     "name": "SCB1: sprite tiles",
+     "notes": "64 words a sprite, two a tile: the number's bits 15-0, then bits 15-8 palette, 7-4 the number's bits 19-16, 3 animate over 8 tiles, 2 over 4, 1 vertical flip, 0 horizontal flip"
+    },
+    {
+     "start": "0x7000",
+     "end": "0x74FF",
+     "name": "Fix map",
+     "notes": "column by column, 32 words each: bits 15-12 palette, 11-0 tile. Rows 2-29 are on the screen"
+    },
+    {
+     "start": "0x7500",
+     "end": "0x7FFF",
+     "name": "Free",
+     "notes": "unless the cartridge's board uses it for more fix tiles"
+    },
+    {
+     "start": "0x8000",
+     "end": "0x81FF",
+     "name": "SCB2: shrinking",
+     "notes": "bits 11-8 the width less one (15 full), 7-0 the height (255 full)"
+    },
+    {
+     "start": "0x8200",
+     "end": "0x83FF",
+     "name": "SCB3: vertical position",
+     "notes": "bits 15-7 496 - Y, 6 chained to the sprite before, 5-0 height in tiles (33: the sprite repeats over the whole screen)"
+    },
+    {
+     "start": "0x8400",
+     "end": "0x85FF",
+     "name": "SCB4: horizontal position",
+     "notes": "bits 15-7 X"
+    },
+    {
+     "start": "0x8600",
+     "end": "0x86FF",
+     "name": "The lists of the lines' sprites",
+     "notes": "the video chip's own"
+    },
+    {
+     "start": "0x8700",
+     "end": "0x87FF",
+     "name": "Free"
+    }
+   ]
+  },
+  {
+   "title": "Z80 address space",
+   "addressDigits": 4,
+   "notes": "The four windows show any part of the M ROM. Reading a port chooses a bank: the port's low byte is the window, its high byte (B in `IN A,(C)`) the bank.",
+   "regions": [
+    {
+     "start": "0x0000",
+     "end": "0x7FFF",
+     "name": "M ROM, first 32 KB",
+     "notes": "RST $38 for the timers, $66 for the NMI"
+    },
+    {
+     "start": "0x8000",
+     "end": "0xBFFF",
+     "name": "16 KB bank",
+     "notes": "port $0B"
+    },
+    {
+     "start": "0xC000",
+     "end": "0xDFFF",
+     "name": "8 KB bank",
+     "notes": "port $0A"
+    },
+    {
+     "start": "0xE000",
+     "end": "0xEFFF",
+     "name": "4 KB bank",
+     "notes": "port $09"
+    },
+    {
+     "start": "0xF000",
+     "end": "0xF7FF",
+     "name": "2 KB bank",
+     "notes": "port $08"
+    },
+    {
+     "start": "0xF800",
+     "end": "0xFFFF",
+     "name": "RAM"
+    }
+   ]
+  },
+  {
+   "title": "Z80 ports",
+   "addressDigits": 2,
+   "notes": "Only bits 4-2 of the port's low byte are decoded, and bits 1-0 where they are listed.",
+   "regions": [
+    {
+     "start": "0x00",
+     "end": "0x00",
+     "name": "Command",
+     "notes": "read: the 68000's byte, which ends the NMI's request; write: clears it"
+    },
+    {
+     "start": "0x04",
+     "end": "0x05",
+     "name": "YM2610, first half",
+     "notes": "write: a register's number, its value; read $04: bit 7 busy, 1 timer B, 0 timer A"
+    },
+    {
+     "start": "0x06",
+     "end": "0x07",
+     "name": "YM2610, second half",
+     "notes": "as the first; read $06: the ADPCM channels that ended, bit 7 ADPCM-B, 5-0 ADPCM-A"
+    },
+    {
+     "start": "0x08",
+     "end": "0x0B",
+     "name": "Banks, NMI on",
+     "notes": "read: chooses a bank (above); write $08: commands make an NMI"
+    },
+    {
+     "start": "0x0C",
+     "end": "0x0C",
+     "name": "Reply",
+     "notes": "write: the byte the 68000 reads in REG_SOUND"
+    },
+    {
+     "start": "0x18",
+     "end": "0x18",
+     "name": "NMI off",
+     "notes": "write"
+    }
+   ]
+  }
+ ],
+ "registerGroups": [
+  {
+   "title": "Pads, sound and cabinet",
+   "from": "0x300000",
+   "to": "0x380FFF",
+   "notes": "Bytes: an even address and the odd one after it are different registers."
+  },
+  {
+   "title": "System latch",
+   "from": "0x3A0000",
+   "to": "0x3A001F",
+   "notes": "Eight switches with an address for each position. The data doesn't matter."
+  },
+  {
+   "title": "Video chip",
+   "from": "0x3C0000",
+   "to": "0x3C000F",
+   "notes": "Words."
+  },
+  {
+   "title": "Memories",
+   "from": "0x100000",
+   "to": "0x10F2FF",
+   "notes": ""
+  },
+  {
+   "title": "Palettes and memory card",
+   "from": "0x400000",
+   "to": "0xBFFFFF",
+   "notes": ""
+  },
+  {
+   "title": "Backup RAM",
+   "from": "0xD00000",
+   "to": "0xD0FFFF",
+   "notes": ""
+  },
+  {
+   "title": "The system ROM and its calls",
+   "from": "0xC00000",
+   "to": "0xC1FFFF",
+   "notes": "Call them with `jsr`, but for BIOS_SYSTEM_INT1, BIOS_SYSTEM_INT2 and BIOS_SYSTEM_RETURN, which take a `jmp`."
+  },
+  {
+   "title": "The system ROM's variables",
+   "from": "0x10F300",
+   "to": "0x10FFFF",
+   "notes": "In work RAM. Bytes, but where the description says otherwise."
+  },
+  {
+   "title": "Button bits and video RAM addresses",
+   "from": "0x0000",
+   "to": "0xFFFF",
+   "notes": "Values, not registers: bits for `btst`, and word addresses for REG_VRAMADDR."
+  }
+ ],
+ "requireRegisterDescriptions": true,
+ "registers": {
+  "REG_P1CNT": "Read: pad 1, a bit a button, 0 while it is held: 7 D, 6 C, 5 B, 4 A, 3 right, 2 left, 1 down, 0 up.",
+  "REG_DIPSW": "Write any byte: feeds the watchdog, which resets the machine after some 8 frames without it. Read, on the MVS: the board's DIP switches, 0 for one that is on.",
+  "REG_SYSTYPE": "Read, on the MVS: bit 7 the test button (0 while held), bit 6 the board (0: one or two slots).",
+  "REG_SOUND": "Write: a command for the Z80, which gets an NMI. Read: the Z80's last reply. The even byte: use byte accesses.",
+  "REG_STATUS_A": "Read, on the MVS: bit 7 the clock's data, 6 its pulse, 4 coin 4, 3 coin 3, 2 the service button, 1 coin 2, 0 coin 1 (0 while pressed).",
+  "REG_P2CNT": "Read: pad 2, as REG_P1CNT.",
+  "REG_STATUS_B": "Read: bit 7 the model (1 MVS, 0 AES), 6 the memory card's write protection, 5 and 4 low with a card in, 3 select 2, 2 start 2, 1 select 1, 0 start 1 (0 while held).",
+  "REG_POUTPUT": "Write: the pads' output pins, bits 2-0 pad 1, 5-3 pad 2.",
+  "REG_CRDBANK": "Write: the memory card's bank, for cards of more than 2 KB.",
+  "REG_SLOT": "Write, on the MVS: the slot chosen, on boards with several.",
+  "REG_LEDLATCHES": "Write, on the MVS: a bit that falls has a display of the cabinet take REG_LEDDATA.",
+  "REG_LEDDATA": "Write, on the MVS: the data for the cabinet's displays.",
+  "REG_RTCCTRL": "Write, on the MVS: the uPD4990A clock's lines: bit 2 strobe, 1 clock, 0 data in.",
+  "REG_RESETCC1": "Write, on the MVS: coin counter 1 off. For the counters and lockouts the address is what counts, not the data.",
+  "REG_RESETCC2": "Write, on the MVS: coin counter 2 off.",
+  "REG_RESETCL1": "Write, on the MVS: coin lockout 1 off.",
+  "REG_RESETCL2": "Write, on the MVS: coin lockout 2 off.",
+  "REG_SETCC1": "Write, on the MVS: coin counter 1 on.",
+  "REG_SETCC2": "Write, on the MVS: coin counter 2 on.",
+  "REG_SETCL1": "Write, on the MVS: coin lockout 1 on: coins are rejected.",
+  "REG_SETCL2": "Write, on the MVS: coin lockout 2 on.",
+  "REG_NOSHADOW": "Write any byte: the picture at its normal brightness. As with all sixteen of the system latch's addresses, the address is what counts.",
+  "REG_SHADOW": "Write any byte: the whole picture darkened.",
+  "REG_SWPBIOS": "Write any byte: the 68000's vectors ($000000-$00007F) come from the system ROM.",
+  "REG_SWPROM": "Write any byte: they come from the cartridge.",
+  "REG_CRDUNLOCK1": "Write any byte: the first of the memory card's two locks off.",
+  "REG_CRDLOCK1": "Write any byte: the first lock on.",
+  "REG_CRDLOCK2": "Write any byte: the second lock on.",
+  "REG_CRDUNLOCK2": "Write any byte: the second lock off. Writes to the card need both off.",
+  "REG_CRDREGSEL": "Write any byte: the card's attribute registers in place of its data (SNK's 2 KB card has none).",
+  "REG_CRDNORMAL": "Write any byte: the card's data.",
+  "REG_BRDFIX": "Write any byte, on the MVS: the fix tiles and the Z80's program from the board's ROMs (SFIX and SM1).",
+  "REG_CRTFIX": "Write any byte: both from the cartridge's.",
+  "REG_SRAMLOCK": "Write any byte, on the MVS: the backup RAM can't be written.",
+  "REG_SRAMUNLOCK": "Write any byte, on the MVS: it can. Lock it again at once.",
+  "REG_PALBANK0": "Write any byte: palette bank 0, seen by the 68000 and shown.",
+  "REG_PALBANK1": "Write any byte: palette bank 1.",
+  "REG_VRAMADDR": "Write: the video RAM's address, in words. Read: as REG_VRAMRW.",
+  "REG_VRAMRW": "Write: the word at the address, which then grows by REG_VRAMMOD. Read: the word there (it doesn't grow). Leave 12 clocks between two writes, 16 from a write or a new address to a read, 16 from a write to a new address.",
+  "REG_VRAMMOD": "Write: what the address grows by after a write, signed; the address's bit 15 never changes. Read: the same.",
+  "REG_LSPCMODE": "Write: bits 15-8 the automatic animation's speed (frames a step, less one), 7 load the timer when it gets to 0, 6 load it at the start of the vertical blank, 5 load it when REG_TIMERLOW is written, 4 the timer's interrupt on, 3 the automatic animation off. Read: bits 15-7 the raster counter ($0F8 at the vertical sync, $110-$1EF the picture, to $1FF), 3 PAL, 2-0 the animation's counter.",
+  "REG_TIMERHIGH": "Write: the high word of the timer's value to load, in pixels (384 a line).",
+  "REG_TIMERLOW": "Write: the low word.",
+  "REG_IRQACK": "Write: ends interrupts: bit 2 the vertical blank's, 1 the timer's, 0 the one after a reset.",
+  "REG_TIMERSTOP": "Write: bit 0: the timer stops on the lines a PAL picture has more.",
+  "RAMSTART": "Start of the 64 KB of work RAM. A program's own variables go up to $10F2FF; from there on it is the system ROM's, with the stack below $10F300.",
+  "PALETTES": "The palette RAM: 256 palettes of 16 words. Colour 0 of a palette is transparent; colour 0 of palette 0 is the black reference and must be $8000. The fix layer uses the first 16 palettes.",
+  "BACKDROP": "The last word of the palette RAM: the colour behind everything.",
+  "MEMCARD": "The memory card: 2 KB, a byte at every other address, in the low half of each word.",
+  "SYSROM": "The 128 KB system ROM. A cartridge's vectors have its entry, $C00402, for reset.",
+  "BACKUPRAM": "The MVS's 64 KB of battery-backed RAM.",
+  "SCB1": "Video RAM: the sprites' tiles, 64 words a sprite.",
+  "FIXMAP": "Video RAM: the fix layer's map, 40 columns of 32 words.",
+  "SCB2": "Video RAM: the sprites' shrinking, a word a sprite.",
+  "SCB3": "Video RAM: the sprites' vertical positions, chains and heights.",
+  "SCB4": "Video RAM: the sprites' horizontal positions.",
+  "CNT_UP": "Pad bit: up, in REG_P1CNT, REG_P2CNT and the system's BIOS_P1CURRENT...",
+  "CNT_DOWN": "Pad bit: down",
+  "CNT_LEFT": "Pad bit: left",
+  "CNT_RIGHT": "Pad bit: right",
+  "CNT_A": "Pad bit: A",
+  "CNT_B": "Pad bit: B",
+  "CNT_C": "Pad bit: C",
+  "CNT_D": "Pad bit: D",
+  "CNT_START1": "Bit in REG_STATUS_B and BIOS_STATCURNT: pad 1's start",
+  "CNT_SELECT1": "The same: pad 1's select",
+  "CNT_START2": "The same: pad 2's start",
+  "CNT_SELECT2": "The same: pad 2's select",
+  "BIOS_SYSTEM_MODE": "Bit 7: the vertical blank is the cartridge's (1) or the system's (0).",
+  "BIOS_SYSRET_STATUS": "The system's state on SYSTEM_RETURN.",
+  "BIOS_MVS_FLAG": "Not 0 on the MVS.",
+  "BIOS_COUNTRY_CODE": "The region: 0 Japan, 1 US, 2 Europe.",
+  "BIOS_GAME_DIP": "The game's settings, 16 bytes: the list's two times and two counts, then its ten choices, a number from 0 each.",
+  "BIOS_STATCURNT": "Start and select held now: the CNT_START and CNT_SELECT bits, 1 while held.",
+  "BIOS_STATCHANGE": "Those just pressed.",
+  "BIOS_USER_REQUEST": "What the system asks of `user`: 0 start up, 1 boot animation, 2 demo, 3 title.",
+  "BIOS_USER_MODE": "What the program is doing: 0 starting, 1 demo or title, 2 a game.",
+  "BIOS_CREDIT_DEC": "Credits to check or take, in decimal digits: player 1's byte, then player 2's. BIOS_CREDIT_CHECK clears the one that can't be paid.",
+  "BIOS_START_FLAG": "For `player_start`: a bit for each player starting; the program clears those it doesn't let in.",
+  "BIOS_MESS_POINT": "Where the next message for BIOS_MESS_OUT goes (a long).",
+  "BIOS_MESS_BUSY": "Bit 0: the program is writing messages, so BIOS_MESS_OUT does nothing.",
+  "BIOS_CARD_COMMAND": "The memory card call's command.",
+  "BIOS_CARD_MODE": "Its mode.",
+  "BIOS_CARD_ANSWER": "Its result: 0, or an error: $81 a card that isn't formatted...",
+  "BIOS_CARD_START": "The data's address (a long).",
+  "BIOS_CARD_SIZE": "Its size.",
+  "BIOS_CARD_FCB": "The game's number.",
+  "BIOS_CARD_SUB": "The saved data's own number.",
+  "BIOS_YEAR": "The clock's year, two decimal digits; so are the next ones.",
+  "BIOS_MONTH": "Month",
+  "BIOS_DAY": "Day",
+  "BIOS_WEEKDAY": "Day of the week, 0 Sunday",
+  "BIOS_HOUR": "Hour",
+  "BIOS_MINUTE": "Minute",
+  "BIOS_SECOND": "Second",
+  "BIOS_COMPULSION_TIMER": "Seconds left to press start, two decimal digits.",
+  "BIOS_DEVMODE": "Development mode's marker.",
+  "BIOS_FRAME_COUNTER": "Calls of BIOS_SYSTEM_IO since the start (a long).",
+  "BIOS_TITLE_MODE": "Not 0: the program has shown its title already, so with credits in the system asks for the demo, not the title, after a request.",
+  "BIOS_STATCURNT_RAW": "As BIOS_STATCURNT, with the MVS's select buttons too, which BIOS_STATCURNT leaves out.",
+  "BIOS_STATCHANGE_RAW": "As BIOS_STATCHANGE, the same way.",
+  "BIOS_P1STATUS": "Pad 1: what is connected (0 nothing, 1 a pad).",
+  "BIOS_P1PREVIOUS": "Pad 1: the buttons held a frame ago, 1 while held.",
+  "BIOS_P1CURRENT": "Pad 1: the buttons held now.",
+  "BIOS_P1CHANGE": "Pad 1: those just pressed.",
+  "BIOS_P1REPEAT": "Pad 1: those just pressed, repeating while held.",
+  "BIOS_P1TIMER": "Pad 1: the repeat's timer.",
+  "BIOS_P2STATUS": "Pad 2: what is connected (0 nothing, 1 a pad).",
+  "BIOS_P2PREVIOUS": "Pad 2: the buttons held a frame ago, 1 while held.",
+  "BIOS_P2CURRENT": "Pad 2: the buttons held now.",
+  "BIOS_P2CHANGE": "Pad 2: those just pressed.",
+  "BIOS_P2REPEAT": "Pad 2: those just pressed, repeating while held.",
+  "BIOS_P2TIMER": "Pad 2: the repeat's timer.",
+  "BIOS_SYSTEM_INT1": "The system's vertical blank handler.",
+  "BIOS_SYSTEM_INT2": "The system's timer handler.",
+  "BIOS_SYSTEM_RETURN": "Ends a request.",
+  "BIOS_SYSTEM_IO": "Reads the pads, coins and starts; call it every frame.",
+  "BIOS_CREDIT_CHECK": "Are there credits enough?.",
+  "BIOS_CREDIT_DOWN": "Takes credits.",
+  "BIOS_READ_CALENDAR": "Reads the clock.",
+  "BIOS_SETUP_CALENDAR": "Sets it.",
+  "BIOS_CARD": "The memory card.",
+  "BIOS_CARD_ERROR": "After a card error: here, formats a card that isn't and runs the command again (SNK's shows screens).",
+  "BIOS_HOW_TO_PLAY": "The instructions.",
+  "BIOS_FIX_CLEAR": "Clears the fix layer.",
+  "BIOS_LSP_1ST": "Clears the sprites.",
+  "BIOS_MESS_OUT": "Writes messages.",
+  "BIOS_CONTROLLER_SETUP": "Finds the controllers.",
+  "SYS_INT1": "The same as BIOS_SYSTEM_INT1.",
+  "SYS_RETURN": "The same as BIOS_SYSTEM_RETURN.",
+  "SYS_IO": "The same as BIOS_SYSTEM_IO.",
+  "SYS_CREDIT_CHECK": "The same as BIOS_CREDIT_CHECK.",
+  "SYS_CREDIT_DOWN": "The same as BIOS_CREDIT_DOWN.",
+  "SYS_READ_CALENDAR": "The same as BIOS_READ_CALENDAR.",
+  "SYS_CARD": "The same as BIOS_CARD.",
+  "SYS_CARD_ERROR": "The same as BIOS_CARD_ERROR.",
+  "SYS_HOWTOPLAY": "The same as BIOS_HOW_TO_PLAY.",
+  "SYS_FIX_CLEAR": "The same as BIOS_FIX_CLEAR.",
+  "SYS_LSP_1ST": "The same as BIOS_LSP_1ST.",
+  "SYS_MESS_OUT": "The same as BIOS_MESS_OUT."
+ },
+ "notes": [
+  {
+   "title": "A program and its ROMs",
+   "text": "A source starts in `.prom`, the 68000's ROM; `.srom`, `.mrom`, `.vrom` and `.crom` go on in the others, and `.prom 1` to `.prom 8` in the P ROM's banks, which show at $200000 one at a time (`move.w #1,$200000` for `.prom 2`). A label in S, M, V or C is its place in that ROM. The vector table comes first, then the header, which `.cartridge` writes at $100:\n\n```\n                dc.l    $10F300, $C00402        ; the stack, and the system ROM's start\n                dcb.l   23, fault\n                dc.l    vblank                  ; level 1\n                dcb.l   38, fault\n                .cartridge start\n                .cartridge_name \"HELLO\"\n```\n\n| Directive | What it does |\n|---|---|\n| `.cartridge user[, player_start[, demo_end[, coin_sound]]]` | The header, with the routines the system ROM calls; the ones left out do nothing |\n| `.cartridge_name`, `_maker`, `_year`, `_genre`, `_screenshot` | The `.neo` file's own fields |\n| `.cartridge_ngh $1234` | The game's number, four decimal digits, by which the system tells memory cards and saved data apart |\n| `.cartridge_eyecatcher who[, bank]` | Who shows the boot animation: 0 the system ROM, 1 the program, 2 nobody |\n| `.cartridge_backup address, size` | The work RAM the MVS keeps in backup RAM |\n| `.cartridge_dips_jp`, `_us`, `_eu label` | The game's settings for each region: a name of 16 bytes; two times (minutes and seconds in BCD, $FFFF for none) and two counts ($FF for none); ten bytes with a setting's default choice in the upper four bits and how many it has in the lower four; then their texts, 12 characters each |\n| `.cartridge_security \"file\"` | The security code, from the user's own copy (below) |\n| `.tiles \"image\"` | A BMP or PNG of up to 16 colours: 8x8 fix tiles in `.srom`, 16x16 sprite tiles in `.crom`, row by row |\n| `.adpcm_a \"file.wav\"`, `.adpcm_b \"file.wav\"` | In `.vrom`: a sample, compressed, on a 256-byte boundary, as the chip needs; ADPCM-A plays at 18519 Hz only |\n| `.z80 \"file\"[, address]` | In `.mrom`: the Z80's program, assembled as `-t z80` does; `address` is where it runs when that isn't its place in the ROM, for a bank |\n\nA program with no `.srom` gets a font: a tile for each character, with its code as the tile's number, in colour 1. `necro -t neogeo -o game.neo --split dir game.s` also writes the ROMs one by one (`p1.bin`, `s1.bin`, `c1.bin`...). See examples/neogeo."
+  },
+  {
+   "title": "Tiles",
+   "text": "A fix tile is 32 bytes, 4 bits a pixel, by pairs of columns: 8 bytes for pixels 4 and 5 of each row, then 6 and 7, 0 and 1, 2 and 3; the left pixel is in the low nibble. A sprite tile is 128 bytes, four 8x8 blocks: top right, bottom right, top left, bottom left. A block's row is four bytes, bitplanes 0, 2, 1 and 3, the leftmost pixel in bit 0 (in a ROM set the first two are in C1, the others in C2). `.tiles` writes both.\n\nA colour is a word: bit 15 dark, bits 14, 13 and 12 the lowest bit of red, green and blue, then four bits of each: `$0F00` red, `$7FFF` white, `$8000` black."
+  },
+  {
+   "title": "Sprites",
+   "text": "Sprites 1 to 381 are drawn in order, later ones in front. To show one: its tiles in SCB1 (two words each, from its top), its shrinking in SCB2 ($0FFF for full size), its position and height in SCB3 and SCB4.\n\n```\n                move.w  #$200,REG_VRAMMOD       ; from SCB3 to SCB4\n                move.w  #SCB3+1,REG_VRAMADDR    ; sprite 1\n                move.w  #(496-100)<<7|2,REG_VRAMRW ; line 100, two tiles high\n                move.w  #150<<7,REG_VRAMRW      ; X 150\n```\n\n- A sprite with the chain bit takes the vertical position, height and vertical shrinking of the one before, and starts where that one ends: moving the first moves them all. A background is a chain of columns; X has 9 bits, so 32 of them go all the way round.\n- Shrinking drops columns and lines, by a table in the board's L0 ROM; the height in SCB3 stays the unshrunk one.\n- A line shows the first 96 sprites that cross it, off the screen's sides or not. Unused sprites should have a height of 0.\n- Each line's sprites are listed two lines before it, so changes in the picture's time come out in pieces: write in the vertical blank."
+  },
+  {
+   "title": "The timer",
+   "text": "The timer counts pixels down, 384 a line, and interrupts (level 2) at zero. To have one every 8 lines, in step with the picture: `REG_TIMERHIGH` 0, `REG_TIMERLOW` 384*8-1, `REG_LSPCMODE` $D0 (load at zero, load at the vertical blank, interrupt on). The handler ends with 2 in REG_IRQACK. See examples/neogeo/raster.s."
+  },
+  {
+   "title": "The system ROM",
+   "text": "The system ROM sets the machine up and calls the cartridge's `user` with a request in BIOS_USER_REQUEST: 0 set yourself up, 1 the boot animation (when the cartridge has its own), 2 the demo, 3 the title, with a credit in. A request ends with `jmp BIOS_SYSTEM_RETURN`. A program that needs none of this can start on 0 and never return.\n\nOnce `user` has set BIOS_SYSTEM_MODE's bit 7 (the system does before calling it), the vertical blank is the cartridge's. Every frame it must feed the watchdog (REG_DIPSW) and end the interrupt (REG_IRQACK); calling BIOS_SYSTEM_IO then has the pads read, the coins and start buttons handled, and `player_start` and `coin_sound` called. On the MVS, BIOS_USER_MODE must say what goes on: 0 starting, 1 the demo or title, 2 a game. A coin in the demo doesn't come back: the system starts `user` again with request 3.\n\n| Call | What it does |\n|---|---|\n| `BIOS_SYSTEM_INT1`, `BIOS_SYSTEM_INT2` | The system's vertical blank and timer handlers, for while bit 7 of BIOS_SYSTEM_MODE is 0 |\n| `BIOS_SYSTEM_RETURN` | Ends a request |\n| `BIOS_SYSTEM_IO` | The pads into BIOS_P1CURRENT, BIOS_P1CHANGE..., coins, starts |\n| `BIOS_CREDIT_CHECK`, `BIOS_CREDIT_DOWN` | Whether there are credits enough for BIOS_CREDIT_DEC, and taking them |\n| `BIOS_READ_CALENDAR`, `BIOS_SETUP_CALENDAR` | The MVS's clock from and to BIOS_YEAR... |\n| `BIOS_CARD`, `BIOS_CARD_ERROR` | The memory card: format, list, load, save |\n| `BIOS_HOW_TO_PLAY` | The MVS's instructions |\n| `BIOS_FIX_CLEAR`, `BIOS_LSP_1ST` | Clear the fix layer, clear the sprites |\n| `BIOS_MESS_OUT` | Writes text from a list of messages |\n| `BIOS_CONTROLLER_SETUP` | Which controllers there are |\n\nexamples/neogeo/mvs.s goes through a coin, a start and a game."
+  },
+  {
+   "title": "The Z80 program and its commands",
+   "text": "A byte written to REG_SOUND makes an NMI on the Z80, once the program has enabled it (a write to port $08); reading port $00 gives the byte. The byte written to port $0C is what REG_SOUND reads back. Leave the Z80 time to take a command: one a frame is always safe.\n\nCommands $01 to $03 are the system ROM's:\n\n- **$01**: the board is about to change the M ROM the Z80 sees for another. The program turns its interrupts off, jumps to a loop in RAM, replies $01 and waits there: the NMI that brings $03 is taken by the new ROM.\n- **$02**: play the boot animation's music, when the cartridge has it.\n- **$03**: start over, as from a reset.\n\nAn AES has one M ROM and sends none of them here. examples/neogeo/sound.inc does what $01 and $03 ask, and is a start for a program; music_driver.s is a small driver with FM, SSG and ADPCM-A tracks."
+  },
+  {
+   "title": "YM2610 registers",
+   "text": "A register's number goes to port $04 and its value to $05, or $06 and $07 for the second half. FM channels 1 and 2 are in the first half, 3 and 4 in the second, each at its registers + 1 and + 2; the channels at + 0, which the YM2608 has, don't exist here. Leave 17 of the chip's clocks (9 of the Z80's) after a number and 83 (42) after a value.\n\n| First half | Contents |\n|---|---|\n| $00-$05 | SSG: the three channels' periods, low byte and high 4 bits. The tone is 125000 Hz / period |\n| $06 | SSG: the noise's period |\n| $07 | SSG: 0 to turn on: bits 2-0 the tones, 5-3 the noise, channels C, B, A |\n| $08-$0A | SSG: volumes, 3-0; bit 4 follows the envelope |\n| $0B-$0D | SSG: the envelope's period and shape |\n| $10 | ADPCM-B: bit 7 start, 4 repeat, 0 reset |\n| $11 | ADPCM-B: bit 7 left, 6 right |\n| $12-$15 | ADPCM-B: start and end address / 256, low byte first |\n| $19, $1A | ADPCM-B: the rate, 65536 for 55556 Hz |\n| $1B | ADPCM-B: volume |\n| $1C | The ADPCM channels' end flags: a 1 clears and masks one |\n| $22 | The LFO: bit 3 on, 2-0 its speed |\n| $24, $25 | Timer A: bits 9-2 and 1-0 |\n| $26 | Timer B |\n| $27 | Bits 7-6 FM channel 2's mode, 5 and 4 clear the flags of B and A, 3 and 2 enable them, 1 and 0 start them |\n| $28 | FM keys: bits 7-4 the operators, 2-0 the channel (1, 2, 5, 6) |\n| $30-$9F | FM operators, as the YM2612's: detune and multiple, level, attack, decay, sustain, release, SSG envelope |\n| $A0-$B6 | FM channels: frequency (write $A4 first), feedback and algorithm, sides and LFO |\n\n| Second half | Contents |\n|---|---|\n| $00 | ADPCM-A: bits 5-0 start channels; with bit 7, stop them |\n| $01 | ADPCM-A: master volume, 63 the loudest |\n| $08-$0D | ADPCM-A: a channel's bit 7 left, 6 right, 4-0 volume |\n| $10-$15, $18-$1D | ADPCM-A: start address / 256, low and high byte |\n| $20-$25, $28-$2D | ADPCM-A: end address / 256 (the last block) |\n| $30-$B6 | FM channels 3 and 4 |\n\nAn ADPCM-A sample can't cross a 1 MB boundary of the V ROM; `.adpcm_a` moves one that would."
+  },
+  {
+   "title": "The security code",
+   "text": "SNK's own system ROM starts a cartridge only if its header points, at $182, to a piece of code it compares with its own copy. That code is SNK's, so necroassembler doesn't have it. The system ROM of the debugger doesn't ask for it. For a real console, `.cartridge_security \"file\"` in `.prom` puts the user's own copy (122 bytes) in the program and points the header at it."
+  },
+  {
+   "title": "What the debugger emulates",
+   "text": "necro-vm runs both models: the 68000 exact to the bus cycle, with the wait clocks of each area; the video chip by its access slots, with the sprites' lists and line buffers, the 96-sprite limit, shrinking and chains, the fix layer, the timer and both palette banks; the Z80 T-state by T-state with its banks; the YM2610 sample by sample (55556 a second on the MVS, 55944 on the AES); the memory card, and on the MVS the coins, switches, backup RAM and clock. Not emulated: the Neo Geo CD, boards with protection or bank schemes of their own (a P ROM bank is the number written), more fix tiles than 4096, more than one slot, links between cabinets, and controllers other than the pad.\n\nThe system ROM, the MVS's sound ROM, its fix tiles and the shrink table are this project's own, written from public documentation, with nothing of SNK's; the real ones can be given instead (`--system`, `--sm1`, `--sfix` and `--lo` in `necro-vm`, the same names in VS Code's launch configuration, and in the playground `aes.rom`, `mvs.rom`, `sound.rom`, `fix.rom` and `shrink.rom` in web/roms/neogeo, with \"real ROMs\" on in the Debug bar). Ours leaves out the boot animation, the service menus, the screens of HOW_TO_PLAY and CARD_ERROR, the changing of a game's settings (they are at their defaults), the bookkeeping and the saving of a game's data in backup RAM."
+  },
+  {
+   "title": "Debugger windows and breakpoints",
+   "text": "- **Video.** The picture as the beam draws it, the sprites with their chains outlined and listed, the fix map, the tiles in any palette, both palette banks. A pixel under the pointer says its layer, sprite, tile and colour.\n- **Sound.** The FM channels with their operators, the SSG, the ADPCM channels and where in the V ROM they play; a sample plays on its own. ▶ plays the selection of the timeline (Shift+drag), or what is visible, and WAV saves it (in the playground). The mix is recorded as the program runs and shows in the timeline's Audio lane.\n- **Z80.** Its registers, banks, disassembly, and the bytes between it and the 68000.\n- **System.** The latch, the watchdog, the MVS's switches and clock, the system ROM's variables by name, and the memory card, which goes in, comes out and loads from a file.\n\nThe model, the region and the DIP switches are chosen in the Debug bar, or in VS Code's launch configuration.\n\n| Breakpoint | Stops when |\n|---|---|\n| `pc:000200`, `rom:100200` | The 68000 instruction there retires, by its address, or by its place in the P ROM |\n| `read:100000-1000FF`, `write:100010` | A 68000 bus cycle reads or writes a byte in the range |\n| `irq:1` to `irq:3` | The 68000 takes the vertical blank's, the timer's or the reset's interrupt |\n| `exception` | It takes a bus or address error, an illegal instruction, a division by zero... |\n| `unmapped` | An access nothing answers (on from the start) |\n| `vram:8200-83FF` | A video RAM word in the range is written |\n| `vramfast` | A video RAM access comes too soon after another (on from the start) |\n| `lspcreg:06` | A register of the video chip is written, by its offset from $3C0000 |\n| `spriteoverflow` | A line of the picture has more than 96 sprites |\n| `timer`, `bank`, `latch:SHADOW` | The timer gets to zero, a P ROM bank is chosen, the latch's register is written |\n| `watchdog` | The watchdog resets the machine (on from the start) |\n| `bios:SYSTEM_IO` | A call of the system ROM starts |\n| `z80pc:0066`, `z80read:F800-FFFF`, `z80write:F800` | The Z80 instruction there retires; the Z80 reads or writes there |\n| `z80bank`, `nmi` | The Z80 chooses a bank, takes a command's NMI |\n| `soundcmd`, `soundcmd:03`, `reply` | The 68000 sends a command, or that one; the Z80 replies |\n| `fmkey`, `fmkey:2` | An FM channel, or that one (1-4), is keyed on |\n| `adpcma`, `adpcma:6`, `adpcmb` | An ADPCM-A channel (1-6) or ADPCM-B starts |\n| `sampleend`, `sampleend:7` | An ADPCM channel's sample ends (7: ADPCM-B's) |\n| `ymreg:028` | A YM2610 register is written: its half, 0 or 1, and its number |"
+  },
+  {
+   "title": "Estimates",
+   "text": "What no public document gives is marked ESTIMATE in crates/necro-vm/src/neogeo and crates/necro-vm/src/chips, with the reason for the value chosen:\n\n- **68000**: the cartridge's wait clocks, which each board chooses (none in the first MB, one in the banks); the interrupt acknowledge's; what the AES reads where only the MVS has a chip ($FF); the card's upper bytes ($FF).\n- **Watchdog**: its length, 3,244,030 master clocks, a figure the wiki marks unverified.\n- **Video**: the clocks an access waits before a slot takes it; a write lost under one that comes too soon; the moment of the vertical blank's interrupt; the sprites' lists going on in the blank; the shrink table's rule beyond the one line documented; a shrunk sprite where its two halves meet.\n- **Sound**: how long the busy flag lasts (32 of the chip's cycles, as MAME answers); the parts' levels in the mix, taken from MAME's recordings; the filter that takes the constant part away (2 Hz); ADPCM-B's rounding and starting it again while it plays; ADPCM-A volumes past the quietest being silent; and the FM core's, which are the Mega Drive's."
+  },
+  {
+   "title": "Checked against MAME and Geolith",
+   "text": "MAME 0.276 and Geolith 0.5.1 are the references: every program in tests/vm/neogeo and examples/neogeo is compared with them on both models, on the same system ROM (ours): `python3 tools/vm/compare.py --target neogeo --model mvs --picture --wav program.s` compares the 68000's instructions, the memories, the picture's pixels and the sound with MAME's, and with `--ref geolith` the memories, the picture and the sound with Geolith's. Geolith draws with code of its own, but its FM is the same author's as MAME's, so about that it is no second opinion. The differences known from MAME are these:\n\n- MAME runs the AES from the MVS's 24 MHz clock; here it has its own, 24.167829 MHz, so everything in it is 0.7% faster, pitches too.\n- The two bytes of an SSG period go to the chip one after the other. When the period they make in between is short and the count is past it, the tone flips once more. Here each write counts from its own moment; MAME and Geolith take the SSG's writes once a sample (18 us), so they can miss a shorter period, and the tone's phase against the other channels' differs from there on, as in examples/neogeo/music.s on the MVS. With the writes held back to the next sample, as an experiment, the tones agree with Geolith's and come much closer to MAME's. No document says which the chip does.\n- The YM2610's timers count on its samples here, so a wait depends a little on where in a sample it starts; MAME's doesn't. In exchange a timer B wait of MAME's is now and then a count (16 samples) longer: in examples/neogeo/fm.s on the MVS the tune then comes 0.3 ms later against its chords, each voice alone being the same.\n- The registers only the MVS has read $FF on the AES here, 0 in MAME.\n- MAME stops making the sprites' lists ($8600-$86FF) in the vertical blank.\n- MAME's clock chip has a first second of under 2 ms after the time is set; the chip's data sheet restarts it whole.\n- MAME doesn't time video RAM by slots: that part rests on the documentation alone.\n- The stacks, and a counter or two, depend on the instruction an interrupt comes at, or on the moment the memories are taken.\n\nAnd from Geolith, which MAME and this machine agree against:\n\n- It writes a byte to one half of a palette word, not to both.\n- REG_SOUND doesn't repeat up to $33FFFE, nor the Z80's bank ports at other addresses, nor the fast video RAM past $87FF. Those three test programs and the palette's end at that check, so what they test after it has MAME alone.\n- The vertical blank's interrupt comes on the raster counter's line $1F1, not $1F0, and a line is drawn whole: a colour changed by the timer's interrupt shows a line later.\n- It keeps no lists of the lines' sprites ($8600-$86FF)."
+  }
+ ],
+ "cpus": [
+  {
+   "cpu": "68000",
+   "role": "main CPU",
+   "clock": "12.0839 MHz (AES), 12 MHz (MVS)."
+  },
+  {
+   "cpu": "z80",
+   "role": "sound CPU",
+   "clock": "4.028 MHz (AES), 4 MHz (MVS). Its memory has no wait states."
+  }
+ ],
+ "sources": [
+  "NeoGeo Development Wiki: *68k memory map*, *Memory mapped registers*, *VRAM*, *Sprites*, *Rendering logic*, *Display timing*, *Timer interrupt*, *Z80*, *YM2610*, *BIOS calls*, *68k program header* and others: https://wiki.neogeodev.org/",
+  "SNK, *Neo-Geo Hardware Specification* (1989-1991)",
+  "Yamaha, *YM2608 (OPNA) Application Manual* and *YM2610* data sheet",
+  "NEC, *uPD4990A* data sheet",
+  "The `.neo` file: TerraOnion's *NeoSD* file format",
+  "Behaviour no document gives: MAME 0.276 and Geolith 0.5.1, run as black boxes"
+ ]
+}

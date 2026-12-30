@@ -14,7 +14,33 @@ const SMS_PAD2 = {
   layout: [["Up", "↑", "I"], ["Left", "←", "J"], ["Down", "↓", "K"], ["Right", "→", "L"], ["1", "1", "N"], ["2", "2", "M"]],
 };
 
+// the Neo Geo's pads: 10 bits, as crates/necro-vm/src/neogeo/io.rs takes them on ports 0 and 1
+const NEOGEO_PAD = {
+  buttons: ["Up", "Down", "Left", "Right", "A", "B", "C", "D", "Start", "Select"],
+  keys: { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
+    KeyZ: "A", KeyX: "B", KeyC: "C", KeyV: "D", Enter: "Start", Backspace: "Select" },
+  gamepad: ["A", "B", "C", "D", null, null, null, null, "Select", "Start", null, null, "Up", "Down", "Left", "Right"],
+  never: [],
+  layout: [["Up", "↑", "↑"], ["Left", "←", "←"], ["Down", "↓", "↓"], ["Right", "→", "→"],
+    ["A", "A", "Z"], ["B", "B", "X"], ["C", "C", "C"], ["D", "D", "V"], ["Select", "SELECT", "⌫"], ["Start", "START", "Enter"]],
+  pad2: {
+    port: 1, mask: 0x3FF,
+    keys: { KeyI: "Up", KeyK: "Down", KeyJ: "Left", KeyL: "Right", KeyN: "A", KeyM: "B", Comma: "C", Period: "D", KeyP: "Start", KeyO: "Select" },
+    layout: [["Up", "↑", "I"], ["Left", "←", "J"], ["Down", "↓", "K"], ["Right", "→", "L"],
+      ["A", "A", "N"], ["B", "B", "M"], ["C", "C", ","], ["D", "D", "."], ["Select", "SELECT", "O"], ["Start", "START", "P"]],
+  },
+};
+
 export const PADS = {
+  neogeo: NEOGEO_PAD,
+  // on the MVS, the cabinet's coins and buttons too: port 2's 6 bits, pressed only while held
+  neogeomvs: {
+    ...NEOGEO_PAD,
+    switches: {
+      port: 2,
+      list: [["Coin 1", 1, true], ["Coin 2", 2, true], ["Coin 3", 4, true], ["Coin 4", 8, true], ["Service", 16, true], ["Test", 32, true]],
+    },
+  },
   // the PlayStation's digital pad: 16 bits in the order the pad sends them
   psx: {
     buttons: ["Select", "L3", "R3", "Start", "Up", "Right", "Down", "Left",

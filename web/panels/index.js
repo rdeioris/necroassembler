@@ -21,6 +21,10 @@ import smsVdp from "./sms-vdp.js";
 import smsSound from "./sms-sound.js";
 import { z80Window } from "./z80.js";
 import { SMS } from "../sms-view.js";
+import neogeoLspc from "./neogeo-lspc.js";
+import neogeoSound from "./neogeo-sound.js";
+import neogeoSystem from "./neogeo-system.js";
+import { NEOGEO } from "../neogeo-view.js";
 import nesPpu from "./nes-ppu.js";
 import nesApu from "./nes-apu.js";
 import a26Tia from "./a26-tia.js";
@@ -36,7 +40,9 @@ import reference from "./reference.js";
 
 /** The Master System's Z80 window: its Z80 at `cpu`, `pc:` and `step` breakpoints. */
 const smsZ80 = z80Window({ ...SMS.z80View, breakMenu: SMS.breakMenu });
+/** The Neo Geo's: its Z80 at `z80`, `z80pc:` and `z80step` breakpoints. */
+const neogeoZ80 = z80Window({ ...NEOGEO.z80View, breakMenu: NEOGEO.breakMenu });
 
 export const PANELS = Object.fromEntries(
-  [editor, output, registers, memory, stop, find, timeline, pad, psxGpu, psxGte, psxSpu, mdVdp, mdZ80, mdSound, amigaChipset, amigaPaula, smsVdp, smsZ80, smsSound, nesPpu, nesApu, a26Tia, a26Audio, apple2Video, apple2Speaker, keyboard, c64Vic, c64Sid, c64Cia, tool, reference].map((p) => [p.kind, p]),
+  [editor, output, registers, memory, stop, find, timeline, pad, psxGpu, psxGte, psxSpu, mdVdp, mdZ80, mdSound, amigaChipset, amigaPaula, smsVdp, smsZ80, smsSound, neogeoLspc, neogeoZ80, neogeoSound, neogeoSystem, nesPpu, nesApu, a26Tia, a26Audio, apple2Video, apple2Speaker, keyboard, c64Vic, c64Sid, c64Cia, tool, reference].map((p) => [p.kind, p]),
 );

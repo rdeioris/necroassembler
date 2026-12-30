@@ -48,32 +48,34 @@ in your settings, and set the target:
 
 ## Debugging
 
-Press F5 on a PlayStation, Mega Drive, Master System, Game Gear, NES, Atari 2600, Apple II+ or
-Commodore 64 source to debug it in the necro-vm, with VS Code's own debugger and no emulator
+Press F5 on a PlayStation, Mega Drive, Neo Geo, Master System, Game Gear, NES, Atari 2600, Apple II+
+or Commodore 64 source to debug it in the necro-vm, with VS Code's own debugger and no emulator
 needed. The file is built first; a failed build shows in Problems and doesn't start. The machine is
 the target's, chosen as for a build (`game.sms.s` is a Master System program, a plain `.s` in the
 6502 language a NES program), or the launch configuration's `"target"`. The Apple II and the C64
 boot through small built-in ROMs, so a program needs no system ROM: an Apple II binary runs from
-its load address, a C64 PRG through its `.basic_sys` line.
+its load address, a C64 PRG through its `.basic_sys` line. So does the Neo Geo, whose built-in
+system ROM starts the cartridge and answers its calls.
 
 * Gutter breakpoints work in every necro language. A breakpoint stops once its line's instruction
   has run. On the Master System a line in the cartridge stops only when its own bank runs it, as
   code of several banks may share an address; a line assembled for RAM ($C000 and up) stops at
-  its address.
+  its address. The Neo Geo's P ROM banks and code in work RAM are told apart the same way.
 * Step Over runs a call through: on the PlayStation a `jal` and its delay slot, on the Mega Drive
-  a `bsr` or `jsr`, on the Master System a `CALL` or `RST`, on the 6502 machines a `JSR`, to the
+  and the Neo Geo a `bsr` or `jsr`, on the Master System a `CALL` or `RST`, on the 6502 machines a `JSR`, to the
   instruction after it; a branch to itself (`bra.s *`) is one step. Step Out runs to `$ra` on the
-  PlayStation, and elsewhere until the function's return (`rts`, `rtr`, `rte` on the Mega Drive,
+  PlayStation, and elsewhere until the function's return (`rts`, `rtr`, `rte` on the 68000,
   `RET`, `RETI`, `RETN` on the Master System, `RTS` or `RTI` on the 6502) has run, recursion
   included, and the instruction after the call. Both run like Continue: Pause stops them.
 * Step Back and Reverse Continue go backwards through the timeline.
-* The Call Stack shows the PlayStation's pipeline, WB first; on the Mega Drive the instruction
+* The Call Stack shows the PlayStation's pipeline, WB first; on the 68000 machines the instruction
   that has run, the one running and the one prefetched; on the Master System the Z80 instruction
   that has run and the one running; on the 6502 machines the instruction that has run, the one
   running and the next one (or the RESET, NMI or IRQ sequence).
 * The Variables view shows the PlayStation's CPU, COP0, GTE, interrupts and DMA, timers, GPU and
   SPU; the Mega Drive's 68000, its status (the beam, the bus owner, the interrupt level, TMSS),
-  VDP, Z80, YM2612, PSG and pad; the Master System's Z80, mapper (with port $3E), VDP, PSG, YM2413
+  VDP, Z80, YM2612, PSG and pad; the Neo Geo's 68000, cartridge, latch, interrupts, video chip,
+  Z80, YM2610, pads, cabinet, memory card and clock; the Master System's Z80, mapper (with port $3E), VDP, PSG, YM2413
   (with port $F2), pads (with port $3F) and status (the options, the beam, the audio rate). On the
   6502 machines, the 6502 and the beam, then the NES's PPU, APU and pads; the 2600's TIA, its
   audio, the RIOT and the joystick and switches; the Apple II's video, speaker and keyboard; the
@@ -82,6 +84,9 @@ its load address, a C64 PRG through its `.basic_sys` line.
   on, voice end, a full GPU FIFO, or an interrupt by number; on the Mega Drive on unmapped
   accesses, the VDP used while TMSS is locked, an interrupt level, a VDP register write, a VDP DMA,
   a Z80 address, a Z80 interrupt, the Z80's bank window, a YM2612 key on or timer overflow; on the
+  Neo Geo on unmapped accesses, a VRAM access sooner than the chip allows, sprites dropped from a
+  line, the timer, a video register, a P ROM bank, a system ROM call, the watchdog, a Z80 address,
+  the NMI, a sound command or reply, an FM key on, an ADPCM sample's start or end; on the
   Master System on unmapped accesses, a VDP access lost to the slots, an interrupt or the NMI, a VDP
   interrupt or register write, a mapper write, a YM2413 key on, or a memory or port range read or
   written. The 6502 machines have their chips' own: the NES's IRQ, NMI, vblank, sprite 0, OAM DMA,
@@ -98,6 +103,10 @@ its load address, a C64 PRG through its `.basic_sys` line.
   what the ROM header's region code (`.cartridge_region`) asks for: 3 a Japanese Master System with
   the FM unit, 4 an export Master System II, 5 to 7 a Game Gear; without a header an export Master
   System II, NTSC, without FM. A Game Gear with PAL or the FM unit is refused with the reason.
+* On the Neo Geo, `"model"` (`aes`, the home console; `mvs`, the arcade board), `"region"` (`japan`,
+  `us`, `europe`) and, on the MVS, `"dips"` (the DIP switches that are on, a byte) choose the
+  machine; left out, a US AES. The paths of a real board's ROMs, `"system"`, `"sm1"`, `"sfix"` and
+  `"lo"`, replace the built-in ones.
 * `"bios"` in a launch configuration takes the path of a BIOS ROM to boot through; the program
   stops when it is side-loaded. `"bios": "openbios"` works only in a build of the extension made
   after building OpenBIOS with `tools/bios/build-openbios.sh`; the published VSIX does not carry it.
@@ -106,7 +115,7 @@ its load address, a C64 PRG through its `.basic_sys` line.
   for the C64) and it boots as the real machine does.
 * The status bar shows the cycle, frame, scanline and the cycles since the last stop.
 
-Other editors can run `node dap/necro-dap.mjs --target psx` (or `genesis`, `sms`, `nes`,
+Other editors can run `node dap/necro-dap.mjs --target psx` (or `genesis`, `neogeo`, `sms`, `nes`,
 `atari2600`, `apple2`, `c64`) as a debug adapter. A target the debugger does not describe yet
 answers the launch with an error.
 
@@ -127,6 +136,16 @@ second while the program runs:
   window access.
 * **Sound** (Mega Drive): the YM2612's channels, operators, LFO, timers and DAC, and the PSG; the
   playback is the SPU's, at 53,267 Hz, and "break on" stops on a key on or a timer overflow.
+* **Video** (Neo Geo): the picture or the whole frame, the sprites outlined with their chains and
+  tiles, the fix map, the sprite and fix tiles and the palettes; hovering says what is under the
+  pointer, with the video chip's registers and lists under it.
+* **Z80** (Neo Geo): its registers, M ROM banks and mailbox with the 68000, and a disassembly
+  around its PC, with breakpoints as on the Mega Drive.
+* **Sound** (Neo Geo): the YM2610's four FM channels, the SSG and the ADPCM channels; a sample of
+  the V ROM plays on its own, and the playback is at the model's rate (55,944 Hz, 55,556 Hz on the
+  MVS).
+* **System** (Neo Geo): the latch, the cartridge, the watchdog, the MVS's switches, lamps and
+  clock, the system ROM's variables, and the memory card, put in blank or from a file, or taken out.
 * **VDP** (Master System, Game Gear): the picture with its borders or cropped (the Game Gear's
   window outlined), the name table with the scroll window, the sprites, the 512 tiles and CRAM, or
   a TMS9918 mode's tables, with each pixel's source on hover and the registers decoded; "break on"
@@ -158,7 +177,9 @@ second while the program runs:
   go of it from the cursor on. What the pad does is recorded on the timeline. The keys are the
   playground's: the arrows, Z X A S (Cross, Circle, Square, Triangle), Q W E R (L1, R1, L2, R2),
   Enter (Start) and Backspace (Select); on the Mega Drive the arrows, Z X C (A, B, C) and Enter
-  (Start); on the Master System the arrows, Z X (1, 2), Enter (Pause) and, on the first one
+  (Start); on the Neo Geo the arrows, Z X C V (A, B, C, D), Enter (Start) and Backspace (Select),
+  with Pad 2 on I J K L, N M , . and P O, and the MVS's coins, service and test buttons under them;
+  on the Master System the arrows, Z X (1, 2), Enter (Pause) and, on the first one
   (sms1), Backspace (Reset), with **Pad 2** on I J K L and N M and the second gamepad; on the Game
   Gear Enter is Start; on the NES the arrows, Z X (A, B), Enter (Start) and Shift (Select); the
   2600's joystick is the arrows and Space (fire), the C64's in port 2 the arrows and Ctrl (fire).

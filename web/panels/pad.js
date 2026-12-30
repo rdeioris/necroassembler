@@ -1,5 +1,6 @@
 // Port 1's pad (web/pad.js knows the PlayStation's, the Mega Drive's, the Amiga's joystick in port
-// 2, the Master System's with the console's Pause and Reset, the Game Gear's with Start, the NES's
+// 2, the Master System's with the console's Pause and Reset, the Game Gear's with Start, the Neo Geo's
+// with the arcade cabinet's coins and buttons, the NES's
 // and the 2600's joystick): while running, the keys, a gamepad or a click held on a button press
 // it; paused, a click holds or lets go of a button from the cursor on. A machine with a second pad
 // (the Master System) shows it under the first, on its own keys and the second gamepad. The tab is
@@ -14,7 +15,7 @@ export default {
   kind: "pad",
   title: "Pad 1",
   multi: false,
-  modes: ["psx", "md", "amiga", "sms", "nes", "a26", "c64"],
+  modes: ["psx", "md", "amiga", "sms", "neogeo", "nes", "a26", "c64"],
   mount(root, ctx) {
     root.classList.add("dbg-panel");
     const first = ctx.session();

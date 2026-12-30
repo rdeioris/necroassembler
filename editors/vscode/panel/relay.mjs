@@ -75,7 +75,9 @@ export class MachineRelay {
     }
     if (!msg || this.ended) return;
     if (msg.type === "want") {
-      this.want = { views: msg.views || [], timeline: msg.timeline || null };
+      // a want that replaces one not sent yet keeps its ranges: the panel asks for each once
+      const ranges = [...(this.want?.ranges ?? []), ...(Array.isArray(msg.ranges) ? msg.ranges : [])];
+      this.want = { views: msg.views || [], timeline: msg.timeline || null, ...(ranges.length ? { ranges } : {}) };
       // a wheel or a drag sends one a frame: while running they wait for the next throttled refresh
       if (this.running) this._throttled();
       else this.refresh();
@@ -86,6 +88,8 @@ export class MachineRelay {
       this._call("setButtons", { buttons: msg.buttons, ...(Array.isArray(msg.ports) ? { ports: msg.ports } : {}) }).then(() => { if (!this.running) this.refresh(); }, () => {});
     } else if (msg.type === "input") {
       this._call("setInput", { port: msg.port, value: msg.value }).then(() => { if (!this.running) this.refresh(); }, () => {});
+    } else if (msg.type === "inputs") {
+      this._call("setInputs", { list: msg.list || [] }).then(() => { if (!this.running) this.refresh(); }, () => {});
     } else if (msg.type === "keys") {
       this._call("typeKeys", { list: msg.list || [] }).catch(() => {});
     } else if (msg.type === "breakpoints") {
@@ -161,8 +165,14 @@ export class MachineRelay {
     // whether it ran when asked: a snapshot taken mid-run that lands after a stop isn't paused's;
     // the stop's own refresh follows it
     const running = this.running;
-    this._call("snapshot", this.want)
-      .then((snapshot) => this._post({ type: "snapshot", snapshot, running }), () => {})
+    const want = this.want;
+    // the ROMs' ranges are asked for once
+    if (want.ranges) this.want = { views: want.views, timeline: want.timeline };
+    this._call("snapshot", want)
+      .then((snapshot) => this._post({ type: "snapshot", snapshot, running }), () => {
+        // it failed: its ranges go with the next one
+        if (want.ranges && this.want) this.want.ranges = [...want.ranges, ...(this.want.ranges ?? [])];
+      })
       .finally(() => {
         this.inFlight = false;
         if (this.again) {

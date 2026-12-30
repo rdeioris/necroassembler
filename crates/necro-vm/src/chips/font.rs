@@ -167,4 +167,18 @@ mod tests {
             assert_ne!(glyph(c), &[0; 8], "{}", c as char);
         }
     }
+
+    /// The Neo Geo assembler target puts these glyphs in a cartridge that has no fix tiles of its own: an
+    /// 8x8 tile is four columns of two pixels, from the right half's, the left pixel in the low half.
+    #[test]
+    fn the_neogeo_fix_font_is_this_one() {
+        let tiles = include_bytes!("../../../necroassembler/src/platform/neogeo_font.bin");
+        assert_eq!(tiles.len(), 128 * 32);
+        for (c, tile) in tiles.chunks(32).enumerate() {
+            for (n, byte) in tile.iter().enumerate() {
+                let (left, row) = ([4, 6, 0, 2][n / 8], FONT8X8_BASIC[c][n % 8]);
+                assert_eq!(*byte, (row >> left & 1) | (row >> (left + 1) & 1) << 4, "{c:#x}, byte {n}");
+            }
+        }
+    }
 }

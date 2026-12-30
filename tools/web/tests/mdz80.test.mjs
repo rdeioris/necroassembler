@@ -230,7 +230,8 @@ test("md z80 window: the menu's checkboxes", () => {
 
 // the real thing
 function md() {
-  const r = check("genesis", readFileSync(join(root, "examples/genesis/z80.s"), "utf8"));
+  const r = check("genesis", readFileSync(join(root, "examples/genesis/z80.s"), "utf8"),
+    { "z80_sound.s": readFileSync(join(root, "examples/genesis/z80_sound.s"), "utf8") });
   const events = [], frames = [];
   const s = createSession({
     Debugger: necro.Debugger, target: "genesis", exe: r.bytes, listing: r.listing, desc: MD,

@@ -50,6 +50,18 @@ function unpacked(bytes, bpp, lowFirst) {
   return px;
 }
 
+// the Neo Geo's fix tiles: a byte holds two pixels of a row, the left one low; the columns' pairs in the order
+// 4-5, 6-7, 0-1, 2-3
+const FIX_PAIRS = [16, 24, 0, 8];
+function fixTile(pixels) {
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 64; i++) out[FIX_PAIRS[(i & 7) >> 1] + (i >> 3)] |= (pixels[i] & 15) << (i & 1 ? 4 : 0);
+  return out;
+}
+function unfixTile(bytes) {
+  return Uint8Array.from({ length: 64 }, (_, i) => ((bytes[FIX_PAIRS[(i & 7) >> 1] + (i >> 3)] || 0) >> (i & 1 ? 4 : 0)) & 15);
+}
+
 /**
  * The tile formats: bpp (bits a pixel), bytes (a tile), encode(pixels) -> bytes,
  * decode(bytes) -> pixels.
@@ -63,6 +75,7 @@ export const TILE_FORMATS = {
   mode7: { name: "SNES mode 7 (8bpp, linear)", bpp: 8, bytes: 64, encode: (p) => packed(p, 8), decode: (b) => unpacked(b, 8) },
   sms4:  { name: "Master System 4bpp", bpp: 4, bytes: 32, encode: (p) => planar(p, 4, (pl, y) => y * 4 + pl), decode: (b) => unplanar(b, 4, (pl, y) => y * 4 + pl) },
   gen4:  { name: "Mega Drive 4bpp", bpp: 4, bytes: 32, encode: (p) => packed(p, 4, false), decode: (b) => unpacked(b, 4, false) },
+  neofix: { name: "Neo Geo fix tile 4bpp", bpp: 4, bytes: 32, encode: fixTile, decode: unfixTile },
   gba4:  { name: "GBA 4bpp", bpp: 4, bytes: 32, encode: (p) => packed(p, 4, true), decode: (b) => unpacked(b, 4, true) },
   gba8:  { name: "GBA 8bpp", bpp: 8, bytes: 64, encode: (p) => packed(p, 8), decode: (b) => unpacked(b, 8) },
   sat4:  { name: "Saturn 4bpp cell", bpp: 4, bytes: 32, encode: (p) => packed(p, 4, false), decode: (b) => unpacked(b, 4, false) },

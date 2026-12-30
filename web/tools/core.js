@@ -22,7 +22,7 @@ export const TARGETS = {
   spc700: ["ca65", "spc700", null],
   z80: ["z80", "z80", null], sms: ["z80", "z80", "sms"],
   lr35902: ["z80", "lr35902", null], gameboy: ["z80", "lr35902", "gameboy"],
-  "68000": ["m68k", "68000", null], genesis: ["m68k", "68000", "genesis"], amiga: ["m68k", "68000", "amiga"],
+  "68000": ["m68k", "68000", null], genesis: ["m68k", "68000", "genesis"], neogeo: ["m68k", "68000", "neogeo"], amiga: ["m68k", "68000", "amiga"],
   arm: ["arm", "arm", null], thumb: ["arm", "thumb", null], gba: ["arm", "arm", "gba"],
   mips: ["mips", "mips", null], psx: ["mips", "mips", "psx"],
   ppc: ["ppc", "ppc", null], gamecube: ["ppc", "ppc", "gamecube"],

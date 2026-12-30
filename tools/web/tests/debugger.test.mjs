@@ -146,6 +146,12 @@ test("debugger view: helpers", () => {
   const sms = { lineBreak: "rom", lineBreakRomBelow: 0xc000 };
   const ram = [...banked, { file: "main.s", line: 9, address: 0xc010, offset: 0x200, length: 2 }];
   assertEqual([...lineBreakpoints(ram, sms)], [[3, "rom:008000"], [7, "rom:01C000"], [9, "pc:0000C010"]], "code run from RAM is pc: its address");
+  const neogeo = { lineBreak: "rom", lineBreakRam: [0x100000, 0x200000] };
+  const banks = [[1, 0x200, 0x200], [2, 0x100100, 0x300], [3, 0x200000, 0x100000], [4, 0x200000, 0x200000]]
+    .map(([line, address, offset]) => ({ file: "main.s", line, address, offset, length: 2 }));
+  assertEqual([...lineBreakpoints(banks, neogeo)], [[1, "rom:000200"], [2, "pc:00100100"], [3, "rom:100000"], [4, "rom:200000"]], "RAM below the banks");
+  const z80 = [{ file: "main.s", line: 5, address: 0x38, offset: 0x238, length: 2, cpu: "z80" }];
+  assertEqual([lineBreakpoints(z80).size, lineAddresses(z80).size], [0, 0], "a line of Z80 code has no address of the main CPU's");
   assertEqual(zoom([0, 1000], 500, 0.5, 10_000), [250, 750], "zoom in around the mouse");
   assertEqual(zoom([0, 1000], 0, 2, 1500), [0, 2000], "zoom out, clamped at 0");
   assertEqual(dumpLines(0x80010000, new Uint8Array([0x41, 0x42, 0, 0xff])), ["80010000  41 42 00 ff  AB.."], "dump");

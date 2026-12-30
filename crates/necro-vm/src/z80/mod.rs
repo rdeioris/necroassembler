@@ -617,6 +617,18 @@ impl Z80 {
     }
 }
 
+/// A read in this program is an M1 opcode fetch: the next instruction's, HALT's or an NMI's idle
+/// M1, or the second M1 after a CB, DD, ED or FD prefix (DD CB and FD CB read their displacement
+/// and opcode as plain reads).
+pub fn fetches(p: Program) -> bool {
+    match p {
+        Program::Next | Program::Halted | Program::Nmi => true,
+        Program::Instr(Table::Main, op) => matches!(op, 0xCB | 0xDD | 0xED | 0xFD),
+        Program::Instr(Table::Dd | Table::Fd, op) => matches!(op, 0xDD | 0xED | 0xFD),
+        _ => false,
+    }
+}
+
 /// F's set flags by name, S first: `S Z Y H X P N C`.
 pub fn flags(f: u8) -> String {
     let names = ["S", "Z", "Y", "H", "X", "P", "N", "C"];

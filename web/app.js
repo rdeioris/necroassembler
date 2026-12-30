@@ -7,6 +7,7 @@ import { PSX, loadBios } from "./psx-view.js";
 import { MD } from "./md-view.js";
 import { AMIGA } from "./amiga-view.js";
 import { SMS, menuOptions } from "./sms-view.js";
+import { NEOGEO, DIPS, menuOptions as neogeoOptions } from "./neogeo-view.js";
 import { NES } from "./nes-view.js";
 import { A26 } from "./a26-view.js";
 import { APPLE2 } from "./apple2-view.js";
@@ -33,6 +34,7 @@ const EXAMPLES = {
   "sms": "; Sega Master System ROM (TMR SEGA header at $7FF0)\n.cartridge\n.org $0000\n    DI\n    IM 1\n    LD SP,$DFF0\nforever:\n    JR forever\n.goto $7FFF\n.db 0\n",
   "68000": "; Motorola 68000\n.org $1000\nstart:\n    lea     message(pc),a0\n    lea     $FF0000,a1\n    moveq   #5-1,d0\n.copy:\n    move.b  (a0)+,(a1)+\n    dbra    d0,.copy\n    rts\nmessage:\n    dc.b    \"NECRO\"\n    even\n",
   "genesis": "; Mega Drive / Genesis ROM: vector table, then the header at $100\n    dc.l    $00FFFE00, start\n    dcb.l   62, start\n    .cartridge\n    .cartridge_title \"NECROASSEMBLER\"\nstart:\n    move.w  #$2700,sr\n    lea     RAM,a0\n    move.w  #$1234,(a0)\nforever:\n    bra.s   forever\n",
+  "neogeo": "; Neo Geo cartridge (.neo file): HELLO on the fix layer, a backdrop that changes each frame\n    dc.l    $10F300, $C00402    ; the stack and the system ROM's start\n    dcb.l   23, fault           ; vectors 2-24\n    dc.l    vblank\n    dcb.l   38, fault\n    .cartridge start\n    .cartridge_name \"HELLO\"\nstart:\n    move.w  #$7FFF,PALETTES+2   ; palette 0, colour 1: white\n    move.w  #1,REG_VRAMMOD\n    lea     message(pc),a0\n    move.w  #FIXMAP+16*32+15,d1 ; column 16, row 15\nshow:\n    move.w  d1,REG_VRAMADDR\n    moveq   #0,d0\n    move.b  (a0)+,d0\n    beq.s   wait\n    move.w  d0,REG_VRAMRW       ; the board's font: a tile per letter\n    add.w   #32,d1              ; a column to the right\n    bra.s   show\nwait:\n    move.w  #$2000,sr           ; interrupts on\nforever:\n    move.b  d0,REG_DIPSW        ; feed the watchdog\n    bra.s   forever\nvblank:\n    move.w  #4,REG_IRQACK\n    addq.w  #1,d7\n    move.w  d7,BACKDROP\n    move.b  d0,REG_DIPSW\n    rte\nfault:\n    bra.s   fault\nmessage:\n    dc.b    \"HELLO\", 0\n    even\n",
   "amiga": "; AmigaOS executable: absolute label addresses are relocated by the loader\nstart:\n    lea     CUSTOM,a6\n    move.w  #$0F00,d0\n.flash:\n    move.w  d0,COLOR00(a6)\n    subq.w  #1,d0\n    bne.s   .flash\n    lea     message,a0\n    moveq   #0,d0\n    rts\nmessage:\n    dc.b    \"NECRO\", 0\n    even\n",
   "arm": "@ ARM7TDMI: ARM and Thumb code, GNU syntax\n    .arm\nstart:\n    ldr     r0, =0x12345678     @ literal pool\n    mov     r1, #0xff000000     @ rotated immediate\n    add     r2, r1, r0, lsr #4\n    adr     r3, thumb + 1\n    bx      r3\n    .ltorg\n\n    .thumb\nthumb:\n    mov     r0, #10\n    mov     r1, #0\n.loop:\n    add     r1, r0\n    sub     r0, #1\n    bne     .loop\n    bx      lr\n",
   "thumb": "@ Thumb (ARM7TDMI in Thumb state)\nsum:\n    push    {r4, lr}\n    mov     r4, #0\n.loop:\n    ldrb    r2, [r0]\n    add     r4, r2\n    add     r0, #1\n    sub     r1, #1\n    bne     .loop\n    mov     r0, r4\n    pop     {r4, pc}\n",
@@ -68,7 +70,7 @@ const app = {
   referenceIndex: () => (refIndex ??= fetch("reference/index.json").then((r) => (r.ok ? r.json() : null)).catch(() => null)),
 };
 // the cycle-level debugger (web/debugger.js): one session at a time, its panels in web/panels/
-const MACHINES = { psx: PSX, genesis: MD, amiga: AMIGA, sms: SMS, nes: NES, atari2600: A26, apple2: APPLE2, c64: C64 };
+const MACHINES = { psx: PSX, genesis: MD, amiga: AMIGA, sms: SMS, neogeo: NEOGEO, nes: NES, atari2600: A26, apple2: APPLE2, c64: C64 };
 let session = null;
 let bios; // OpenBIOS (web/bios), looked for the first time the PlayStation is debugged; null if missing
 // The real ROMs a machine can boot with (its description's romFiles, in web/roms: the Apple II's
@@ -99,6 +101,19 @@ function showSmsOptions() {
   $("dbgvideo").querySelector('option[value="pal"]').disabled = disabled.pal;
   $("dbgfm").disabled = disabled.fm;
   return options;
+}
+// The Neo Geo's Debug menu: the model, the region and the MVS's DIP switches, kept between runs
+let neogeoChosen = {};
+try { neogeoChosen = JSON.parse(localStorage.getItem("necro.neogeo")) ?? {}; } catch { /* never saved */ }
+$("dbgneodips").innerHTML = DIPS.map((d, i) => `<label class="t-check" title="DIP switch ${i + 1}: ${d}"><input type="checkbox" data-dip="${i}">${i + 1}</label>`).join(" ");
+/** Sets the Neo Geo's options in the Debug menu; the options to load with. */
+function showNeogeoOptions() {
+  const o = neogeoOptions(neogeoChosen);
+  $("dbgneomodel").value = o.model;
+  $("dbgneoregion").value = o.region;
+  $("dbgneodips").hidden = o.model !== "mvs";
+  for (const b of $("dbgneodips").querySelectorAll("input")) b.checked = !!((o.dips ?? 0) >> b.dataset.dip & 1);
+  return o;
 }
 function panelContext({ id, kind, state, signal, setTitle, close }) {
   return {
@@ -230,12 +245,12 @@ function cyclesOf(r) {
       linesOf.set(e.file, lines); states.set(e.file, st);
     }
     const text = linesOf.get(e.file)[e.line - 1] ?? "";
-    const cpu = states.get(e.file)[e.line - 1];
+    const cpu = e.cpu || states.get(e.file)[e.line - 1]; // a `.z80` file's lines say theirs
     const table = cpu && cycleTable?.cpus[cpu];
     let cycles = "";
     const w = table && e.length ? mnemonicOf(text, comment) : null;
     if (w) {
-      const m = matchForm(table, cpu, w.words, w.rests, r.bytes.subarray(e.offset, e.offset + e.length));
+      const m = matchForm(table, cpu, w.words, w.rests, (r.image || r.bytes).subarray(e.offset, e.offset + e.length));
       if (m) cycles = formCycles(m.form, m.word);
     }
     return { file: e.file, line: e.line, address: e.address, offset: e.offset, length: e.length, text, cycles, unit: table?.unit || "Cycles" };
@@ -249,8 +264,9 @@ function colour(text) {
 }
 
 function listing(r) {
+  const bytes = r.image || r.bytes; // the offsets are into the image, where a target has one
   const rows = lineCycles.slice(0, 5000).map((c, i) => {
-    const b = Array.from(r.bytes.subarray(c.offset, c.offset + Math.min(c.length, 6)), (x) => x.toString(16).padStart(2, "0")).join(" ") + (c.length > 6 && c.offset + 6 < r.bytes.length ? " …" : "");
+    const b = Array.from(bytes.subarray(c.offset, c.offset + Math.min(c.length, 6)), (x) => x.toString(16).padStart(2, "0")).join(" ") + (c.length > 6 && c.offset + 6 < bytes.length ? " …" : "");
     return `<span class="row" data-i="${i}"><span class="addr">${c.address.toString(16).toUpperCase().padStart(6, "0")}</span>  ${b.padEnd(19)} <span class="cyc">${esc(c.cycles).padEnd(12)}</span> ${colour(c.text)}</span>`;
   });
   if (lineCycles.length > 5000) rows.push(`<span class="addr">… ${lineCycles.length - 5000} more lines</span>`);
@@ -279,7 +295,7 @@ function setView(v) {
 }
 
 function download() {
-  const ext = { gameboy: "gb", nes: "nes", atari2600: "a26", apple2: "bin", c64: "prg", sms: "sms", genesis: "md", amiga: "exe", gba: "gba", psx: "exe", gamecube: "dol", dos: "com", snes: "sfc", saturn: "bin" }[$("target").value] || "bin";
+  const ext = { gameboy: "gb", nes: "nes", atari2600: "a26", apple2: "bin", c64: "prg", sms: "sms", neogeo: "neo", genesis: "md", amiga: "exe", gba: "gba", psx: "exe", gamecube: "dol", dos: "com", snes: "sfc", saturn: "bin" }[$("target").value] || "bin";
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([last]));
   a.download = `program.${ext}`;
@@ -339,7 +355,8 @@ async function loadExample() {
     for (const [name, path] of Object.entries(e.files || {})) {
       const f = await fetch(`examples/${path}`);
       if (!f.ok) throw new Error(`${path}: ${f.status} ${f.statusText}`);
-      files.set(name, new Uint8Array(await f.arrayBuffer()));
+      // a source it brings in (.include, .z80) stays text
+      files.set(name, /\.(s|asm|inc)$/i.test(name) ? await f.text() : new Uint8Array(await f.arrayBuffer()));
     }
     showFiles();
     if ([...$("target").options].some((o) => o.value === e.target)) $("target").value = e.target;
@@ -562,6 +579,7 @@ async function startDebugging() {
       smsChosen = {};
       options = showSmsOptions();
     }
+    if (target === "neogeo") options = { ...showNeogeoOptions(), roms: found, useRoms };
     session = createSession({
       Debugger, target, exe: lastResult.bytes, listing: lastResult.listing, desc,
       emit: (event, value) => bus.emit(event, value),
@@ -571,6 +589,7 @@ async function startDebugging() {
     });
     $("dbgbioslabel").hidden = target !== "psx";
     $("dbgsmsopts").hidden = target !== "sms";
+    $("dbgneoopts").hidden = target !== "neogeo";
     $("dbgbios").disabled = !bios;
     $("dbgbios").checked = useBios;
     $("dbgbioslabel").title = bios
@@ -654,6 +673,15 @@ for (const [id, key] of [["dbgmodel", "model"], ["dbgvideo", "video"], ["dbgregi
     session.restart(showSmsOptions());
   };
 }
+$("dbgneoopts").addEventListener("change", (e) => {
+  if (session?.target !== "neogeo") return;
+  const { dip } = e.target.dataset;
+  if (dip !== undefined) neogeoChosen.dips = ((neogeoChosen.dips ?? 0) & ~(1 << dip)) | (e.target.checked ? 1 << dip : 0);
+  else neogeoChosen[e.target.id === "dbgneomodel" ? "model" : "region"] = e.target.value;
+  localStorage.setItem("necro.neogeo", JSON.stringify(neogeoChosen));
+  const { roms: found, useRoms } = session.options;
+  session.restart({ ...showNeogeoOptions(), roms: found, useRoms });
+});
 $("dbgbios").onchange = () => {
   localStorage.setItem("necro.openbios", $("dbgbios").checked ? "1" : "0");
   session?.restart({ ...session.options, useBios: $("dbgbios").checked });

@@ -12,7 +12,7 @@ use crate::asm::{Ctx, Section, SECTION_STRIDE};
 use crate::cpu::{m68k::M68k, Cpu};
 use crate::diag::{Result, Span};
 use crate::parse::Operand;
-use crate::platform::Platform;
+use crate::platform::{Package, Platform};
 
 pub struct Amiga;
 
@@ -323,7 +323,7 @@ impl Platform for Amiga {
         true
     }
 
-    fn package(&self, sections: Vec<Section>) -> std::result::Result<(Vec<u8>, Vec<Option<usize>>), String> {
+    fn package(&self, sections: Vec<Section>) -> std::result::Result<Package, String> {
         // an empty implicit section before the first `section` directive is dropped
         let skip = usize::from(sections.len() > 1 && sections[0].name.is_empty() && sections[0].bytes.is_empty());
         if skip == 1 && sections.iter().any(|s| s.relocs.iter().any(|&(_, t)| t == 0)) {
@@ -375,7 +375,7 @@ impl Platform for Amiga {
             }
             put(&mut out, HUNK_END);
         }
-        Ok((out, placed))
+        Ok(Package { bytes: out, image: None, placed })
     }
 }
 

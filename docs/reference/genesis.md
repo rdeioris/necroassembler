@@ -222,6 +222,18 @@ A cartridge program first writes 'SEGA' to TMSS when IO_VERSION bits 3-0 are non
 
 The 68000 times apply without changes to ROM and work RAM. While the Z80 reads 68000 memory through its bank window, the 68000 is held off the bus. TAS on memory does not work: the console does not support the 68000's read-modify-write cycle, so the write is lost (it works on registers). Byte writes to Z80 RAM and I/O are fine, but VDP ports want words or longs.
 
+### Z80 code in its own file
+
+`.z80 "file"` assembles a source file of Z80 code (the syntax of `-t z80`) for the Z80's address $0000 and puts its bytes at the current place in the ROM, where the 68000 copies them from:
+
+```
+z80_code:       .z80    "z80_sound.s"
+z80_end:
+                even
+```
+
+`z80_code` and `z80_end` are 68000 addresses. The two files share one symbol table: a label of the Z80 file has its Z80 address, so the 68000 reaches it at `Z80_RAM+label`, and constants of either file work in both. The file is found as `.include` finds one, and may `.include` more Z80 source, but holds no other `.z80`. Its code can't be longer than the Z80's RAM, 8192 bytes. In a listing its lines' addresses are marked `z80:`. See examples/genesis/z80.s.
+
 ### YM2612 registers
 
 Write a register by writing its number to a port's address register and then its value to the port's data register: $A04000 and $A04001 (from the Z80, $4000 and $4001) for the global registers and channels 1-3, $A04002 and $A04003 ($4002, $4003) for channels 4-6. Wait while the status's bit 7 (busy) is set before each write.
@@ -298,7 +310,7 @@ The YM2612 takes the 68000's clock and divides it by 6; each of those cycles run
 
 ### Estimates
 
-The timings and levels no public document gives are marked ESTIMATE in crates/necro-vm/src/genesis/timing.rs, each with what was measured against MAME 0.276 and BlastEm 1.0 (with which program and on which date) and why the value was chosen; the sound's finer ones are in the module documentation of crates/necro-vm/src/genesis/sound/ym. Where MAME doesn't model a timing, BlastEm is followed. For the Z80 and the sound chips:
+The timings and levels no public document gives are marked ESTIMATE in crates/necro-vm/src/genesis/timing.rs, each with what was measured against MAME 0.276 and BlastEm 1.0 (with which program and on which date) and why the value was chosen; the sound's finer ones are in the module documentation of crates/necro-vm/src/chips/opn and genesis/sound/dac.rs. Where MAME doesn't model a timing, BlastEm is followed. For the Z80 and the sound chips:
 
 - **Z80 and the 68000's bus:** the bank window's 2 T-state wait and the 68000's 7-clock stall (`Z80_BANK_WAIT`, `M68K_BANK_STALL`), fitted to BlastEm (MAME charges nothing); the same costs at the VDP's ports, and none for a PSG write; the INT's length (`Z80_INT_MCLK`, BlastEm's; MAME takes one interrupt per INT).
 - **YM2612:** the busy flag's length (between MAME's and BlastEm's, 4 clocks either side); the status at port 1's addresses (as BlastEm; MAME reads 0); the phase of timer A's first count after a load (as MAME); the ladder's split into +4 and -3 (the references agree on the sum, 7) and whether a side a channel is panned off carries it (as MAME: no); what switching the LFO off does to its counter (both references reset it, Nemesis's hardware tests hold it); PM between the F-numbers recorded (1024 and 2047) and at FMS 1-6 (scaled in proportion); and what moves a sound by one sample or by less than one DAC level, which the recordings can't resolve (which sample a carrier's output is summed in, a write between two slots, the negative half's rounding, the 14-bit channel clamp, SL 15's level).

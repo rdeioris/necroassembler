@@ -42,12 +42,20 @@ pub const Z80_BANK: &str = "Z80 bank access";
 /// holds the 68000's bus.
 pub const Z80_VDP_PORT: &str = "Z80 VDP port access";
 
+// The Neo Geo's: the memories in the cartridge and the card slot, which can be slower than the 68000.
+/// An access to the first MB of the P ROM, on a board with a slow one.
+pub const P_ROM: &str = "P ROM";
+/// An access to the P ROM's bank at $200000.
+pub const P2_ROM: &str = "P2 ROM";
+/// An access to the memory card.
+pub const MEMORY_CARD: &str = "memory card";
+
 /// Every cause, in the order the snapshot saves them; "test" is the test bus's (`testbus`).
 #[rustfmt::skip]
 pub const CAUSES: &[&str] = &[
     BUS_GRANTED, "test", STOPPED, VPA, VDP_FIFO_FULL, VDP_READ, REFRESH,
     BITPLANE_DMA, COPPER, BLITTER, SPRITE_DMA, AUDIO_DMA, CHIP_REFRESH, DISK_DMA, E_CLOCK, CCK_START,
-    Z80_BANK, Z80_VDP_PORT,
+    Z80_BANK, Z80_VDP_PORT, P_ROM, P2_ROM, MEMORY_CARD,
 ];
 
 #[cfg(test)]

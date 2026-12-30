@@ -958,6 +958,9 @@ export function frameBudget(key, opts = {}) {
     case "genesis":
       // 68000 at 53.693175 MHz / 7; 3420 master clocks a line
       return { name: "Mega Drive (NTSC, 68000 at 7.67 MHz)", unit: "cycles", rows: rows(3420 / 7, 262, 224), notes: "With the 224-line mode. VDP DMA from 68000 memory halts the CPU." };
+    case "neogeo":
+      // 68000 at 24 MHz / 2; 1536 master clocks a line
+      return { name: "Neo Geo (68000 at 12 MHz)", unit: "cycles", rows: rows(768, 264, 224), notes: "The machine adds a wait to some ROM accesses. A write to VRAM has to come at least 12 cycles after the one before it, a read or a new address 16." };
     case "amiga":
       // PAL: 7.09379 MHz, a line is 227 colour clocks = 454 CPU cycles, 313 lines (non-interlaced)
       return { name: "Amiga (PAL, 68000 at 7.09 MHz)", unit: "cycles", rows: rows(454, 313, 288), notes: "Best case: chip RAM accesses wait for bitplane, copper and blitter DMA (with 5-6 bitplanes the CPU gets few slots during the display)." };

@@ -185,7 +185,7 @@ register({
         h("div", { class: "t-dim" }, "The output file, offset 0 on the left. Click to find what is there."),
         fileBar(map),
         section("Address space",
-          h("div", { class: "t-scroll", style: { maxHeight: "28vh" } }, table(th(map.spaces ? "Hunk" : "#", "Addresses", "Size", "In the file", "Code / data / fill"), ...segRows))),
+          h("div", { class: "t-scroll", style: { maxHeight: "28vh" } }, table(th(map.spaces ? (map.spaces[0].type === "rom" ? "ROM" : "Hunk") : "#", "Addresses", "Size", "In the file", "Code / data / fill"), ...segRows))),
         section(`Labels (${labels.length})`,
           row(field("Sort by", select([["address", "address"], ["size", "size (largest first)"], ["name", "name"]], st.sort, (v) => { st.sort = v; draw(); })),
             text(st.filter, (v) => { st.filter = v; drawSoon(); }, { placeholder: "filter" }),
@@ -325,8 +325,8 @@ register({
     }
 
     function drawBudget(min, max) {
-      const keys = ["nes", "snes", "sms", "gameboy", "genesis", "amiga", "dos", "spc700"];
-      const names = { nes: "NES", snes: "Super Nintendo", sms: "Master System", gameboy: "Game Boy", genesis: "Mega Drive", amiga: "Amiga", dos: "MS-DOS PC", spc700: "SPC700 sound CPU" };
+      const keys = ["nes", "snes", "sms", "gameboy", "genesis", "neogeo", "amiga", "dos", "spc700"];
+      const names = { nes: "NES", snes: "Super Nintendo", sms: "Master System", gameboy: "Game Boy", genesis: "Mega Drive", neogeo: "Neo Geo", amiga: "Amiga", dos: "MS-DOS PC", spc700: "SPC700 sound CPU" };
       const b = st.budget ? frameBudget(st.budget, { speed: st.speed, mhz: st.mhz }) : null;
       const controls = [field("Budget for", select([["", "(none)"], ...keys.map((k2) => [k2, names[k2]])], st.budget || "", (v) => { st.budget = v || null; drawBudget(min, max); }))];
       if (st.budget === "snes") controls.push(field("Memory speed", select([[6, "6 master clocks (FastROM, registers)"], [8, "8 (SlowROM, WRAM)"], [12, "12 (joypad registers)"]], st.speed, (v) => { st.speed = Number(v); drawBudget(min, max); })));
@@ -483,7 +483,7 @@ register({
 
 // ------------------------------------------------------------------------------ font builder
 
-const DEFAULT_TILE_FORMAT = { nes: "nes2", gameboy: "gb2", snes: "snes2", sms: "sms4", genesis: "gen4", gba: "gba4", saturn: "sat4" };
+const DEFAULT_TILE_FORMAT = { nes: "nes2", gameboy: "gb2", snes: "snes2", sms: "sms4", genesis: "gen4", neogeo: "neofix", gba: "gba4", saturn: "sat4" };
 const INK = "#e8e2d0", PAPER = "#141414";
 
 register({

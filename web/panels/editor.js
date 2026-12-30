@@ -7,7 +7,7 @@ export default {
   title: "Source",
   multi: false,
   closable: false,
-  modes: ["edit", "psx", "md", "amiga", "sms", "nes", "a26", "apple2", "c64"],
+  modes: ["edit", "psx", "md", "amiga", "sms", "neogeo", "nes", "a26", "apple2", "c64"],
   mount(root) {
     root.innerHTML = `<div id="editor"><div id="dbglines"></div><pre id="srchl" aria-hidden="true"></pre>`
       + `<textarea id="src" spellcheck="false" wrap="off" aria-label="Source"></textarea></div>`;

@@ -5,11 +5,12 @@ use std::process::ExitCode;
 use necroassembler::source::{NoFs, StdFs};
 use necroassembler::{assembler_for, targets};
 
-const USAGE: &str = "usage: necro -t <target> [-o out.bin] [-I dir] [-D NAME=VALUE] [--symbols file] [--listing file] <source.s>
+const USAGE: &str = "usage: necro -t <target> [-o out.bin] [-I dir] [-D NAME=VALUE] [--symbols file] [--listing file] [--split dir] <source.s>
        necro --targets
        necro -t <target> --lines <file>   (assemble every line on its own and print its bytes; for testing)
 
-The output defaults to the source name with a .bin extension.";
+The output defaults to the source name with a .bin extension.
+--split also writes a cartridge's ROMs, one file each, into a directory (neogeo).";
 
 struct Args {
     target: Option<String>,
@@ -19,6 +20,7 @@ struct Args {
     defines: Vec<(String, i64)>,
     symbols: Option<String>,
     listing: Option<String>,
+    split: Option<String>,
     lines: bool,
 }
 
@@ -32,7 +34,7 @@ fn parse_value(s: &str) -> Option<i64> {
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
-    let mut a = Args { target: None, output: None, input: None, includes: vec![], defines: vec![], symbols: None, listing: None, lines: false };
+    let mut a = Args { target: None, output: None, input: None, includes: vec![], defines: vec![], symbols: None, listing: None, split: None, lines: false };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut next = |name: &str| it.next().ok_or_else(|| format!("{} needs a value", name));
@@ -58,6 +60,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "--symbols" => a.symbols = Some(next(&arg)?),
             "--listing" => a.listing = Some(next(&arg)?),
+            "--split" => a.split = Some(next(&arg)?),
             "--lines" => a.lines = true,
             s if s.starts_with('-') => return Err(format!("unknown option {}", s)),
             s => {
@@ -92,6 +95,10 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     asm.defines = args.defines.clone();
+    if args.split.is_some() && !asm.platform.is_some_and(|p| p.splits()) {
+        eprintln!("necro: --split: '{}' has no ROM files to write", target);
+        return ExitCode::from(2);
+    }
     match asm.assemble_file(input) {
         Ok(out) => {
             for w in &out.warnings {
@@ -105,6 +112,17 @@ fn main() -> ExitCode {
                 eprintln!("necro: cannot write {}: {}", dest, e);
                 return ExitCode::FAILURE;
             }
+            if let Some(dir) = &args.split {
+                let files = asm.platform.map(|p| p.split(&out.bytes)).unwrap_or_default();
+                let write = || -> std::io::Result<()> {
+                    std::fs::create_dir_all(dir)?;
+                    files.iter().try_for_each(|(name, data)| std::fs::write(std::path::Path::new(dir).join(name), data))
+                };
+                if let Err(e) = write() {
+                    eprintln!("necro: cannot write into {}: {}", dir, e);
+                    return ExitCode::FAILURE;
+                }
+            }
             if let Some(path) = &args.symbols {
                 let text: String = out.symbols.iter().map(|(k, v)| format!("{:08X} {}\n", v, k)).collect();
                 if let Err(e) = std::fs::write(path, text) {
@@ -115,8 +133,12 @@ fn main() -> ExitCode {
             if let Some(path) = &args.listing {
                 let mut text = String::new();
                 for l in &out.listing {
-                    let bytes: Vec<String> = out.bytes.get(l.offset..l.offset + l.len).unwrap_or_default().iter().map(|b| format!("{:02X}", b)).collect();
-                    text.push_str(&format!("{:06X}  {:<24} {}:{}\n", l.address, bytes.join(" "), out.files[l.span.file as usize], l.span.line));
+                    let bytes: Vec<String> = out.listed().get(l.offset..l.offset + l.len).unwrap_or_default().iter().map(|b| format!("{:02X}", b)).collect();
+                    let address = match l.cpu {
+                        Some(cpu) => format!("{cpu}:{:04X}", l.address),
+                        None => format!("{:06X}", l.address),
+                    };
+                    text.push_str(&format!("{:>6}  {:<24} {}:{}\n", address, bytes.join(" "), out.files[l.span.file as usize], l.span.line));
                 }
                 if let Err(e) = std::fs::write(path, text) {
                     eprintln!("necro: cannot write {}: {}", path, e);
