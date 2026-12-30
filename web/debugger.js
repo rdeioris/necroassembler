@@ -5,20 +5,24 @@
 // window follows it through the page's bus. What a machine adds is its description (PSX in
 // web/psx-view.js, MD in web/md-view.js).
 //
-// While it runs, the pad (port 1's on the PlayStation and the Mega Drive, the Amiga's joystick in
-// port 2) follows the keys (web/pad.js), the on-screen pad and any gamepad, and the Amiga's mouse
-// follows the pointer's moves, summed into one input a run chunk; each change is recorded at the
-// cycle it reaches the machine, so going back and running again replays it.
+// While it runs, port 1's pad (the Amiga's joystick, in port 2) follows the keys (web/pad.js), the
+// on-screen pad and any gamepad (and a second pad its own keys and the second gamepad, on a machine
+// with one), and the Amiga's mouse follows the pointer's moves, summed into one input a run chunk;
+// each change is recorded at the cycle it reaches the machine, so going back and running again
+// replays it.
 
-import { padInput, heldNames, bit } from "./pad.js";
+import { padInput, heldNames, bit, portsOf, heldOf } from "./pad.js";
+import { rangeOf, playRange, audioOf } from "./audio.js";
+import { EVENTS_MAX } from "./timeline-view.js";
 
 export { EVENTS_MAX, colourOf } from "./timeline-view.js";
 
 /** Machine cycles per animation frame while running: about 15 ms of PlayStation time (33.87 MHz),
- * 65 ms of Mega Drive time (the 68000's 7.67 MHz). */
+ * 65 ms of Mega Drive time (the 68000's 7.67 MHz). A description's `runChunk` replaces it. */
 export const RUN_CHUNK = 500_000;
 
 export const hex8 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(8, "0");
+export const hex6 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(6, "0");
 /** Text made safe to put in HTML, attributes in double quotes included. */
 export const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
@@ -29,6 +33,28 @@ export function lineAddresses(listing, file = "main.s") {
   return m;
 }
 
+/** line -> the VM breakpoint on the first code on it, for one source file of assemble()'s listing:
+ * `pc:` and its address, or, when the machine's description says `"lineBreak": "rom"` (banked
+ * code: one address, different code per bank), `rom:` and its offset in the output, in at least
+ * 6 hex digits (a 16 MiB cartridge's) — but for code assembled to run at or above the
+ * description's `lineBreakRomBelow` (the Master System's RAM, $C000), which is `pc:` again.
+ * `desc` is the description, or just its `lineBreak`. */
+export function lineBreakpoints(listing, desc, file = "main.s") {
+  const m = new Map();
+  for (const e of listing || []) {
+    if (e.file !== file || !(e.length > 0) || m.has(e.line)) continue;
+    m.set(e.line, lineBreakOf(e, desc));
+  }
+  return m;
+}
+
+/** A listing entry's (`{ address, offset }`) line breakpoint, as `lineBreakpoints` says. */
+export function lineBreakOf({ address, offset }, desc) {
+  const d = desc && typeof desc === "object" ? desc : { lineBreak: desc };
+  const rom = d.lineBreak === "rom" && !(d.lineBreakRomBelow !== undefined && address >>> 0 >= d.lineBreakRomBelow);
+  return rom ? "rom:" + hex6(offset) : "pc:" + hex8(address);
+}
+
 /** The cycle range [a, b] zoomed by `factor` around cycle `at`, within [0, max]. */
 export function zoom([a, b], at, factor, max) {
   const w = Math.max(16, Math.round((b - a) * factor));
@@ -37,14 +63,18 @@ export function zoom([a, b], at, factor, max) {
   return [na, na + w];
 }
 
-/** Hex dump lines: address, bytes, ASCII. */
-export function dumpLines(base, bytes) {
+/** `v` in hex with `digits` digits at least (8: 32-bit addresses; the 6502 machines' 4), more
+ *  when it needs them. */
+export const hexAddress = (v, digits = 8) => hex8(v).slice(-Math.max(digits, (v >>> 0).toString(16).length));
+
+/** Hex dump lines: address (`digits` hex digits, as hexAddress), bytes, ASCII. */
+export function dumpLines(base, bytes, digits = 8) {
   const out = [];
   for (let i = 0; i < bytes.length; i += 16) {
     const row = Array.from(bytes.subarray(i, i + 16));
     const hex = row.map((b) => b.toString(16).padStart(2, "0")).join(" ");
     const text = row.map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : ".")).join("");
-    out.push(`${hex8(base + i)}  ${hex}  ${text}`);
+    out.push(`${hexAddress(base + i, digits)}  ${hex}  ${text}`);
   }
   return out;
 }
@@ -63,6 +93,26 @@ export function stoppedText(forward, resume) {
     : `not found back to cycle ${resume - 1} — search again to continue`;
 }
 
+/** The VM's description of `target` (`Debugger.describe`), or {} for a target without one. */
+export function described(Debugger, target) {
+  try {
+    return JSON.parse(Debugger.describe(target)) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** The widest view the timeline draws for `target`: its description's `eventsMax` (the Rust
+ *  side's EVENTS_MAX), EVENTS_MAX without one. */
+export function describedEventsMax(Debugger, target) {
+  return described(Debugger, target).eventsMax ?? EVENTS_MAX;
+}
+
+/** The `audio` entry of the VM's description of `target` (`{ cycles, rate }`), or null. */
+export function describedAudio(Debugger, target) {
+  return described(Debugger, target).audio ?? null;
+}
+
 /**
  * A debugging session of one program: the WASM Debugger, the user's breakpoints, running in
  * chunks of RUN_CHUNK cycles a frame, stepping (the steps asked for before a frame are applied
@@ -76,22 +126,53 @@ export function stoppedText(forward, resume) {
  *   "breakpoints" [[line, address]]
  *   "selection"   [from, to] or null  the timeline's selection, what ▶ plays
  *   "playback"    { from, to, cycle() } or null  the sound playing, cycle() its playhead
- * `desc` is the machine's description (PSX in psx-view.js, MD in md-view.js); `frame(fn)` calls fn
- * on the next animation frame; `gamepads()` lists the connected gamepads.
+ * The audio is played as the VM's description of the machine says (`Debugger.describe`'s
+ * `audio`: cycles per sample and rate), at the state's `audiorate` when it has one, through
+ * web/audio.js.
+ * `desc` is the machine's description (PSX in psx-view.js, MD in md-view.js, SMS in sms-view.js,
+ * NES in nes-view.js; `desc.padOf(s)`, when it has one, reads port 1's buttons from a state whose
+ * `pad` isn't them; `desc.padKind(state)`, when it has one, names web/pad.js's table for the
+ * machine loaded, the Game Gear's or the Master System's; `desc.runChunk`, when it has one, is the
+ * cycles a frame while running, RUN_CHUNK otherwise; `desc.keyOf(e, down)`, on a machine with a
+ * keyboard, the inputs a key event types, which typeKeys sends);
+ * `frame(fn)` calls fn on the next animation frame; `gamepads()` lists the connected gamepads.
  */
 export function createSession({ Debugger, target, exe, listing, desc, emit, frame, gamepads = () => [], options = {} }) {
   // the listing at the addresses the CPU sees (an Amiga program's hunks are where the ROM put them)
   const runtime = Debugger.listing(target, exe, listing);
   const lineAddr = lineAddresses(runtime);
-  const padPort = desc.padPort ?? 0;
+  // a line's breakpoint: `pc:` its address, or `rom:` its offset for banked code (`lineBreak`)
+  const lineBreak = lineBreakpoints(runtime, described(Debugger, target));
   const breakpoints = new Map(); // line -> address
   const lanes = Debugger.lanes(target);
-  const pad = padInput(target);
+  /** `{ cycles, rate }`: the description's audio log, cycles per stereo sample and rate; null
+   *  without one (or the view's own `desc.audio`, for a machine the VM doesn't describe yet: the
+   *  Amiga). The run's (`sampling`) takes the state's `audiorate` over this rate. */
+  const descAudio = describedAudio(Debugger, target) ?? desc.audio ?? null;
+  const sampling = () => audioOf(descAudio, prev);
+  const eventsMax = describedEventsMax(Debugger, target);
+  let pad = padInput(target);
+  // pad 1's (or pad 2's) buttons in a state: where the description says they are, or its `pad`
+  const padOf = (s, which = 1) => (which === 1 && desc.padOf ? desc.padOf(s) : heldOf(s.pad, pad.kind, which));
+  const runChunk = desc.runChunk ?? RUN_CHUNK;
+  // what setInput sent paused, by port: { cycle, value }, shown until the cursor moves
+  const inputAt = new Map();
+  // the typed keys' inputs ([port, value]) waiting for their frame: one a frame, so each reaches
+  // the machine on a cycle of its own (an input replaces those after it on its port and cycle).
+  // Stopping keeps them: a key let go then reaches the machine when it runs again.
+  const typed = [];
+  // the keys down while running, by KeyboardEvent.code: "pad", or (a key typed to the machine's
+  // keyboard) the inputs that let it go. A key goes back up where it went down.
+  const keysDown = new Map();
   const queued = [];
   let dbg = null, running = false, prev = null, tempLine = null, lastSearch = null, padAt = null;
-  let extra = [], view = [0, 20_000], opts = options, lastHeld = 0, framePending = false;
+  // what was last sent to each input port while running
+  let lastSent = new Map();
+  // the breakpoints windows add (the SPU's boxes, the Z80's lines...), by window
+  const extra = new Map();
+  let view = [0, 20_000], opts = options, framePending = false;
   // the timeline's selection [from, to] (cycles) or null, and the sound playing ({ from, to,
-  // cycle() } from the SPU window, cycle() the playhead or null once it ended) or null
+  // cycle() } from play(), cycle() the playhead or null once it ended) or null
   let selection = null, playback = null;
   // which run a frame's tick belongs to: run, stop, a restart and close each start a new one, so
   // a tick of a run that ended (run, stop and run again before a frame) does nothing
@@ -113,8 +194,8 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
 
   function applyBreakpoints() {
     if (!dbg) return;
-    const list = [...desc.alwaysBreak, ...extra, ...[...breakpoints.values()].map((a) => "pc:" + hex8(a))];
-    if (tempLine !== null && lineAddr.has(tempLine)) list.push("pc:" + hex8(lineAddr.get(tempLine)));
+    const list = [...desc.alwaysBreak, ...[...extra.values()].flat(), ...[...breakpoints.keys()].map((l) => lineBreak.get(l))];
+    if (tempLine !== null && lineBreak.has(tempLine)) list.push(lineBreak.get(tempLine));
     dbg.set_breakpoints(list);
   }
 
@@ -138,6 +219,9 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     lastSearch = null;
     padAt = null;
     clearMouse();
+    inputAt.clear();
+    typed.length = 0;
+    keysDown.clear();
     dbg?.free();
     dbg = null;
     prev = null; // a load that fails leaves nothing of the program before
@@ -149,6 +233,8 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     applyBreakpoints();
     message(desc.startMessage(opts));
     refresh();
+    const kind = desc.padKind?.(prev) ?? target;
+    if (kind !== pad.kind) pad = padInput(kind);
   }
 
   function restart(newOptions = opts) {
@@ -174,14 +260,21 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     });
   }
 
+  // What the pads hold, as the machine's input ports take it: [[port, value]].
+  const padPorts = () => {
+    const gps = gamepads();
+    return portsOf(pad.held(gps), pad.held2(gps), pad.kind);
+  };
+
   // While running, port 1's buttons follow the keys, the on-screen pad and any gamepad: a change
   // in what they hold is sent, so a run from an earlier cycle replays what was recorded until
   // something is pressed or let go.
   function sendPad() {
-    const held = pad.held(gamepads());
-    if (held === lastHeld) return;
-    lastHeld = held;
-    dbg.input(padPort, held);
+    for (const [port, v] of padPorts()) {
+      if (lastSent.get(port) === v) continue;
+      lastSent.set(port, v);
+      dbg.input(port, v);
+    }
   }
 
   const clamp = (v) => Math.max(-127, Math.min(127, v));
@@ -223,7 +316,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
 
   function run() {
     if (running || !dbg) return;
-    lastHeld = pad.held(gamepads());
+    lastSent = new Map(padPorts());
     // the mouse's buttons where the run starts (set at the cursor, or as the machine holds them),
     // so a run sends them only when they change
     if (mouseAt && mouseAt.cycle === prev?.cycle) mouseSent = mouseAt.buttons;
@@ -238,8 +331,10 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
       if (mine !== generation || !running || !dbg) return;
       try {
         sendPad();
+        sendPad();
         if (desc.mousePort !== undefined) sendMouse();
-        const r = JSON.parse(dbg.run(RUN_CHUNK));
+        if (typed.length) dbg.input(...typed.shift());
+        const r = JSON.parse(dbg.run(runChunk));
         if (r.stop) {
           stop();
           message((r.stop.kind === "error" ? "Stopped: " : "Breakpoint: ") + r.stop.text, r.stop.kind === "error" ? "error" : "");
@@ -260,7 +355,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
   }
 
   function stop() {
-    pad.release();
+    releaseKeys();
     if (!running) return;
     running = false;
     generation++;
@@ -297,8 +392,11 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     emit("breakpoints", sorted());
   }
 
-  function setExtraBreakpoints(list) {
-    extra = list;
+  /** The breakpoints a window adds (`owner` names it), replacing those it added before and
+   * leaving other windows' alone: an empty list takes its own away. */
+  function setExtraBreakpoints(list, owner = "") {
+    if (list.length) extra.set(owner, list);
+    else extra.delete(owner);
     applyBreakpoints();
   }
 
@@ -327,14 +425,94 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
 
   // Paused, a click on the on-screen pad toggles that button from the cursor on, and what was
   // recorded after the cursor is gone. The machine only takes it on its next cycle, so until the
-  // cursor moves, what is shown is what was set here.
-  function togglePad(name) {
+  // cursor moves, what is shown is what was set here. `which` is 2 for a second pad's button.
+  function togglePad(name, which = 1) {
+    if (!dbg) return;
+    const c = dbg.cycle(), kind = pad.kind;
+    const was = padAt?.cycle === c ? padAt : (() => {
+      const s = JSON.parse(dbg.state());
+      return { held: padOf(s, 1), held2: padOf(s, 2) };
+    })();
+    const now = { cycle: c, held: was.held, held2: was.held2 };
+    if (which === 2) now.held2 ^= bit(name, kind);
+    else now.held ^= bit(name, kind);
+    for (const [port, v] of portsOf(now.held, now.held2, kind)) dbg.input(port, v);
+    padAt = now;
+    const held = which === 2 ? now.held2 : now.held;
+    const title = which === 1 && desc.padTitle ? desc.padTitle : `Pad ${which}`;
+    message(`${title} from cycle ${c.toLocaleString()} on: ${heldNames(held, kind)} held. What was recorded after it is gone.`);
+    refresh();
+  }
+
+  /** Types keys while the machine runs: `list` is the inputs ([port, value]) a key event makes
+   * (`desc.keyOf`), sent one a frame from the next. False (and nothing sent) when not running. */
+  function typeKeys(list) {
+    if (!running || !dbg) return false;
+    typed.push(...list);
+    return true;
+  }
+
+  /** A key pressed (`e` a KeyboardEvent; `typing`, the focus is where the machine's keyboard takes
+   * keys: web/app.js): while running, a typed key's inputs (`desc.keyOf`) when typing and the
+   * machine has one, else the pad's button. True when the machine took it. Shift doesn't press the
+   * pad while the pointer is over the timeline (Shift+drag selects there). */
+  function keyDown(e, typing) {
+    if (!running || !dbg) return false;
+    const was = keysDown.get(e.code);
+    if (was === "pad") return true;
+    if (was) { // the key repeating
+      typed.push(...(desc.keyOf(e, true) ?? []));
+      return true;
+    }
+    if (api.timelineHover && /^Shift/.test(e.code)) return false;
+    const inputs = typing ? desc.keyOf?.(e, true) : null;
+    if (inputs) {
+      keysDown.set(e.code, desc.keyOf(e, false) ?? []);
+      typed.push(...inputs);
+      return true;
+    }
+    if (!pad.key(e.code, true)) return false;
+    keysDown.set(e.code, "pad");
+    return true;
+  }
+
+  /** Whether the running machine uses Ctrl with this key, so Ctrl+key isn't the browser's
+   * shortcut: the pad maps a Control key (the C64's fire) and this key is the pad's too, or the
+   * key is typed (`typing`) to a keyboard that takes it (the Apple II's Ctrl+A-Z). On the other
+   * machines Ctrl+C, Ctrl+Z... stay the browser's. */
+  const usesCtrl = () => pad.has("ControlLeft") || pad.has("ControlRight");
+  const takesCtrl = (e, typing) => running && !!dbg
+    && ((usesCtrl() && (keysDown.has(e.code) || pad.has(e.code))) || (typing && !!desc.keyOf?.(e, true)));
+
+  /** A key let go: where it went down. Paused, a typed key's release waits for the next run. True
+   * when it was the machine's. */
+  function keyUp(e) {
+    const was = keysDown.get(e.code);
+    if (!was) return false;
+    keysDown.delete(e.code);
+    if (was === "pad") pad.key(e.code, false);
+    else typed.push(...was);
+    return true;
+  }
+
+  /** Lets go of every key down (the window lost the focus, the run stopped): the pad's at once,
+   * the typed ones' releases queued for the next frame of a run. */
+  function releaseKeys() {
+    pad.release();
+    for (const was of keysDown.values()) if (was !== "pad") typed.push(...was);
+    keysDown.clear();
+  }
+
+  /** Sets input port `port` to `value` from the cursor on (a console switch, say), `text` saying
+   * what it is now: running, from where the machine is; paused, at the cursor, what was recorded
+   * after it being gone. */
+  function setInput(port, value, text) {
     if (!dbg) return;
     const c = dbg.cycle();
-    const held = (padAt?.cycle === c ? padAt.held : JSON.parse(dbg.state()).pad) ^ bit(name, target);
-    dbg.input(padPort, held);
-    padAt = { cycle: c, held };
-    message(`${desc.padTitle ?? "Pad 1"} from cycle ${c.toLocaleString()} on: ${heldNames(held, target)} held. What was recorded after it is gone.`);
+    dbg.input(port, value);
+    if (running) return;
+    inputAt.set(port, { cycle: c, value });
+    message(`From cycle ${c.toLocaleString()} on: ${text}. What was recorded after it is gone.`);
     refresh();
   }
 
@@ -342,9 +520,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
    * from the cursor to the furthest cycle reached. Null with nothing recorded there. */
   function audioRange(which) {
     if (!dbg || !prev) return null;
-    const [a, b] = which === "view" ? selection ?? view : [prev.cycle, prev.frontier];
-    const to = Math.min(b, prev.frontier);
-    return to > a ? [a, to] : null;
+    return rangeOf(which, { selection, view, cycle: prev.cycle, frontier: prev.frontier });
   }
 
   function audio(which) {
@@ -359,9 +535,24 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
 
   function setPlayback(v) {
     if (v === playback) return;
-    playback?.p?.stop();
+    const was = playback;
     playback = v;
+    was?.p?.stop();
     emit("playback", playback);
+  }
+
+  /** Plays `which` (as audioRange) on `out` (the window whose button was clicked, or an audio
+   * context opened during that click), looping if asked; the playback, or null with no sound
+   * there. It is the session's `playback` until it ends or another starts; ■ sets that to null. */
+  function play(which, out, { loop = false } = {}) {
+    const r = audioRange(which);
+    const run = sampling();
+    if (!r || !run) return null;
+    const samples = dbg.audio(r[0], r[1]);
+    if (!samples.length) return null;
+    const pb = playRange(samples, r, run, out, { loop, onended: () => { if (playback === pb) setPlayback(null); } });
+    setPlayback(pb);
+    return pb;
   }
 
   function close() {
@@ -377,8 +568,19 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     emit("running", false);
   }
 
-  return {
-    target, desc, lanes, pad,
+  const api = {
+    target, desc, lanes, eventsMax,
+    /** The pads' keys and on-screen buttons (web/pad.js's padInput, for the machine loaded). */
+    get pad() { return pad; },
+    /** web/pad.js's table for the machine loaded: the target, or the Game Gear's ("gg"). */
+    get padKind() { return pad.kind; },
+    /** `{ cycles, rate }`: the audio log of this run (web/audio.js's audioOf), null without one. */
+    get sampling() { return sampling(); },
+    /** True while the timeline is being dragged: the keys pressed then (Shift, to select) don't
+     *  reach the pad or the keyboard (web/app.js). */
+    dragging: false,
+    /** True while the pointer is over the timeline: Shift doesn't press the pad (keyDown). */
+    timelineHover: false,
     get dbg() { return dbg; },
     get state() { return prev; },
     get running() { return running; },
@@ -394,9 +596,18 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     /** The mouse's sum not sent yet, for tests: { dx, dy, buttons }. */
     get mousePending() { return { ...mouseSum }; },
     restart, run, stop, toggleRun, runToLine, toggleBreakpoint, setExtraBreakpoints,
-    find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), mouse: guarded(mouse), audio, audioRange, refresh, close,
-    padShown: (s) => (padAt?.cycle === s.cycle ? padAt.held : s.pad),
+    /** The mouse's sum not sent yet, for tests: { dx, dy, buttons }. */
+    get mousePending() { return { ...mouseSum }; },
+    find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), mouse: guarded(mouse), audio, audioRange, play, refresh, close,
+    /** What pad 1 (or pad 2) holds at state `s`: what a click set there, or the machine's. */
+    padShown: (s, which = 1) => (padAt?.cycle === s.cycle ? (which === 2 ? padAt.held2 : padAt.held) : padOf(s, which)),
+    setInput: guarded(setInput),
+    typeKeys, keyDown, keyUp, takesCtrl, releaseKeys,
+    /** Port `port`'s value for the state `s`, as the state gives it (`value`) or as setInput
+     *  just set it at the cursor. */
+    inputShown: (port, s, value) => (inputAt.get(port)?.cycle === s.cycle ? inputAt.get(port).value : value),
     stepInstr: (n) => step((d) => d.step_instr(n)),
     stepCycle: (n) => step((d) => d.step_cycle(n)),
   };
+  return api;
 }

@@ -2,7 +2,7 @@
 // sound playing, the cursor and the frontier,
 // drawn on a 2D context; shared by the playground and the VS Code extension's Machine panel.
 
-import { drawPeaks } from "./spu-view.js";
+import { drawPeaks } from "./audio.js";
 
 /** The widest view the timeline draws (necro_vm::session::EVENTS_MAX). */
 export const EVENTS_MAX = 500_000;
@@ -29,7 +29,7 @@ export const cycleAt = (px, view, width) => view[0] + ((px - LABEL_W) / (width -
  * `selection` [from, to] or null, `playhead` the cycle of the sound being heard or null.
  * Returns the hover targets: `{ x0, x1, y, text }` for each run and point drawn.
  */
-export function drawTimeline(g, W, H, { view, lanes, state, events: ev, peaks, selection = null, playhead = null }) {
+export function drawTimeline(g, W, H, { view, lanes, state, events: ev, peaks, selection = null, playhead = null, eventsMax = EVENTS_MAX }) {
   g.fillStyle = "#10140f";
   g.fillRect(0, 0, W, H);
   g.font = "11px ui-monospace, Consolas, monospace";
@@ -60,7 +60,7 @@ export function drawTimeline(g, W, H, { view, lanes, state, events: ev, peaks, s
   const hits = [];
   if (ev.too_wide) {
     g.fillStyle = "#f2c14e";
-    g.fillText(`zoom in to see events (${EVENTS_MAX.toLocaleString("en-US")} cycles at most)`, LABEL_W + 8, RULER_H + LANE_H / 2);
+    g.fillText(`zoom in to see events (${eventsMax.toLocaleString("en-US")} cycles at most)`, LABEL_W + 8, RULER_H + LANE_H / 2);
   }
   for (const r of ev.runs) {
     const y = row.get(r.lane);

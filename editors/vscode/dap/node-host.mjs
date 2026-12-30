@@ -9,7 +9,12 @@ import * as core from "../src/core.mjs";
 const lib = join(dirname(fileURLToPath(import.meta.url)), "..", "lib");
 export const necro = core.necro;
 
-/** { program, target?, languageId?, bios?, includePaths?, defines? } -> what Session.launch loads. */
+/** The real ROMs a launch configuration can give, by option (the Apple II's and the C64's):
+ *  file paths, read into `Debugger.load`'s options of the same names. */
+export const ROM_OPTIONS = ["rom", "charrom", "kernal", "basic", "chargen"];
+
+/** { program, target?, languageId?, bios?, rom?..., includePaths?, defines? } -> what
+ *  Session.launch loads. */
 export function prepare(args) {
   if (!args.program) throw new Error("launch: no program (the source file to assemble)");
   const program = resolve(args.program);
@@ -28,5 +33,11 @@ export function prepare(args) {
     const sym = rom.replace(/\.[^.\\/]*$/, "") + ".sym";
     bios = { rom: new Uint8Array(readFileSync(rom)), symbols: existsSync(sym) ? readFileSync(sym, "utf8") : "" };
   }
-  return { target, exe: r.bytes, listing: r.listing, symbols: r.symbols, bios };
+  let roms;
+  for (const key of ROM_OPTIONS.filter((k) => args[k])) {
+    const file = resolve(args[key]);
+    if (!existsSync(file)) throw new Error(`launch: no ${key} ROM at ${file}`);
+    (roms ??= {})[key] = new Uint8Array(readFileSync(file));
+  }
+  return { target, exe: r.bytes, listing: r.listing, symbols: r.symbols, bios, roms };
 }

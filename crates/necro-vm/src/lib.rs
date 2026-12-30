@@ -3,15 +3,23 @@
 //! cycle can be revisited, backwards included. The PlayStation is the first machine.
 
 pub mod amiga;
+pub mod apple2;
+pub mod atari2600;
+pub mod c64;
+pub mod chips;
 pub mod component;
 pub mod genesis;
 pub mod json;
 pub mod m68k;
 pub mod mem;
+pub mod mos6502;
+pub mod nes;
 pub mod psx;
 pub mod session;
+pub mod sms;
 pub mod timeline;
 pub mod trace;
+pub mod z80;
 
 pub use component::{Component, Reader, Writer};
 pub use mem::PagedMem;
@@ -84,12 +92,22 @@ pub trait Debuggable: Machine + Sized {
     const MEMORY_MAX: u32;
     /// How the VS Code debugger shows the machine, as JSON (`Debugger.describe`; see
     /// docs/superpowers/specs/2026-12-08-vscode-debugger-design.md), or None if it has no description yet.
+    /// Its `eventsMax` is EVENTS_MAX, for the timelines (the session's test checks every machine's).
     const DESCRIPTION: Option<&'static str> = None;
     /// The lanes the machine draws, in the order the timeline shows them (`Lane::parse` takes
     /// their names).
     fn lanes() -> Vec<Lane>;
     /// The address the line table is keyed by (physical on the PSX, 24-bit on the 68000).
+    /// `Session::line_of(pc)` looks a PC up through it.
     fn line_key(addr: u32) -> u32;
+    /// The key of byte `k` of listing line `l`'s bytes in the line table: by default the line
+    /// key of its address. A machine running banked code (one address, different code per bank)
+    /// keys by where the bytes come from instead (the listing's `offset` in the output); its
+    /// `state_json` then computes those keys itself and passes them to `line_of`, so its
+    /// `line_key` must leave them unchanged (the identity on every key it makes).
+    fn listing_key(l: &session::Line, k: u32) -> u32 {
+        Self::line_key(l.address.wrapping_add(k))
+    }
     /// The memory spaces `memory` knows, the first being the CPU's.
     fn spaces() -> &'static [&'static str];
     /// Bytes of `space` without side effects; addresses with nothing read 0.

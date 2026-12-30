@@ -26,14 +26,13 @@ pub fn amiga_rom(exe: &[u8]) -> Result<Vec<u8>, String> {
 
 /// The address the CPU sees for each listing entry (its section and its address in it): for
 /// "amiga", the hunk's load address added (None outside the hunks, e.g. BSS past the file);
-/// for "psx" and "genesis", the address unchanged.
+/// for every other target, the address unchanged.
 pub fn runtime_addresses(target: &str, exe: &[u8], entries: &[(usize, u32)]) -> Result<Vec<Option<u32>>, String> {
     match target {
         "amiga" => {
             let hunks = Hunks::parse(exe)?;
             Ok(entries.iter().map(|&(section, address)| hunks.runtime(section, address)).collect())
         }
-        "psx" | "genesis" => Ok(entries.iter().map(|&(_, address)| Some(address)).collect()),
-        _ => Err(format!("the debugger knows psx, genesis and amiga, not '{target}'")),
+        _ => Ok(entries.iter().map(|&(_, address)| Some(address)).collect()),
     }
 }

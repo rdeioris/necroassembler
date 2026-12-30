@@ -108,7 +108,7 @@
   .ref .hidden { display:none; }
   /* the debugger: its controls in the menu bar, its windows (web/panels/) */
   #dbgbar { display:inline-flex; flex-wrap:wrap; gap:4px; align-items:center; padding-left:8px; border-left:1px solid var(--line); }
-  #dbgbar[hidden], #dbgbioslabel[hidden] { display:none; }
+  #dbgbar[hidden], #dbgbioslabel[hidden], #dbgromslabel[hidden], #dbgsmsopts[hidden] { display:none; }
   #dbgbar button { padding:2px 8px; }
   .dbg-panel { padding:4px 10px 10px; font-size:12px; }
   .dbg-panel h3 { font-size:12px; color:var(--glow); margin:8px 0 4px; font-weight:600; }
@@ -163,6 +163,66 @@
   #dbgpaulach .vol { display:inline-block; width:40px; height:6px; background:#ffffff14; margin-right:4px; vertical-align:1px; }
   #dbgpaulach .vol span { display:block; height:100%; background:var(--glow); }
   #dbgpaulach canvas { width:100%; height:28px; display:block; cursor:pointer; image-rendering:pixelated; }
+  /* the Master System's VDP (web/panels/sms-vdp.js) */
+  #dbgsmsview canvas { width:100%; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  #dbgsmssprites { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:8em; overflow:auto; }
+  #dbgsmssprites li.on { color:var(--glow); }
+  #dbgsmssprites[hidden], #dbgsmspal[hidden] { display:none; }
+  #dbgsmsvdplines { margin:4px 0 0; white-space:pre; font-size:11px; }
+  #dbgz80 { font-size:11px; } #dbgz80 select { font-size:11px; }
+  #dbgz80 .z80-addr { color:inherit; text-decoration:underline dotted; cursor:pointer; }
+  #dbgz80 .z80-dasm tr { cursor:pointer; } #dbgz80 .z80-dasm tr.bp { background:#ff6b5b30; }
+  #dbgz80 .z80-dasm tr.cur { background:#7dff4f20; color:var(--glow); }
+  /* the Mega Drive's sound chips (web/panels/md-sound.js) */
+  #dbgsound { font-size:11px; } #dbgsound select { font-size:11px; }
+  #dbgsound .ym-head { margin:0; white-space:pre; }
+  #dbgsound h3 { margin:4px 0 2px; }
+  #dbgsound table { border-collapse:collapse; } #dbgsound td { padding:0 8px 0 0; white-space:pre; vertical-align:middle; }
+  #dbgsound tr.off, #dbgsound td.off { color:var(--dim); }
+  #dbgsound tr.off .lvl, #dbgsound td.off .lvl { opacity:.35; }
+  #dbgsound .lvl { display:inline-block; height:6px; background:var(--glow); margin-left:4px; vertical-align:middle; }
+  #dbgsound .ym-alg { display:block; }
+  #dbgsound .ym-alg line { stroke:var(--dim); stroke-width:1; }
+  #dbgsound .ym-alg rect { stroke:var(--glow); stroke-width:1; fill:none; }
+  #dbgsound .ym-alg rect.car { fill:#7dff4f40; }
+  #dbgsound .ym-alg text { font-size:6px; fill:currentColor; text-anchor:middle; }
+  /* the NES's PPU and APU (web/panels/nes-ppu.js, nes-apu.js) */
+  .nes-view canvas { width:100%; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  .nes-oam { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:8em; overflow:auto; }
+  .nes-oam[hidden], .nes-pal[hidden] { display:none; }
+  .nes-lines { margin:4px 0 0; white-space:pre; font-size:11px; }
+  .nes-view .nes-break, .nes-view .nes-break select, .nes-pal { font-size:11px; }
+  .nes-apu { font-size:11px; } .nes-apu select { font-size:11px; }
+  .nes-apu pre { margin:4px 0 2px; white-space:pre; }
+  .nes-apu table { border-collapse:collapse; } .nes-apu td { padding:0 8px 0 0; white-space:pre; vertical-align:middle; }
+  .nes-apu tr.off { color:var(--dim); } .nes-apu tr.off .lvl { opacity:.35; }
+  .nes-apu .lvl { display:inline-block; height:6px; background:var(--glow); margin-left:4px; vertical-align:middle; }
+  /* the 6502 machines' sound windows (web/panels/a26-audio.js and the others) */
+  .snd-win { font-size:11px; } .snd-win select { font-size:11px; }
+  .snd-win pre { margin:4px 0 2px; white-space:pre; }
+  .snd-win table { border-collapse:collapse; } .snd-win td { padding:0 8px 0 0; white-space:pre; vertical-align:middle; }
+  .snd-win tr.off { color:var(--dim); } .snd-win tr.off .lvl { opacity:.35; }
+  .snd-win .lvl { display:inline-block; height:6px; background:var(--glow); margin-left:4px; vertical-align:middle; }
+  /* the Atari 2600's TIA (web/panels/a26-tia.js) */
+  .a26-view canvas { width:100%; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  .a26-view canvas.a26-line { height:60px; object-fit:fill; }
+  .a26-view pre { margin:4px 0 0; white-space:pre; font-size:11px; }
+  .a26-view .a26-break, .a26-view .a26-break select { font-size:11px; }
+  /* the Apple II's video (web/panels/apple2-video.js) and the Keyboard window (web/panels/keyboard.js) */
+  .a2-view canvas { width:100%; aspect-ratio:4/3; image-rendering:pixelated; background:#000; display:block; }
+  .a2-view canvas[hidden], .a2-view pre[hidden], .a2-page[hidden] { display:none; }
+  .a2-view pre { margin:4px 0 0; white-space:pre; font-size:11px; }
+  .a2-view pre.a2-text { background:#000; color:#fff; padding:4px; line-height:1.15; }
+  .a2-view .a2-break, .a2-view .a2-break select, .a2-page { font-size:11px; }
+  .dbg-keys:focus { outline:2px solid var(--glow); outline-offset:-2px; }
+  .dbg-keybox { border:1px dashed var(--line); border-radius:4px; padding:12px 8px; color:var(--dim); cursor:text; text-align:center; }
+  .dbg-keybox:focus { color:var(--bone); border-color:var(--glow); }
+  /* the C64's VIC-II and CIAs (web/panels/c64-vic.js, c64-cia.js) */
+  .c64-view canvas { width:100%; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  .c64-sprites { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:9em; overflow:auto; font-size:11px; }
+  .c64-sprites[hidden] { display:none; }
+  .c64-view pre, .c64-cia pre { margin:4px 0 0; white-space:pre; font-size:11px; }
+  .c64-break, .c64-break select { font-size:11px; }
   h3.tabs button { font:inherit; background:none; border:0; color:var(--dim); cursor:pointer; padding:0 8px 0 0; }
   h3.tabs button.on { color:var(--bone); text-decoration:underline; }
   /* the editor's tints: the machine's lines and the breakpoints */
@@ -240,7 +300,7 @@
   <select id="target" aria-label="Target"></select>
   <select id="example" aria-label="Examples" title="Load an example program: one for each feature of every platform"><option value="">Examples…</option></select>
   <button id="run" class="primary" disabled>Assemble</button>
-  <button id="debug" disabled title="Run the program in the cycle-level debugger (PlayStation, Mega Drive and Amiga)">Debug</button>
+  <button id="debug" disabled title="Run the program in the cycle-level debugger (PlayStation, Mega Drive, Amiga, Master System, Game Gear, NES, Atari 2600, Apple II and C64)">Debug</button>
   <button id="download" disabled>Download</button>
   <button id="tools" disabled>Tools ▾</button>
   <button id="reference" title="Instructions, cycle counts, memory maps and registers of the current target. In the editor, Ctrl+click a word or press F1 to look it up.">Reference</button>
@@ -250,6 +310,13 @@
     <button id="dbgrun" class="primary" title="Run until a breakpoint (F5)">Run</button>
     <button id="dbgcursor" title="Run to the line the caret is on">To caret</button>
     <label id="dbgbioslabel" class="t-check" hidden><input type="checkbox" id="dbgbios"> OpenBIOS</label>
+    <label id="dbgromslabel" class="t-check" hidden><input type="checkbox" id="dbgroms"> real ROMs</label>
+    <span id="dbgsmsopts" hidden title="The machine the program runs on: what the ROM's header asks for until changed here; a change restarts it">
+      <select id="dbgmodel" aria-label="Console"><option value="sms1">Master System</option><option value="sms2">Master System II</option><option value="gg">Game Gear</option></select>
+      <select id="dbgvideo" aria-label="Video"><option value="ntsc">NTSC</option><option value="pal">PAL</option></select>
+      <select id="dbgregion" aria-label="Region"><option value="export">export</option><option value="japan">Japan</option></select>
+      <label class="t-check" title="The YM2413 FM sound unit (built into the Japanese Master System)"><input type="checkbox" id="dbgfm"> FM</label>
+    </span>
     <span id="dbgpos" class="t-dim"></span>
     <button id="dbgclose" title="Stop debugging">Close</button>
   </span>

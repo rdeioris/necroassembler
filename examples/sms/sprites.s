@@ -103,6 +103,8 @@ main:
         LD (ticks),A
         CALL update_ghosts
 
+        IN A,(VDPCTRL)          ; clear the frame interrupt flagged while the display was off:
+                                ; with it pending, the interrupt would come at once, mid-picture
         ; display on, frame interrupt on, 8x16 sprites: register 1 = %11100010
         LD A,$E2
         OUT (VDPCTRL),A

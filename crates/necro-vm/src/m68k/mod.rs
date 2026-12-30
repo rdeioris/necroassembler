@@ -657,7 +657,7 @@ impl M68k {
             // the write of a read-modify-write keeps the bus, and its span starts at the read
             let rmw_write = matches!(op, Op::RmwWrite { .. });
             if !rmw_write && bus.bus_requested() {
-                self.wait(BUS_GRANTED, trace, cycle);
+                self.wait(bus.bus_request_cause(), trace, cycle);
                 return false;
             }
             self.waiting = None;

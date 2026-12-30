@@ -185,9 +185,14 @@ if (check) {
   // lib/views/: the Machine panel's webview scripts, the playground's views and the panel's own
   // (machine.html stays in panel/: debug.js fills it in, with lib/views/ as its <base href>)
   mkdirSync(join(lib, "views"), { recursive: true });
-  for (const f of ["gpu-view.js", "spu-view.js", "pad.js", "timeline-view.js"]) copyFileSync(join(root, "web", f), join(lib, "views", f));
+  const views = ["gpu-view.js", "spu-view.js", "md-view.js", "sms-view.js", "audio.js", "pad.js", "timeline-view.js",
+    "nes-view.js", "a26-view.js", "apple2-view.js", "c64-view.js", "font8x8.js", "sound-controls.js"];
+  for (const f of views) copyFileSync(join(root, "web", f), join(lib, "views", f));
   mkdirSync(join(lib, "views", "panels"), { recursive: true });
-  for (const f of ["psx-gpu.js", "psx-spu.js"]) copyFileSync(join(root, "web", "panels", f), join(lib, "views", "panels", f));
+  const panels = ["psx-gpu.js", "psx-spu.js", "md-vdp.js", "z80.js", "md-sound.js", "sms-vdp.js", "sms-sound.js",
+    "nes-ppu.js", "nes-apu.js", "a26-tia.js", "a26-audio.js", "apple2-video.js", "apple2-speaker.js", "keyboard.js",
+    "c64-vic.js", "c64-sid.js", "c64-cia.js"];
+  for (const f of panels) copyFileSync(join(root, "web", "panels", f), join(lib, "views", "panels", f));
   // protocol.mjs (.mjs for the Node tests) is served as protocol.js: a webview's loader may not
   // give .mjs a JavaScript MIME type, which module scripts require
   copyFileSync(join(ext, "panel", "machine.js"), join(lib, "views", "machine.js"));

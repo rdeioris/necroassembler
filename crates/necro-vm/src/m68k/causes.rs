@@ -35,12 +35,19 @@ pub const DISK_DMA: &str = "disk DMA";
 pub const E_CLOCK: &str = "E clock";
 /// An Amiga chip-bus access waiting for the first tick of a colour clock.
 pub const CCK_START: &str = "colour clock";
+// The Mega Drive's Z80 holding the 68000's bus, added after the Amiga's.
+/// The cause the Mega Drive's bus gives while the Z80's bank window holds the 68000's bus.
+pub const Z80_BANK: &str = "Z80 bank access";
+/// The cause the Mega Drive's bus gives while a Z80 access to the VDP's ports ($7F00-$7F1F)
+/// holds the 68000's bus.
+pub const Z80_VDP_PORT: &str = "Z80 VDP port access";
 
 /// Every cause, in the order the snapshot saves them; "test" is the test bus's (`testbus`).
 #[rustfmt::skip]
 pub const CAUSES: &[&str] = &[
     BUS_GRANTED, "test", STOPPED, VPA, VDP_FIFO_FULL, VDP_READ, REFRESH,
     BITPLANE_DMA, COPPER, BLITTER, SPRITE_DMA, AUDIO_DMA, CHIP_REFRESH, DISK_DMA, E_CLOCK, CCK_START,
+    Z80_BANK, Z80_VDP_PORT,
 ];
 
 #[cfg(test)]

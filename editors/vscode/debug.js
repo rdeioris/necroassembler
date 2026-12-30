@@ -112,20 +112,23 @@ function activate(context, ext) {
       const client = connectWorker(worker);
       const emitter = new vscode.EventEmitter();
       // the machine's description (the exception filters of the Breakpoints view) is known
-      // before launch; an unknown target is left to launch to report
-      let description = null;
+      // before launch; for a target the debugger does not describe, launch answers with why
+      let description = null, error = null;
       try {
-        const { necro } = await import(pathToFileURL(path.join(__dirname, "src", "core.mjs")).href);
-        description = JSON.parse(necro.Debugger.describe(session.configuration.target));
-      } catch { /* launch reports it */ }
+        const [{ necro }, { describeTarget }] = await Promise.all([import(pathToFileURL(path.join(__dirname, "src", "core.mjs")).href), dap("session.mjs")]);
+        description = describeTarget(necro, session.configuration.target);
+      } catch (e) {
+        error = e && e.message ? e.message : String(e);
+      }
       // the relay sees every message after VS Code does: a stop is in the Call Stack as the panel follows
       let adapter = null;
       const relay = new MachineRelay({
         client,
         description: () => adapter.description,
+        target: () => adapter.target,
         onError: (e) => vscode.window.showErrorMessage(`necroassembler: ${e && e.message ? e.message : e}`),
       });
-      adapter = new Adapter({ client, send: (m) => { emitter.fire(m); relay.sent(m); }, description });
+      adapter = new Adapter({ client, send: (m) => { emitter.fire(m); relay.sent(m); }, description, error });
       if (sessions.has(session.id)) endSession(session.id); // a new adapter for a known session: the old one is over
       const entry = { relay, panel: null, fillTemplate };
       sessions.set(session.id, entry);

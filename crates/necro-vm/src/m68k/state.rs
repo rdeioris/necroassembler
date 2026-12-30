@@ -1,11 +1,13 @@
 //! The 68000's part of a machine's state JSON, for the debugger's right column: the registers, SR
 //! and its flags by name, IRD and IRC, the instruction running and the prefetched one with their
-//! source lines, the bus cycle in progress, the wait cause and the exception being processed. The
+//! source lines, the one that retired on this cycle and the address after it, the bus cycle in
+//! progress, the wait cause and the exception being processed. The
 //! Mega Drive and the Amiga both give it as their `cpu` field.
 //!
 //! Every address and PC is 24 bits, written as 6 hex digits: only A23-A1 go out.
 
 use super::bus::{CpuBus, Kind};
+use super::disasm::disasm;
 use super::{kind_name, M68k};
 use crate::json::{arr, hex, obj, str};
 
@@ -38,8 +40,8 @@ pub fn flags(sr: u16) -> String {
 }
 
 /// The 68000 as the debugger's state JSON gives it (the Mega Drive's shape, unchanged): d, a, usp,
-/// ssp, pc, sr, flags, ird, irc, instr {pc, text, file, line}, next {pc, file, line}, bus, wait,
-/// exception. Addresses are 24 bits; `line_of` takes a 24-bit address.
+/// ssp, pc, sr, flags, ird, irc, instr {pc, text, file, line}, next {pc, file, line}, retired {pc,
+/// text, after, file, line}, bus, wait, exception. Addresses are 24 bits; `line_of` takes a 24-bit address.
 pub fn cpu_json(cpu: &M68k, bus: &impl CpuBus, line_of: &dyn Fn(u32) -> Option<(String, u32)>) -> String {
     let source = |f: &mut Vec<(&str, String)>, pc: u32| {
         if let Some((file, line)) = line_of(pc & MASK) {
@@ -63,6 +65,18 @@ pub fn cpu_json(cpu: &M68k, bus: &impl CpuBus, line_of: &dyn Fn(u32) -> Option<(
         obj(&f)
     } else {
         "null".to_string()
+    };
+    // the instruction that retired on this cycle (where a breakpoint or a step stops), and the
+    // address after it, in address order (where a call returns to)
+    let retired = match cpu.retired {
+        None => "null".to_string(),
+        Some(pc) => {
+            let pc = pc & MASK;
+            let (text, len) = disasm(pc, &|a| bus.peek(a & MASK).unwrap_or(0));
+            let mut f = vec![("pc", h6(pc)), ("text", str(&text)), ("after", h6(pc + len))];
+            source(&mut f, pc);
+            obj(&f)
+        }
     };
     // the cycle's clock: a cycle is 4 clocks, and wait clocks after the third while waiting
     let bus_cycle = match cpu.current {
@@ -91,6 +105,7 @@ pub fn cpu_json(cpu: &M68k, bus: &impl CpuBus, line_of: &dyn Fn(u32) -> Option<(
         ("irc", h4(cpu.irc)),
         ("instr", instr),
         ("next", next),
+        ("retired", retired),
         ("bus", bus_cycle),
         ("wait", opt(cpu.waiting.map(str::to_string))),
         ("exception", opt(cpu.processing())),

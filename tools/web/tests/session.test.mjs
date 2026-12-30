@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { necro, check, test, assert, assertEqual } from "../harness.mjs";
-import { createSession } from "../../../web/debugger.js";
+import { createSession, hex8, hex6 } from "../../../web/debugger.js";
 import { PSX } from "../../../web/psx-view.js";
 import { MD } from "../../../web/md-view.js";
 import { AMIGA } from "../../../web/amiga-view.js";
@@ -67,6 +67,40 @@ test("session: a line without code breaks on the next line with code", () => {
   assertEqual(h.s.breakpoints.map((b) => b[0]), [next], "moved forward to the next line with code");
   assert(next > blank, "strictly forward");
   h.s.close();
+});
+
+/** The real Debugger, its description changed by `describe`; `calls` gets every breakpoint list
+ * the session sets, and only the `pc:` and other forms the PlayStation knows reach it. */
+function spied(calls, describe) {
+  const D = necro.Debugger;
+  return {
+    lanes: (t) => D.lanes(t),
+    listing: (t, e, l) => D.listing(t, e, l),
+    describe: (t) => JSON.stringify(describe(JSON.parse(D.describe(t)))),
+    load: (...a) => {
+      const d = D.load(...a), set = d.set_breakpoints.bind(d);
+      d.set_breakpoints = (l) => { calls.push([...l]); return set(l.filter((b) => !b.startsWith("rom:"))); };
+      return d;
+    },
+  };
+}
+
+test("session: a line's breakpoint is pc: its address, or rom: its offset when the description says lineBreak rom", () => {
+  for (const [lineBreak, expect] of [[undefined, (e) => "pc:" + hex8(e.address)], ["rom", (e) => "rom:" + hex6(e.offset)]]) {
+    const calls = [];
+    const h = harness("psx", "examples/psx/interrupts.s", PSX, spied(calls, (d) => (lineBreak ? { ...d, lineBreak } : d)));
+    h.s.restart();
+    const e = h.r.listing.find((x) => x.file === "main.s" && x.address === h.r.symbols.handler && x.length > 0);
+    assert(e.offset > 0, "the listing has the line's offset");
+    h.s.toggleBreakpoint(e.line);
+    assertEqual(calls.at(-1).at(-1), expect(e), "the gutter's breakpoint");
+    assertEqual(h.last("breakpoints"), [[e.line, e.address >>> 0]], "announced with its address either way");
+    h.s.toggleBreakpoint(e.line);
+    h.s.runToLine(e.line);
+    assertEqual(calls.at(-1).at(-1), expect(e), "the run to the line's");
+    h.s.stop();
+    h.s.close();
+  }
 });
 
 test("session: steps asked for before a frame are applied together, with one refresh", () => {
@@ -295,7 +329,6 @@ test("session: a machine that throws while seeking, searching, setting the pad o
 });
 
 const amiga = (Debugger) => harness("amiga", "examples/amiga/input.s", AMIGA, Debugger);
-const hex6 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(6, "0");
 
 test("session: the Amiga's line breakpoints are at runtime addresses", () => {
   const h = amiga();
@@ -316,6 +349,8 @@ test("session: the Amiga's line breakpoints are at runtime addresses", () => {
 test("session: the Amiga's session and description", () => {
   const h = amiga();
   h.s.restart();
+  // the VM doesn't describe the Amiga yet: its audio log is the view's own
+  assertEqual(h.s.sampling, { cycles: 161, rate: 44061 }, "Paula's rate, a sample every 161 cycles");
   h.s.stepInstr(1);
   h.flush();
   const st = h.s.state;
@@ -433,5 +468,23 @@ test("session: Debugger.listing leaves the PlayStation's and the Mega Drive's li
     const r = check(target, readFileSync(join(root, path), "utf8"));
     const out = necro.Debugger.listing(target, r.bytes, r.listing);
     assertEqual(out.map((e) => e.address), r.listing.map((e) => e.address), target + ": the same addresses");
+  }
+});
+
+test("session: Ctrl shortcuts stay the browser's on the PlayStation and the Mega Drive", () => {
+  for (const [target, path, desc, keys] of [
+    ["psx", "examples/psx/interrupts.s", PSX, ["KeyZ", "KeyA", "KeyR"]],
+    ["genesis", "examples/genesis/fm.s", MD, ["KeyZ", "KeyC", "KeyX"]],
+  ]) {
+    const h = harness(target, path, desc);
+    h.s.restart();
+    h.s.run();
+    for (const code of keys) {
+      assert(h.s.pad.has(code), `${target} ${code} is a pad key`);
+      assert(!h.s.takesCtrl({ code, ctrlKey: true }, false), `${target} Ctrl+${code} is the browser's`);
+      assert(!h.s.takesCtrl({ code, ctrlKey: true }, true), `${target} Ctrl+${code} in a keyboard box too`);
+    }
+    h.s.stop();
+    h.s.close();
   }
 });

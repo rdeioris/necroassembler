@@ -6,6 +6,11 @@ import { createSession } from "./debugger.js";
 import { PSX, loadBios } from "./psx-view.js";
 import { MD } from "./md-view.js";
 import { AMIGA } from "./amiga-view.js";
+import { SMS, menuOptions } from "./sms-view.js";
+import { NES } from "./nes-view.js";
+import { A26 } from "./a26-view.js";
+import { APPLE2 } from "./apple2-view.js";
+import { C64 } from "./c64-view.js";
 import { MODE_OF } from "./desk/docks.js";
 import { toolsFor, syntax, cpuOf, consoleOf } from "./tools/core.js";
 import { loadTools } from "./tools/index.js";
@@ -22,6 +27,9 @@ const EXAMPLES = {
   "lr35902": "; Game Boy CPU\n.org $0150\n    LD HL,$C000\n    LD B,16\n    XOR A\nclear:\n    LD (HL+),A\n    DEC B\n    JR NZ,clear\n    HALT\n",
   "gameboy": "; Game Boy ROM: header, logo and checksums are generated\n.org $0000\n.goto $100\n.cartridge main\n.cartridge_title \"NECRO\"\n.goto $150\nmain:\n    DI\n    LD SP,$FFFE\n.loop:\n    HALT\n    JR .loop\n.goto $7FFF\n.db 0\n",
   "nes": "; NES ROM (iNES, NROM-128)\n.cartridge\n.cartridge_prg_roms 1\n.cartridge_chr_roms 0\n.org $C000\nreset:\n    SEI\n    CLD\n    LDX #$FF\n    TXS\nforever:\n    JMP forever\nnmi:\nirq:\n    RTI\n.goto $FFFA\n.dw nmi, reset, irq\n",
+  "atari2600": "; Atari 2600 cartridge (4 KiB at $F000): a frame of 262 lines, a colour per line\n.org $F000\nreset:\n    SEI\n    CLD\n    LDX #$FF\n    TXS\nframe:\n    LDA #2\n    STA VBLANK\n    STA VSYNC\n    STA WSYNC\n    STA WSYNC\n    STA WSYNC\n    LDA #0\n    STA VSYNC\n    LDX #37\nvblank:\n    STA WSYNC\n    DEX\n    BNE vblank\n    STA VBLANK\n    LDX #192\nlines:\n    STX COLUBK\n    STA WSYNC\n    DEX\n    BNE lines\n    LDA #2\n    STA VBLANK\n    LDX #30\noverscan:\n    STA WSYNC\n    DEX\n    BNE overscan\n    JMP frame\n.goto $FFFA\n.dw reset, reset, reset\n",
+  "apple2": "; Apple II binary (DOS 3.3 header, loaded at $0803): HELLO on the text screen, then the keys\n; typed (Keyboard window or the picture, while running) echoed after it\n.org $0803\nstart:\n    BIT TXTSET\n    BIT LOWSCR\n    LDX #0\nshow:\n    LDA message,X\n    BEQ wait\n    STA $0400,X\n    INX\n    BNE show\nwait:\n    LDA KBD\n    BPL wait\n    BIT KBDSTRB\n    STA $0400,X\n    INX\n    CPX #40\n    BNE wait\n    LDX #6\n    JMP wait\nmessage:\n    .db \"H\"|$80, \"E\"|$80, \"L\"|$80, \"L\"|$80, \"O\"|$80, \" \"|$80, 0\n",
+  "c64": "; Commodore 64 program (PRG at $0801): a BASIC line SYS 2061, then a border colour a frame,\n; held while joystick 2's fire (Ctrl) is pressed\n.org $0801\n.basic_sys\nstart:\n    LDA #0\n    STA BGCOL0\nframe:\n    LDA RASTER\n    CMP #$80\n    BNE frame\n    LDA CIAPRA\n    AND #$10\n    BEQ wait\n    INC EXTCOL\nwait:\n    LDA RASTER\n    CMP #$80\n    BEQ wait\n    JMP frame\n",
   "sms": "; Sega Master System ROM (TMR SEGA header at $7FF0)\n.cartridge\n.org $0000\n    DI\n    IM 1\n    LD SP,$DFF0\nforever:\n    JR forever\n.goto $7FFF\n.db 0\n",
   "68000": "; Motorola 68000\n.org $1000\nstart:\n    lea     message(pc),a0\n    lea     $FF0000,a1\n    moveq   #5-1,d0\n.copy:\n    move.b  (a0)+,(a1)+\n    dbra    d0,.copy\n    rts\nmessage:\n    dc.b    \"NECRO\"\n    even\n",
   "genesis": "; Mega Drive / Genesis ROM: vector table, then the header at $100\n    dc.l    $00FFFE00, start\n    dcb.l   62, start\n    .cartridge\n    .cartridge_title \"NECROASSEMBLER\"\nstart:\n    move.w  #$2700,sr\n    lea     RAM,a0\n    move.w  #$1234,(a0)\nforever:\n    bra.s   forever\n",
@@ -60,9 +68,38 @@ const app = {
   referenceIndex: () => (refIndex ??= fetch("reference/index.json").then((r) => (r.ok ? r.json() : null)).catch(() => null)),
 };
 // the cycle-level debugger (web/debugger.js): one session at a time, its panels in web/panels/
-const MACHINES = { psx: PSX, genesis: MD, amiga: AMIGA };
+const MACHINES = { psx: PSX, genesis: MD, amiga: AMIGA, sms: SMS, nes: NES, atari2600: A26, apple2: APPLE2, c64: C64 };
 let session = null;
 let bios; // OpenBIOS (web/bios), looked for the first time the PlayStation is debugged; null if missing
+// The real ROMs a machine can boot with (its description's romFiles, in web/roms: the Apple II's
+// and the C64's, which can't be published), by target, looked for the first time it is debugged:
+// { option: bytes } of those found, null if none is there.
+const roms = {};
+async function loadRoms(files) {
+  const found = {};
+  await Promise.all(Object.entries(files).map(async ([key, file]) => {
+    try {
+      const r = await fetch(file);
+      if (r.ok) found[key] = new Uint8Array(await r.arrayBuffer());
+    } catch { /* not there */ }
+  }));
+  return Object.keys(found).length ? found : null;
+}
+// The Master System's Debug menu: the options its ROM's header asks for (Debugger.sms_defaults)
+// and those changed in the menu since Debug was pressed
+let smsDefaults = null, smsChosen = {};
+/** Sets the Master System's options in the Debug menu, the impossible ones (PAL and FM on the Game
+ *  Gear) disabled; the options to load with. */
+function showSmsOptions() {
+  const { options, disabled } = menuOptions(smsDefaults, smsChosen);
+  $("dbgmodel").value = options.model;
+  $("dbgvideo").value = options.video;
+  $("dbgregion").value = options.region;
+  $("dbgfm").checked = options.fm;
+  $("dbgvideo").querySelector('option[value="pal"]').disabled = disabled.pal;
+  $("dbgfm").disabled = disabled.fm;
+  return options;
+}
 function panelContext({ id, kind, state, signal, setTitle, close }) {
   return {
     id, kind, state, signal, setTitle, close, app,
@@ -75,7 +112,7 @@ const desktop = createDesktop({
   root: $("desktop"), panels: PANELS, context: panelContext, storage: localStorage,
   toast: (msg) => toast(msg),
   // keys pressed in a detached window go to the page's shortcuts too
-  keys: { down: (e) => onKey(e), up: (e) => onKeyUp(e), blur: () => session?.pad.release() },
+  keys: { down: (e) => onKey(e), up: (e) => onKeyUp(e), blur: () => session?.releaseKeys() },
 });
 // The layout is restored (desktop.start) once WASM, the tools and the target are ready, near the end
 // of this file: a restored tool or reference tab needs them. `editor` is set just before.
@@ -242,7 +279,7 @@ function setView(v) {
 }
 
 function download() {
-  const ext = { gameboy: "gb", nes: "nes", sms: "sms", genesis: "md", amiga: "exe", gba: "gba", psx: "exe", gamecube: "dol", dos: "com", snes: "sfc", saturn: "bin" }[$("target").value] || "bin";
+  const ext = { gameboy: "gb", nes: "nes", atari2600: "a26", apple2: "bin", c64: "prg", sms: "sms", genesis: "md", amiga: "exe", gba: "gba", psx: "exe", gamecube: "dol", dos: "com", snes: "sfc", saturn: "bin" }[$("target").value] || "bin";
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([last]));
   a.download = `program.${ext}`;
@@ -514,21 +551,38 @@ async function startDebugging() {
     if (!desc) return;
     stopDebugging();
     if (target === "psx" && bios === undefined) bios = await loadBios();
+    if (desc.romFiles && roms[target] === undefined) roms[target] = await loadRoms(desc.romFiles);
     if (!lastResult?.ok || $("target").value !== target) return; // changed while OpenBIOS was looked for
     const useBios = target === "psx" && !!bios && localStorage.getItem("necro.openbios") === "1";
+    const found = roms[target] ?? null;
+    const useRoms = !!found && localStorage.getItem("necro.realroms." + target) === "1";
+    let options = { bios, useBios, roms: found, useRoms };
+    if (target === "sms") {
+      smsDefaults = JSON.parse(Debugger.sms_defaults(lastResult.bytes));
+      smsChosen = {};
+      options = showSmsOptions();
+    }
     session = createSession({
       Debugger, target, exe: lastResult.bytes, listing: lastResult.listing, desc,
       emit: (event, value) => bus.emit(event, value),
       frame: nextFrame,
       gamepads: () => (navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : []),
-      options: { bios, useBios },
+      options,
     });
     $("dbgbioslabel").hidden = target !== "psx";
+    $("dbgsmsopts").hidden = target !== "sms";
     $("dbgbios").disabled = !bios;
     $("dbgbios").checked = useBios;
     $("dbgbioslabel").title = bios
       ? "Restart through OpenBIOS: the kernel boots, then the program is side-loaded at its shell"
       : "web/bios/openbios.bin is missing: build it with tools/bios/build-openbios.sh, then run tools/build-web.sh";
+    $("dbgromslabel").hidden = !desc.romFiles;
+    $("dbgroms").disabled = !found;
+    $("dbgroms").checked = useRoms;
+    const files = Object.values(desc.romFiles ?? {}).map((f) => "web/" + f).join(", ");
+    $("dbgromslabel").title = found
+      ? `Restart with the real ROMs found (${Object.keys(found).join(", ")}) instead of the stubs`
+      : `No ROM found: put the machine's own ROMs at ${files} to boot it as the real machine (the stubs run without them)`;
     $("dbgbar").hidden = false;
     editor.setReadOnly(true);
     desktop.setMode(MODE_OF[target]);
@@ -593,21 +647,43 @@ $("dbgfwdi").onclick = () => session?.stepInstr(1);
 $("dbgrun").onclick = () => session?.toggleRun();
 $("dbgcursor").onclick = () => session?.runToLine(editor.caretLine());
 $("dbgclose").onclick = stopDebugging;
+for (const [id, key] of [["dbgmodel", "model"], ["dbgvideo", "video"], ["dbgregion", "region"], ["dbgfm", "fm"]]) {
+  $(id).onchange = (e) => {
+    if (!session || session.target !== "sms") return;
+    smsChosen[key] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
+    session.restart(showSmsOptions());
+  };
+}
 $("dbgbios").onchange = () => {
   localStorage.setItem("necro.openbios", $("dbgbios").checked ? "1" : "0");
-  session?.restart({ bios, useBios: $("dbgbios").checked });
+  session?.restart({ ...session.options, useBios: $("dbgbios").checked });
+};
+$("dbgroms").onchange = () => {
+  if (!session) return;
+  localStorage.setItem("necro.realroms." + session.target, $("dbgroms").checked ? "1" : "0");
+  session.restart({ ...session.options, useRoms: $("dbgroms").checked });
 };
 
 // Keys while debugging: ←/→ step by instruction, Shift+←/→ by cycle, F5 runs or stops, F9 sets
 // or clears a breakpoint on the caret's line. While it runs, the pad's keys (web/pad.js) press
-// port 1's pad instead.
+// port 1's pad instead, and on a machine with a keyboard the keys typed into its Keyboard window
+// or its picture (an element of the class `dbg-keys`, never the editor) go to its keyboard
+// (desc.keyOf); not while the timeline is dragged (Shift selects there). The session remembers
+// where each key went down, so it goes up there, wherever the focus is by then (session.keyDown,
+// keyUp).
+const typingTo = (e) => !!e.target.closest?.(".dbg-keys");
 function onKey(e) {
   const S = session;
   if (!S) return;
-  if (e.ctrlKey || e.altKey || e.metaKey) return; // the browser's own shortcuts
+  // the browser's own shortcuts, but not Ctrl on a running machine that uses it (the C64's fire
+  // button is Ctrl; the Apple II types Ctrl+A-Z); a modifier on its own may be a machine's key
+  const modifier = /^(Control|Alt|Meta)/.test(e.code);
+  if ((e.altKey || e.metaKey) && !modifier) return;
+  if (e.ctrlKey && !modifier && !S.takesCtrl(e, typingTo(e))) return;
   // (by selector, not instanceof: the key may come from a detached window, a document of its own)
   if (e.target !== editor.ta && e.target.closest?.("input, select, textarea, [contenteditable]")) return;
-  if (S.running && e.key !== "F5" && S.pad.key(e.code, true)) {
+  if (S.dragging) return;
+  if (e.key !== "F5" && S.keyDown(e, typingTo(e))) {
     e.preventDefault();
     return;
   }
@@ -624,11 +700,11 @@ function onKey(e) {
   }
 }
 function onKeyUp(e) {
-  if (session?.running) session.pad.key(e.code, false);
+  if (session?.keyUp(e)) e.preventDefault();
 }
 document.addEventListener("keydown", onKey);
 document.addEventListener("keyup", onKeyUp);
-window.addEventListener("blur", () => session?.pad.release());
+window.addEventListener("blur", () => session?.releaseKeys());
 $("download").onclick = download;
 editor.ta.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); run(); }

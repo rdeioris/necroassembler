@@ -1,11 +1,13 @@
 //! The Sega Mega Drive (Genesis): a 68000 at 7.67 MHz, a Z80, the VDP and the YM2612 and PSG.
 //! One timeline cycle is one 68000 clock.
 //!
-//! The machine owns the 68000 and the system (`bus.rs`: the ROM, work RAM, I/O, TMSS and the
-//! chips still to come) and ticks them once a cycle: the VDP first, 7 master clocks, then the 68000,
-//! whose bus cycles reach the system through `CpuBus`; between the two, a VDP DMA reads its word
-//! from the 68000's bus while the 68000 has granted it. After the tick the breakpoints look at what
-//! the cycle did. It starts at reset: the 68000 reads its SSP and PC from the cartridge's vectors.
+//! The machine owns the 68000 and the system (`bus.rs`: the ROM, work RAM, I/O, TMSS, the Z80 and
+//! the chips still to come) and ticks them once a cycle: the VDP first, 7 master clocks; a VDP DMA
+//! reads its word from the 68000's bus while the 68000 has granted it; then the Z80, a T-state
+//! every 15 master clocks (`z80.rs`, its bus `z80bus.rs`); then the 68000, whose bus cycles reach
+//! the system through `CpuBus`. After the tick the breakpoints look at what the cycle did. It
+//! starts at reset: the 68000 reads its SSP and PC from the cartridge's vectors; the Z80 starts
+//! held in reset.
 //!
 //! All the memories are bytes in address order, as the 68000 sees them; `PagedMem` is
 //! little-endian, so 68000 words go through `crate::mem::{be16, set_be16}`.
@@ -20,6 +22,7 @@ mod state;
 pub mod timing;
 pub mod vdp;
 pub mod z80;
+pub mod z80bus;
 
 pub use self::breakpoint::Breakpoint;
 pub use self::bus::{Happened, System};
@@ -36,6 +39,9 @@ pub struct Genesis {
     cycle: u64,
     stop: Option<Stop>,
     halted: Option<String>,
+    /// The audio sample the last tick made, if it ended one (taken right after the tick, so not
+    /// saved).
+    sample: Option<(i16, i16)>,
 }
 
 impl Genesis {
@@ -54,6 +60,7 @@ impl Genesis {
             cycle: 0,
             stop: None,
             halted: None,
+            sample: None,
         };
         g.reset();
         Ok(g)
@@ -86,10 +93,24 @@ impl Machine for Genesis {
         // that drains it. ESTIMATE: no extra clock of latency; BlastEm 1.0 didn't settle it
         // (timing.rs)
         self.sys.vdp.tick(timing::MCLK_PER_CPU, trace, self.cycle);
-        // a DMA from the 68000's bus reads its word while the 68000 has given up the bus
-        self.sys.dma_cycle(self.cpu.bus_granted(), trace, self.cycle);
+        // a DMA from the 68000's bus reads its word while the 68000 has given up the bus (and the
+        // Z80's bank window doesn't hold it)
+        let granted = self.cpu.bus_granted();
+        self.sys.dma_cycle(granted && !self.sys.z80.holds_68k_bus(), trace, self.cycle);
+        // the Z80's bank window takes the 68000's bus between its bus cycles, if no DMA has it
+        let m68k_free = granted && !self.sys.vdp.wants_bus();
+        self.sys.z80_tick(m68k_free, trace, self.cycle);
+        // the YM2612 after the Z80 and before the 68000 (the PSG steps inside `z80_tick`, on the
+        // Z80's clock); at a sample's end, the mixed sample and what the sample did
+        self.sample = self.sys.sound.ym_tick(trace, self.cycle);
+        if self.sample.is_some() {
+            let ym = &self.sys.sound.ym;
+            self.sys.happened.ym_key_on = ym.key_edges().0;
+            self.sys.happened.ym_overflow = ym.overflows();
+        }
         self.sys.io.trace_pad(trace, self.cycle);
         self.cpu.tick(&mut self.sys, trace, self.cycle);
+        self.sys.z80.stall_tick();
         self.cycle += 1;
         if let Some(why) = &self.cpu.halted {
             self.halted = Some(why.clone());
@@ -98,6 +119,10 @@ impl Machine for Genesis {
         }
         if let Some(why) = self.breakpoints.iter().find_map(|b| b.hit(self)) {
             self.stop = Some(Stop::Breakpoint(why));
+            // `z80step` is one-shot: gone once a Z80 instruction has retired
+            if self.sys.happened.z80_pc.is_some() {
+                self.breakpoints.retain(|b| *b != Breakpoint::Z80Step);
+            }
         }
     }
 
@@ -107,6 +132,16 @@ impl Machine for Genesis {
 
     fn take_stop(&mut self) -> Option<Stop> {
         self.stop.take()
+    }
+
+    fn take_sample(&mut self) -> Option<(i16, i16)> {
+        self.sample.take()
+    }
+
+    /// A sample ends every 144 ticks from power-on: the YM2612's prescaler and slot are never
+    /// reset.
+    fn samples_before(&self, cycle: u64) -> usize {
+        (cycle / sound::ym::SAMPLE_TICKS as u64) as usize
     }
 
     fn halted(&self) -> Option<String> {
@@ -129,6 +164,7 @@ impl Machine for Genesis {
         let why = String::from_utf8_lossy(r.bytes()).into_owned();
         self.halted = halted.then_some(why);
         self.stop = None;
+        self.sample = None;
     }
 
     /// Work RAM, the Z80's RAM, VRAM, CRAM, VSRAM and the frame buffer, in the order they were

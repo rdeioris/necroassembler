@@ -1,16 +1,17 @@
 // The Amiga's Paula, as the PlayStation's SPU panel is for its SPU: INTENA and INTREQ, the level
 // and ADKCON; playing the timeline's selection (or visible range) or from the cursor at Paula's
-// rate, looping it, saving it as a WAV file (web/spu-view.js's sessionSound, shared with the SPU);
+// rate, looping it, saving it as a WAV file (through the session and web/audio.js, as every machine's);
 // breaking on the four audio interrupts; and the four channels, each a row of its registers and
 // state with a strip of its block in chip RAM drawn as a waveform, the word playing marked. A click
 // on a strip opens a memory window on chip RAM at the channel's LC. It is drawn only while it can
 // be seen (drawing reads each channel's block).
 
-import { AMIGA, paulaHeader, channelRows, paulaBreakpoints, blockStrip } from "../amiga-view.js";
+import { paulaHeader, channelRows, paulaBreakpoints, blockStrip } from "../amiga-view.js";
 import { esc } from "../m68k-view.js";
-import { sessionSound } from "../spu-view.js";
+import { saveWav } from "../audio.js";
 
 const STRIP_W = 512, STRIP_H = 28;
+const OWNER = "amiga-paula";
 const CHIP = 0x80000;
 const AUD = ["AUD0", "AUD1", "AUD2", "AUD3"];
 const num = (v) => (typeof v === "string" ? parseInt(v, 16) : v);
@@ -47,15 +48,35 @@ export default {
     root.innerHTML = `<div id="dbgpaula">${html}</div>`;
     const $ = (id) => root.querySelector("#" + id);
     const S = () => ctx.session();
-    const sound = sessionSound(root, ctx, { audio: AMIGA.audio, name: "paula" });
     const on = (el, ev, fn) => el.addEventListener(ev, fn, { signal: ctx.signal });
-    on($("dbgpaulaplay"), "click", () => sound.play("view", $("dbgpaulaloop").checked));
-    on($("dbgpaulaplaycur"), "click", () => sound.play("cursor", $("dbgpaulaloop").checked));
-    on($("dbgpaulastop"), "click", () => sound.stop());
-    on($("dbgpaulawav"), "click", () => sound.save());
+    // the sound this window plays (the session's playback while it lasts), at the run's rate
+    // (the session's `sampling`: AMIGA.audio)
+    let playing = null;
+    const stop = () => {
+      const sess = S();
+      if (playing && sess?.playback === playing) sess.playback = null;
+      else playing?.p.stop();
+      playing = null;
+    };
+    const play = (which) => {
+      const sess = S();
+      if (!sess?.audioRange(which)) return;
+      stop();
+      playing = sess.play(which, root.ownerDocument.defaultView, { loop: $("dbgpaulaloop").checked });
+    };
+    on($("dbgpaulaplay"), "click", () => play("view"));
+    on($("dbgpaulaplaycur"), "click", () => play("cursor"));
+    on($("dbgpaulastop"), "click", stop);
+    on($("dbgpaulawav"), "click", () => {
+      const sess = S(), range = sess?.audioRange("view");
+      if (!range || !sess.sampling) return;
+      const samples = sess.dbg.audio(range[0], range[1]);
+      if (!samples.length) return ctx.app?.toast("No sound recorded there yet");
+      saveWav(root.ownerDocument.defaultView, samples, sess.sampling.rate, `paula-${range[0]}-${range[1]}.wav`);
+    });
     const boxes = [...root.querySelectorAll("[data-bp]")];
     const breakpoints = () => paulaBreakpoints(Object.fromEntries(boxes.map((b) => [b.dataset.bp, b.checked])));
-    for (const b of boxes) on(b, "change", () => S()?.setExtraBreakpoints(breakpoints()));
+    for (const b of boxes) on(b, "change", () => S()?.setExtraBreakpoints(breakpoints(), OWNER));
     const chans = [...root.querySelectorAll("#dbgpaulach .ch")].map((el) => ({ row: el.querySelector(".row"), canvas: el.querySelector("canvas") }));
     let lcs = [0, 0, 0, 0];
     chans.forEach((c, n) => on(c.canvas, "click", () => ctx.open("memory", { space: "chip", addr: lcs[n] }, { reuse: true })));
@@ -112,8 +133,8 @@ export default {
     draw(S()?.state);
     return {
       unmount() {
-        sound.stop();
-        S()?.setExtraBreakpoints([]);
+        stop();
+        S()?.setExtraBreakpoints([], OWNER);
       },
       resized: () => draw(S()?.state),
       state: () => ({}),

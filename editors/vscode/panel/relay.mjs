@@ -24,12 +24,14 @@ export class MachineRelay {
   /**
    * @param client       the session's engine: call(method, params) -> Promise
    * @param description  () => the machine's description (the adapter's, known once launched)
+   * @param target       () => the launch's target (the adapter's): the pad is the target's
    * @param onError      called with an engine call's error while the session lives
    * @param interval     the fewest milliseconds between two refreshes while running
    */
-  constructor({ client, description, onError = () => {}, interval = 250 }) {
+  constructor({ client, description, target = () => null, onError = () => {}, interval = 250 }) {
     this.client = client;
     this.description = description;
+    this.target = target;
     this.onError = onError;
     this.interval = interval;
     this.post = null; // the attached panel's postMessage
@@ -56,8 +58,9 @@ export class MachineRelay {
     if (ready) this._init();
   }
 
-  /** The panel closed; the session goes on. */
+  /** The panel closed; the session goes on, without the breakpoints the panel's views set. */
   detach() {
+    if (this.post && this.loaded && !this.ended) this.client.call("setPanelBreakpoints", { owner: null }).catch(() => {});
     this.post = null;
     this.ready = false;
     this.want = null;
@@ -80,7 +83,13 @@ export class MachineRelay {
       // the engine's "goto" stop comes back through the adapter (see stopped)
       this._call("seek", { cycle: msg.cycle }).catch(() => {});
     } else if (msg.type === "buttons") {
-      this._call("setButtons", { buttons: msg.buttons }).then(() => { if (!this.running) this.refresh(); }, () => {});
+      this._call("setButtons", { buttons: msg.buttons, ...(Array.isArray(msg.ports) ? { ports: msg.ports } : {}) }).then(() => { if (!this.running) this.refresh(); }, () => {});
+    } else if (msg.type === "input") {
+      this._call("setInput", { port: msg.port, value: msg.value }).then(() => { if (!this.running) this.refresh(); }, () => {});
+    } else if (msg.type === "keys") {
+      this._call("typeKeys", { list: msg.list || [] }).catch(() => {});
+    } else if (msg.type === "breakpoints") {
+      this._call("setPanelBreakpoints", { owner: String(msg.owner), list: msg.list || [] }).catch(() => {});
     } else if (msg.type === "play") {
       this._call("audio", { from: msg.from, to: msg.to }).then((samples) => this._post({ type: "audio", samples }), () => {});
     }
@@ -176,7 +185,7 @@ export class MachineRelay {
     if (!this.lanes) this.lanes = this.client.call("lanes");
     this.lanes.then((lanes) => {
       if (this.post !== post) return; // closed meanwhile
-      post({ type: "init", description: this.description(), lanes });
+      post({ type: "init", description: this.description(), target: this.target(), lanes });
       if (this.ended) post({ type: "ended" });
     }, (e) => {
       this.lanes = null;

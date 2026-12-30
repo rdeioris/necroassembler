@@ -1,0 +1,16 @@
+#!/bin/sh
+# Mesen2 without a desktop: `mesen --testRunner [--timeout=SECONDS] SCRIPT.lua ROM` runs the ROM headless
+# with the Lua script until it calls emu.stop(code), and exits with that code (tools/vm/nes_mesen.lua).
+#
+# Mesen2 keeps its settings, and unpacks its core library, in its home folder ($XDG_CONFIG_HOME/Mesen2), and
+# opens its setup wizard when there is no settings.json there. So each run gets a fresh home whose
+# settings.json lets the script write files (the script window's "allow I/O"); everything else is Mesen2's
+# defaults (NES RAM all zeros at power-on, no CPU/PPU alignment randomizing). Paths given to it should be
+# absolute: it runs from its home folder.
+home=$(mktemp -d)
+mkdir -p "$home/Mesen2"
+printf '{"Debug":{"ScriptWindow":{"AllowIoOsAccess":true}}}\n' > "$home/Mesen2/settings.json"
+XDG_CONFIG_HOME="$home" DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 /opt/mesen/Mesen "$@"
+status=$?
+rm -rf "$home"
+exit $status

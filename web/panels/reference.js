@@ -9,7 +9,7 @@ export default {
   kind: "reference",
   title: "Reference",
   multi: true,
-  modes: ["edit", "psx", "md", "amiga"],
+  modes: ["edit", "psx", "md", "amiga", "sms", "nes", "a26", "apple2", "c64"],
   mount(root, ctx) {
     root.classList.add("padded");
     const doc = root.ownerDocument, win = doc.defaultView;

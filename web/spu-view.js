@@ -1,15 +1,11 @@
 // The debugger's SPU tab: SPUCNT/SPUSTAT and the volumes, play buttons, a strip of all 512 KiB
 // of sound RAM with outlines for the capture buffers, the reverb area, each playing voice's
-// addresses, the transfer and IRQ addresses, and a row per voice. Also the Audio lane's waveform,
-// playback through Web Audio (looping if asked, with the position played for the timeline's
-// playhead) and the sound as a WAV file. It asks the Debugger for what it shows and keeps nothing.
+// addresses, the transfer and IRQ addresses, and a row per voice. Playing the sound and saving it
+// are every machine's (web/audio.js). It asks the Debugger for what it shows and keeps nothing.
 
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
 const h = (s) => parseInt(s, 16);
 export const RAM = 512 * 1024;
-export const RATE = 44100;
-/** CPU cycles per sample: the SPU makes one stereo sample every 768 cycles. */
-export const SAMPLE_CYCLES = 768;
 
 /** The strip's outlines: colour and legend name. */
 export const MARKS = {
@@ -62,121 +58,6 @@ export function stripImage(bytes, width, height) {
     out.set([v * 0.6, v, v * 0.7, 255], p * 4);
   }
   return out;
-}
-
-/** The waveform: min..max per pixel, left in green above right in amber. */
-export function drawPeaks(g, peaks, x0, y, w, hgt) {
-  const mid = y + hgt / 2, k = hgt / 2 / 32768;
-  for (const [off, col] of [[0, "#7dff4fcc"], [2, "#f2c14ecc"]]) {
-    g.fillStyle = col;
-    for (let px = 0; px < w; px++) {
-      const lo = peaks[px * 4 + off], hi = peaks[px * 4 + off + 1];
-      if (lo === 0 && hi === 0) continue;
-      g.fillRect(x0 + px, mid - hi * k, 1, Math.max(1, (hi - lo) * k));
-    }
-  }
-}
-
-/** Plays interleaved 16-bit stereo; returns `{ stop(), position() }`, position() being the seconds
- *  played into the samples (wrapping when looping), null once it has ended. `out` is where to play:
- *  the window whose button was clicked (a browser lets a window play sound once it was clicked),
- *  or an audio context opened earlier, during the click that asked for the sound, for samples that
- *  arrive later (the autoplay policy keeps a context opened outside a user gesture silent). The
- *  context is closed at the end either way. `rate` is the samples' rate (the SPU's by default). */
-export function playSamples(samples, out = globalThis, { loop = false, onended = () => {}, rate = RATE } = {}) {
-  const ctx = out.createBuffer ? out : new out.AudioContext({ sampleRate: rate });
-  ctx.resume?.().catch(() => {});
-  const n = samples.length / 2;
-  const buf = ctx.createBuffer(2, Math.max(1, n), rate);
-  const l = buf.getChannelData(0), r = buf.getChannelData(1);
-  for (let i = 0; i < n; i++) {
-    l[i] = samples[i * 2] / 32768;
-    r[i] = samples[i * 2 + 1] / 32768;
-  }
-  const src = ctx.createBufferSource();
-  src.buffer = buf;
-  src.loop = loop;
-  src.connect(ctx.destination);
-  const t0 = ctx.currentTime;
-  src.start();
-  const duration = n / rate;
-  // stopping fires onended too: close the context once, whichever comes first
-  let done = false;
-  const close = () => {
-    if (done) return;
-    done = true;
-    if (ctx.state !== "closed") ctx.close().catch(() => {});
-    onended();
-  };
-  src.onended = close;
-  return {
-    stop: () => { try { src.stop(); } catch {} close(); },
-    position: () => {
-      if (done) return null;
-      const t = Math.max(0, ctx.currentTime - t0);
-      return loop ? t % duration : Math.min(t, duration);
-    },
-  };
-}
-
-/** Interleaved 16-bit stereo at `rate` (the SPU's by default) as a WAV file's bytes. */
-export function wavOf(samples, rate = RATE) {
-  const n = samples.length, out = new Uint8Array(44 + n * 2), dv = new DataView(out.buffer);
-  const w = (o, s) => { for (let i = 0; i < 4; i++) out[o + i] = s.charCodeAt(i); };
-  w(0, "RIFF"); dv.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt ");
-  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 2, true);
-  dv.setUint32(24, rate, true); dv.setUint32(28, rate * 4, true); dv.setUint16(32, 4, true); dv.setUint16(34, 16, true);
-  w(36, "data"); dv.setUint32(40, n * 2, true);
-  for (let i = 0; i < n; i++) dv.setInt16(44 + i * 2, samples[i], true);
-  return out;
-}
-
-/** The playhead: the cycle the sound heard `position` seconds into [from, to] was made at (null
- *  once it has ended), for a machine's `audio` ({ sampleRate, sampleCycles }). */
-export const playheadCycle = (from, to, position, audio) =>
-  (position === null ? null : Math.min(to, from + Math.round(position * audio.sampleRate * audio.sampleCycles)));
-
-/** A debugger window's ▶, ▶|, ■ and WAV over the playground session `ctx.session()` (its
- *  audioRange, dbg.audio and playback): `audio` is the machine's { sampleRate, sampleCycles },
- *  `name` the WAV file's name before `-<from>-<to>.wav`. */
-export function sessionSound(root, ctx, { audio = { sampleRate: RATE, sampleCycles: SAMPLE_CYCLES }, name = "spu" } = {}) {
-  const S = () => ctx.session();
-  const rate = audio.sampleRate;
-  let playing = null;
-  const stop = () => {
-    playing?.stop();
-    playing = null;
-  };
-  return {
-    stop,
-    /** Plays "view" (the selection, or the visible range) or "cursor" (to the frontier). */
-    play(which, loop) {
-      const sess = S(), range = sess?.audioRange(which);
-      if (!range) return;
-      stop();
-      const samples = sess.dbg.audio(range[0], range[1]);
-      if (!samples.length) return;
-      const p = playSamples(samples, root.ownerDocument.defaultView, {
-        loop, rate,
-        onended: () => { if (sess.playback?.p === p) sess.playback = null; },
-      });
-      playing = p;
-      // the playhead: the cycle the sound being heard was made at
-      sess.playback = { p, from: range[0], to: range[1], cycle: () => playheadCycle(range[0], range[1], p.position(), audio) };
-    },
-    /** Saves what ▶ would play as a WAV file. */
-    save() {
-      const sess = S(), range = sess?.audioRange("view");
-      if (!range) return;
-      const samples = sess.dbg.audio(range[0], range[1]);
-      if (!samples.length) return ctx.app.toast("No sound recorded there yet");
-      const doc = root.ownerDocument, win = doc.defaultView, a = doc.createElement("a");
-      a.href = win.URL.createObjectURL(new win.Blob([wavOf(samples, rate)], { type: "audio/wav" }));
-      a.download = `${name}-${range[0]}-${range[1]}.wav`;
-      a.click();
-      win.setTimeout(() => win.URL.revokeObjectURL(a.href), 1000);
-    },
-  };
 }
 
 /** `onPlay(which)`: "view" (the selection, or the visible range) or "cursor"; `onStop()`; `onSave()`

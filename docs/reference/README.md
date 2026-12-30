@@ -7,6 +7,9 @@ One document per target: the hardware, its memory maps, the register names the a
 | Target | Document | CPUs |
 |---|---|---|
 | `amiga` | [Commodore Amiga (OCS/ECS, A500)](amiga.md) | Motorola 68000 |
+| `apple2` | [Apple II+](apple2.md) | MOS 6502 |
+| `atari2600` | [Atari 2600 (VCS)](atari2600.md) | MOS 6502 |
+| `c64` | [Commodore 64](c64.md) | MOS 6502 |
 | `dos` | [MS-DOS (IBM PC compatibles)](dos.md) | Intel 8086 / 8088 |
 | `gameboy` | [Nintendo Game Boy / Game Boy Color](gameboy.md) | Sharp LR35902 (SM83) |
 | `gamecube` | [Nintendo GameCube / Wii](gamecube.md) | IBM PowerPC 750CL (Gekko / Broadway) |

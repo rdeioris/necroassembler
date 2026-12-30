@@ -51,5 +51,5 @@ fn listing_addresses_are_the_hunks_load_addresses() {
     assert_eq!(base, Some(hunks.bases[1]), "the second hunk's base");
     assert!(base != Some(0) && base != Some(0x0100_0000));
     assert_eq!(runtime_addresses("genesis", &[], &[(0, 0x200)]), Ok(vec![Some(0x200)]));
-    assert!(runtime_addresses("nes", &[], &[(0, 0)]).is_err());
+    assert_eq!(runtime_addresses("sms", &[], &[(0, 0x38)]), Ok(vec![Some(0x38)]), "every other target as listed");
 }

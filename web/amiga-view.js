@@ -244,8 +244,6 @@ export function channelRows(paula) {
 /** The Paula panel's "break on" checkboxes ({ AUD0: true, ... }) as breakpoints: `int:AUDn`. */
 export const paulaBreakpoints = (checked) => ["AUD0", "AUD1", "AUD2", "AUD3"].filter((n) => checked[n]).map((n) => "int:" + n);
 
-/** The playhead's cycle (web/spu-view.js's, shared with the SPU): playheadCycle(from, to, position, AMIGA.audio). */
-export { playheadCycle } from "./spu-view.js";
 
 /** A channel's block (bytes, Paula's signed samples) as `width` columns: [min, max, min, max, ...]
  *  of the signed bytes each column covers (a byte spans columns when there are fewer bytes). */
@@ -312,8 +310,9 @@ export const AMIGA = {
   hereSkip: ["68k", "bus"],
   stopWindow: (stop) => (/^AUD\d requested/.test(stop.text) ? "amiga-paula"
     : /^(blit started|copper instruction|line \d)/.test(stop.text) ? "amiga-chipset" : null),
-  padPort: 1, // the joystick, in port 2, is Machine::input's port 1
+  // the joystick, in port 2, is Machine::input's port 1 (web/pad.js's PADS.amiga.ports)
   padTitle: "Joystick (port 2)",
   mousePort: 0, // the mouse, in port 1
-  audio: { sampleRate: SAMPLE_RATE, sampleCycles: SAMPLE_CYCLES },
+  // the audio log, as a VM description's `audio` would give it (the Amiga has none yet)
+  audio: { cycles: SAMPLE_CYCLES, rate: SAMPLE_RATE },
 };

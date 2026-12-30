@@ -6,9 +6,11 @@ import { m68kSections } from "../../../web/m68k-view.js";
 import {
   AMIGA, KINDS, SAMPLE_RATE, SAMPLE_CYCLES, slotName, slotColour, copperList, minterm, decodePlanes, frameToRgba,
   paulaHeader, channelRows, systemLines, displayHover, slotsHover, planeWidth, beamPixel, spriteData, spritePixels,
-  blitterLines, copperStatus, colourTable, planePalette, ehb, paulaBreakpoints, playheadCycle, blockStrip,
+  blitterLines, copperStatus, colourTable, planePalette, ehb, paulaBreakpoints, blockStrip,
 } from "../../../web/amiga-view.js";
 import { PANELS } from "../../../web/panels/index.js";
+import { portsOf } from "../../../web/pad.js";
+import { playheadAt, playRange } from "../../../web/audio.js";
 import * as docks from "../../../web/desk/docks.js";
 import { PAULA_CLOCK } from "../../../web/tools/amiga/paula.js";
 import { PINNED, PINNED_PREV, PINNED_68000, PINNED_REGISTERS } from "./fixtures-md.mjs";
@@ -127,9 +129,9 @@ test("amiga view: the description", () => {
   assertEqual(AMIGA.stopWindow({ text: "write at 000100" }), null, "a watchpoint");
   assertEqual(AMIGA.position(AMIGA_STATE), "frame 21 · line 34", "position");
   assertEqual(AMIGA.focusLine(AMIGA_STATE), 7, "focus");
-  assertEqual(AMIGA.padPort + " " + AMIGA.mousePort, "1 0", "ports");
+  assertEqual(JSON.stringify(portsOf(0x11, 0, "amiga")) + " " + AMIGA.mousePort, "[[1,17]] 0", "ports: the joystick on 1, the mouse on 0");
   assertEqual(SAMPLE_RATE + " " + SAMPLE_CYCLES, "44061 161", "audio");
-  assertEqual(AMIGA.audio.sampleRate + " " + AMIGA.audio.sampleCycles, "44061 161", "audio in the description");
+  assertEqual(AMIGA.audio.rate + " " + AMIGA.audio.cycles, "44061 161", "audio in the description");
 });
 
 test("amiga view: the search's event kinds", () => {
@@ -322,9 +324,9 @@ test("amiga chipset panel: a click on the Display does nothing with no debugger 
 test("amiga view: the Paula panel's breakpoints, playhead and block strip", () => {
   assertEqual(paulaBreakpoints({ AUD0: true, AUD3: true }), ["int:AUD0", "int:AUD3"], "checked channels");
   assertEqual(paulaBreakpoints({ AUD1: false }), [], "none checked");
-  assertEqual(playheadCycle(1000, 3000, 0.01, AMIGA.audio), Math.min(3000, 1000 + Math.round(0.01 * 44061 * 161)), "capped");
-  assertEqual(playheadCycle(1000, 1e9, 0.01, AMIGA.audio), 1000 + Math.round(0.01 * 44061 * 161), "a second's hundredth in");
-  assertEqual(playheadCycle(1000, 3000, null, AMIGA.audio), null, "ended");
+  assertEqual(playheadAt([1000, 3000], 0.01, AMIGA.audio), Math.min(3000, 1000 + Math.round(0.01 * 44061 * 161)), "capped");
+  assertEqual(playheadAt([1000, 1e9], 0.01, AMIGA.audio), 1000 + Math.round(0.01 * 44061 * 161), "a second's hundredth in");
+  assertEqual(playheadAt([1000, 3000], null, AMIGA.audio), null, "ended");
   const bytes = new Uint8Array([0x10, 0xF0, 0x7F, 0x80, 0x00, 0x01, 0xFF, 0x02]);
   assertEqual(Array.from(blockStrip(bytes, 4)), [-16, 16, -128, 127, 0, 1, -1, 2], "min and max signed byte per column");
   assertEqual(Array.from(blockStrip(new Uint8Array([0x05, 0xFB]), 4)), [5, 5, 5, 5, -5, -5, -5, -5], "fewer bytes than columns");
@@ -385,6 +387,12 @@ test("amiga paula panel: break on the audio interrupts, a channel's strip, playi
       audio: () => new Int16Array(200),
     },
     audioRange: () => [1000, 5000],
+    // as web/debugger.js's session plays: the range at the run's rate (`sampling`), the playback kept
+    sampling: AMIGA.audio,
+    play(which, out, { loop = false } = {}) {
+      const r = session.audioRange(which);
+      return (session.playback = playRange(session.dbg.audio(r[0], r[1]), r, session.sampling, out, { loop }));
+    },
     playback: null,
     setExtraBreakpoints: (l) => set.push(l),
   };

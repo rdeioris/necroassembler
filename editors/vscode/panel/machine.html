@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<!-- The Machine panel: the playground's GPU, SPU, pad and timeline views in a VS Code webview.
+<!-- The Machine panel: the playground's views (the PlayStation's GPU and SPU, the Mega Drive's and
+     the Master System's VDP, Z80 and Sound windows, the 6502 machines' chips and keyboard), the
+     pads and the timeline in a VS Code webview.
      A template: debug.js fills in the placeholders cspSource, nonce, baseHref (the webview URI of
      the extension's lib/views/, where the build copies the scripts) and machineJs. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cspSource} data:; style-src ${cspSource} 'unsafe-inline'; script-src ${cspSource} 'nonce-${nonce}'; media-src ${cspSource}">
@@ -17,7 +19,7 @@
   body { margin:0; padding:0 12px calc(var(--tl) + 8px); box-sizing:border-box; background:var(--bg); color:var(--bone);
     font:12px/1.45 var(--vscode-editor-font-family, ui-monospace, Consolas, monospace); overflow-y:auto; }
   body.ended { opacity:.5; }
-  body.ended #timeline, body.ended #dbgpad, body.ended #tabs, body.ended button { pointer-events:none; }
+  body.ended #timeline, body.ended #dbgpad, body.ended #dbgpad2, body.ended #tabs, body.ended button { pointer-events:none; }
   button, select { font:inherit; background:var(--vscode-button-secondaryBackground, transparent); color:var(--bone);
     border:1px solid var(--line); border-radius:4px; padding:1px 8px; cursor:pointer; }
   button:focus-visible, select:focus-visible { outline:1px solid var(--glow); }
@@ -47,9 +49,81 @@
   #dbgspuvoices td { padding:0 10px 0 0; white-space:pre; }
   #dbgspuvoices tr.off { color:var(--dim); }
   #dbgspuvoices .lvl { display:inline-block; height:6px; background:var(--glow); margin-right:4px; }
-  #dbgpad { display:flex; flex-wrap:wrap; gap:3px; }
-  #dbgpad button { min-width:2.2em; padding:2px 5px; font-size:11px; border:1px solid var(--line); border-radius:4px; background:transparent; color:var(--dim); cursor:pointer; touch-action:none; }
-  #dbgpad button.held { background:var(--glow); border-color:var(--glow); color:var(--bg); }
+  .dbg-table { border-collapse:collapse; } .dbg-table td { padding:0 10px 0 0; white-space:pre; }
+  .dbg-table .stage { color:var(--dim); }
+  .dbg-regs { display:grid; grid-template-columns:repeat(4, max-content); gap:0 16px; white-space:pre; }
+  .dbg-regs .chg { color:var(--glow); }
+  h3.tabs button { font:inherit; background:none; border:0; color:var(--dim); cursor:pointer; padding:0 8px 0 0; }
+  h3.tabs button.on { color:var(--bone); text-decoration:underline; }
+  #dbgmdview canvas { width:100%; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  #dbgmdsprites { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:8em; overflow:auto; }
+  #dbgmdsprites[hidden], #dbgmdpal[hidden] { display:none; }
+  #dbgmdvdplines { margin:4px 0 0; white-space:pre; font-size:11px; }
+  #dbgsmsview canvas { width:100%; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  #dbgsmssprites { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:8em; overflow:auto; }
+  #dbgsmssprites li.on { color:var(--glow); }
+  #dbgsmssprites[hidden], #dbgsmspal[hidden] { display:none; }
+  #dbgsmsvdplines { margin:4px 0 0; white-space:pre; font-size:11px; }
+  #dbgz80 { font-size:11px; } #dbgz80 select { font-size:11px; }
+  /* Step Z80 runs the program: VS Code does that here; the addresses open no memory window */
+  #dbgz80step { display:none; }
+  #dbgz80 .z80-addr { color:inherit; }
+  #dbgz80 .z80-dasm tr { cursor:pointer; } #dbgz80 .z80-dasm tr.bp { background:#ff6b5b30; }
+  #dbgz80 .z80-dasm tr.cur { background:#7dff4f20; color:var(--glow); }
+  #dbgsound { font-size:11px; } #dbgsound select { font-size:11px; }
+  /* the panel saves no files yet: no WAV, as the SPU's */
+  #dbgsound .md-wav { display:none; }
+  #dbgsound .ym-head { margin:0; white-space:pre; }
+  #dbgsound h3 { margin:4px 0 2px; }
+  #dbgsound table { border-collapse:collapse; } #dbgsound td { padding:0 8px 0 0; white-space:pre; vertical-align:middle; }
+  #dbgsound tr.off, #dbgsound td.off { color:var(--dim); }
+  #dbgsound tr.off .lvl, #dbgsound td.off .lvl { opacity:.35; }
+  #dbgsound .lvl { display:inline-block; height:6px; background:var(--glow); margin-left:4px; vertical-align:middle; }
+  #dbgsound .ym-alg { display:block; }
+  #dbgsound .ym-alg line { stroke:var(--dim); stroke-width:1; }
+  #dbgsound .ym-alg rect { stroke:var(--glow); stroke-width:1; fill:none; }
+  #dbgsound .ym-alg rect.car { fill:#7dff4f40; }
+  #dbgsound .ym-alg text { font-size:6px; fill:currentColor; text-anchor:middle; }
+  /* the 6502 machines' windows, as the playground's (web/index.html) */
+  .dbg-pre { margin:0; white-space:pre; }
+  .nes-view canvas { width:100%; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  .nes-oam { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:8em; overflow:auto; }
+  .nes-oam[hidden], .nes-pal[hidden] { display:none; }
+  .nes-lines { margin:4px 0 0; white-space:pre; font-size:11px; }
+  .nes-view .nes-break, .nes-view .nes-break select, .nes-pal { font-size:11px; }
+  .nes-apu { font-size:11px; } .nes-apu select { font-size:11px; }
+  .nes-apu pre { margin:4px 0 2px; white-space:pre; }
+  .nes-apu table { border-collapse:collapse; } .nes-apu td { padding:0 8px 0 0; white-space:pre; vertical-align:middle; }
+  .nes-apu tr.off { color:var(--dim); } .nes-apu tr.off .lvl { opacity:.35; }
+  .nes-apu .lvl { display:inline-block; height:6px; background:var(--glow); margin-left:4px; vertical-align:middle; }
+  .snd-win { font-size:11px; } .snd-win select { font-size:11px; }
+  .snd-win pre { margin:4px 0 2px; white-space:pre; }
+  .snd-win table { border-collapse:collapse; } .snd-win td { padding:0 8px 0 0; white-space:pre; vertical-align:middle; }
+  .snd-win tr.off { color:var(--dim); } .snd-win tr.off .lvl { opacity:.35; }
+  .snd-win .lvl { display:inline-block; height:6px; background:var(--glow); margin-left:4px; vertical-align:middle; }
+  /* the panel saves no files yet: no WAV, as the SPU's */
+  .snd-wav { display:none; }
+  .a26-view canvas { width:100%; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  .a26-view canvas.a26-line { height:60px; object-fit:fill; }
+  .a26-view pre { margin:4px 0 0; white-space:pre; font-size:11px; }
+  .a26-view .a26-break, .a26-view .a26-break select { font-size:11px; }
+  .a2-view canvas { width:100%; aspect-ratio:4/3; image-rendering:pixelated; background:#000; display:block; }
+  .a2-view canvas[hidden], .a2-view pre[hidden], .a2-page[hidden] { display:none; }
+  .a2-view pre { margin:4px 0 0; white-space:pre; font-size:11px; }
+  .a2-view pre.a2-text { background:#000; color:#fff; padding:4px; line-height:1.15; }
+  .a2-view .a2-break, .a2-view .a2-break select, .a2-page { font-size:11px; }
+  .dbg-keys:focus { outline:2px solid var(--glow); outline-offset:-2px; }
+  .dbg-keybox { border:1px dashed var(--line); border-radius:4px; padding:12px 8px; color:var(--dim); cursor:text; text-align:center; }
+  .dbg-keybox:focus { color:var(--bone); border-color:var(--glow); }
+  .c64-view canvas { width:100%; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  .c64-sprites { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:9em; overflow:auto; font-size:11px; }
+  .c64-sprites[hidden] { display:none; }
+  .c64-view pre, .c64-cia pre { margin:4px 0 0; white-space:pre; font-size:11px; }
+  .c64-break, .c64-break select { font-size:11px; }
+  #dbgpad, #dbgpad2, #dbgswitches { display:flex; flex-wrap:wrap; gap:3px; }
+  #dbgswitches[hidden] { display:none; }
+  #dbgpad button, #dbgpad2 button, #dbgswitches button { min-width:2.2em; padding:2px 5px; font-size:11px; border:1px solid var(--line); border-radius:4px; background:transparent; color:var(--dim); cursor:pointer; touch-action:none; }
+  #dbgpad button.held, #dbgpad2 button.held, #dbgswitches button.held { background:var(--glow); border-color:var(--glow); color:var(--bg); }
   #dbgpadhint { font-size:11px; font-weight:normal; }
   #timelinebox { position:fixed; left:0; right:0; bottom:0; height:var(--tl); overflow-y:auto; border-top:1px solid var(--line); background:#10140f; }
   #timeline { width:100%; display:block; }
@@ -70,8 +144,26 @@
   <div id="dbgspu"></div>
 </section>
 
+<section id="vdp" hidden></section>
+<section id="z80" hidden></section>
+<section id="sound" hidden></section>
+<section id="ppu" hidden></section>
+<section id="apu" hidden></section>
+<section id="tia" hidden></section>
+<section id="audio" hidden></section>
+<section id="video" hidden></section>
+<section id="speaker" hidden></section>
+<section id="vic" hidden></section>
+<section id="sid" hidden></section>
+<section id="cia" hidden></section>
+<section id="keyboard" hidden></section>
+
 <h3>Pad 1 <span class="t-dim" id="dbgpadhint">keys and gamepads while running · paused, a click holds or lets go from the cursor on</span></h3>
 <div id="dbgpad"></div>
+<h3 hidden>Pad 2 <span class="t-dim">its own keys (I J K L, N M) and the second gamepad</span></h3>
+<div id="dbgpad2"></div>
+<h3 hidden>Console switches</h3>
+<div id="dbgswitches" hidden></div>
 
 <div id="timelinebox"><canvas id="timeline"></canvas></div>
 <div id="tip" hidden></div>

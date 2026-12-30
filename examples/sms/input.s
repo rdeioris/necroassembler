@@ -89,6 +89,8 @@ main:
         LD (pressed),A
         CALL draw               ; everything drawn once before the display goes on
 
+        IN A,(VDPCTRL)          ; clear the frame interrupt flagged while the display was off:
+                                ; with it pending, the interrupt would come at once, mid-picture
         LD A,$E0                ; display and frame interrupt on
         OUT (VDPCTRL),A
         LD A,CMD_REG|1

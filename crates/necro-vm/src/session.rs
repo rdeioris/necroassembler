@@ -20,6 +20,8 @@ pub struct Line {
     pub file: String,
     pub line: u32,
     pub address: u32,
+    /// Where the line's bytes are in the assembler's output (a ROM offset on a cartridge).
+    pub offset: u32,
     pub length: u32,
 }
 
@@ -34,7 +36,7 @@ fn stop_json(cycle: u64, stop: Option<Stop>) -> String {
 
 pub struct Session<M: Debuggable> {
     pub t: Timeline<M>,
-    /// The line key (`Debuggable::line_key`) of each word of code or data -> (file, line).
+    /// The line key (`Debuggable::listing_key`) of each word of code or data -> (file, line).
     lines: HashMap<u32, (String, u32)>,
 }
 
@@ -43,7 +45,7 @@ impl<M: Debuggable> Session<M> {
         let mut lines = HashMap::new();
         for l in listing.iter().filter(|l| l.length > 0) {
             for k in (0..l.length).step_by(M::CODE_STEP as usize) {
-                lines.entry(M::line_key(l.address.wrapping_add(k))).or_insert_with(|| (l.file.clone(), l.line));
+                lines.entry(M::listing_key(l, k)).or_insert_with(|| (l.file.clone(), l.line));
             }
         }
         let mut t = Timeline::new(m);
@@ -52,6 +54,8 @@ impl<M: Debuggable> Session<M> {
         Session { t, lines }
     }
 
+    /// The source line at `pc`, looked up by `Debuggable::line_key(pc)`; a machine that keys its
+    /// listing by something else passes its own keys here (see `Debuggable::listing_key`).
     pub fn line_of(&self, pc: u32) -> Option<(String, u32)> {
         self.lines.get(&M::line_key(pc)).cloned()
     }
@@ -199,6 +203,22 @@ mod tests {
     use crate::psx::Psx;
     use crate::{Machine, PagedMem, Reader, Trace, Writer};
 
+    /// Every machine's description gives its EVENTS_MAX as `eventsMax`, which the playground's and
+    /// VS Code's timelines read: the two can't drift apart.
+    #[test]
+    fn descriptions_give_their_events_max() {
+        fn check<M: Debuggable>() {
+            let d = M::DESCRIPTION.expect(M::TARGET);
+            assert!(d.contains(&format!(r#""eventsMax":{},"#, M::EVENTS_MAX)), "{}: {d}", M::TARGET);
+        }
+        check::<Psx>();
+        check::<crate::genesis::Genesis>();
+        check::<crate::nes::Nes>();
+        check::<crate::atari2600::Atari2600>();
+        check::<crate::apple2::Apple2>();
+        check::<crate::c64::C64>();
+    }
+
     /// A machine that only counts cycles, with its own snapshot interval and search budget.
     struct Counter {
         cycle: u64,
@@ -271,6 +291,85 @@ mod tests {
         assert_eq!(s.find("nothing", "", 1, true), Found::Stopped(301));
     }
 
+    /// The counter running banked code: its listing is keyed by the bytes' offset in the output,
+    /// as the Master System's is, and its `line_key` leaves those keys as they are.
+    struct Banked(Counter);
+
+    impl Machine for Banked {
+        fn cycle(&self) -> u64 {
+            self.0.cycle()
+        }
+        fn tick(&mut self, t: &mut Trace) {
+            self.0.tick(t)
+        }
+        fn retired(&self) -> Option<u32> {
+            None
+        }
+        fn take_stop(&mut self) -> Option<Stop> {
+            None
+        }
+        fn halted(&self) -> Option<String> {
+            None
+        }
+        fn save(&self, w: &mut Writer) {
+            self.0.save(w)
+        }
+        fn restore(&mut self, r: &mut Reader) {
+            self.0.restore(r)
+        }
+        fn memories(&self) -> Vec<&PagedMem> {
+            self.0.memories()
+        }
+        fn memories_mut(&mut self) -> Vec<&mut PagedMem> {
+            self.0.memories_mut()
+        }
+    }
+
+    impl Debuggable for Banked {
+        const TARGET: &'static str = "banked";
+        const CODE_STEP: u32 = 1;
+        const SAMPLE_CYCLES: u64 = 1;
+        const MEMORY_MAX: u32 = 16;
+        fn lanes() -> Vec<Lane> {
+            vec![]
+        }
+        fn line_key(key: u32) -> u32 {
+            key
+        }
+        fn listing_key(l: &Line, k: u32) -> u32 {
+            l.offset.wrapping_add(k)
+        }
+        fn spaces() -> &'static [&'static str] {
+            &["cpu"]
+        }
+        fn peek(&self, _space: &str, _addr: u32) -> u8 {
+            0
+        }
+        fn state_json(&self, _line_of: &dyn Fn(u32) -> Option<(String, u32)>) -> String {
+            "{}".to_string()
+        }
+        fn set_breakpoints(&mut self, _list: &[String]) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_machine_can_key_its_lines_by_their_offset_in_the_output() {
+        // two banks' code at the same address $8000: ROM offsets $8000 and $C000
+        let listing = [
+            Line { file: "bank2.s".into(), line: 5, address: 0x8000, offset: 0x8000, length: 2 },
+            Line { file: "bank3.s".into(), line: 9, address: 0x8000, offset: 0xC000, length: 3 },
+        ];
+        let s = Session::new(Banked(Counter { cycle: 0, mem: PagedMem::new(16) }), &listing);
+        assert_eq!(s.line_of(0x8001), Some(("bank2.s".into(), 5)));
+        assert_eq!(s.line_of(0xC002), Some(("bank3.s".into(), 9)));
+        assert_eq!(s.line_of(0xC003), None);
+        // the default keys by address: the first line listed at $8000 wins
+        let c = Session::new(Counter { cycle: 0, mem: PagedMem::new(16) }, &listing);
+        assert_eq!(c.line_of(0x8000), Some(("bank2.s".into(), 5)));
+        assert_eq!(c.line_of(0xC000), None);
+    }
+
     fn words(w: &[u32]) -> Vec<u8> {
         w.iter().flat_map(|v| v.to_le_bytes()).collect()
     }
@@ -279,9 +378,9 @@ mod tests {
     fn session() -> Session<Psx> {
         let code = [0x3C08_0001, 0x3508_2345, 0x2529_0001, 0x1000_FFFE, 0];
         let listing = [
-            Line { file: "main.s".into(), line: 3, address: 0x8001_0000, length: 8 },
-            Line { file: "main.s".into(), line: 4, address: 0x8001_0008, length: 4 },
-            Line { file: "main.s".into(), line: 2, address: 0x8001_0000, length: 0 }, // a label
+            Line { file: "main.s".into(), line: 3, address: 0x8001_0000, offset: 0, length: 8 },
+            Line { file: "main.s".into(), line: 4, address: 0x8001_0008, offset: 8, length: 4 },
+            Line { file: "main.s".into(), line: 2, address: 0x8001_0000, offset: 0, length: 0 }, // a label
         ];
         Session::new(Psx::new(&exe_bytes(0x8001_0000, 0x8001_0000, &words(&code)), None).unwrap(), &listing)
     }
@@ -301,6 +400,8 @@ mod tests {
         assert!(back.contains("\"kind\":\"breakpoint\"") && back.contains("80010008"), "{back}");
         assert_eq!(s.step_cycle(0), hit);
         assert!(Psx::DESCRIPTION.unwrap().contains("\"machine\":\"psx\""));
+        let audio = format!(r#""audio":{{"cycles":{},"rate":44100}}"#, Psx::SAMPLE_CYCLES);
+        assert!(Psx::DESCRIPTION.unwrap().contains(&audio), "the SPU's 44,100 Hz, a sample every 768 cycles");
     }
 
     #[test]

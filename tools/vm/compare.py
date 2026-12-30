@@ -22,6 +22,23 @@ With --wav both sides record their audio: necro-vm's SPU samples (`necro-vm trac
 MAME's mixer (`-wavwrite`, with `-samplerate 44100`; it writes the WAV with `-sound none` too, no
 output device needed). The normalised cross-correlation of the two left channels at the best lag
 within +-4096 samples (at most half the recording) is printed, for information only.
+
+--target genesis compares the Mega Drive with MAME and BlastEm, --target nes the NES with MAME or
+(--ref mesen) Mesen2: see their sections below.
+
+On the Mega Drive (--target genesis), --wav records three: necro-vm's mix (`necro-vm --target
+genesis --wav`, 53 267 Hz), MAME's (`-wavwrite` at `-samplerate 53267`, the YM2612's rate) and
+BlastEm's, from a third BlastEm run without the debugger, whose output SDL's disk audio driver
+writes to a file (16-bit stereo, 48 kHz; BlastEm has no WAV output of its own for the mix, only
+`-y`'s per-channel YM2612 logs). Each is taken from its first sound (they start at different
+times: BlastEm's after its boot) with its constant removed, and correlated with necro-vm's within
++-1024 samples at 44 100 Hz, over the first 65 536 samples only (about 1.5 s from the first
+sound; a longer program's later sounds don't count); each reference's level (RMS) against
+necro-vm's is printed too, for information only. A software-timed sound drifts against necro-vm's
+where a reference runs the loop in other times (MAME 0.276 has no DRAM refresh), lowering the
+figure (tests/vm/genesis/sound_levels.s: −0.16 against MAME, 0.98 against BlastEm). And
+examples/genesis/z80.s, the PSG alone, correlates at about −0.88 against BlastEm 1.0: its PSG's
+output has the other polarity (0.88 against MAME 0.276).
 """
 
 import argparse
@@ -297,6 +314,51 @@ def wav_left(path):
     return left
 
 
+def raw_left(path, seconds=None, rate=48000):
+    """The left channel of a headerless 16-bit stereo recording at `rate` (BlastEm's through SDL's
+    disk audio driver), only its first `seconds` if given, resampled to 44 100 Hz by nearest
+    sample as wav_left does."""
+    import array
+    with open(path, "rb") as f:
+        data = f.read(-1 if seconds is None else int(seconds * rate) * 4)
+    pcm = array.array("h", data[:len(data) // 4 * 4])
+    left = list(pcm[::2])
+    return [left[k * rate // 44100] for k in range(len(left) * 44100 // rate)]
+
+
+def from_first_sound(x, threshold=100):
+    """`x` from its first sample that moves more than `threshold`, or a quarter of the most it
+    moves, from the recording's first, with the mean taken away: the recordings start at different
+    times and sit on different constants (BlastEm's steps to its own when the YM2612 starts)."""
+    if not x:
+        return []
+    threshold = max(threshold, max(abs(v - x[0]) for v in x) // 4)
+    start = next((k for k, v in enumerate(x) if abs(v - x[0]) > threshold), None)
+    if start is None:
+        return []
+    x = x[start:]
+    mean = sum(x) // len(x)
+    return [v - mean for v in x]
+
+
+def report_genesis_audio(vm, refs, max_lag=1024, window=1 << 16):
+    """Prints how each reference's left channel (`refs`, name: samples at 44 100 Hz) correlates
+    with necro-vm's, each taken from its first sound with its constant away, and its level (RMS)
+    against necro-vm's; never a failure."""
+    a = from_first_sound(vm)
+    rms = lambda x: (sum(v * v for v in x[:window]) / max(1, len(x[:window]))) ** 0.5
+    print("audio (report only; each recording from its first sound, its constant taken away):")
+    for name, b in refs.items():
+        b = from_first_sound(b)
+        if not a or not b:
+            print(f"  {name}: no audio" if not b else f"  {name}: necro-vm made no sound")
+            continue
+        c, lag = correlation(a, b, max_lag, window)
+        level = rms(b) / rms(a) if rms(a) else 0.0
+        print(f"  {name}: {c:.2f} at lag {lag}, level {level:.2f} of necro-vm's "
+              f"(necro-vm {len(a)} samples, {name} {len(b)})")
+
+
 def run(cmd, **kw):
     r = subprocess.run(cmd, capture_output=True, text=True, **kw)
     if r.returncode != 0:
@@ -314,26 +376,42 @@ def parse_args(argv=None):
                     "vAmiga's seconds, to which the Amiga's is rounded up)")
     ap.add_argument("--bios", help="OpenBIOS's openbios.bin (with openbios.sym next to it)")
     ap.add_argument("--wav", action="store_true", help="also record both sides' audio and report their correlation")
-    ap.add_argument("--target", choices=["psx", "genesis", "amiga"], default="psx")
-    ap.add_argument("--picture", action="store_true", help="genesis, amiga: also compare the references' pictures "
-                    "with necro-vm's")
-    ap.add_argument("--out", help="genesis, amiga: where --picture writes its PNGs (default: next to nothing, a "
-                    "temporary directory)")
-    ap.add_argument("--keep", help="genesis, amiga: work in this directory and keep it (the ROM, the traces, the "
-                    "scripts)")
+    ap.add_argument("--target", choices=["psx", "genesis", "amiga", "sms", "nes"], default="psx")
+    ap.add_argument("--picture", action="store_true", help="genesis, amiga, sms, nes: also compare the "
+                    "references' pictures with necro-vm's")
+    ap.add_argument("--out", help="genesis, amiga, sms, nes: where --picture writes its PNGs (default: next to "
+                    "nothing, a temporary directory)")
+    ap.add_argument("--keep", help="genesis, amiga, sms, nes: work in this directory and keep it (the ROM, the "
+                    "dumps, the traces, the scripts)")
+    ap.add_argument("--ref", choices=["mame", "mesen"], default="mame", help="nes: the reference emulator, MAME "
+                    "(the default) or Mesen2")
+    ap.add_argument("--model", choices=["sms1", "sms2", "gg"], help="sms: the model (default: the ROM header's)")
+    ap.add_argument("--video", choices=["ntsc", "pal"], help="sms: the video standard (default: ntsc)")
+    ap.add_argument("--region", choices=["export", "japan"], help="sms: the region (default: the ROM header's)")
+    ap.add_argument("--fm", action=argparse.BooleanOptionalAction, help="sms: the FM unit (default: the ROM "
+                    "header's, a Japanese Master System)")
+    ap.add_argument("--no-blastem", action="store_true", help="sms: compare with MAME only")
     ap.add_argument("program")
     args = ap.parse_args(argv)
     if args.frames is None:
-        args.frames = {"genesis": GENESIS_FRAMES, "amiga": AMIGA_FRAMES}.get(args.target, 2)
+        sms = SMS_PROGRAM_FRAMES.get(os.path.basename(args.program), SMS_FRAMES)
+        frames = {"genesis": GENESIS_FRAMES, "amiga": AMIGA_FRAMES, "nes": NES_FRAMES, "sms": sms}
+        args.frames = frames.get(args.target, 2)
     return args
 
 
 def main():
+    if dict(zip(sys.argv, sys.argv[1:])).get("--target") == "atari2600":  # the Atari 2600 lives apart
+        sys.exit(__import__("compare_a2600").cli())
     args = parse_args()
     if args.target == "genesis":
         sys.exit(genesis_main(args))
     if args.target == "amiga":
         sys.exit(amiga_main(args))
+    if args.target == "nes":
+        sys.exit(nes_main(args))
+    if args.target == "sms":
+        sys.exit(sms_main(args))
     strict_ram = "tests/vm/" in os.path.abspath(args.program).replace("\\", "/")
     frames = args.frames + (BOOT_FRAMES if args.bios else 0)
     with tempfile.TemporaryDirectory() as tmp:
@@ -462,6 +540,8 @@ STACKED_PC = ("the PC an address error stacks: the MOVE's own here, as SingleSte
               "{} stacks the next word's (+2)")
 VINT_HV = ("the HV counter around the VINT: the polling loop reads it every 38 clocks and each "
            "machine's beam starts a little off the others' (BlastEm's after the TMSS stand-in)")
+Z80_RESET_AF = ("AF as the Z80's reset left it: FFFFh here, as Young's \"The Undocumented Z80 Documented\" "
+                "gives it after a reset; {} has {}")
 KNOWN_GENESIS_MAME_DIFFERENCES = [
     ("exceptions.s", "ram", [(0xFF002C, 0xFF002E), (0xFF004C, 0xFF004E)], 2, STACKED_PC.format("MAME 0.276")),
     ("exceptions.s", "ram", [(0xFF0040, 0xFF0044)], 2, VINT_HV),
@@ -485,6 +565,23 @@ KNOWN_GENESIS_MAME_DIFFERENCES = [
     ("vdp_ports.s", "cram", [(2, 4)], 1, "MAME 0.276 keeps CRAM's unused bits"),
     ("z80_bus.s", "ram", [(0xFF0000, 0xFF0002)], 1,
      "MAME 0.276 fails check 3, the Z80's RAM written and read back (BlastEm 1.0 passes it)"),
+    ("z80_cpu.s", "ram", [(0xFF0E00, 0xFF0E02)], 1, Z80_RESET_AF.format("MAME 0.276", "0040h")),
+    ("z80_bank.s", "ram", [(0xFF0012, 0xFF0030)], 15,
+     "MAME 0.276 charges a Z80 access to the 68000's bus nothing on either side (its counts are the Z80 RAM "
+     "loop's), and has no DRAM refresh (larger 68000 counts); BlastEm 1.0's costs are followed (timing.rs)"),
+    ("z80_int.s", "ram", [(0xFF0000, 0xFF0002), (0xFF0010, 0xFF0018), (0xFF0020, 0xFF0022)], 6,
+     "MAME 0.276 takes one interrupt an INT whatever the handler (1 in every check), and its Z80 has not "
+     "recorded check 7 when the 68000 looks, so check 1 fails; BlastEm 1.0's INT length is followed (timing.rs)"),
+    ("ym_timers.s", "ram", [(0xFF0070, 0xFF0078), (0xFF00D0, 0xFF00DA)], 9,
+     "MAME 0.276 reads the YM2612's status only at $A04000 and $4000 (0 at the other three addresses: "
+     "BlastEm 1.0 is followed), and its Z80 counts timer A's 24 samples as 54 loops to 52 here"),
+    ("ym_timers.s", "ram", [(0xFF0080, 0xFF00AA), (0xFF00DA, 0xFF00DC)], 12,
+     "timer A's and B's counts in polling loops: MAME 0.276 has no DRAM refresh, so its loops are shorter "
+     "and its counts a little larger (2 to 4%), and its Z80's PSG writes cost what RAM writes do (44 and 44 "
+     "to 43 and 42); the timers' periods and B's free-running divider agree (timing.rs)"),
+    ("ym_timers.s", "ram", [(0xFF012C, 0xFF012E)], 1,
+     "the busy flag with two NOPs: MAME 0.276 ends it up to 4 clocks later, so one more read sees it busy "
+     "(timing::YM_BUSY_TICKS)"),
 ]
 KNOWN_GENESIS_BLASTEM_DIFFERENCES = [
     ("exceptions.s", "ram", [(0xFF002C, 0xFF002E), (0xFF004C, 0xFF004E)], 2, STACKED_PC.format("BlastEm 1.0")),
@@ -501,6 +598,22 @@ KNOWN_GENESIS_BLASTEM_DIFFERENCES = [
     ("vdp_ports.s", "ram", [(0xFF0012, 0xFF0014), (0xFFFDFE, 0xFFFE00)], 2,
      "HINTs taken while waiting for the first: 1 there, 2 here, as the beam's phase against the program "
      "differs by a few clocks"),
+    ("z80_cpu.s", "ram", [(0xFF0E00, 0xFF0E56)], 24,
+     Z80_RESET_AF.format("BlastEm 1.0", "0000h") + "; and BlastEm 1.0's Z80 has no MEMPTR (BIT n,(HL)'s X and Y), "
+     "no Q (SCF and CCF take X and Y from A alone) and other X and Y for LD A,I and LD A,R: necro-vm follows "
+     "SingleStepTests' vectors and the MEMPTR notes, as MAME 0.276 does (its words agree)"),
+    ("z80_bank.s", "ram", [(0xFF0012, 0xFF0030)], 13,
+     "the Z80's counts differ by one or two and the busy 68000's by 1%: BlastEm 1.0 charges each access a "
+     "fixed time, necro-vm arbitrates (the Z80 waits for the 68000's bus cycle, the 68000 only when it wants "
+     "its bus, so the quiet 68000 loses less), and a VDP read through the window costs more there (205/900); "
+     "timing.rs has the table"),
+    ("ym_timers.s", "ram", [(0xFF0080, 0xFF00AA), (0xFF00D4, 0xFF00D6), (0xFF00DA, 0xFF00DC)], 13,
+     "timer A's and B's counts in polling loops: BlastEm 1.0 charges each $A04000 access about 1.5 clocks "
+     "(27.5-clock loops to 26 here) and its timer A first overflows a sample later; its Z80 loops count 54 "
+     "and 45/44 to 52 and 43/42; the periods and B's free-running divider agree (timing.rs)"),
+    ("ym_timers.s", "ram", [(0xFF010C, 0xFF010E)], 1,
+     "the busy flag with one NOP: BlastEm 1.0 ends it up to 4 clocks sooner, so one read fewer sees it busy "
+     "(timing::YM_BUSY_TICKS)"),
 ]
 
 # Traces known to part, by (reference, source file name): (where, necro-vm's PC there, why), where
@@ -511,13 +624,16 @@ KNOWN_GENESIS_BLASTEM_DIFFERENCES = [
 KNOWN_GENESIS_TRACE_DIFFERENCES = {
     ("MAME", "refresh.s"): (353, 0x2F2, "the sync loops run other counts: MAME 0.276 has no refresh and its beam "
                                         "starts elsewhere"),
+    ("MAME", "sound_levels.s"): (23, 0x554, "the wait loop at $50E-$514 runs another count: MAME 0.276 has no "
+                                            "refresh, so the VINT lands elsewhere in it (memories match both)"),
     ("MAME", "vdp_dma.s"): (83, 0x2FE, "MAME 0.276 fails check 4 (the VRAM fill)"),
     ("MAME", "vdp_fifo.s"): (94, 0x29A, "MAME 0.276 fails check 3 (no FIFO timing)"),
     ("MAME", "vdp_ports.s"): (96, 0x458, "MAME 0.276 fails check 6 (a status read doesn't clear a pending first "
                                          "word)"),
     ("MAME", "z80_bus.s"): (27, 0x274, "MAME 0.276 fails check 3 (the Z80's RAM)"),
-    ("BlastEm", "z80_bus.s"): (40, 0x2C4, "BlastEm 1.0's YM2612 reads busy for a while after a write, so its trace "
-                                          "goes round check 4's wait; here the YM2612 is a stub and never busy"),
+    ("MAME", "z80_bank.s"): (134, 0x38C, "the first sync loop runs another count: MAME 0.276's beam starts "
+                                         "elsewhere"),
+    ("MAME", "z80_int.s"): (44, 0x2D4, "MAME 0.276 fails check 1 (its Z80 is an interrupt behind)"),
     ("BlastEm", "vdp_ports.s"): (138, 0x460, "BlastEm 1.0 takes no interrupt while its debugger has a breakpoint on "
                                              "every instruction, so its traced run never enters the VINT handler"),
 }
@@ -563,11 +679,12 @@ def parse_genesis_mame_trace(lines):
     return out
 
 
-def parse_blastem_trace(lines):
-    """The "T PC CYCLE" lines of the BlastEm script's breakpoints: (68000 clock, pc). CYCLE is
+def parse_blastem_trace(lines, divider=7):
+    """The "T PC CYCLE" lines of the BlastEm script's breakpoints: (CPU clock, pc). CYCLE is
     master clocks, printed as a signed 32-bit number at the instruction's start: it is unwrapped,
-    turned into 68000 clocks, and moved to the instruction's end (the next one's start), as
-    necro-vm counts; the last line, with no end, is dropped."""
+    turned into CPU clocks (`divider` master clocks each: 7 for the 68000, 15 for the Master
+    System's Z80), and moved to the instruction's end (the next one's start), as necro-vm counts;
+    the last line, with no end, is dropped."""
     starts, base, last = [], 0, None
     for line in lines:
         # the debugger's prompts ("> ") may come first on the line
@@ -578,7 +695,7 @@ def parse_blastem_trace(lines):
         if last is not None and c + base < last:
             base += 1 << 32
         last = c + base
-        starts.append((last // 7, pc))
+        starts.append((last // divider, pc))
     return [(starts[k + 1][0], pc) for k, (_, pc) in enumerate(starts[:-1])]
 
 
@@ -618,10 +735,10 @@ def blastem_filler(sec, **values):
     return fill
 
 
-def blastem_script(template, pcs, entry, frames, offset, out):
+def blastem_script(template, pcs, entry, frames, offset, out, frame_mclk=GENESIS_FRAME_MCLK):
     """The traced run's BlastEm debugger script: a breakpoint on each of `pcs`."""
     sec = blastem_sections(template)
-    fill = blastem_filler(sec, frames=frames, limit=frames * GENESIS_FRAME_MCLK - offset, out=out)
+    fill = blastem_filler(sec, frames=frames, limit=frames * frame_mclk - offset, out=out)
     script = fill(sec["start"])
     for n, pc in enumerate(pcs):
         script += fill(sec["each"], n=n, pc=f"{pc:X}")
@@ -663,14 +780,14 @@ def trace_verdict(vm, other, name="MAME", prefix="", digits=8):
     return False, k, a[k] if k < len(a) else None
 
 
-def compare_traces(name, vm, other):
-    """Prints how `other`'s 68000 trace compares with necro-vm's; returns trace_verdict's (same, k, pc)."""
+def compare_traces(name, vm, other, digits=6, clocks="68000 clocks"):
+    """Prints how `other`'s trace compares with necro-vm's; returns trace_verdict's (same, k, pc)."""
     if not other:
         print(f"{name}: no trace")
         return False, 0, None
     vm = align(vm, other)
-    verdict = trace_verdict(vm, other, name, f"{name}: ", 6)
-    print(f"  cycles to reach the same instructions (68000 clocks), necro-vm vs {name}:")
+    verdict = trace_verdict(vm, other, name, f"{name}: ", digits)
+    print(f"  cycles to reach the same instructions ({clocks}), necro-vm vs {name}:")
     print("\n".join(l.replace("MAME", name) for l in drift(vm, other)))
     return verdict
 
@@ -703,7 +820,7 @@ def trace_ok(name, program, verdict, strict, known=None):
     return True
 
 
-def known_words(diffs, entries, base, said, changed):
+def known_words(diffs, entries, base, said, changed, unit="word"):
     """Takes the words `entries` ((ranges, count, why) each) expect out of `diffs` (byte offsets
     from `base`), printing each entry after `said`, or after `changed` when it no longer finds
     its count. Returns the words left and whether every entry held."""
@@ -712,7 +829,7 @@ def known_words(diffs, entries, base, said, changed):
         words = [i for i in diffs if any(s <= base + i < e for s, e in ranges)]
         found.update(words)
         if len(words) == count:
-            print(f"{said}: {count} word{'s' if count != 1 else ''}: {why}")
+            print(f"{said}: {count} {unit}{'s' if count != 1 else ''}: {why}")
         else:
             ok = False
             print(f"{changed}: expected {count}, got {len(words)}: {why}")
@@ -724,8 +841,9 @@ def compare_memories(name, program, vm_dir, other_dir, known, strict):
     ok = True
     for mem, base in GENESIS_MEMORIES:
         pa, pb = os.path.join(vm_dir, mem + ".bin"), os.path.join(other_dir, mem + ".bin")
-        if not os.path.exists(pb):
-            print(f"{name}: no {mem} dump")
+        if not os.path.exists(pb) or os.path.getsize(pb) != os.path.getsize(pa):
+            print(f"{name}: no {mem} dump" if not os.path.exists(pb) else
+                  f"{name}: its {mem} dump is {os.path.getsize(pb)} bytes, not {os.path.getsize(pa)}")
             ok = ok and not strict
             continue
         a, b = open(pa, "rb").read(), open(pb, "rb").read()
@@ -875,8 +993,9 @@ def genesis_main(args):
         entry = int.from_bytes(data[4:8], "big")
 
         vm_dir, vm_trace = os.path.join(tmp, "vm"), os.path.join(tmp, "vm.txt")
+        vm_wav, mame_wav, bl_wav = (os.path.join(tmp, n) for n in ("vm.wav", "mame.wav", "blastem.raw"))
         r = run([os.path.abspath(args.vm), "--target", "genesis", rom, "--frames", str(args.frames),
-                 "--trace", vm_trace, "--dump", vm_dir])
+                 "--trace", vm_trace, "--dump", vm_dir] + (["--wav", vm_wav] if args.wav else []))
         if r.stderr:
             print(r.stderr.strip())
         vm_lines = open(vm_trace).read().splitlines()
@@ -893,8 +1012,9 @@ def genesis_main(args):
                   .replace("{CYCLES}", str(args.frames * GENESIS_FRAME_MCLK / 7))
                   .replace("{SNAPSHOT}", "true" if args.picture else "false"))
         open(lua, "w").write(script)
+        sound = ["-wavwrite", mame_wav, "-samplerate", "53267"] if args.wav else []
         subprocess.run(["mame", "genesis", "-cart", rom, "-debug", "-debugger", "none", "-video", "none",
-                        "-sound", "none", "-nothrottle", "-skip_gameinfo", "-seconds_to_run",
+                        "-sound", "none", *sound, "-nothrottle", "-skip_gameinfo", "-seconds_to_run",
                         str(args.frames // 60 + 30), "-snapshot_directory", snap, "-autoboot_script", lua],
                        capture_output=True, text=True, timeout=1800)
         mame = parse_genesis_mame_trace(open(mame_trace).read().splitlines()) if os.path.exists(mame_trace) else []
@@ -912,6 +1032,10 @@ def genesis_main(args):
         # a 3-button pad in port 1 and nothing in port 2, as necro-vm's machine has
         cfg = replace_once(cfg, "\tdevices {\n\t\t1 gamepad6.1\n\t\t2 gamepad6.2\n",
                            "\tdevices {\n\t\t1 gamepad3.1\n\t\t2 none\n")
+        # for --wav's recording: 16-bit samples, and BlastEm's low-pass filter (its model of the
+        # console's output stage) out of the way, as necro-vm and MAME have none
+        cfg = replace_once(cfg, "\tformat f32\n", "\tformat s16\n")
+        cfg = replace_once(cfg, "\tlowpass_cutoff 3390\n", "\tlowpass_cutoff 24000\n")
         open(os.path.join(home, ".config", "blastem", "blastem.cfg"), "w").write(cfg)
         # BlastEm's script counts from the start of the cartridge's first instruction: less the
         # clocks necro-vm ran before its own first instruction started, it stops when necro-vm does
@@ -933,6 +1057,15 @@ def genesis_main(args):
                                    env=dict(os.environ, HOME=home, SDL_AUDIODRIVER="dummy"))
                 except subprocess.TimeoutExpired:
                     print(f"BlastEm: timed out ({os.path.basename(script_path)})")
+        if args.wav:
+            # a third run, without the debugger, its sound to a file through SDL's disk driver; it
+            # runs faster than real time (no delay), and is stopped after enough of it
+            seconds = args.frames / 60
+            with open(os.path.join(tmp, "blastem-audio.log"), "w") as log:
+                subprocess.run(["timeout", str(int(20 + seconds)), "xvfb-run", "-a", "blastem", rom], stdout=log,
+                               stderr=subprocess.STDOUT,
+                               env=dict(os.environ, HOME=home, SDL_AUDIODRIVER="disk", SDL_DISKAUDIOFILE=bl_wav,
+                                        SDL_DISKAUDIODELAY="0"))
         for mem in ("cram", "vsram"):    # BlastEm's save/w writes the host's little-endian words
             p = os.path.join(bl_dir, mem + ".bin")
             if os.path.exists(p):
@@ -954,6 +1087,12 @@ def genesis_main(args):
         ok &= compare_memories("MAME", program, vm_dir, mame_dir, KNOWN_GENESIS_MAME_DIFFERENCES, strict)
         ok &= compare_memories("BlastEm", program, vm_dir, bl_dir, KNOWN_GENESIS_BLASTEM_DIFFERENCES, strict)
 
+        if args.wav:
+            # BlastEm's recording starts with its boot (the TMSS stand-in's) in silence: up to 8 s
+            refs = {"MAME": wav_left(mame_wav) if os.path.exists(mame_wav) and os.path.getsize(mame_wav) > 44 else [],
+                    "BlastEm": raw_left(bl_wav, 8 + args.frames / 60) if os.path.exists(bl_wav) else []}
+            report_genesis_audio(wav_left(vm_wav), refs)
+
         if args.picture:
             out = args.out or tmp
             os.makedirs(out, exist_ok=True)
@@ -969,6 +1108,843 @@ def genesis_main(args):
                 png_write(os.path.join(out, "difference.png"), diff)
                 print(f"picture: {n} of {len(ours) * len(ours[0])} pixels differ from MAME's {w}x{h} snapshot "
                       f"(report only; PNGs in {out})")
+    return 0 if ok else 1
+
+
+# --- The NES (--target nes) -------------------------------------------------------------------
+#
+#     python3 tools/vm/compare.py --target nes --necro target/release/necro \
+#         --vm target/release/necro-vm [--frames 1200] [--picture --out DIR] [--wav] tests/vm/nes/race.s
+#
+# Runs the cartridge for --frames frames from power-on in necro-vm (`necro-vm nes`) and in MAME's
+# nes driver (tools/vm/nes_mame.lua), and compares the 2 KB of RAM. The tests/vm/nes programs store
+# their measurements in RAM and end in a loop with $A5 at $07FF (common.inc), so the frame they are
+# stopped on doesn't matter; for them a RAM difference fails, except the KNOWN_NES_MAME_DIFFERENCES,
+# and so does a side that didn't finish. An example's differences are reported. --picture compares
+# the last frame (MAME's snapshot with necro-vm's --dump-frame, colour for colour as for the Mega
+# Drive: MAME's palette is not necro-vm's); --wav correlates the two sides' audio. Both are reports.
+#
+# --ref mesen runs Mesen2 instead (tools/vm/nes_mesen.lua under its test runner, through the image's
+# `mesen` wrapper): cycle-accurate where MAME is line-granular, it is the reference for the timings
+# in crates/necro-vm/src/nes/timing.rs. Its test runner has no audio, so --wav only reports that;
+# --picture compares its last frame (Mesen2's palette, colour for colour again).
+
+NES_FRAMES = 1200
+NES_DONE = 0x7FF
+
+# RAM where MAME 0.276 is known to differ from necro-vm, by program: (source file name, ranges of
+# addresses (end excluded), the number of bytes that differ there, why and the reference that
+# decides it). Listed, not a failure; but a different number of bytes is.
+KNOWN_NES_MAME_DIFFERENCES = [
+    ("power.s", [(0x7F1, 0x7F2), (0x7F4, 0x7F5)], 2,
+     "MAME 0.276 starts with X = $80 and Z set (P = $36 as PHP pushes it); the wiki's \"CPU power up state\": "
+     "A, X, Y = 0, Z = C = 0, I = 1 (P = $34)"),
+    ("power.s", [(0x7F5, 0x7F6)], 1,
+     "the first $2002 read: MAME 0.276 has $00; the wiki's \"PPU power up state\": \"+0+x xxxx\", the vertical "
+     "blank and overflow flags often set ($A0 here)"),
+    ("power.s", [(0x7F7, 0x7FA)], 3,
+     "the first vertical blank: MAME 0.276's comes about 2,500 cycles after the wiki's \"around 27384\" (2487 "
+     "polls of 12 cycles to 2277); the second count is a poll less from the phase that leaves"),
+    ("race.s", [(0x300, 0x348)], 4,
+     "MAME 0.276 has no $2002 race: a read a dot before the flag rises reads it set and the NMI comes, a read on "
+     "its dot or the next doesn't stop the NMI; the wiki's \"PPU frame timing\" and \"NMI\" (followed here)"),
+    ("nmi.s", [(0x301, 0x302)], 1,
+     "the NMI's round for j = 1: MAME 0.276 takes it after the next instruction (a cycle later); here the flag "
+     "rises on the last dot of the JMP's second cycle and the NMI is polled at the end of its third, as the "
+     "wiki's NMI (\"at the same point\" as the flag) and the 6502's penultimate-cycle polling give"),
+    ("nmi.s", [(0x004, 0x005), (0x1FE, 0x1FF), (0x308, 0x30E)], 8,
+     "the intervals between NMIs: the same 5926/5927 counts of 29780 2/3 cycles a frame, in the other phase, "
+     "after the arrival a cycle later (and a byte of the count and the stacked return with them)"),
+    ("sprite0.s", [(0x300, 0x31B)], 27,
+     "MAME 0.276 sets sprite 0 hit 91 cycles later and at the same time for X = 40, 41 and 42: once a line, not "
+     "at the pixel; the wiki's \"PPU rendering\" (the hit at the pixel, x = 0 as if at cycle 2) is followed"),
+    ("overflow.s", [(0x300, 0x309)], 9,
+     "MAME 0.276 sets sprite overflow 185 cycles (555 dots) later, at the start of line 101; the wiki's \"PPU "
+     "sprite evaluation\" sets it during line 99's evaluation (dots 65-256), here on dot 130"),
+    ("frameirq.s", [(0x300, 0x312)], 3,
+     "MAME 0.276's frame IRQ flag reads set 29830 cycles after the $4017 write, whatever the write's parity; here "
+     "29832 after a write on a get cycle, 29831 on a put cycle: the reset on the first get cycle 3 or more cycles "
+     "after the write (the wiki's \"APU Frame Counter\"), the flag on 29828 of the sequence (APU cycle 14914), "
+     "seen by that cycle's read (as Mesen2 2.1.1 has it)"),
+    ("oamdma.s", [(0x312, 0x31B)], 1,
+     "MAME 0.276's OAM DMA takes 513 cycles at either parity; the wiki's \"DMA\": 513 or 514, with an alignment "
+     "cycle when the first get would fall on a put cycle (514 here for the odd write)"),
+    ("dmcdma.s", [(0x309, 0x324)], 15,
+     "MAME 0.276 doesn't halt the CPU for the DMC's fetches; the wiki's \"DMA\": a load DMA takes 3 cycles, a "
+     "reload 4 (3 and 3 + 16 x 4 = 67 here)"),
+    ("oddframe.s", [(0x300, 0x309)], 1,
+     "the reference poll whose read lands a dot before the flag rises: here the flag doesn't rise that frame and "
+     "the poll goes round a frame more (race.s's case); MAME 0.276 has no race"),
+]
+
+
+# The same for Mesen2 (--ref mesen; the version in tools/docker/Dockerfile).
+KNOWN_NES_MESEN_DIFFERENCES = [
+    ("power.s", [(0x7F5, 0x7F6)], 1,
+     "the first $2002 read: Mesen2 2.1.1 has $00; the wiki's \"PPU power up state\": \"+0+x xxxx\", the vertical "
+     "blank and overflow flags often set ($A0 here)"),
+    ("power.s", [(0x7F7, 0x7FA)], 2,
+     "the first vertical blank: Mesen2 2.1.1's PPU starts 27 dots behind this one (on line 0 dot 25 at the first "
+     "instruction, here dot 52), so its flag reads set a poll later (2278 polls of 12 cycles to 2277; the second "
+     "count a poll less); the wiki's \"around 27384\" is followed (timing::POWER_ON_DOT)"),
+    ("sprite0.s", [(0x300, 0x31B)], 1,
+     "Mesen2 2.1.1's sprite 0 hit comes a dot earlier than this one's (as if on the pixel's own dot x + 1, not "
+     "x + 2): read a cycle earlier for X = 40 only; the wiki's \"PPU OAM\" (hits \"act as if the image starts at cycle 2\") is "
+     "followed (timing::SPRITE0_HIT_LAG)"),
+]
+
+
+def byte_differences(a, b):
+    """The offsets where two memories differ (over the shorter one)."""
+    return [i for i in range(min(len(a), len(b))) if a[i] != b[i]]
+
+
+def ppm_read(path):
+    """(width, height, rows of (r, g, b)) of a binary PPM (P6, maxval 255), as `necro-vm nes --dump-frame`
+    writes it."""
+    data = open(path, "rb").read()
+    fields, pos = [], 0
+    while len(fields) < 4:
+        while data[pos:pos + 1].isspace():
+            pos += 1
+        if data[pos:pos + 1] == b"#":
+            pos = data.index(b"\n", pos)
+            continue
+        end = pos
+        while not data[end:end + 1].isspace():
+            end += 1
+        fields.append(data[pos:end])
+        pos = end
+    assert fields[0] == b"P6" and fields[3] == b"255", "only binary PPMs with maxval 255"
+    w, h = int(fields[1]), int(fields[2])
+    pix = data[pos + 1:pos + 1 + w * h * 3]
+    return w, h, [[tuple(pix[(y * w + x) * 3:(y * w + x) * 3 + 3]) for x in range(w)] for y in range(h)]
+
+
+def nes_report(vm, mame, diffs, limit=48):
+    """The bytes at offsets `diffs` (the first `limit`) as lines of "addr necro-vm/MAME" pairs, 8 to a line."""
+    diffs = diffs[:limit]
+    return ["  " + "  ".join(f"{i:04X} {vm[i]:02X}/{mame[i]:02X}" for i in diffs[k:k + 8])
+            for k in range(0, len(diffs), 8)]
+
+
+def nes_finished(ram):
+    """The program reached common.inc's finish: $A5 at $07FF."""
+    return len(ram) > NES_DONE and ram[NES_DONE] == 0xA5
+
+
+def mesen_script(template, frames, out, picture=""):
+    """tools/vm/nes_mesen.lua with its placeholders filled in."""
+    return template.replace("{FRAMES}", str(frames)).replace("{OUT}", out).replace("{PICTURE}", picture)
+
+
+def mesen_command(lua, rom, frames):
+    """The image's `mesen` wrapper running Mesen2's test runner on `rom` with `lua`, its timeout (in seconds of
+    wall clock) a generous bound for `frames` frames."""
+    return ["mesen", "--testRunner", f"--timeout={frames // 30 + 120}", lua, rom]
+
+
+def nes_mame(args, rom, tmp):
+    """Runs MAME; returns the RAM dump's path, the picture (rows of (r, g, b)) or None, and the WAV's path."""
+    mame_ram, mame_wav, snap = (os.path.join(tmp, n) for n in ("mame.bin", "mame.wav", "snap"))
+    lua = os.path.join(tmp, "nes.lua")
+    script = open(os.path.join(HERE, "nes_mame.lua")).read()
+    open(lua, "w").write(script.replace("{FRAMES}", str(args.frames)).replace("{OUT}", mame_ram)
+                         .replace("{SNAPSHOT}", "true" if args.picture else "false"))
+    sound = ["-wavwrite", mame_wav, "-samplerate", "44100"] if args.wav else []
+    subprocess.run(["mame", "nes", "-cart", rom, "-video", "none", "-sound", "none", *sound, "-nothrottle",
+                    "-skip_gameinfo", "-seconds_to_run", str(args.frames // 60 + 30), "-snapshot_directory",
+                    snap, "-autoboot_script", lua], capture_output=True, text=True, timeout=1800)
+    if not os.path.exists(mame_ram):
+        print("MAME wrote no RAM: check tools/vm/nes_mame.lua with `mame nes -cart ROM -autoboot_script`")
+        return None, None, None
+    picture = None
+    if args.picture:
+        shots = sorted(os.path.join(dp, f) for dp, _, fs in os.walk(snap) for f in fs if f.endswith(".png"))
+        if shots:
+            picture = png_read(shots[-1])[2]
+        else:
+            print("picture: MAME wrote no snapshot")
+    return mame_ram, picture, mame_wav if args.wav else None
+
+
+def nes_mesen(args, rom, tmp):
+    """Runs Mesen2's test runner; returns the RAM dump's path, the picture or None, and no WAV (the test runner
+    runs without audio)."""
+    ram, ppm = os.path.join(tmp, "mesen.bin"), os.path.join(tmp, "mesen.ppm")
+    lua = os.path.join(tmp, "nes_mesen.lua")
+    open(lua, "w").write(mesen_script(open(os.path.join(HERE, "nes_mesen.lua")).read(), args.frames, ram,
+                                      ppm if args.picture else ""))
+    r = subprocess.run(mesen_command(lua, rom, args.frames), capture_output=True, text=True, timeout=1800)
+    if not os.path.exists(ram):
+        print(f"Mesen2 wrote no RAM (exit {r.returncode}): check tools/vm/nes_mesen.lua with `mesen --testRunner "
+              f"LUA ROM`\n{r.stdout}{r.stderr}".rstrip())
+        return None, None, None
+    if args.wav:
+        print("audio: Mesen2's test runner runs without audio (no WAV to compare)")
+    picture = ppm_read(ppm)[2] if args.picture and os.path.exists(ppm) else None
+    if args.picture and picture is None:
+        print("picture: Mesen2 wrote no frame")
+    return ram, picture, None
+
+
+def nes_main(args):
+    program = os.path.basename(args.program)
+    strict = "tests/vm/" in os.path.abspath(args.program).replace("\\", "/")
+    name, known, reference = {"mame": ("MAME", KNOWN_NES_MAME_DIFFERENCES, nes_mame),
+                              "mesen": ("Mesen2", KNOWN_NES_MESEN_DIFFERENCES, nes_mesen)}[args.ref]
+    if args.keep:
+        os.makedirs(args.keep, exist_ok=True)
+    with (contextlib.nullcontext(args.keep) if args.keep else tempfile.TemporaryDirectory()) as tmp:
+        tmp = os.path.abspath(tmp)
+        rom = os.path.join(tmp, "program.nes")
+        run([os.path.abspath(args.necro), "-t", "nes", "-o", rom, args.program])
+
+        vm_ram, vm_ppm, vm_wav = (os.path.join(tmp, n) for n in ("vm.bin", "vm.ppm", "vm.wav"))
+        cmd = [os.path.abspath(args.vm), "nes", rom, "--frames", str(args.frames), "--ram", vm_ram]
+        if args.picture:
+            cmd += ["--dump-frame", vm_ppm]
+        if args.wav:
+            cmd += ["--wav", vm_wav]
+        r = run(cmd)
+        if r.stderr:
+            print(r.stderr.strip())
+
+        ref_ram, theirs, ref_wav = reference(args, rom, tmp)
+        if ref_ram is None:
+            return 1
+
+        a, b = open(vm_ram, "rb").read(), open(ref_ram, "rb").read()
+        ok = True
+        if strict:
+            for side, ram in (("necro-vm", a), (name, b)):
+                if not nes_finished(ram):
+                    print(f"{side}: the program didn't finish in {args.frames} frames ($07FF is not A5)")
+                    ok = False
+        entries = [(ranges, count, why) for p, ranges, count, why in known if p == program]
+        diffs, held = known_words(byte_differences(a, b), entries, 0, f"known {name} difference (not a failure)",
+                                  f"known {name} difference changed", unit="byte")
+        ok = ok and held
+        if diffs:
+            print(f"RAM differs in {len(diffs)} bytes (necro-vm/{name}):")
+            print("\n".join(nes_report(a, b, diffs)))
+            ok = ok and not strict
+        else:
+            print("RAM matches")
+
+        if theirs is not None:
+            out = args.out or tmp
+            os.makedirs(out, exist_ok=True)
+            h, w = len(theirs), len(theirs[0])
+            _, _, ours = ppm_read(vm_ppm)
+            ours = [row[:w] for row in ours[:h]]
+            theirs = [row[:len(ours[0])] for row in theirs[:len(ours)]]
+            n, diff = compare_pictures(ours, theirs)
+            png_write(os.path.join(out, "necro-vm.png"), ours)
+            png_write(os.path.join(out, f"{args.ref}.png"), theirs)
+            png_write(os.path.join(out, "difference.png"), diff)
+            print(f"picture: {n} of {len(ours) * len(ours[0])} pixels differ from {name}'s {w}x{h} frame "
+                  f"(report only; PNGs in {out})")
+        if ref_wav:
+            report_audio(vm_wav, ref_wav)
+    return 0 if ok else 1
+
+
+# --- The Master System and the Game Gear (--target sms) -----------------------------------------
+#
+#     python3 tools/vm/compare.py --target sms --necro target/release/necro --vm target/release/necro-vm \
+#         [--model sms1|sms2|gg] [--video ntsc|pal] [--region export|japan] [--fm|--no-fm] [--frames N] \
+#         [--picture --out DIR] [--wav] [--keep DIR] [--no-blastem] tests/vm/sms/vdp_int.s
+#
+# Runs the ROM for --frames frames from the cartridge's first instruction in necro-vm (`necro-vm
+# --target sms`, with the options given, the others from the ROM's header as necro-vm takes them),
+# in the MAME driver for those options (sms_driver: sms1, sms, sms1pal, smspal, smsj, gamegear,
+# gamegeaj) with the stand-in BIOS (tests/emulator/support/sms_bios.s) installed under the
+# driver's BIOS file name, padded to its size (MAME warns about the checksum and runs it), and in
+# BlastEm 1.0 (`-m sms` with its sms1 or sms2 model, `-m gg`; NTSC only: it has no PAL Master
+# System). MAME runs tools/vm/sms_mame.lua;
+# smsj's YM2413 wants its instrument ROM, ym2413_instruments.bin: necro-vm's own table goes there
+# (`necro-vm --dump-opll-patches`, MAME's 144-byte layout), never the real file, so smsj's FM is
+# necro-vm's instruments played by MAME's YM2413, and a check of the table itself is not possible.
+# BlastEm has no BIOS for these machines: its run starts at the cartridge's first instruction from
+# its own reset, and tools/vm/sms_blastem.txt's @clear section sets the registers and RAM to the
+# stand-in BIOS's end state there (the VDP's registers can't be set from its debugger). Its Z80
+# debugger has no `bindown`, so BlastEm runs without SMS_INPUTS' buttons.
+#
+# Compared: the start state (the registers MAME's Z80 and VDP have at the cartridge's first
+# instruction against necro-vm's, the module doc of crates/necro-vm/src/sms/mod.rs), the
+# instruction traces (loops folded), RAM, VRAM and CRAM at the end, --picture (MAME's snapshot
+# against the frame buffer's active area, the Game Gear's 160 x 144 window there), --wav (MAME's
+# -wavwrite and BlastEm's SDL recording against necro-vm's mix: correlation and level, a report).
+# A memory or trace difference fails a tests/vm program, except where SMS_KNOWN_* say why; an
+# example's are reported. Where MAME and BlastEm disagree on the VDP's timing, BlastEm is followed
+# (the spec's rule): its VDP times mode 4's access slots, MAME's doesn't.
+
+SMS_HEADER = 0x7FF0
+SMS_FRAME_TICKS = {"ntsc": 228 * 262, "pal": 228 * 313}
+SMS_CPU_HZ = {"ntsc": 53693175 / 15, "pal": 53203424 / 15}
+SMS_FRAME_MCLK = {v: t * 15 for v, t in SMS_FRAME_TICKS.items()}
+SMS_AUDIO_RATE = {"ntsc": 49716, "pal": 49262}
+# --frames by default: what crates/necro-vm/tests/sms_programs.rs runs each program for, else 8
+SMS_FRAMES = 8
+SMS_PROGRAM_FRAMES = {"start.s": 10, "mapper.s": 2, "ports.s": 2, "pad.s": 2, "pause.s": 12, "vdp_ports.s": 2,
+                      "vdp_counters.s": 8, "vdp_int.s": 30, "vdp_access.s": 40, "vdp_render.s": 4,
+                      "vdp_legacy.s": 40, "gg.s": 4, "fm.s": 30}
+
+# MAME's driver per (model, video, region): its BIOS option, the file that BIOS loads and its size.
+SMS_BIOS = {
+    "sms1": ("bios13", "mpr-10052.rom", 8192),
+    "sms1pal": ("bios13", "mpr-10052.rom", 8192),
+    "sms": ("alexkidd", "mpr-12808.ic2", 131072),
+    "smspal": ("alexkidd", "mpr-12808.ic2", 131072),
+    "smsj": ("jbios21", "mpr-11124.ic2", 8192),
+    "gamegear": ("majesco", "majbios.rom", 1024),
+    "gamegeaj": ("majesco", "majbios.rom", 1024),
+}
+
+# The start state: necro-vm's Sms::new (crates/necro-vm/src/sms/mod.rs), what sms_bios.s leaves.
+SMS_START = {"PC": 0, "SP": 0xDFF0, "AF": 0xAB44, "BC": 0, "DE": 0, "HL": 0, "IX": 0, "IY": 0, "AF2": 0, "BC2": 0,
+             "DE2": 0, "HL2": 0, "I": 0, "R": 4, "IM": 0, "IFF1": 0, "IFF2": 0,
+             **{f"VDP{k}": v for k, v in enumerate([0x04, 0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0xFB, 0, 0, 0, 0xFF])}}
+
+# The inputs a program needs (crates/necro-vm/tests/sms_programs.rs): (frame from the cartridge's
+# start, input, bits) as `necro-vm --input` takes them: input 0 pad 1, 1 pad 2 (bits 0 Up, 1 Down,
+# 2 Left, 3 Right, 4 button 1, 5 button 2), 2 the console (bit 0 Pause, Start on the Game Gear;
+# bit 1 Reset). Frame 0's are held from power on in MAME (before its BIOS runs).
+SMS_INPUTS = {
+    "ports.s": [(0, 0, 0b000001)],
+    "pad.s": [(0, 0, 0b010001), (0, 1, 0b101010), (0, 2, 0b10)],
+    "pause.s": [(2, 2, 1), (5, 2, 0), (7, 2, 1), (10, 2, 0)],
+}
+SMS_PAD_FIELDS = ["Up", "Down", "Left", "Right", "Button 1", "Button 2"]
+
+SMS_MEMORIES = [("ram", 0xC000), ("vram", 0), ("cram", 0)]
+
+# Memory where MAME or BlastEm is known to differ from necro-vm: (program, memory, ranges of
+# addresses (end excluded), the number of bytes that differ there, why and the reference that
+# decides it). The program is a source file name, alone (every run of it) or followed by the
+# words of the runs it applies to (sms_case_words: a model, a video standard, a region, fm or
+# nofm), e.g. "vdp_int.s pal". Listed, not a failure, but a different number of bytes is.
+_RESULT = (0xC000, 0xC002)          # a tests/vm program's $600D, or its failed check's number
+_MAPPER = ("$FFFC bit 4, the cartridge RAM's first 16 KB over $C000-$FFFF (smstech.txt, Charles "
+           "MacDonald's Sega Master System technical information): neither MAME 0.276 nor BlastEm 1.0 "
+           "maps it, so check 6 fails there and the later checks don't run; the document decides")
+_ACCESS = ("the second data port write of a close pair is lost where no CPU slot comes between "
+           "(sms/timing.rs's ACCESS_SETUP_PIXELS and the slot map from a hardware capture): MAME "
+           "0.276 and BlastEm 1.0 time no Master System access slots and land every write")
+_LEGACY = ("the TMS9918 modes' status after each mode's frames: the fifth sprite's number is 4 here, "
+           "as TI's TMS9918A manual has it (the fifth sprite found on the line), where MAME 0.276 and "
+           "BlastEm 1.0 both read 8, and the collision and the low bits before a fifth sprite differ "
+           "between them too (MAME $C0/$9F/$BF, BlastEm $88/$A8); the manual decides the number, the "
+           "rest is sms/timing.rs's STATUS_LOW_START, an ESTIMATE")
+_RENDER = ("the status after the frame: necro-vm $FF (frame, overflow, collision, STATUS_LOW_START's "
+           "$1F); MAME 0.276 $BF on the Master Systems and $E4 on the Game Gear, BlastEm 1.0 $C8 (no "
+           "collision): the references disagree with each other; msvdp.txt's flags decide bits 7-5, "
+           "bits 4-0 stay an ESTIMATE")
+_COUNTERS_H = ("the H counter samples: MAME 0.276 latches no H counter (reads $00), and the odd V "
+               "sample it takes a line apart (the V counter's step against the latch, an ESTIMATE in "
+               "sms/timing.rs's LINE_START_PIXEL)")
+_COUNTERS_240 = ("the 240-line V sequence on NTSC: msvdp.txt's $00-$FF, $00-$06 table, which necro-vm "
+                 "follows, where MAME 0.276 jumps $F2 to $ED")
+_INT_MAME = ("the handlers' records: MAME 0.276 latches no H counter ($00) and has the sprite "
+             "overflow flag ($40) with the display off, which neither msvdp.txt nor BlastEm 1.0 has; "
+             "the V counters agree")
+_INT_BLASTEM = ("the handlers' records: the status's low bits are $08 in BlastEm 1.0, $1F here "
+                "(STATUS_LOW_START, an ESTIMATE; MAME reads $1F or $00), its H latch a few units off "
+                "necro-vm's after a line interrupt and about 13 later after the frame interrupt "
+                "(FRAME_INT_PIXEL, an ESTIMATE kept: MAME takes it where necro-vm does)")
+_NO_INPUT = ("BlastEm 1.0's Z80 debugger has no `bindown`, so the program's buttons are never "
+             "pressed there and its first check fails")
+_GG_PORTS = ("the Game Gear's ports: Charles MacDonald's Game Gear documentation gives $01-$06's "
+             "power-on values ($7F $FF $00 $FF $00 $FF) and port $3F's TH outputs read back as on the "
+             "export Master System")
+
+SMS_KNOWN_MAME_DIFFERENCES = [
+    ("mapper.s", "ram", [_RESULT, (0xC100, 0xC101), (0xC200, 0xC201), (0xDE00, 0xDE01)], 5, _MAPPER),
+    ("pause.s sms1", "ram", [(0xDFEE, 0xDFF0)], 1, "the NMI's return address: MAME's Pause is pressed "
+     "by tools/vm/sms_mame.lua's frame callback, an instruction away from necro-vm's frame start"),
+    ("pause.s sms2", "ram", [(0xDFEE, 0xDFF0)], 1, "the NMI's return address: MAME's Pause is pressed "
+     "by tools/vm/sms_mame.lua's frame callback, an instruction away from necro-vm's frame start"),
+    ("ports.s gg export", "ram", [(0xC003, 0xC006), (0xC00A, 0xC010)], 4, "MAME 0.276's gamegear has "
+     "no TH outputs on port $3F (TH low reads $C0, so the nationalisation check says Japanese) and "
+     "powers $01 and $04 on as $FF and $00; " + _GG_PORTS),
+    ("ports.s gg japan", "ram", [(0xC002, 0xC006), (0xC00A, 0xC010)], 4, "MAME 0.276's gamegeaj reads "
+     "TH as $C0 whatever port $3F sets (necro-vm's Japanese Game Gear reads it as the Japanese "
+     "Master System does; BlastEm 1.0 as an export one: the references disagree) and powers $01 "
+     "and $04 on as $FF and $00; " + _GG_PORTS),
+    ("ports.s sms2 japan", "ram", [(0xC002, 0xC006)], 2, "MAME has no Japanese Master System II: the "
+     "run is on its export sms; its smsj, a Japanese Master System, reads as necro-vm"),
+    ("gg.s", "ram", [(0xC004, 0xC010), (0xDFEC, 0xDFF0)], 10, "MAME 0.276's gamegear takes OUT to "
+     "$01-$06 as the memory and I/O control ports ($3E/$3F's mirrors), so the BIOS comes back in "
+     "and the program runs off; " + _GG_PORTS),
+    ("gg.s", "vram", [(0x0000, 0x4000)], 61, "the program runs off after the writes to $01-$06 (above)"),
+    ("gg.s", "cram", [(0x0000, 0x0040)], 59, "the program runs off after the writes to $01-$06 (above)"),
+    ("vdp_access.s", "ram", [(0xC100, 0xC380)], 35, _ACCESS),
+    ("vdp_access.s", "vram", [(0x2000, 0x2280)], 35, _ACCESS),
+    ("vdp_render.s", "ram", [(0xC002, 0xC003)], 1, _RENDER),
+    ("vdp_legacy.s", "ram", [(0xC010, 0xC018)], 8, _LEGACY),
+    ("vdp_counters.s sms2 ntsc", "ram", [(0xC500, 0xC639)], 19, _COUNTERS_240),
+    ("vdp_counters.s gg", "ram", [(0xC500, 0xC639)], 19, _COUNTERS_240),
+    ("vdp_counters.s sms2 ntsc", "ram", [(0xC700, 0xC720)], 17, _COUNTERS_H),
+    ("vdp_counters.s gg", "ram", [(0xC700, 0xC720)], 16, _COUNTERS_H),
+    ("vdp_counters.s sms1 ntsc", "ram", [(0xC700, 0xC720)], 17, _COUNTERS_H),
+    ("vdp_counters.s pal", "ram", [(0xC700, 0xC720)], 18, _COUNTERS_H),
+    ("vdp_int.s sms1", "ram", [(0xC100, 0xC13F)], 35, _INT_MAME),
+    ("vdp_int.s sms2", "ram", [(0xC100, 0xC13F)], 34, _INT_MAME),
+    ("vdp_int.s gg", "ram", [(0xC100, 0xC13F)], 34, _INT_MAME),
+]
+SMS_KNOWN_BLASTEM_DIFFERENCES = [
+    ("mapper.s", "ram", [_RESULT, (0xC100, 0xC101), (0xC200, 0xC201), (0xDE00, 0xDE01)], 5, _MAPPER),
+    ("pad.s", "ram", [(0xC000, 0xC004)], 4, _NO_INPUT),
+    ("pause.s sms1", "ram", [(0xC000, 0xC003), (0xDFEC, 0xDFEF)], 6, _NO_INPUT),
+    ("pause.s sms2", "ram", [(0xC000, 0xC003), (0xDFEC, 0xDFEF)], 6, _NO_INPUT),
+    ("ports.s sms1 export", "ram", [_RESULT, (0xC004, 0xC005), (0xC009, 0xC00A)], 4, "BlastEm 1.0 reads "
+     "$DD bit 5 as 0 (msvdp.txt and MAME 0.276: 1), and pad 1's Up isn't held there: " + _NO_INPUT),
+    ("ports.s sms2 export", "ram", [_RESULT, (0xC004, 0xC005), (0xC009, 0xC00A)], 4, "BlastEm 1.0 reads "
+     "$DD bit 5 as 0 (msvdp.txt and MAME 0.276: 1), and pad 1's Up isn't held there: " + _NO_INPUT),
+    ("ports.s sms1 japan", "ram", [(0xC000, 0xC006), (0xC009, 0xC00A)], 6, "BlastEm 1.0's Japanese consoles "
+     "read TH back as the export ones (MAME 0.276's smsj reads as necro-vm) and $DD bit 5 as 0, and "
+     "pad 1's Up isn't held there: " + _NO_INPUT),
+    ("ports.s sms2 japan", "ram", [(0xC000, 0xC006), (0xC009, 0xC00A)], 6, "BlastEm 1.0's Japanese consoles "
+     "read TH back as the export ones (MAME 0.276's smsj reads as necro-vm) and $DD bit 5 as 0, and "
+     "pad 1's Up isn't held there: " + _NO_INPUT),
+    ("ports.s gg export", "ram", [_RESULT, (0xC004, 0xC005), (0xC008, 0xC00F)], 8, "BlastEm 1.0 reads "
+     "$DD bit 5 as 0 and $01-$06 as $FF, and pad 1's Up isn't held there (" + _NO_INPUT + "); " + _GG_PORTS),
+    ("ports.s gg japan", "ram", [(0xC000, 0xC00F)], 11, "BlastEm 1.0's Japanese Game Gear reads TH as "
+     "an export one, $DD bit 5 as 0 and $01-$06 as $FF, and pad 1's Up isn't held there (" + _NO_INPUT +
+     "); " + _GG_PORTS),
+    ("gg.s", "ram", [(0xC004, 0xC010)], 9, "BlastEm 1.0 reads $01-$06 as $FF before and after the "
+     "writes; " + _GG_PORTS),
+    ("vdp_ports.s", "ram", [_RESULT, (0xDFEE, 0xDFF0)], 4, "check 3: a data port write loads the read "
+     "buffer with the byte written (msvdp.txt; MAME 0.276 has it), which BlastEm 1.0 doesn't"),
+    ("vdp_access.s", "ram", [(0xC100, 0xC380)], 35, _ACCESS),
+    ("vdp_render.s", "ram", [(0xC002, 0xC003)], 1, _RENDER),
+    ("vdp_legacy.s", "ram", [(0xC010, 0xC018)], 8, _LEGACY),
+    ("vdp_counters.s sms1", "ram", [(0xC700, 0xC720)], 17, "the H counter samples: BlastEm 1.0's latch "
+     "reads 11 below necro-vm's (where in the beam TH latches it, an ESTIMATE)"),
+    ("vdp_counters.s sms2", "ram", [(0xC700, 0xC720)], 17, "the H counter samples: BlastEm 1.0's latch "
+     "reads 11 below necro-vm's (where in the beam TH latches it, an ESTIMATE)"),
+    ("vdp_counters.s gg", "ram", [(0xC700, 0xC720)], 17, "the H counter samples: BlastEm 1.0's latch "
+     "reads 11 below necro-vm's (where in the beam TH latches it, an ESTIMATE)"),
+    ("vdp_counters.s sms2", "ram", [(0xC300, 0xC439), (0xC500, 0xC639)], 59, "BlastEm 1.0 has no 224- "
+     "and 240-line modes: its V counter runs the 192-line sequence there (msvdp.txt's tables decide)"),
+    ("vdp_counters.s gg", "ram", [(0xC300, 0xC439), (0xC500, 0xC639)], 59, "BlastEm 1.0 has no 224- "
+     "and 240-line modes: its V counter runs the 192-line sequence there (msvdp.txt's tables decide)"),
+    ("vdp_int.s sms1", "ram", [(0xC100, 0xC13F)], 39, _INT_BLASTEM),
+    ("vdp_int.s sms2", "ram", [(0xC100, 0xC13F)], 40, _INT_BLASTEM + "; and its 224-line frame "
+     "interrupt reads $C1 for msvdp.txt's $E1, as it has no 224-line mode"),
+    ("vdp_int.s gg", "ram", [(0xC100, 0xC13F)], 40, _INT_BLASTEM + "; and its 224-line frame "
+     "interrupt reads $C1 for msvdp.txt's $E1, as it has no 224-line mode"),
+    ("fm.s japan fm", "ram", [(0xC002, 0xC004), (0xDFED, 0xDFEF)], 4, "BlastEm 1.0 has no FM unit: $F2 "
+     "doesn't answer"),
+]
+# Traces known to part, by (reference, program as above): (where, necro-vm's PC there, why), where
+# counted after folding loops; as KNOWN_GENESIS_TRACE_DIFFERENCES.
+_WAIT = ("the wait for a line in the active display sees the V counter step an instruction apart "
+         "(where in a line it steps: sms/timing.rs's LINE_START_PIXEL, an ESTIMATE)")
+SMS_KNOWN_TRACE_DIFFERENCES = {
+    ("MAME", "mapper.s"): (1425, 0x00FE, _MAPPER),
+    ("BlastEm", "mapper.s"): (1425, 0x00FE, _MAPPER),
+    ("BlastEm", "pad.s"): (11, 0x0019, _NO_INPUT),
+    ("MAME", "pause.s sms1"): (6, 0x0066, "MAME's Pause lands an instruction away (see the RAM entry)"),
+    ("MAME", "pause.s sms2"): (6, 0x0066, "MAME's Pause lands an instruction away (see the RAM entry)"),
+    ("MAME", "ports.s gg export"): (30, 0x00F4, "MAME 0.276's gamegear has no TH outputs"),
+    ("MAME", "ports.s gg japan"): (25, 0x00FA, "MAME 0.276's gamegeaj reads TH as $C0"),
+    ("MAME", "ports.s sms2 japan"): (25, 0x00FA, "MAME has no Japanese Master System II"),
+    ("BlastEm", "ports.s export"): (65, 0x00CC, _NO_INPUT),
+    ("BlastEm", "ports.s japan"): (25, 0x00FA, "BlastEm 1.0's Japanese consoles read TH back as the "
+                                   "export ones"),
+    ("MAME", "gg.s"): (28, 0x005B, "MAME 0.276's gamegear takes OUT to $01-$06 as $3E/$3F's mirrors"),
+    ("BlastEm", "vdp_ports.s"): (61, 0x00B5, "check 3: BlastEm 1.0's data port write doesn't load the "
+                                 "read buffer"),
+    ("MAME", "vdp_access.s sms1"): (35, 0x0109, _WAIT),
+    ("MAME", "vdp_access.s sms2"): (35, 0x0109, _WAIT),
+    ("MAME", "vdp_access.s gg"): (645, 0x0109, _WAIT),
+    ("BlastEm", "vdp_access.s"): (3609, 0x00F9, _WAIT),
+    ("BlastEm", "fm.s japan fm"): (18, 0x00E0, "BlastEm 1.0 has no FM unit"),
+}
+
+
+def sms_header_options(rom):
+    """(model, region, fm) from the ROM's header, as necro-vm's Options::from_header reads it."""
+    h = rom[SMS_HEADER:SMS_HEADER + 16]
+    if len(h) < 16 or h[:8] != b"TMR SEGA":
+        return "sms2", "export", False
+    code = h[15] >> 4
+    model, region = {3: ("sms1", "japan"), 5: ("gg", "japan"), 6: ("gg", "export"),
+                     7: ("gg", "export")}.get(code, ("sms2", "export"))
+    return model, region, code == 3
+
+
+def sms_driver(model, video, region, fm):
+    """MAME's driver for the options, and notes on where it isn't the same machine."""
+    notes = []
+    if model == "gg":
+        return ("gamegeaj" if region == "japan" else "gamegear"), notes
+    if region == "japan":
+        if model == "sms2" or video == "pal":
+            notes.append("MAME has no Japanese " + ("Master System II" if model == "sms2" else "PAL Master System") +
+                         ": compared against the export one, whose region reads back otherwise")
+        else:
+            if not fm:
+                notes.append("MAME's smsj always has its YM2413: necro-vm runs without the FM unit, so a program "
+                             "that looks for it differs")
+            return "smsj", notes
+    elif fm:
+        notes.append("MAME's export Master Systems have no FM unit: necro-vm's has one")
+    pal = video == "pal"
+    return ("sms" if model == "sms2" else "sms1") + ("pal" if pal else ""), notes
+
+
+def sms_case_words(model, video, region, fm):
+    """The words SMS_KNOWN_* entries pick a run by."""
+    return {model, video, region, "fm" if fm else "nofm"}
+
+
+def sms_entry_applies(spec, program, words):
+    """Whether a known list's program spec ("name.s" and words) applies to this run."""
+    name, *need = spec.split()
+    return name == program and set(need) <= words
+
+
+def sms_known_memory(entries, program, words):
+    """The entries of a known memory list for this run, by memory: (memory, ranges, count, why)."""
+    return [(m, r, n, why) for p, m, r, n, why in entries if sms_entry_applies(p, program, words)]
+
+
+def sms_known_traces(program, words):
+    """SMS_KNOWN_TRACE_DIFFERENCES for this run, keyed (reference, program) as trace_ok wants."""
+    return {(name, program): v for (name, spec), v in SMS_KNOWN_TRACE_DIFFERENCES.items()
+            if sms_entry_applies(spec, program, words)}
+
+
+def parse_sms_mame_trace(lines):
+    """MAME's Z80 trace: "CYCLES PPPP: disassembly" (4-digit PCs), as parse_mame_trace."""
+    out, pending = [], None
+    for line in lines:
+        m = re.match(r"\s*(?:(\d+)\s+)?([0-9A-Fa-f]{4}):", line)
+        if m:
+            out.append((int(m.group(1)) if m.group(1) else pending, int(m.group(2), 16)))
+            pending = None
+        elif re.fullmatch(r"\s*\d+\s*", line):
+            pending = int(line)
+    return out
+
+
+def parse_start(lines):
+    """MAME's start.txt (sms_mame.lua): NAME=HEX per line."""
+    out = {}
+    for line in lines:
+        m = re.fullmatch(r"(\w+)=([0-9A-Fa-f]+)", line.strip())
+        if m:
+            out[m.group(1)] = int(m.group(2), 16)
+    return out
+
+
+def start_differences(mame):
+    """The registers where MAME's start (parse_start) isn't necro-vm's, as "NAME ours/MAME's"."""
+    return [f"{k} {v:X}/{mame[k]:X}" if k in mame else f"{k} {v:X}/missing" for k, v in SMS_START.items()
+            if mame.get(k) != v]
+
+
+def sms_lua_inputs(program, model):
+    """SMS_INPUTS for MAME's Lua script: a Lua table of {frame, port tag, field name, value}."""
+    gg, out = model == "gg", []
+    for frame, n, bits in SMS_INPUTS.get(program, []):
+        if n < 2:
+            if gg and n == 1:
+                continue
+            tag = ":GG_PORT_DC" if gg else f":ctrl{n + 1}:mspad:JOYPAD"
+            fields = [(f"P{n + 1} {f}", bits >> k & 1) for k, f in enumerate(SMS_PAD_FIELDS)]
+        else:
+            fields = [(":START" if gg else ":PAUSE", "Start" if gg else "Pause", bits & 1)]
+            if model == "sms1":  # the Master System II and the Game Gear have no Reset button
+                fields.append((":RESET", "Reset Button", bits >> 1 & 1))
+            out += [f'{{{frame}, "{t}", "{f}", {v}}}' for t, f, v in fields]
+            continue
+        out += [f'{{{frame}, "{tag}", "{f}", {v}}}' for f, v in fields]
+    return "{" + ", ".join(out) + "}"
+
+
+def sms_vm_inputs(program):
+    """SMS_INPUTS as `necro-vm --input`'s list, or None."""
+    items = SMS_INPUTS.get(program)
+    return ",".join(f"{f}:{n}:{b}" for f, n, b in items) if items else None
+
+
+def sms_fb_word(fb, x, y):
+    """necro-vm's frame buffer word at (x, y): 342 little-endian words a row."""
+    return fb[(y * 342 + x) * 2] | fb[(y * 342 + x) * 2 + 1] << 8
+
+
+def sms_frame_rows(fb, x0, y0, w, h):
+    """w x h pixels of necro-vm's frame buffer from (x0, y0) as rows of (r, g, b): bits 11-0 BGR,
+    4 bits each, 0-15 to 0-255 as web/sms-view.js does."""
+    rows = []
+    for y in range(y0, y0 + h):
+        row = []
+        for x in range(x0, x0 + w):
+            p = sms_fb_word(fb, x, y)
+            row.append(((p & 15) * 17, (p >> 4 & 15) * 17, (p >> 8 & 15) * 17))
+        rows.append(row)
+    return rows
+
+
+def sms_active_lines(fb):
+    """The active display's height in necro-vm's last frame: the rows whose first active pixel
+    (column 13) is an active one (bits 13-12 = 2)."""
+    return sum(1 for y in range(313) if sms_fb_word(fb, 13, y) >> 12 & 3 == 2)
+
+
+def sms_picture_window(model, width, height, lines):
+    """Where MAME's snapshot (width x height) and necro-vm's frame buffer have the same pixels: (x0,
+    y0 in the frame buffer, dx, dy in the snapshot, w, h). The Game Gear's snapshot is its window,
+    the frame buffer's (61, 24); a Master System's shows 2 pixels of left border before the active
+    display and centres it vertically (found by matching examples/sms/video.s's picture at every
+    offset: one gives no difference)."""
+    if model == "gg":
+        return 13 + 48, 24, 0, 0, 160, 144
+    lines = min(lines, height)
+    return 13, 0, 2, (height - lines) // 2, min(256, width - 2), lines
+
+
+def sms_blastem_config(cfg, model):
+    """BlastEm's default.cfg for the Master System runs: the model, 16-bit audio without its
+    low-pass filter (as for the Mega Drive)."""
+    if model != "gg":
+        cfg = replace_once(cfg, "sms {\n\tsystem {\n\t\tmodel md1va3\n",
+                           "sms {\n\tsystem {\n\t\tmodel " + ("sms1" if model == "sms1" else "sms2") + "\n")
+    cfg = replace_once(cfg, "\tformat f32\n", "\tformat s16\n")
+    return replace_once(cfg, "\tlowpass_cutoff 3390\n", "\tlowpass_cutoff 24000\n")
+
+
+def sms_softlist(rom, name, interface):
+    """A software list (MAME's hash file) with the one program, "necro", in a cartridge of the
+    plain Sega mapper with 32 KB of cartridge RAM: MAME runs a loose -cart file with the mapper its
+    heuristics guess, and takes tests/vm/sms/mapper.s's 512 KB ROM for a Codemasters cartridge."""
+    import hashlib
+    import zlib
+    return f"""<?xml version="1.0"?>
+<!DOCTYPE softwarelist SYSTEM "softwarelist.dtd">
+<softwarelist name="{name}" description="necro-vm's comparison">
+\t<software name="necro">
+\t\t<description>necro</description>
+\t\t<year>2026</year>
+\t\t<publisher>necro</publisher>
+\t\t<part name="cart" interface="{interface}">
+\t\t\t<feature name="slot" value="rom" />
+\t\t\t<dataarea name="rom" size="{len(rom)}">
+\t\t\t\t<rom name="program.sms" size="{len(rom)}" crc="{zlib.crc32(rom):08x}" \
+sha1="{hashlib.sha1(rom).hexdigest()}" offset="0" />
+\t\t\t</dataarea>
+\t\t\t<dataarea name="ram" size="32768">
+\t\t\t</dataarea>
+\t\t</part>
+\t</software>
+</softwarelist>
+"""
+
+
+def compare_sms_memories(name, vm_dir, other_dir, known, strict, mems):
+    """Compares the memories `mems` byte by byte; prints the differences, returns False on an
+    unexcused one when strict. `known`: sms_known_memory's entries."""
+    ok = True
+    for mem, base in SMS_MEMORIES:
+        if mem not in mems:
+            continue
+        pa, pb = os.path.join(vm_dir, mem + ".bin"), os.path.join(other_dir, mem + ".bin")
+        if not os.path.exists(pb) or os.path.getsize(pb) != os.path.getsize(pa):
+            print(f"{name}: no {mem} dump" if not os.path.exists(pb) else
+                  f"{name}: its {mem} dump is {os.path.getsize(pb)} bytes, not {os.path.getsize(pa)}")
+            ok = ok and not strict
+            continue
+        a, b = open(pa, "rb").read(), open(pb, "rb").read()
+        diffs = [i for i in range(min(len(a), len(b))) if a[i] != b[i]]
+        entries = [(r, n, why) for m, r, n, why in known if m == mem]
+        diffs, held = known_words(diffs, entries, base, f"{name}: known difference in {mem} (not a failure)",
+                                  f"{name}: known difference in {mem} changed")
+        ok = ok and held
+        if diffs:
+            print(f"{name}: {mem} differs in {len(diffs)} bytes: " + ", ".join(
+                f"{base + i:04X} {a[i]:02X}/{b[i]:02X}" for i in diffs[:8]))
+            ok = ok and not strict
+        else:
+            print(f"{name}: {mem} matches")
+    return ok
+
+
+def sms_main(args):
+    program = os.path.basename(args.program)
+    strict = "tests/vm/" in os.path.abspath(args.program).replace("\\", "/")
+    if args.keep:
+        os.makedirs(args.keep, exist_ok=True)
+    with (contextlib.nullcontext(args.keep) if args.keep else tempfile.TemporaryDirectory()) as tmp:
+        tmp = os.path.abspath(tmp)
+        rom, listing = os.path.join(tmp, "program.sms"), os.path.join(tmp, "program.lst")
+        necro = os.path.abspath(args.necro)
+        run([necro, "-t", "sms", "-o", rom, "--listing", listing, args.program])
+        model, region, fm = sms_header_options(open(rom, "rb").read())
+        model, region = args.model or model, args.region or region
+        fm = fm if args.fm is None else args.fm
+        video = args.video or "ntsc"
+        driver, notes = sms_driver(model, video, region, fm)
+        words = sms_case_words(model, video, region, fm)
+        print(f"{program}: {model}, {video}, {region}, {'FM' if fm else 'no FM'}; MAME's {driver}, "
+              f"{args.frames} frames")
+        for n in notes:
+            print(f"note: {n}")
+
+        # necro-vm
+        vm_dir, vm_trace, vm_wav = os.path.join(tmp, "vm"), os.path.join(tmp, "vm.txt"), os.path.join(tmp, "vm.wav")
+        cmd = [os.path.abspath(args.vm), "--target", "sms", rom, "--model", model, "--video", video, "--region",
+               region, "--fm" if fm else "--no-fm", "--frames", str(args.frames), "--trace", vm_trace, "--dump", vm_dir]
+        if sms_vm_inputs(program):
+            cmd += ["--input", sms_vm_inputs(program)]
+        r = run(cmd + (["--wav", vm_wav] if args.wav else []))
+        if r.stderr:
+            print(r.stderr.strip())
+        vm = parse_vm_trace(open(vm_trace).read().splitlines())
+
+        # MAME, with the stand-in BIOS (and necro-vm's instrument table for smsj's YM2413)
+        roms = os.path.join(tmp, "roms")
+        bios_name, bios_file, bios_size = SMS_BIOS[driver]
+        run([necro, "-t", "sms", "-o", os.path.join(tmp, "sms_bios.bin"),
+             os.path.join(ROOT, "tests", "emulator", "support", "sms_bios.s")])
+        bios = open(os.path.join(tmp, "sms_bios.bin"), "rb").read()
+        os.makedirs(os.path.join(roms, driver), exist_ok=True)
+        open(os.path.join(roms, driver, bios_file), "wb").write(bios + b"\xff" * (bios_size - len(bios)))
+        if driver == "smsj":
+            for d in ("smsj", "ym2413"):
+                os.makedirs(os.path.join(roms, d), exist_ok=True)
+                run([os.path.abspath(args.vm), "--target", "sms", "--dump-opll-patches",
+                     os.path.join(roms, d, "ym2413_instruments.bin")])
+        # the cartridge from a software list of its own, so that MAME takes its mapper for Sega's
+        softlist, interface = ("gamegear", "gamegear_cart") if model == "gg" else ("sms", "sms_cart")
+        os.makedirs(os.path.join(roms, softlist, "necro"), exist_ok=True)
+        os.makedirs(os.path.join(tmp, "hash"), exist_ok=True)
+        cart = open(rom, "rb").read()
+        open(os.path.join(roms, softlist, "necro", "program.sms"), "wb").write(cart)
+        open(os.path.join(tmp, "hash", softlist + ".xml"), "w").write(sms_softlist(cart, softlist, interface))
+        mame_dir, mame_trace = os.path.join(tmp, "mame"), os.path.join(tmp, "mame.txt")
+        mame_wav, snap = os.path.join(tmp, "mame.wav"), os.path.join(tmp, "snap")
+        os.makedirs(mame_dir, exist_ok=True)
+        seconds = args.frames * SMS_FRAME_TICKS[video] / SMS_CPU_HZ[video]
+        lua = os.path.join(tmp, "sms.lua")
+        script = open(os.path.join(HERE, "sms_mame.lua")).read()
+        script = (script.replace("{TRACE}", mame_trace).replace("{OUT}", mame_dir)
+                  .replace("{SECONDS}", repr(seconds)).replace("{SNAPSHOT}", "true" if args.picture else "false")
+                  .replace("{CRAM}", "64" if model == "gg" else "32")
+                  .replace("{FRAME_SECONDS}", repr(SMS_FRAME_TICKS[video] / SMS_CPU_HZ[video]))
+                  .replace("{INPUTS}", sms_lua_inputs(program, model)))
+        open(lua, "w").write(script)
+        sound = ["-wavwrite", mame_wav, "-samplerate", str(SMS_AUDIO_RATE[video])] if args.wav else []
+        r = subprocess.run(["mame", driver, "-bios", bios_name, "-rompath", roms, "-hashpath",
+                            os.path.join(tmp, "hash"), "-cart", "necro", "-debug", "-debugger",
+                            "none", "-video", "none", "-sound", "none", *sound, "-nothrottle", "-skip_gameinfo",
+                            "-seconds_to_run", str(int(seconds) + 30), "-snapshot_directory", snap,
+                            "-autoboot_script", lua], capture_output=True, text=True, timeout=1800)
+        open(os.path.join(tmp, "mame.log"), "w").write(r.stdout + r.stderr)
+        mame = parse_sms_mame_trace(open(mame_trace).read().splitlines()) if os.path.exists(mame_trace) else []
+
+        # BlastEm: a traced run, a breakpoint on every instruction, and a run for the memories. It
+        # runs the Master System at NTSC's timing whatever -r says (its V counter runs NTSC's
+        # sequence under -r E): PAL is compared with MAME only
+        blastem, bl_dir = [], os.path.join(tmp, "blastem")
+        bl_wav = os.path.join(tmp, "blastem.raw")
+        if video == "pal" and not args.no_blastem:
+            print("note: BlastEm 1.0 has no PAL Master System: compared with MAME only")
+            args.no_blastem = True
+        if not args.no_blastem:
+            home = os.path.join(tmp, "home")
+            os.makedirs(bl_dir, exist_ok=True)
+            os.makedirs(os.path.join(home, ".config", "blastem"), exist_ok=True)
+            cfg = open(os.path.join(os.path.dirname(shutil.which("blastem")), "default.cfg")).read()
+            open(os.path.join(home, ".config", "blastem", "blastem.cfg"), "w").write(sms_blastem_config(cfg, model))
+            template = open(os.path.join(HERE, "sms_blastem.txt")).read()
+            pcs = sorted({pc for _, pc in vm} | {a for a in code_addresses(open(listing).read().splitlines(),
+                                                                           os.getcwd()) if a < 0x10000})
+            bl_script, bl_memory = os.path.join(tmp, "blastem.txt"), os.path.join(tmp, "blastem-memory.txt")
+            open(bl_script, "w").write(blastem_script(template, pcs, 0, args.frames, 0, bl_dir,
+                                                      SMS_FRAME_MCLK[video]))
+            sec = blastem_sections(template)
+            fill = blastem_filler(sec, out=bl_dir, entry="0")
+            memory = []
+            for line in sec["memory"]:
+                memory += [f"frames {args.frames}"] if line == "{run}" else fill([line])
+            open(bl_memory, "w").write("\n".join(memory) + "\n")
+            flags = ["-m", "gg" if model == "gg" else "sms", "-r", "J" if region == "japan" else "U"]
+            env = dict(os.environ, HOME=home, SDL_AUDIODRIVER="dummy")
+            for script_path, log_path in ((bl_script, "blastem.log"), (bl_memory, "blastem-memory.log")):
+                with open(script_path) as stdin, open(os.path.join(tmp, log_path), "w") as log:
+                    try:
+                        subprocess.run(["xvfb-run", "-a", "blastem", *flags, "-t", "-d", rom], stdin=stdin,
+                                       stdout=log, stderr=subprocess.STDOUT, timeout=120 + 30 * args.frames, env=env)
+                    except subprocess.TimeoutExpired:
+                        print(f"BlastEm: timed out ({os.path.basename(script_path)})")
+            if args.wav:
+                with open(os.path.join(tmp, "blastem-audio.log"), "w") as log:
+                    subprocess.run(["timeout", str(int(20 + seconds)), "xvfb-run", "-a", "blastem", *flags, rom],
+                                   stdout=log, stderr=subprocess.STDOUT,
+                                   env=dict(env, SDL_AUDIODRIVER="disk", SDL_DISKAUDIOFILE=bl_wav,
+                                            SDL_DISKAUDIODELAY="0"))
+            blastem = parse_blastem_trace(open(os.path.join(tmp, "blastem.log"), errors="replace").read()
+                                          .splitlines(), 15)
+
+        ok = True
+        start = os.path.join(mame_dir, "start.txt")
+        if not os.path.exists(start):
+            print("MAME: no start state: the stand-in BIOS never handed over (see mame.log)")
+            ok = False
+        else:
+            diff = start_differences(parse_start(open(start).read().splitlines()))
+            print("start state: matches MAME's after the stand-in BIOS" if not diff else
+                  "start state differs from MAME's after the stand-in BIOS (necro-vm/MAME): " + ", ".join(diff))
+            ok &= not diff
+        known = sms_known_traces(program, words)
+        if not mame:
+            print(f"MAME wrote no trace: check tools/vm/sms_mame.lua with `mame {driver} -debug`")
+            ok = False
+        else:
+            ok &= trace_ok("MAME", program, compare_traces("MAME", vm, mame, 4, "Z80 T-states"), strict, known)
+        if not args.no_blastem:
+            ok &= trace_ok("BlastEm", program, compare_traces("BlastEm", vm, blastem, 4, "Z80 T-states"), strict,
+                           known)
+        ok &= compare_sms_memories("MAME", vm_dir, mame_dir,
+                                   sms_known_memory(SMS_KNOWN_MAME_DIFFERENCES, program, words), strict,
+                                   ("ram", "vram", "cram"))
+        if not args.no_blastem:
+            # RAM only: BlastEm's debugger saves its VDP's memories only for the Mega Drive's VDP
+            ok &= compare_sms_memories("BlastEm", vm_dir, bl_dir,
+                                       sms_known_memory(SMS_KNOWN_BLASTEM_DIFFERENCES, program, words), strict,
+                                       ("ram",))
+
+        if args.wav:
+            rate = SMS_AUDIO_RATE[video]
+            mame_audio = os.path.exists(mame_wav) and os.path.getsize(mame_wav) > 44
+            refs = {"MAME": wav_left(mame_wav) if mame_audio else []}
+            if not args.no_blastem:
+                refs["BlastEm"] = raw_left(bl_wav, 8 + seconds) if os.path.exists(bl_wav) else []
+            report_genesis_audio(wav_left(vm_wav), refs)
+            print(f"  (necro-vm and MAME at {rate} Hz, BlastEm at 48 000 Hz, all taken to 44 100 Hz)")
+
+        if args.picture:
+            out = args.out or tmp
+            os.makedirs(out, exist_ok=True)
+            shots = sorted(os.path.join(dp, f) for dp, _, fs in os.walk(snap) for f in fs if f.endswith(".png"))
+            if not shots:
+                print("picture: MAME wrote no snapshot")
+            else:
+                w, h, theirs = png_read(shots[-1])
+                fb = open(os.path.join(vm_dir, "frame.bin"), "rb").read()
+                x0, y0, dx, dy, pw, ph = sms_picture_window(model, w, h, sms_active_lines(fb))
+                ours = sms_frame_rows(fb, x0, y0, pw, ph)
+                theirs = [row[dx:dx + pw] for row in theirs[dy:dy + ph]]
+                n, diff = compare_pictures(ours, theirs)
+                png_write(os.path.join(out, "necro-vm.png"), ours)
+                png_write(os.path.join(out, "mame.png"), theirs)
+                png_write(os.path.join(out, "difference.png"), diff)
+                print(f"picture: {n} of {pw * ph} pixels differ from MAME's {w}x{h} snapshot's {pw}x{ph} at "
+                      f"({dx}, {dy}) (report only; PNGs in {out})")
     return 0 if ok else 1
 
 
