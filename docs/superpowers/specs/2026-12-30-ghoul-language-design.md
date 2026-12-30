@@ -93,6 +93,8 @@ fn main() {
 - Top-level variables live in RAM. They start at zero, or at their initial value.
 - `const` is a value known at compile time. A constant array or struct is data in ROM (in the
   program itself on machines that load into RAM).
+- `[1, 2, 3]` is an array value and `Ball { x: 100, y: 60, dx: 2, dy: 1 }` a struct value. Each must give
+  every element or field, and a comma may follow the last. They can nest.
 - Struct and array assignment copies. Parameters and results are numbers, `bool` and pointers; larger
   things are passed by pointer.
 
@@ -120,10 +122,12 @@ fn main() {
 - The chosen machine's registers are available under the names the assembler already predefines, each
   with its width. `VDP_CTRL = 0x8174` writes a word. On the Amiga, where the assembler's names are
   offsets from `CUSTOM`, the Ghoul names are the registers themselves.
+- A port that takes several widths is declared again at the other one:
+  `let VDP_COMMAND: u32 @ 0xC00004` beside the predefined 16-bit `VDP_CTRL`.
 - A register that is read-only or write-only gives an error on the wrong access. This also catches
   `PPUCTRL |= 0x80`.
-- `at` fixes an address: `let oam: [u8; 256] at 0x0200`, `const sprite: [u8; 64] at 0x2000 = ...`.
-  Every read and write of an `at` variable happens exactly once, in the order written and at its
+- `@` fixes an address: `let oam: [u8; 256] @ 0x0200`, `const sprite: [u8; 64] @ 0x2000 = ...`.
+  Every read and write of an `@` variable happens exactly once, in the order written and at its
   width. Other variables are never placed over it.
 - `in` gives a place: `let p: *u8 in zp` asks for zero page (6502 only), and
   `const font: [u8; 8192] in chr = asm { .tiles "font.png" }` puts data in the NES's tile ROM, which
@@ -307,7 +311,7 @@ debug adapter.
 - **Interrupts.** Programs whose handlers use every register and shared function run with a delay before
   `main`'s work that grows one step at a time, so the interrupt lands on each instruction. `main`'s
   results must never change. This runs on the NES, C64, Mega Drive and Amiga, for each kind of vector.
-- **Hardware accesses.** The machines' traces show that `at` variables and registers are read and written
+- **Hardware accesses.** The machines' traces show that `@` variables and registers are read and written
   exactly as often, and in the order, that the source says.
 - **Code size and speed.** The bytes and cycles of a few fixed functions are pinned, so a change that
   makes them worse shows up.
