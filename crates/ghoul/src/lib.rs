@@ -2,6 +2,8 @@
 
 pub mod ast;
 pub mod check;
+#[doc(hidden)]
+pub mod eval;
 pub mod hir;
 pub mod lexer;
 pub mod parser;
