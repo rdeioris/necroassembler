@@ -46,6 +46,8 @@ pub struct ListingEntry {
     /// The index of the section (an Amiga hunk) the statement is in, in the order the hunks are written;
     /// 0 for single-section targets.
     pub section: usize,
+    /// The line of another source the statement was generated from (`.srcline`): column 1, length 0.
+    pub origin: Option<Span>,
 }
 
 #[derive(Clone, Debug)]
@@ -55,7 +57,7 @@ pub struct Output {
     pub symbols: Vec<(String, i64)>,
     pub listing: Vec<ListingEntry>,
     pub warnings: Vec<Diagnostic>,
-    /// File names indexed by `Span::file`.
+    /// File names indexed by `Span::file`: the assembled ones, then those only `.srcline` names.
     pub files: Vec<String>,
     pub passes: u32,
 }
@@ -310,13 +312,16 @@ impl<'a> Ctx<'a> {
 
     /// Reads a file for `.incbin` and friends (cached across passes).
     pub fn read_file(&mut self, path: &str, span: Span) -> Result<Vec<u8>> {
-        if let Some(d) = self.file_cache.get(path) {
+        // a path is relative to the file that names it: for generated code, the one it came from
+        let origin = self.current_stmt.as_ref().and_then(|s| s.origin);
+        let from = self.files.get(origin.unwrap_or(span).file as usize).map(String::as_str);
+        let key = format!("{}\0{}", from.unwrap_or_default(), path);
+        if let Some(d) = self.file_cache.get(&key) {
             return Ok(d.clone());
         }
-        let from = self.files.get(span.file as usize).map(String::as_str);
         match self.fs.read(path, from) {
             Ok((_, data)) => {
-                self.file_cache.insert(path.to_string(), data.clone());
+                self.file_cache.insert(key, data.clone());
                 Ok(data)
             }
             Err(msg) => Err(self.error(span, msg)),
@@ -442,12 +447,20 @@ impl<'a> Assembler<'a> {
         pre.mnemonics = self.cpu.mnemonics().iter().map(|m| m.to_string()).collect();
         let mut stmts = Vec::new();
         pre.run(name, text, &mut stmts);
+        let origins = pre.take_origins();
         let files = pre.files.clone();
         if pre.errors.is_empty() {
             pre.errors = crate::parse::resolve_local_labels(&mut stmts, &pre.dialect);
         }
         if !pre.errors.is_empty() {
+            pre.errors.iter_mut().for_each(|d| origins.apply(d));
             return Err(Failure { diagnostics: pre.errors, files });
+        }
+
+        if !origins.is_empty() {
+            for s in &mut stmts {
+                s.origin = origins.find(s.span, &s.expanded_from);
+            }
         }
 
         let mut predefined: HashMap<String, i64> = HashMap::new();
@@ -462,6 +475,7 @@ impl<'a> Assembler<'a> {
 
         let fail = |mut diagnostics: Vec<Diagnostic>| {
             diagnostics.truncate(MAX_ERRORS);
+            diagnostics.iter_mut().for_each(|d| origins.apply(d));
             Failure { diagnostics, files: files.clone() }
         };
         let done = self.assemble_at(&stmts, &files, &predefined, 0).map_err(fail)?;
@@ -503,7 +517,9 @@ impl<'a> Assembler<'a> {
         let mut symbols: Vec<(String, i64)> =
             done.symbols.into_iter().filter(|(k, _)| !crate::parse::is_numeric_label_name(k)).collect();
         symbols.sort();
-        Ok(Output { bytes, symbols, listing, warnings: done.warnings, files, passes: done.passes })
+        let mut warnings = done.warnings;
+        warnings.iter_mut().for_each(|d| origins.apply(d));
+        Ok(Output { bytes, symbols, listing, warnings, files, passes: done.passes })
     }
 
     /// Runs passes until the symbols settle, then the final pass, with the code starting at `base`.
@@ -628,7 +644,7 @@ impl<'a> Assembler<'a> {
                 ctx.errors.push(e);
             }
             if final_pass && ctx.active() && !matches!(s.kind, StmtKind::Label(_)) {
-                ctx.listing.push(ListingEntry { span: s.span, address: ctx.stmt_pc, offset, section, len: if ctx.section == section { ctx.bytes.len() - offset } else { 0 } });
+                ctx.listing.push(ListingEntry { span: s.span, address: ctx.stmt_pc, offset, section, origin: s.origin, len: if ctx.section == section { ctx.bytes.len() - offset } else { 0 } });
                 ctx.listing_sections.push(section);
             }
         }

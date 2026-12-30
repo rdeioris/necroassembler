@@ -105,7 +105,8 @@ fn defines_from(options: &JsValue) -> Vec<(String, i64)> {
 /// contents, or is a function that reads them (see above). `options`: `{ name, defines }`.
 /// Returns `{ ok, bytes, symbols, listing, warnings }` or `{ ok: false, diagnostics }`; each listing
 /// entry is `{ file, line, address, offset, length, section }`, `section` being the Amiga hunk the
-/// address is in (0 for single-section targets).
+/// address is in (0 for single-section targets). An entry under a `.srcline` also has `originFile` and
+/// `originLine`, the line of the source it was generated from.
 #[wasm_bindgen]
 pub fn assemble(source: &str, target: &str, files: JsValue, options: JsValue) -> Result<JsValue, JsValue> {
     let memory;
@@ -141,6 +142,10 @@ pub fn assemble(source: &str, target: &str, files: JsValue, options: JsValue) ->
                 set(&e, "offset", l.offset as u32);
                 set(&e, "length", l.len as u32);
                 set(&e, "section", l.section as u32);
+                if let Some(origin) = l.origin {
+                    set(&e, "originFile", o.files.get(origin.file as usize).cloned().unwrap_or_default());
+                    set(&e, "originLine", origin.line);
+                }
                 listing.push(&e);
             }
             set(&out, "listing", listing);

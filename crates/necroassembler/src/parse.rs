@@ -123,6 +123,8 @@ pub struct Stmt {
     pub kind: StmtKind,
     pub span: Span,
     pub expanded_from: Vec<Span>,
+    /// The line of another source this statement was generated from (`.srcline`).
+    pub origin: Option<Span>,
 }
 
 impl Stmt {
@@ -179,7 +181,7 @@ const NASM_DATA: &[&str] = &["db", "dw", "dd", "dq", "resb", "resw", "resd", "re
 /// label even without a colon.
 pub fn parse_line(line: &[Token], expanded_from: &[Span], nasm: bool, out: &mut Vec<Stmt>) -> Result<()> {
     let mut i = 0;
-    let mk = |kind, span| Stmt { kind, span, expanded_from: expanded_from.to_vec() };
+    let mk = |kind, span| Stmt { kind, span, expanded_from: expanded_from.to_vec(), origin: None };
     // labels: `name:`, and `1:` (numeric labels, given unique names later)
     while i + 1 < line.len() && line[i + 1].is_punct(":") {
         let name = match &line[i].tok {
@@ -329,6 +331,56 @@ fn split_lines(tokens: Vec<Token>) -> Vec<Vec<Token>> {
     lines
 }
 
+/// The `.srcline "file", n` marks of the assembled files: which line of another source (the one the
+/// assembly was generated from) each line of assembly belongs to.
+#[derive(Default)]
+pub struct Origins {
+    /// For each file, the marks in line order: (line of the mark, where the lines after it come from).
+    marks: HashMap<u32, Vec<(u32, Option<Span>)>>,
+}
+
+impl Origins {
+    pub fn is_empty(&self) -> bool {
+        self.marks.is_empty()
+    }
+
+    /// Where the line of `span` comes from.
+    fn at(&self, span: Span) -> Option<Span> {
+        let marks = self.marks.get(&span.file)?;
+        let after = marks.partition_point(|(line, _)| *line < span.line);
+        marks[..after].last()?.1
+    }
+
+    /// Where a statement comes from: its own line, or the innermost expansion that has an origin.
+    pub fn find(&self, span: Span, expanded_from: &[Span]) -> Option<Span> {
+        self.at(span).or_else(|| expanded_from.iter().find_map(|s| self.at(*s)))
+    }
+
+    /// Moves a diagnostic to where its line comes from, keeping the assembly's position after it.
+    pub fn apply(&self, d: &mut Diagnostic) {
+        if let Some(origin) = self.find(d.span, &d.expanded_from) {
+            d.expanded_from.insert(0, d.span);
+            d.span = origin;
+        }
+    }
+}
+
+/// The arguments of a `.srcline` line: the file and line it names, or None when it has none.
+fn srcline_args(line: &[Token]) -> Result<Option<(String, u32)>> {
+    let args: Vec<&Tok> = line.iter().skip(1).map(|t| &t.tok).collect();
+    match args.as_slice() {
+        [] => Ok(None),
+        [Tok::Str(name), Tok::Punct(","), Tok::Num(n)] if (1..=u32::MAX as i64).contains(n) => {
+            Ok(Some((String::from_utf8_lossy(name).into_owned(), *n as u32)))
+        }
+        _ => err(line_span(line), "'.srcline' takes a file name in quotes and a line number, or nothing"),
+    }
+}
+
+fn is_srcline(line: &[Token]) -> bool {
+    line.first().is_some_and(|t| t.is_ident_ci(".srcline"))
+}
+
 struct Macro {
     params: Vec<String>,
     /// Motorola macros have no named parameters: `\1`..`\9`, `\0` (the size) and `NARG`.
@@ -368,6 +420,8 @@ pub struct Preprocessor<'a> {
     incdirs: Vec<String>,
     /// Motorola `name equr d0` / `name reg d0-d3/a0` aliases.
     aliases: HashMap<String, Vec<Token>>,
+    /// The `.srcline` marks of each file.
+    marks: HashMap<u32, Vec<(u32, Option<(String, u32)>)>>,
 }
 
 struct ConstLookup<'a>(&'a HashMap<String, i64>);
@@ -398,7 +452,64 @@ impl<'a> Preprocessor<'a> {
             ended: false,
             incdirs: Vec::new(),
             aliases: HashMap::new(),
+            marks: HashMap::new(),
         }
+    }
+
+    /// Tokenizes a file into lines, keeping its `.srcline` marks (also when it has a lexical error,
+    /// which may be in a line that has an origin).
+    fn tokenize_file(&mut self, text: &str, id: u32) -> Result<Vec<Vec<Token>>> {
+        let result = tokenize(text, id, &self.dialect).map(split_lines);
+        let mut marks = Vec::new();
+        let mut mark = |line: &[Token], n: u32| {
+            if let (true, Ok(origin)) = (is_srcline(line), srcline_args(line)) {
+                marks.push((n, origin));
+            }
+        };
+        match &result {
+            Ok(lines) => lines.iter().filter(|l| !l.is_empty()).for_each(|l| mark(l, l[0].span.line)),
+            Err(_) => {
+                for (n, l) in text.lines().enumerate() {
+                    let start = l.trim_start();
+                    if start.get(..8).is_some_and(|s| s.eq_ignore_ascii_case(".srcline")) {
+                        if let Ok(line) = tokenize(l, id, &self.dialect).map(split_lines) {
+                            line.first().into_iter().for_each(|l| mark(l, n as u32 + 1));
+                        }
+                    }
+                }
+            }
+        }
+        if !marks.is_empty() {
+            self.marks.insert(id, marks);
+        }
+        result
+    }
+
+    /// The file whose directory a line's own file names are relative to: the one it comes from.
+    fn origin_file(&self, span: Span) -> Option<String> {
+        let marked = self.marks.get(&span.file).and_then(|m| {
+            m.iter().take_while(|(line, _)| *line < span.line).last().and_then(|(_, o)| o.as_ref()).map(|(f, _)| f.clone())
+        });
+        marked.or_else(|| self.files.get(span.file as usize).cloned())
+    }
+
+    /// The origins of everything assembled. Their files are added after the assembler's own.
+    pub fn take_origins(&mut self) -> Origins {
+        let mut origins = Origins::default();
+        let own = self.files.len();
+        for (file, marks) in std::mem::take(&mut self.marks) {
+            let mut resolved = Vec::with_capacity(marks.len());
+            for (line, origin) in marks {
+                let origin = origin.map(|(name, n)| {
+                    let known = self.files[own..].iter().position(|f| *f == name).map(|i| own + i);
+                    let file = known.map_or_else(|| self.add_file(&name), |i| i as u32);
+                    Span { file, line: n, col: 1, len: 0 }
+                });
+                resolved.push((line, origin));
+            }
+            origins.marks.insert(file, resolved);
+        }
+        origins
     }
 
     pub fn add_file(&mut self, name: &str) -> u32 {
@@ -409,9 +520,8 @@ impl<'a> Preprocessor<'a> {
     /// Tokenizes and expands a source text.
     pub fn run(&mut self, name: &str, text: &str, out: &mut Vec<Stmt>) {
         let id = self.add_file(name);
-        match tokenize(text, id, &self.dialect) {
-            Ok(toks) => {
-                let lines = split_lines(toks);
+        match self.tokenize_file(text, id) {
+            Ok(lines) => {
                 self.lines(&lines, &[], 0, out);
             }
             Err(e) => self.errors.push(e),
@@ -617,6 +727,16 @@ impl<'a> Preprocessor<'a> {
                     i = end + 1;
                     continue;
                 }
+                Some("srcline") => {
+                    // its marks were taken with the file's lines
+                    if !is_srcline(raw) {
+                        self.push_error(span, from, "'.srcline' cannot follow a label on its line");
+                    } else if let Err(e) = srcline_args(raw) {
+                        self.push_diag(e, from);
+                    }
+                    i += 1;
+                    continue;
+                }
                 Some("endrepeat") | Some("endr") => {
                     self.push_error(span, from, "'.endrepeat' without '.repeat'");
                     i += 1;
@@ -657,15 +777,14 @@ impl<'a> Preprocessor<'a> {
                     match line.get(1).map(|t| &t.tok) {
                         Some(Tok::Str(path)) if line.len() == 2 => {
                             let path = String::from_utf8_lossy(path).into_owned();
-                            let from_file = self.files.get(span.file as usize).cloned();
+                            let from_file = self.origin_file(span);
                             let path = self.resolve_incdir(&path, from_file.as_deref());
                             match self.fs.read(&path, from_file.as_deref()) {
                                 Ok((name, data)) => {
                                     let id = self.add_file(&name);
                                     let text = String::from_utf8_lossy(&data).into_owned();
-                                    match tokenize(&text, id, &self.dialect) {
-                                        Ok(toks) => {
-                                            let inc = split_lines(toks);
+                                    match self.tokenize_file(&text, id) {
+                                        Ok(inc) => {
                                             let mut inner_from = vec![span];
                                             inner_from.extend_from_slice(from);
                                             self.lines(&inc, &inner_from, depth + 1, out);
@@ -687,7 +806,7 @@ impl<'a> Preprocessor<'a> {
             let mut line = self.substitute_defines(raw);
             if dname.as_deref() == Some("incbin") && !self.incdirs.is_empty() {
                 // incbin "file": look in the incdir directories too
-                let from_file = self.files.get(span.file as usize).cloned();
+                let from_file = self.origin_file(span);
                 if let Some(Token { tok: Tok::Str(path), .. }) = line.get(1) {
                     let p = String::from_utf8_lossy(path).into_owned();
                     let resolved = self.resolve_incdir(&p, from_file.as_deref()).into_bytes();
@@ -709,7 +828,7 @@ impl<'a> Preprocessor<'a> {
                     _ => false,
                 });
                 if word_data {
-                    let even = Stmt { kind: StmtKind::Directive("even".into(), Vec::new()), span, expanded_from: from.to_vec() };
+                    let even = Stmt { kind: StmtKind::Directive("even".into(), Vec::new()), span, expanded_from: from.to_vec(), origin: None };
                     out.insert(start, even);
                 }
             }
@@ -834,5 +953,82 @@ impl<'a> Preprocessor<'a> {
             d.expanded_from = from.to_vec();
         }
         self.errors.push(d);
+    }
+}
+
+#[cfg(test)]
+mod srcline_tests {
+    use crate::source::{MemoryFs, NoFs};
+    use crate::{assemble_str, assembler_for, Output};
+
+    /// `assembly line <- file:line` for every listing entry.
+    fn origins(o: &Output) -> Vec<String> {
+        let at = |s: crate::Span| format!("{}:{}", o.files[s.file as usize], s.line);
+        o.listing.iter().map(|l| format!("{} <- {}", l.span.line, l.origin.map_or("-".into(), at))).collect()
+    }
+
+    fn errors(src: &str, target: &str) -> Vec<String> {
+        let f = assemble_str(src, target, &NoFs).unwrap_err();
+        f.diagnostics.iter().map(|d| d.render(&f.files)).collect()
+    }
+
+    #[test]
+    fn maps_lines_until_the_next_mark() {
+        let src = "NOP\n.srcline \"a.ghoul\", 7\nNOP\nx: INX\n.srcline \"b.ghoul\", 2\nNOP\n.srcline \"a.ghoul\", 8\nNOP\n.srcline\nNOP";
+        let o = assemble_str(src, "6502", &NoFs).unwrap();
+        assert_eq!(o.bytes, [0xEA, 0xEA, 0xE8, 0xEA, 0xEA, 0xEA]);
+        assert_eq!(origins(&o), ["1 <- -", "3 <- a.ghoul:7", "4 <- a.ghoul:7", "6 <- b.ghoul:2", "8 <- a.ghoul:8", "10 <- -"]);
+        assert_eq!(o.files, ["<input>", "a.ghoul", "b.ghoul"]);
+    }
+
+    #[test]
+    fn errors_are_reported_where_the_line_comes_from() {
+        let mark = ".srcline \"a.ghoul\", 7\n";
+        let from = "\n  expanded from <input>:2:";
+        // while assembling, while parsing and while reading characters
+        assert_eq!(errors(&format!("{mark}LDA #300"), "6502"), [format!("a.ghoul:7:1: error: value 300 is out of range (-128..255){from}6")]);
+        assert_eq!(errors(&format!("{mark}LDA #1,,2"), "6502"), [format!("a.ghoul:7:1: error: empty operand{from}1")]);
+        assert_eq!(errors(&format!("{mark}LDA `1"), "6502"), [format!("a.ghoul:7:1: error: unexpected character '`'{from}5")]);
+        // a mark that was cleared
+        assert!(errors(&format!("{mark}.srcline\nLDA #300"), "6502")[0].starts_with("<input>:3:6: error"));
+    }
+
+    #[test]
+    fn warnings_move_too() {
+        let o = assemble_str(".srcline \"a.ghoul\", 3\n.warning \"careful\"", "6502", &NoFs).unwrap();
+        assert_eq!((o.warnings[0].span.file, o.warnings[0].span.line), (1, 3));
+    }
+
+    #[test]
+    fn a_macro_belongs_to_the_line_that_calls_it() {
+        let src = ".macro two\nNOP\nNOP\n.endmacro\n.srcline \"a.ghoul\", 9\ntwo";
+        assert_eq!(origins(&assemble_str(src, "6502", &NoFs).unwrap()), ["2 <- a.ghoul:9", "3 <- a.ghoul:9"]);
+    }
+
+    #[test]
+    fn works_in_motorola_syntax_and_sections() {
+        let src = "\tsection a,code_c\n.srcline \"a.ghoul\", 4\n\tmoveq #0,d0\n.line\trts\n\tbra.s .line\n\tsection b,bss_c\n.srcline \"a.ghoul\", 5\n\tds.w 1";
+        let o = assemble_str(src, "amiga", &NoFs).unwrap();
+        let got = origins(&o);
+        assert!(got.contains(&"3 <- a.ghoul:4".to_string()) && got.contains(&"4 <- a.ghoul:4".to_string()), "{got:?}");
+        assert!(got.contains(&"8 <- a.ghoul:5".to_string()), "{got:?}");
+    }
+
+    #[test]
+    fn files_are_found_beside_the_origin() {
+        let mut fs = MemoryFs::new();
+        fs.insert("one/x.bin", [1]);
+        fs.insert("two/x.bin", [2]);
+        let src = ".srcline \"one/a.ghoul\", 1\n.incbin \"x.bin\"\n.srcline \"two/a.ghoul\", 1\n.incbin \"x.bin\"";
+        assert_eq!(assembler_for("6502", &fs).unwrap().assemble_source("out.s", src).unwrap().bytes, [1, 2]);
+    }
+
+    #[test]
+    fn bad_arguments() {
+        let e = "'.srcline' takes a file name in quotes and a line number, or nothing";
+        for src in [".srcline 4", ".srcline \"a\"", ".srcline \"a\", 0", ".srcline \"a\", 1, 2"] {
+            assert!(errors(src, "6502")[0].ends_with(e), "{src}");
+        }
+        assert!(errors("x: .srcline \"a\", 1", "6502")[0].ends_with("'.srcline' cannot follow a label on its line"));
     }
 }

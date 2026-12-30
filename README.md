@@ -488,6 +488,7 @@ debugs PlayStation, Mega Drive, Master System, Game Gear, NES, Atari 2600, Apple
 | `.macro NAME a, b` … `.endmacro` | macros (`.endm` also closes one); the parameters are used as `a` or, as in GNU as, `\a`; `\@` makes labels unique per expansion |
 | `.repeat n [, i]` … `.endrepeat` | repetition with an optional counter |
 | `.if` / `.elif` / `.else` / `.endif`, `.define` | conditional assembly |
+| `.srcline "f", n` | the lines that follow were generated from line `n` of `f`, and errors and listings say so; `.srcline` alone ends it |
 | `.error`, `.warning`, `.assert expr [, msg]` | diagnostics |
 | `.db_to_ascii`, `.dw_to_ascii` | numbers as decimal text |
 
