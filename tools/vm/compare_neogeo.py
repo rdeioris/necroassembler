@@ -63,13 +63,17 @@ KNOWN_NEOGEO_DIFFERENCES = [
       for p in ("watchdog.s", "mvs_io.s")),
     ("mvs_io.s", "ram", [(0x100010, 0x100012)], None,
      "the lines in four cycles of the clock's 64 Hz: 976.6 of them, so one more or less"),
+    *(("ym_timers.s", memory, [(at, at + 2)], 1,
+       "timer A's wait in the program's turns: here the timer counts on the chip's samples, so where in one it starts "
+       "makes it 1113 or 1114; MAME's was 1113 in eight starts apart")
+      for memory, at in (("ram", 0x100010), ("z80", 0xF810))),
     ("pads.s", "ram", [(0x100012, 0x100016)], 2,
      "REG_STATUS_A, REG_SYSTYPE and REG_DIPSW on the AES, which has none: $FF here, 0 in MAME (no document says)"),
 ]
 # Traces: (name, program) to (index, PC, why), as compare.py's.
 _SECOND = ("MAME's first second after the time is set is over within 2 ms (the next ones are whole); the uPD4990A's data "
            "sheet restarts the second, so the program waits all of it here")
-KNOWN_NEOGEO_TRACES = {("MAME", "mvs_io.s"): (3500, 0xC01136, _SECOND)}
+KNOWN_NEOGEO_TRACES = {("MAME", "mvs_io.s"): (3522, 0xC0117A, _SECOND)}
 # Programs the watchdog restarts. MAME's script, and so its trace, starts over there: necro-vm's is compared
 # from its last start on
 NEOGEO_RESTARTS = {"watchdog.s"}

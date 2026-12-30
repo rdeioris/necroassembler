@@ -516,10 +516,12 @@ until then MAME 0.276 is the only reference, as the reference page says.
 - **Examples.** Ten, with `tools/neogeo_assets.py` for their images and samples; their sound programs share
   `sound.inc` and `fm.inc`. Their pictures equal MAME's on both models, pixel by pixel. The hashes of 60 frames
   of picture and sound are pinned in `crates/necro-vm/tests/neogeo_examples.rs`.
-- **Found by the examples.** On the AES the SSG's phase in `music.s` leaves MAME's from the fifth step on. The
-  driver writes a new period's two bytes 16 us apart, and between them the period is a short one, which the count
-  is past: the tone flips once more. A probe with the gap widened to a sample (18 us) or more agrees with MAME in
-  every frame on both models; with the driver's gap MAME misses the short period in some rounds, on both.
+- **Found by the examples.** Two places where the sound leaves MAME's, on one model or the other as the clocks
+  before them change. In `music.s` the driver writes an SSG period's two bytes 16 us apart, and between them the
+  period is a short one, which the count is past: the tone flips once more. A probe with the gap widened to a
+  sample (18 us) or more agrees with MAME in every frame on both models; with the driver's gap MAME misses the
+  short period in some rounds, on both. In `fm.s` one of MAME's timer B waits is 16 samples too long (all of ours
+  are the 3328 the registers ask for); each voice alone agrees at 0.99 or more.
 - **Found by the reviews**, and fixed: a `.org` region open across a `.z80` file; tiles and samples in the
   debugger's line table; the `timer` breakpoint at power-on; the game's settings (`BIOS_GAME_DIP`), which our
   system ROM left at 0; an `.org` with a mistyped address, which took all the memory.

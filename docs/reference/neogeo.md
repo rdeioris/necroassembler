@@ -469,10 +469,11 @@ What no public document gives is marked ESTIMATE in crates/necro-vm/src/neogeo a
 
 ### Checked against MAME
 
-MAME 0.276 is the only reference: every program in tests/vm/neogeo and examples/neogeo is compared with it on both models, on the same system ROM (ours): `python3 tools/vm/compare.py --target neogeo --model mvs --picture --wav program.s` compares the 68000's instructions, the memories, the picture's pixels and the sound. The differences known, none settled by a document, are these:
+MAME 0.276 is the only reference: every program in tests/vm/neogeo and examples/neogeo is compared with it on both models, on the same system ROM (ours): `python3 tools/vm/compare.py --target neogeo --model mvs --picture --wav program.s` compares the 68000's instructions, the memories, the picture's pixels and the sound. The differences known are these:
 
 - MAME runs the AES from the MVS's 24 MHz clock; here it has its own, 24.167829 MHz, so everything in it is 0.7% faster, pitches too.
-- The two bytes of an SSG period go to the chip one after the other. When the period they make in between is short and the count is past it, the tone flips once more. MAME flips too when the two writes are a sample (18 us) apart or more; closer, it sometimes misses that period, and the tone's phase differs from there on, as in examples/neogeo/music.s on the AES.
+- The two bytes of an SSG period go to the chip one after the other. When the period they make in between is short and the count is past it, the tone flips once more. MAME flips too when the two writes are a sample (18 us) apart or more; closer, it sometimes misses that period, and the tone's phase differs from there on, as in examples/neogeo/music.s on the MVS.
+- The YM2610's timers count on its samples here, so a wait depends a little on where in a sample it starts; MAME's doesn't. In exchange a timer B wait of MAME's is now and then a count (16 samples) longer: in examples/neogeo/fm.s on the MVS the tune then comes 0.3 ms later against its chords, each voice alone being the same.
 - The registers only the MVS has read $FF on the AES here, 0 in MAME.
 - MAME stops making the sprites' lists ($8600-$86FF) in the vertical blank.
 - MAME's clock chip has a first second of under 2 ms after the time is set; the chip's data sheet restarts it whole.
