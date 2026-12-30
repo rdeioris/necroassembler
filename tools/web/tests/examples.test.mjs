@@ -36,6 +36,10 @@ test("examples: the title and description come from the first comment lines", ()
   assert(d.description === "Four frames, and OAM DMA.", d.description);
   assert(describe("* Copper demo\n*\n* more\n").title === "Copper demo");
   assert(describe("# GX: a triangle\n").title === "GX: a triangle");
+  // z80_sound.s is a part of z80.s: copied with it, not listed
+  const z80 = list.find((e) => e.path === "genesis/z80.s");
+  assert(Object.keys(z80.files).join() === "z80_sound.s", JSON.stringify(z80.files));
+  assert(!list.some((e) => e.name === "z80_sound"));
   const read = filesRead('.tiles "../a.bmp"\n  incbin "b.bin" ; x\n; .incbin "no.bin"\n');
   assert(JSON.stringify(read) === '["../a.bmp","b.bin"]', JSON.stringify(read));
 });

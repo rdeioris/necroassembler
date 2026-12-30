@@ -95,7 +95,7 @@ export function lineInfo(r, target, fileName, text) {
   for (const e of r.listing) {
     if (e.file !== fileName || !e.length) continue;
     const bytes = r.bytes.subarray(e.offset, e.offset + e.length);
-    const lineCpu = states[e.line - 1];
+    const lineCpu = e.cpu || states[e.line - 1];
     const table = lineCpu && cycleTable.cpus[lineCpu];
     let cycles = "";
     const w = table ? mnemonicOf(lines[e.line - 1] ?? "", comment) : null;

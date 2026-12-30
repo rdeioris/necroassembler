@@ -101,7 +101,7 @@ export class Session {
     }
     this.symbols = p.symbols || {};
     for (const e of listing) {
-      if (!e.length) continue;
+      if (!e.length || e.cpu) continue; // the lines of a `.z80` file have the Z80's addresses
       const f = norm(e.file);
       if (!this.code.has(f)) this.code.set(f, new Map());
       const lines = this.code.get(f);

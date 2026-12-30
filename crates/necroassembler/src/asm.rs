@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 
-use crate::cpu::Cpu;
+use crate::cpu::{z80::Z80, Cpu};
 use crate::diag::{Diagnostic, Result, Severity, Span};
 use crate::expr::{Expr, Symbols};
-use crate::parse::{Operand, Preprocessor, Stmt, StmtKind};
+use crate::parse::{Operand, Preprocessor, Stmt, StmtKind, Z80_BEGIN, Z80_END};
 use crate::platform::Platform;
 use crate::source::FileProvider;
 
@@ -46,6 +46,9 @@ pub struct ListingEntry {
     /// The index of the section (an Amiga hunk) the statement is in, in the order the hunks are written;
     /// 0 for single-section targets.
     pub section: usize,
+    /// The CPU of a statement assembled for another than the target's: "z80" in a `.z80` file, whose
+    /// `address` is then the Z80's.
+    pub cpu: Option<&'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -81,6 +84,14 @@ impl std::fmt::Display for Failure {
 impl std::error::Error for Failure {}
 
 const MAX_ERRORS: usize = 200;
+
+fn mnemonics(cpu: &dyn Cpu) -> std::collections::HashSet<String> {
+    cpu.mnemonics().iter().map(|m| m.to_string()).collect()
+}
+
+fn is_z80_bracket(kind: &StmtKind) -> bool {
+    matches!(kind, StmtKind::Directive(n, _) if n == Z80_BEGIN || n == Z80_END)
+}
 
 struct Cond {
     active: bool,
@@ -120,6 +131,8 @@ pub struct Ctx<'a> {
     files: &'a [String],
     file_cache: &'a mut HashMap<String, Vec<u8>>,
     pub big_endian: bool,
+    /// The CPU the code is assembled for now.
+    cpu: &'a dyn Cpu,
     /// Free-form per-pass state for platforms (e.g. "header emitted").
     pub flags: HashMap<&'static str, i64>,
     /// Literals waiting for the next pool, as (symbol, value) (ARM `ldr rd, =value`).
@@ -439,7 +452,10 @@ impl<'a> Assembler<'a> {
 
     pub fn assemble_source(&self, name: &str, text: &str) -> std::result::Result<Output, Failure> {
         let mut pre = Preprocessor::new(self.cpu.dialect(), self.fs);
-        pre.mnemonics = self.cpu.mnemonics().iter().map(|m| m.to_string()).collect();
+        pre.mnemonics = mnemonics(self.cpu);
+        if self.platform.is_some_and(|p| p.has_z80()) {
+            pre.z80 = Some((Z80.dialect(), mnemonics(&Z80)));
+        }
         let mut stmts = Vec::new();
         pre.run(name, text, &mut stmts);
         let files = pre.files.clone();
@@ -600,6 +616,7 @@ impl<'a> Assembler<'a> {
             files,
             file_cache,
             big_endian: self.cpu.big_endian(),
+            cpu: self.cpu,
             flags: HashMap::new(),
             pool: Vec::new(),
             base,
@@ -623,12 +640,13 @@ impl<'a> Assembler<'a> {
             ctx.current_stmt = Some(s.clone());
             let offset = ctx.bytes.len();
             let section = ctx.section;
+            let cpu = (ctx.cpu.name() != self.cpu.name()).then(|| ctx.cpu.name());
             let res = self.statement(s, &mut ctx);
             if let Err(e) = res {
                 ctx.errors.push(e);
             }
-            if final_pass && ctx.active() && !matches!(s.kind, StmtKind::Label(_)) {
-                ctx.listing.push(ListingEntry { span: s.span, address: ctx.stmt_pc, offset, section, len: if ctx.section == section { ctx.bytes.len() - offset } else { 0 } });
+            if final_pass && ctx.active() && !matches!(&s.kind, StmtKind::Label(_)) && !is_z80_bracket(&s.kind) {
+                ctx.listing.push(ListingEntry { span: s.span, address: ctx.stmt_pc, offset, section, cpu, len: if ctx.section == section { ctx.bytes.len() - offset } else { 0 } });
                 ctx.listing_sections.push(section);
             }
         }
@@ -714,19 +732,53 @@ impl<'a> Assembler<'a> {
                 }
                 Ok(())
             }
-            StmtKind::Instruction(m, ops) => self.cpu.encode(m, ops, s.span, ctx),
+            StmtKind::Instruction(m, ops) => ctx.cpu.encode(m, ops, s.span, ctx),
+            StmtKind::Directive(name, args) if name == Z80_BEGIN => self.z80_begin(args, s.span, ctx),
+            StmtKind::Directive(name, _) if name == Z80_END => self.z80_end(s.span, ctx),
             StmtKind::Directive(name, args) => {
                 if let Some(p) = self.platform {
                     if let Some(r) = p.directive(name, args, s.span, ctx) {
                         return r;
                     }
                 }
-                if let Some(r) = self.cpu.directive(name, args, s.span, ctx) {
+                if let Some(r) = ctx.cpu.directive(name, args, s.span, ctx) {
                     return r;
                 }
                 crate::directives::core_directive(name, args, s.span, ctx)
             }
         }
+    }
+
+    /// The start of a `.z80` file: the Z80's code, at the address the platform gives it.
+    fn z80_begin(&self, args: &[Operand], span: Span, ctx: &mut Ctx) -> Result<()> {
+        let address = match args.first() {
+            Some(a) => {
+                let v = ctx.value(a)?;
+                Some(ctx.check_range(v, 0, 0xFFFF, a.span)?)
+            }
+            None => None,
+        };
+        let p = self.platform.expect("only a platform has '.z80'");
+        // the CPU switches even after an error, so that the file isn't read as the main CPU's code
+        let start = p.z80_start(address, ctx).map_err(|m| ctx.error(span, m));
+        ctx.cpu = &Z80;
+        ctx.big_endian = false;
+        let (at, err) = match start {
+            Ok(at) => (at, None),
+            Err(e) => (0, Some(e)),
+        };
+        ctx.begin_logical(at);
+        err.map_or(Ok(()), Err)
+    }
+
+    fn z80_end(&self, span: Span, ctx: &mut Ctx) -> Result<()> {
+        let p = self.platform.expect("only a platform has '.z80'");
+        ctx.cpu = p.cpu();
+        ctx.big_endian = p.cpu().big_endian();
+        let start = ctx.logical.last().map_or(0, |l| l.1);
+        let end = ctx.pc;
+        ctx.end_logical(span)?;
+        p.z80_check(start, end - start).map_err(|m| ctx.error(span, m))
     }
 
     fn condition(&self, name: &str, args: &[Operand], span: Span, ctx: &mut Ctx) -> Result<bool> {

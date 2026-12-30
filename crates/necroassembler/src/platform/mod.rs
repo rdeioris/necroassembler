@@ -39,6 +39,21 @@ pub trait Platform: Sync {
         None
     }
 
+    /// Whether `.z80 "file"` assembles a file of Z80 code into the target's second CPU's program.
+    fn has_z80(&self) -> bool {
+        false
+    }
+
+    /// The Z80 address a `.z80` file's code runs at, `address` being the directive's own, if given.
+    fn z80_start(&self, _address: Option<i64>, _ctx: &Ctx) -> std::result::Result<i64, String> {
+        Ok(0)
+    }
+
+    /// Whether a `.z80` file's `len` bytes from Z80 address `start` fit.
+    fn z80_check(&self, _start: i64, _len: i64) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
     /// Called at the end of every pass (headers, checksums). `ctx.bytes` is the whole image.
     fn finish(&self, _ctx: &mut Ctx) -> Result<()> {
         Ok(())

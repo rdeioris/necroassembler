@@ -116,7 +116,11 @@ fn main() -> ExitCode {
                 let mut text = String::new();
                 for l in &out.listing {
                     let bytes: Vec<String> = out.bytes.get(l.offset..l.offset + l.len).unwrap_or_default().iter().map(|b| format!("{:02X}", b)).collect();
-                    text.push_str(&format!("{:06X}  {:<24} {}:{}\n", l.address, bytes.join(" "), out.files[l.span.file as usize], l.span.line));
+                    let address = match l.cpu {
+                        Some(cpu) => format!("{cpu}:{:04X}", l.address),
+                        None => format!("{:06X}", l.address),
+                    };
+                    text.push_str(&format!("{:>6}  {:<24} {}:{}\n", address, bytes.join(" "), out.files[l.span.file as usize], l.span.line));
                 }
                 if let Err(e) = std::fs::write(path, text) {
                     eprintln!("necro: cannot write {}: {}", path, e);

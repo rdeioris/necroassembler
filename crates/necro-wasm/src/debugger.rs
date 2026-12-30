@@ -211,6 +211,7 @@ impl Debugger {
         let lines: Vec<Line> = if Array::is_array(&listing) {
             Array::from(&listing)
                 .iter()
+                .filter(|e| get(e, "cpu").is_undefined()) // the second CPU's code has other addresses
                 .filter_map(|e| {
                     Some(Line {
                         file: get(&e, "file").as_string()?,

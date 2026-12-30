@@ -5,7 +5,7 @@
 //
 // An example's title and description are its first comment lines: the first is the title, the
 // ones after it, up to an empty comment line or the first code, the description. Files it reads
-// (`.incbin "x"`, `.tiles "x"`...) are copied along, and the playground loads them with it.
+// (`.incbin "x"`, `.tiles "x"`, `.z80 "x"`...) are copied along, and the playground loads them with it.
 
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -45,7 +45,7 @@ export function describe(text) {
 /** The files a source reads, as written: `.incbin "x"`, `.tiles "x"`, `incbin "x"`... */
 export function filesRead(text) {
   const out = [];
-  for (const m of text.matchAll(/^[^;*#\n]*?\.?\b(?:incbin|include|tiles|binary)\s+"([^"]+)"/gim)) out.push(m[1]);
+  for (const m of text.matchAll(/^[^;*#\n]*?\.?\b(?:incbin|include|tiles|binary|z80|adpcm_a|adpcm_b)\s+"([^"]+)"/gim)) out.push(m[1]);
   return [...new Set(out)];
 }
 
@@ -57,7 +57,9 @@ export function examples() {
     const dir = join(src, platform);
     let files;
     try { files = readdirSync(dir).filter((f) => /\.(s|asm)$/i.test(f)); } catch { continue; }
-    for (const file of files) {
+    // a source another example brings in with .z80 is a part of it, not an example
+    const parts = new Set(files.flatMap((f) => [...readFileSync(join(dir, f), "utf8").matchAll(/^[^;*#\n]*?\.z80\s+"([^"]+)"/gim)].map((m) => m[1])));
+    for (const file of files.filter((f) => !parts.has(f))) {
       const name = file.replace(/\.[^.]*$/, "");
       const text = readFileSync(join(dir, file), "utf8");
       const { title, description } = describe(text);

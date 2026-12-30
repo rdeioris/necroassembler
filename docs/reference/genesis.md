@@ -222,6 +222,18 @@ A cartridge program first writes 'SEGA' to TMSS when IO_VERSION bits 3-0 are non
 
 The 68000 times apply without changes to ROM and work RAM. While the Z80 reads 68000 memory through its bank window, the 68000 is held off the bus. TAS on memory does not work: the console does not support the 68000's read-modify-write cycle, so the write is lost (it works on registers). Byte writes to Z80 RAM and I/O are fine, but VDP ports want words or longs.
 
+### Z80 code in its own file
+
+`.z80 "file"` assembles a source file of Z80 code (the syntax of `-t z80`) for the Z80's address $0000 and puts its bytes at the current place in the ROM, where the 68000 copies them from:
+
+```
+z80_code:       .z80    "z80_sound.s"
+z80_end:
+                even
+```
+
+`z80_code` and `z80_end` are 68000 addresses. The two files share one symbol table: a label of the Z80 file has its Z80 address, so the 68000 reaches it at `Z80_RAM+label`, and constants of either file work in both. The file is found as `.include` finds one, and may `.include` more Z80 source, but holds no other `.z80`. Its code can't be longer than the Z80's RAM, 8192 bytes. In a listing its lines' addresses are marked `z80:`. See examples/genesis/z80.s.
+
 ### YM2612 registers
 
 Write a register by writing its number to a port's address register and then its value to the port's data register: $A04000 and $A04001 (from the Z80, $4000 and $4001) for the global registers and channels 1-3, $A04002 and $A04003 ($4002, $4003) for channels 4-6. Wait while the status's bit 7 (busy) is set before each write.

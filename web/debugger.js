@@ -29,7 +29,7 @@ export const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "
 /** line -> first address of code on it, for one source file of assemble()'s listing. */
 export function lineAddresses(listing, file = "main.s") {
   const m = new Map();
-  for (const e of listing || []) if (e.file === file && e.length > 0 && !m.has(e.line)) m.set(e.line, e.address >>> 0);
+  for (const e of listing || []) if (e.file === file && !e.cpu && e.length > 0 && !m.has(e.line)) m.set(e.line, e.address >>> 0);
   return m;
 }
 
@@ -42,7 +42,7 @@ export function lineAddresses(listing, file = "main.s") {
 export function lineBreakpoints(listing, desc, file = "main.s") {
   const m = new Map();
   for (const e of listing || []) {
-    if (e.file !== file || !(e.length > 0) || m.has(e.line)) continue;
+    if (e.file !== file || e.cpu || !(e.length > 0) || m.has(e.line)) continue;
     m.set(e.line, lineBreakOf(e, desc));
   }
   return m;

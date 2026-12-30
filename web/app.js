@@ -230,7 +230,7 @@ function cyclesOf(r) {
       linesOf.set(e.file, lines); states.set(e.file, st);
     }
     const text = linesOf.get(e.file)[e.line - 1] ?? "";
-    const cpu = states.get(e.file)[e.line - 1];
+    const cpu = e.cpu || states.get(e.file)[e.line - 1]; // a `.z80` file's lines say theirs
     const table = cpu && cycleTable?.cpus[cpu];
     let cycles = "";
     const w = table && e.length ? mnemonicOf(text, comment) : null;
@@ -339,7 +339,8 @@ async function loadExample() {
     for (const [name, path] of Object.entries(e.files || {})) {
       const f = await fetch(`examples/${path}`);
       if (!f.ok) throw new Error(`${path}: ${f.status} ${f.statusText}`);
-      files.set(name, new Uint8Array(await f.arrayBuffer()));
+      // a source it brings in (.include, .z80) stays text
+      files.set(name, /\.(s|asm|inc)$/i.test(name) ? await f.text() : new Uint8Array(await f.arrayBuffer()));
     }
     showFiles();
     if ([...$("target").options].some((o) => o.value === e.target)) $("target").value = e.target;

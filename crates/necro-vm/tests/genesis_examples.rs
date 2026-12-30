@@ -111,7 +111,7 @@ fn every_example_runs_and_draws_its_picture() {
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().to_string())
-        .filter(|n| n.ends_with(".s"))
+        .filter(|n| n.ends_with(".s") && n != "z80_sound.s") // z80.s's Z80 code, no ROM of its own
         .collect();
     names.sort();
     assert_eq!(names.len(), EXPECTED.len(), "an example without an expected picture");

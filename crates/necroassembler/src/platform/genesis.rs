@@ -81,6 +81,22 @@ impl Platform for Genesis {
         })
     }
 
+    fn has_z80(&self) -> bool {
+        true
+    }
+
+    fn z80_start(&self, address: Option<i64>, _ctx: &Ctx) -> std::result::Result<i64, String> {
+        // the 68000 copies the program to the Z80's RAM, which it runs from its start
+        address.map_or(Ok(0), |_| Err("'.z80' takes only a file name here: the Z80's program is at $0000".into()))
+    }
+
+    fn z80_check(&self, _start: i64, len: i64) -> std::result::Result<(), String> {
+        if len > 0x2000 {
+            return Err(format!("the Z80 code is {len} bytes; the Z80's RAM holds 8192"));
+        }
+        Ok(())
+    }
+
     fn finish(&self, ctx: &mut Ctx) -> Result<()> {
         if !ctx.flags.contains_key("md_header") || ctx.bytes.len() < 0x200 {
             return Ok(());
@@ -153,6 +169,46 @@ mod tests {
         let sum = 0x303Cu16.wrapping_add(0x1234).wrapping_add(0x60FA).wrapping_add(0x0100);
         assert_eq!(u16::from_be_bytes([out[0x18E], out[0x18F]]), sum);
         assert_eq!(&out[4..8], &[0, 0, 2, 0]);
+    }
+
+    fn files(main: &str, z80: &str) -> Result<crate::Output, crate::Failure> {
+        let mut fs = crate::source::MemoryFs::default();
+        fs.files.insert("sound.s".into(), z80.as_bytes().to_vec());
+        assemble_str(main, "genesis", &fs)
+    }
+
+    #[test]
+    fn z80_code_from_its_own_file() {
+        let main = "STEPS equ 3\nstart: move.b $A00000+status,d0\ncode: .z80 \"sound.s\"\nafter: dc.w after-code\n moveq #1,d0";
+        let z80 = "; the Z80's syntax\n JP go\n.dw STEPS\ngo: LD A,(status)\n.loop: JR .loop\nstatus: .db 0";
+        let o = files(main, z80).unwrap();
+        // move.b $A0000A,d0 (6 bytes); then the Z80 code, little-endian, at its own addresses
+        assert_eq!(&o.bytes[..6], &[0x10, 0x39, 0, 0xA0, 0, 0x0A]);
+        assert_eq!(&o.bytes[6..17], &[0xC3, 5, 0, 3, 0, 0x3A, 10, 0, 0x18, 0xFE, 0]);
+        assert_eq!(&o.bytes[18..], &[0, 12, 0x70, 1], "the 68000 is back, aligned and big-endian");
+        let sym = |n: &str| o.symbols.iter().find(|s| s.0 == n).unwrap().1;
+        assert_eq!((sym("go"), sym("status"), sym("code"), sym("after")), (5, 10, 6, 18));
+        let z: Vec<_> = o.listing.iter().filter(|l| l.cpu == Some("z80") && l.len > 0).map(|l| (l.span.line, l.address, l.offset)).collect();
+        assert_eq!(z, [(2, 0, 6), (3, 3, 9), (4, 5, 11), (5, 8, 14), (6, 10, 16)]);
+        assert!(o.listing.iter().filter(|l| l.span.file == 0).all(|l| l.cpu.is_none()));
+    }
+
+    #[test]
+    fn z80_file_errors() {
+        let first = |r: Result<crate::Output, crate::Failure>| r.unwrap_err().render();
+        assert!(first(files("nop\n .z80 \"none.s\"", "")).contains("none.s"));
+        assert!(first(files(" .z80 \"sound.s\"", " .z80 \"sound.s\"")).contains("'.z80' inside Z80 code"));
+        assert!(first(files(" .z80 \"sound.s\"", " .fill 8193")).contains("the Z80 code is 8193 bytes; the Z80's RAM holds 8192"));
+        assert!(first(files(" .z80 \"sound.s\",$100", " NOP")).contains("takes only a file name here"));
+        assert!(first(files(" .z80", "")).contains("needs one file name"));
+        let e = first(files("nop\n .z80 \"sound.s\"", " NOP\n LD A,(nothing)"));
+        assert!(e.contains("sound.s:2") && e.contains("nothing"), "{e}");
+        // the 68000's code after a failed file is still the 68000's: one error, not many
+        let f = files(" .z80 \"sound.s\"\n moveq #1,d0\n rts", " BAD").unwrap_err();
+        assert_eq!(f.diagnostics.len(), 1);
+        // no other target has it
+        assert!(assemble_str(".z80 \"sound.s\"", "sms", &NoFs).is_err());
+        assert!(assemble_str(" .z80 \"sound.s\"", "68000", &NoFs).is_err());
     }
 
     #[test]
