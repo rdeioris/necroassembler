@@ -29,6 +29,7 @@ import shutil
 import sys
 import tempfile
 import wave
+import zipfile
 import zlib
 
 from compare import (HERE, ROOT, compare_pictures, compare_traces, correlation, known_words, parse_vm_trace,
@@ -74,6 +75,40 @@ KNOWN_NEOGEO_DIFFERENCES = [
 _SECOND = ("MAME's first second after the time is set is over within 2 ms (the next ones are whole); the uPD4990A's data "
            "sheet restarts the second, so the program waits all of it here")
 KNOWN_NEOGEO_TRACES = {("MAME", "mvs_io.s"): (3522, 0xC0117A, _SECOND)}
+# Geolith: its name for our system ROM, how far its colours are from the resistors' (0-255), and the first line of
+# the picture in its frame
+GEOLITH_BIOS = {"aes": "neo-epo.bin", "mvs": "sp-u2.sp1"}
+GEOLITH_COLOURS = 12
+GEOLITH_TOP = 24
+# A check that fails there ends the program: its result and the number of the check, then what it left undone
+_ENDED = [(0x100000, 0x100002), (0x10FE00, 0x10FE02)]
+_BYTES = "it writes a byte to one half of a palette word; the wiki: to both, their write lines are tied together"
+KNOWN_GEOLITH_DIFFERENCES = [
+    ("", "vram", [(0x10C00, 0x10E00)], None, "the lists of the lines' sprites ($8600-$86FF): it keeps none"),
+    ("", "ram", [(0x10F200, 0x10F300)], None,
+     "the stack: what an interrupt left there depends on the instruction it came at"),
+    ("", "z80", [(0xFFE0, 0x10000)], None, "the Z80's stack"),
+    ("palette.s", "ram", _ENDED, 2, _BYTES),
+    ("palette.s", "palette", [(0x400020, 0x400022), (0x401FFE, 0x402000)], 2, _BYTES),
+    ("raster.s", "ram", [(0x100000, 0x100002), (0x100012, 0x100014)], 2,
+     "its blank's interrupt comes on the line $1F1, a line after the counter's $1F0, where MAME's and ours do"),
+    ("pads.s", "ram", [(0x100012, 0x100016)], None,
+     "REG_STATUS_A's and REG_SYSTYPE's bits that an AES hasn't: $FF here (no document says)"),
+    *((p, mem, ranges, None, why) for p, why in (
+        ("sound_cmd.s", "REG_SOUND only near $320000; the wiki: its decode mask is $FE0001, so up to $33FFFE"),
+        ("z80_banks.s", "a bank port only at its own address; the wiki: a read decodes the port's bits 3 and 2 alone"),
+        ("vram.s", "nothing past $87FF; here, as in MAME, the fast 2 KB repeat up to $FFFF (no document says)"))
+      for mem, ranges in (("ram", _ENDED), ("z80", [(0xF800, 0xFFE0)]),
+                          ("vram", [(0, 2), (0xFFFE, 0x10000), (0x10FFE, 0x11000)]))),
+    *(("edges.s", mem, [(at, at + 4)], None,
+       "how many of seven reads after a write are busy: a read or two apart (no document gives the busy time)")
+      for mem, at in (("ram", 0x100018), ("z80", 0xF816))),
+]
+# The same for the pictures
+KNOWN_GEOLITH_PICTURES = {
+    "palette.s": "the program ends at that check, in its colour for a failure",
+    "examples/raster.s": "a band's colour comes a line later: it draws the whole line before the timer's interrupt",
+}
 # Programs the watchdog restarts. MAME's script, and so its trace, starts over there: necro-vm's is compared
 # from its last start on
 NEOGEO_RESTARTS = {"watchdog.s"}
@@ -119,11 +154,11 @@ def audio_windows(ours, theirs, frame=NEOGEO_FRAME_SAMPLES, max_lag=100):
     return out
 
 
-def report_neogeo_audio(vm_wav, mame_wav):
-    """Prints how the audio of each video frame correlates with MAME's, and its level; never a failure."""
+def report_neogeo_audio(vm_wav, mame_wav, name="MAME"):
+    """Prints how the audio of each video frame correlates with the reference's, and its level; never a failure."""
     ours, theirs = wav_sides(vm_wav), wav_sides(mame_wav)
     if not theirs[0]:
-        print("audio: MAME wrote none (report only)")
+        print(f"audio: {name} wrote none (report only)")
         return
     for side, a, b in zip(("left", "right"), ours, theirs):
         frames = audio_windows(a, b)
@@ -134,7 +169,7 @@ def report_neogeo_audio(vm_wav, mame_wav):
         low = [f"{f} ({'silent in one' if x is None else format(x, '.2f')})" for f, x, _ in frames if (x or 0) < 0.9]
         levels = sorted(r for _, _, r in frames)
         print(f"audio, {side}: {len(frames)} frames that sound, correlation {c[len(c) // 2]:.3f} in the middle one, "
-              f"MAME's level {levels[len(levels) // 2]:.2f} of necro-vm's (report only)"
+              f"{name}'s level {levels[len(levels) // 2]:.2f} of necro-vm's (report only)"
               + ("; below 0.9: " + ", ".join(low) if low else ""))
 
 
@@ -285,7 +320,7 @@ def interrupt_handlers(neo):
     return {int.from_bytes(rom[k:k + 4], "big") & 0xFFFFFF for rom in (p, system[0x64:0x70]) for k in (0, 4, 8)}
 
 
-def compare_memories(program, vm_dir, mame_dir, model, strict):
+def compare_memories(program, vm_dir, mame_dir, model, strict, name="MAME", known=KNOWN_NEOGEO_DIFFERENCES):
     ok = True
     for mem, base in NEOGEO_MEMORIES:
         if mem == "backup" and model == "aes" or mem == "card" and program not in NEOGEO_CARDS:
@@ -294,26 +329,90 @@ def compare_memories(program, vm_dir, mame_dir, model, strict):
         path = os.path.join(mame_dir, mem + ".bin")
         b = open(path, "rb").read() if os.path.exists(path) else b""
         if len(a) != len(b):
-            print(f"MAME: its {mem} dump is {len(b)} bytes, not {len(a)}")
+            print(f"{name}: its {mem} dump is {len(b)} bytes, not {len(a)}")
             ok = ok and not strict
             continue
         diffs = word_differences(a, b)
         entries = []
-        for p, m, ranges, count, why in KNOWN_NEOGEO_DIFFERENCES:
+        for p, m, ranges, count, why in known:
             if p in ("", program) and m == mem:
                 here = sum(any(s <= base + i < e for s, e in ranges) for i in diffs)
                 if here or count:
                     entries.append((ranges, here if count is None else count, why))
-        diffs, held = known_words(diffs, entries, base, f"MAME: known difference in {mem} (not a failure)",
-                                  f"MAME: known difference in {mem} changed")
+        diffs, held = known_words(diffs, entries, base, f"{name}: known difference in {mem} (not a failure)",
+                                  f"{name}: known difference in {mem} changed")
         ok = ok and (held or not strict)
         if diffs:
-            print(f"MAME: {mem} differs in {len(diffs)} words: " + ", ".join(
+            print(f"{name}: {mem} differs in {len(diffs)} words: " + ", ".join(
                 f"{base + i:06X} {a[i:i + 2].hex().upper()}/{b[i:i + 2].hex().upper()}" for i in diffs[:12]))
             ok = ok and not strict
         else:
-            print(f"MAME: {mem} matches")
+            print(f"{name}: {mem} matches")
     return ok
+
+
+def geolith_system(folder, model):
+    """Our system files in a zip, under the names Geolith wants for an American machine."""
+    system_files(folder, model)
+    driver, _, bios = NEOGEO_DRIVERS[model]
+    path = os.path.join(folder, "geolith.zip")
+    with zipfile.ZipFile(path, "w") as z:
+        for f in os.listdir(os.path.join(folder, driver)):
+            z.write(os.path.join(folder, driver, f), GEOLITH_BIOS[model] if f == bios else f)
+    return path
+
+
+def geolith_memories(folder):
+    """Geolith's memories as necro-vm dumps them: words high byte first, palette bank 0 first."""
+    for mem in ("ram", "vram", "palette"):
+        path = os.path.join(folder, mem + ".bin")
+        d = bytearray(open(path, "rb").read())
+        if mem != "ram":
+            d[0::2], d[1::2] = d[1::2], d[0::2]
+        if mem == "palette":
+            d = d[len(d) // 2:] + d[:len(d) // 2]
+        open(path, "wb").write(d)
+
+
+def far_pixels(ours, theirs):
+    """How many pixels differ by more than Geolith's colour levels do."""
+    return sum(max(abs(a - b) for a, b in zip(p, q)) > GEOLITH_COLOURS
+               for x, y in zip(ours, theirs) if x != y for p, q in zip(x, y))
+
+
+def compare_geolith(args, program, strict, at, neo, inputs):
+    """The memories, the picture and the sound against Geolith's; it gives no trace of the instructions."""
+    os.makedirs(at("geolith"), exist_ok=True)
+    cmd = ["geolith_run", geolith_system(at("roms"), args.model), neo, args.model, str(args.frames), at("geolith"), "-"]
+    if program in NEOGEO_CARDS:
+        open(at("geolith.mcd"), "wb").write(bytes(2048))
+        cmd[-1] = at("geolith.mcd")
+    if inputs:
+        cmd.append(",".join(f"{f}:{port}:{bits}" for f, port, bits, *_ in inputs))
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    if r.returncode:
+        print("Geolith failed:\n" + r.stderr)
+        return 1
+    geolith_memories(at("geolith"))
+    if not strict:
+        program = "examples/" + program     # some have a test's name
+    ok = compare_memories(program, at("vm"), at("geolith"), args.model, strict, "Geolith", KNOWN_GEOLITH_DIFFERENCES)
+    if args.wav:
+        report_neogeo_audio(at("vm.wav"), at("geolith", "audio.wav"), "Geolith")
+    if args.picture:
+        _, _, ours = ppm_read(at("vm.ppm"))
+        # its frames may be cut at another moment: the best of those near
+        shots = []
+        for f in range(args.frames - 2, args.frames + 3):
+            _, _, rows = ppm_read(at("geolith", f"frame-{f}.ppm"))
+            shots.append((far_pixels(ours, rows[GEOLITH_TOP:GEOLITH_TOP + 224]), abs(f - args.frames), f - args.frames))
+        n, _, frame = min(shots)
+        print(f"picture: {n} of 71680 pixels differ from Geolith's (its frame {frame:+d}), its colour levels apart")
+        why = KNOWN_GEOLITH_PICTURES.get(program) if n else None
+        if why:
+            print(f"Geolith: known difference in the picture (not a failure): {why}")
+        ok = ok and (n == 0 or bool(why) or not strict)
+    return 0 if ok else 1
 
 
 def neogeo_main(args):
@@ -344,6 +443,8 @@ def neogeo_main(args):
         if r.stderr:
             print(r.stderr.strip())
 
+        if args.ref == "geolith":
+            return compare_geolith(args, program, strict, at, neo, inputs)
         system_files(at("roms"), args.model)
         os.makedirs(at("hash"), exist_ok=True)
         os.makedirs(at("mame"), exist_ok=True)
@@ -408,6 +509,8 @@ def cli(argv=None):
     ap.add_argument("--vm", required=True)
     ap.add_argument("--model", choices=["aes", "mvs"], default="aes")
     ap.add_argument("--frames", type=int, default=NEOGEO_FRAMES)
+    ap.add_argument("--ref", choices=["mame", "geolith"], default="mame", help="the reference emulator (geolith: the "
+                    "memories, the picture and the sound, without a trace)")
     ap.add_argument("--picture", action="store_true", help="compare the last frame too")
     ap.add_argument("--wav", action="store_true", help="correlate the audio too (reported)")
     ap.add_argument("--out", help="where --picture writes its PNGs")

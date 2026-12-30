@@ -507,8 +507,13 @@ Found while reading the code the build touches; none changes what the user gets:
 
 ## As built (2026-12-30)
 
-All seven stages are on the branch, but for Task 32: Geolith waits for the user's word on the download, and
-until then MAME 0.276 is the only reference, as the reference page says.
+All seven stages are on the branch.
+
+- **Geolith is the second reference** (Task 32), for the memories, the picture and the sound: `compare.py --ref
+  geolith`. Its core needs neither jgrf nor a display: `tools/docker/geolith_run.c` drives it, and the tools image
+  builds the two from the release's archive. It takes our system ROM. Its video is its own work; its FM is
+  the same author's as MAME's. What it does otherwise is listed in `compare_neogeo.py`; nothing in it
+  showed a fault of ours.
 
 - **Options.** One `system` ROM, for the model chosen, in place of `aes` and `mvs`.
 - **Windows.** The buttons and coins are in the Pads window and the switches in the Debug bar, not in the
@@ -520,7 +525,9 @@ until then MAME 0.276 is the only reference, as the reference page says.
   before them change. In `music.s` the driver writes an SSG period's two bytes 16 us apart, and between them the
   period is a short one, which the count is past: the tone flips once more. A probe with the gap widened to a
   sample (18 us) or more agrees with MAME in every frame on both models; with the driver's gap MAME misses the
-  short period in some rounds, on both. In `fm.s` one of MAME's timer B waits is 16 samples too long (all of ours
+  short period in some rounds, on both: it takes the SSG's writes once a sample, and so does Geolith (with ours
+  held back to the next sample the tones agree with Geolith's at 0.998, and `mix.s` with MAME's at 0.94 in place of 0.64; not kept, as no
+  document says so). In `fm.s` one of MAME's timer B waits is 16 samples too long (all of ours
   are the 3328 the registers ask for); each voice alone agrees at 0.99 or more.
 - **Found by the reviews**, and fixed: a `.org` region open across a `.z80` file; tiles and samples in the
   debugger's line table; the `timer` breakpoint at power-on; the game's settings (`BIOS_GAME_DIP`), which our

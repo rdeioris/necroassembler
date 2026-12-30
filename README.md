@@ -275,7 +275,8 @@ and a memory card to put in, take out or load. The pad is on the arrows, Z X C V
 the watchdog stop the run from the start. [The Neo Geo reference](docs/reference/neogeo.md) describes the
 directives, the hardware, every breakpoint, the timings still estimated and the differences from MAME,
 with which `tools/vm/compare.py --target neogeo` compares every program in `tests/vm/neogeo` and
-`examples/neogeo` on both models: instructions, memories, picture and sound.
+`examples/neogeo` on both models: instructions, memories, picture and sound; with `--ref geolith` it
+compares all but the instructions with Geolith 0.5.1.
 
 For the Master System and the Game Gear (`sms`), **Debug** runs the program on a machine stepped
 one Z80 T-state at a time: the first Master System, the Master System II or the Game Gear, NTSC or

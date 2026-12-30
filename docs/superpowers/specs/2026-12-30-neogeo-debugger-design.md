@@ -501,7 +501,7 @@ Spaces: `cpu` (no side effects), `rom` (P by offset), `ram`, `vram`, `palette`, 
 5. **Geolith, if it can be used.** It takes `.neo` files but is a library that needs its own frontend, documents no
    headless mode and doesn't say whether it checks the system ROM's checksum. The plan has one task that finds
    out, on the build box. If it works, it is the second reference for the picture and sound; if not, MAME is the
-   only one, and the reference page says so.
+   only one, and the reference page says so. (It works, with a driver of ours in place of a frontend: `--ref geolith`.)
 6. **Examples** in `examples/neogeo/`: `hello.s` (fix text), `sprite.s`, `scroll.s` (a chained background),
    `shrink.s`, `raster.s` (the timer), `input.s`, `fm.s`, `adpcm.s`, `music.s` (a Z80 driver in its own
    file) and `mvs.s` (coins and starts). Each runs 60 frames on both models with its frame and audio hashes
