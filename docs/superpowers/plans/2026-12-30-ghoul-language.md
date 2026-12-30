@@ -51,7 +51,8 @@ pub enum Width { B1, B2, B4 }
 pub struct Temp(pub u32);                   // may be read narrower than it was written, never wider
 pub enum Value { Temp(Temp), Const(i64), Addr(Symbol, i64) }        // Addr: a symbol plus an offset
 pub enum Base { Symbol(Symbol), Fixed, Pointer(Temp), Slot(usize) } // Slot: a local in memory
-pub struct Place { base: Base, index: Option<(Temp, Width)>, offset: i64 }   // the index is in bytes
+pub struct Place { base: Base, index: Option<(Temp, Width)>, offset: i64, most: i64 }
+                                            // the index is in bytes; `most` is the largest it can be
 pub enum Op {
     Bin { op: BinOp, width: Width, signed: bool, dst: Temp, a: Value, b: Value },
     MulWide { signed: bool, dst: Temp, a: Value, b: Value },        // 16 by 16 bits, 32 of result
@@ -67,7 +68,7 @@ pub enum Op {
 }
 pub enum End { Jump(usize), Branch { cond: Cond, yes: usize, no: usize }, Return(Option<(Value, Width)>) }
 
-// backend/m68k: a whole program, to text; lib.rs calls the one for the target's CPU
+// backend/{m68k,mos6502}: a whole program, to text; lib.rs calls the one for the target's CPU
 pub fn program(p: &Program, code: &[Option<Function>], e: &mut Emitter) -> Result<(), Vec<Diagnostic>>;
 
 // target/mod.rs
@@ -402,6 +403,14 @@ Details the spec leaves open, chosen while planning:
   never through pointers or on `@` variables, which may be hardware (Task 17).
 - A constant without a type, `const N = 3` or `-D N=3`, is a bare number: it takes the type of where it
   is used, as `3` would. `const A = $C000` is an `addr` (Task 5).
+- On the 6502, a variable the compiler places can change a byte at a time: `x += y` reads and writes its low
+  byte, then its high byte. `x += 1` on 16 bits is `INC`, `BNE`, `INC`, which leaves the high byte alone when
+  it doesn't change. An `@` variable, a register or a pointer is always read whole, then written whole (Task 17).
+- On the 6502, a write through a plain pointer to one byte is `STA (p,X)`, which makes no other access. A write
+  with an index or an offset is `STA (p),Y` or `STA table,X`, where the CPU itself reads an address first; no
+  instruction does without (Task 17).
+- A handler is taken not to interrupt itself. An NMI can interrupt an IRQ, so the two share no memory (Task 16).
+- An `asm` block can't use a local pinned to a 6502 register: it says `X`, as the local is nowhere else (Task 17).
 - `~` of a bare number fits an unsigned type that holds the number: `x & ~0x0F` works on a `u8` (Task 5).
 - A local can't have the name of a top-level one or of another local in reach. A program's name may be
   one of the machine's registers; the register is then out of reach, and `asm` can't use the name (Task 5).
@@ -430,10 +439,23 @@ What differs from the plan, and why:
   tell by how much, as it doesn't assemble: an `.assert` reports it at the largest data.
 - Task 12: 1024 bytes are kept for the stack beside the variables. Task 14: the Amiga's stack has 4096.
 - Task 13: `necro` depends on the `ghoul` crate, so a release publishes that too. An unsupported target's
-  error lists only `genesis` and `amiga` until the 6502 backend is there.
+  error lists the six there are.
 - Task 15: the random programs, the interrupts and the pinned costs are in `src/backend/m68k/tests.rs`, as
   they need the evaluator, which isn't public. They run on necro-vm's 68000 with a cartridge and 64 KB,
   much faster than the whole Mega Drive.
+- Tasks 16 and 17: a function goes through `mos6502/{prepare,select,passes,alloc}.rs`. `prepare` finds what
+  can be an operand or a result in place, `select` writes instructions on bytes that have no address yet,
+  `passes` follows what A, X, Y and memory hold, and `alloc` gives the addresses last, when it is known what is
+  needed at the same time. One-byte locals are also tried in X and Y, and stay there if the code gets cheaper.
+  `mod.rs` writes the text and `runtime.rs` holds the routines as source.
+- Tasks 18 to 20: `mos6502/program.rs` lays out the four machines. A program has 1 or 2 `prg_roms`; every one of
+  the `chr_roms` is written, even without data. What needs the program's length is left to the assembler: an
+  `.assert` for the end of memory or the first `@` thing, and a `.warning` for the Apple II+'s hi-res page.
+- Task 18: the program agreed for the NES never got its NMI. The PPU's vblank flag can be set at power-on, so
+  the first wait ended at once and `PPUCTRL` was written while the PPU still ignores it. It now reads
+  `PPUSTATUS` once before the waits, as the examples in assembly do.
+- Task 21: the tests are in `src/backend/mos6502/tests.rs`, on necro-vm's 6502 with plain memory. They compare
+  every access in order, not only results. The C64's handlers run on the same board, through its vectors.
 
 ## Appendix: the programs agreed with the user
 
@@ -580,6 +602,7 @@ fn main() {
     *DMC_FREQ = 0
     *PPUCTRL = 0
     *PPUMASK = 0
+    let stale = *PPUSTATUS      // the flag can be set at power-on: reading clears it
     while *PPUSTATUS & 0x80 == 0 {}
     while *PPUSTATUS & 0x80 == 0 {}
     *PPUCTRL = 0x80
@@ -606,6 +629,7 @@ main:
     STA DMC_FREQ
     STA PPUCTRL
     STA PPUMASK
+    LDA PPUSTATUS
 .wait1:
     LDA PPUSTATUS
     BPL .wait1

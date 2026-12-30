@@ -85,7 +85,7 @@ pub fn lower(p: &Program, func: usize) -> Function {
                 let width = Width::of(p.size(ty));
                 let t = l.out.new_temp(width, ty.is_address());
                 l.out.params.push(t);
-                let to = ir::Place { base: Base::Slot(s), index: None, offset: 0 };
+                let to = ir::Place::slot(s);
                 l.emit(Op::Store { width, to, a: ir::Value::Temp(t) });
             }
         }
@@ -214,7 +214,7 @@ impl Lower<'_> {
                         self.value_into(e.as_ref().unwrap(), t);
                     }
                     Home::Slot(slot) => {
-                        let to = ir::Place { base: Base::Slot(slot), index: None, offset: 0 };
+                        let to = ir::Place::slot(slot);
                         self.assign(to, e.as_ref().unwrap());
                     }
                 }
@@ -312,7 +312,7 @@ impl Lower<'_> {
             Home::Temp(t) => (t, None),
             Home::Slot(slot) => {
                 let ty = &self.f.locals[i].ty;
-                (self.temp(ty), Some(ir::Place { base: Base::Slot(slot), index: None, offset: 0 }))
+                (self.temp(ty), Some(ir::Place::slot(slot)))
             }
         }
     }
@@ -558,7 +558,7 @@ impl Lower<'_> {
         At::Memory(match &place.kind {
             PlaceKind::Local(i) => match self.homes[*i] {
                 Home::Temp(t) => return At::Temp(t),
-                Home::Slot(s) => ir::Place { base: Base::Slot(s), index: None, offset: 0 },
+                Home::Slot(s) => ir::Place::slot(s),
             },
             PlaceKind::Var(i) => match self.p.vars[*i].at {
                 Some(at) if self.p.target.cpu == Cpu::Mos6502 => ir::Place::at(ir::Value::Const(at)),
@@ -624,7 +624,7 @@ impl Lower<'_> {
             self.emit(Op::Bin { op: BinOp::Add, width, signed: false, dst: sum, a: outer, b });
             index = sum;
         }
-        ir::Place { index: Some((index, width)), ..at }
+        ir::Place { index: Some((index, width)), most: last, ..at }
     }
 
     fn widened(&mut self, a: ir::Value, from: Width, to: Width) -> ir::Value {
@@ -707,7 +707,7 @@ impl Lower<'_> {
                 // read now, as the assignment may change it
                 let At::Memory(from) = self.place(from) else { unreachable!("an array in a register") };
                 self.out.slots.push(ir::Slot { local: None, size: self.p.size(&e.ty), seen: false });
-                let slot = ir::Place { base: Base::Slot(self.out.slots.len() - 1), index: None, offset: 0 };
+                let slot = ir::Place::slot(self.out.slots.len() - 1);
                 self.copy(slot, from, &e.ty);
                 self.spread(&e.ty, slot, offset, out);
             }

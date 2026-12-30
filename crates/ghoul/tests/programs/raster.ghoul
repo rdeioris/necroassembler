@@ -1,0 +1,60 @@
+// A message on the C64 between two bars that rise and fall, drawn by a raster interrupt.
+const TOP: u8 = 90
+const text: [u8; 16] = asm { .db 7, 8, 15, 21, 12, 32, 15, 14, 32, 20, 8, 5, 32, 3, 54, 52 }
+const wave: [u8; 32] = [
+    0, 1, 2, 4, 7, 10, 14, 18, 22, 26, 30, 33, 36, 38, 39, 40,
+    40, 39, 38, 36, 33, 30, 26, 22, 18, 14, 10, 7, 4, 2, 1, 0,
+]
+const bar: [u8; 8] = [9, 8, 10, 7, 7, 10, 8, 9]
+
+let screen: [u8; 1000] @ $0400
+let colours: [u8; 1000] @ $D800
+let frames: u8
+let second: bool
+
+fn draw_bar() {
+    for i in 0..8 {
+        let line = *RASTER
+        while *RASTER == line {}
+        *EXTCOL = bar[i]
+        *BGCOL0 = bar[i]
+    }
+    let line = *RASTER
+    while *RASTER == line {}
+    *EXTCOL = 6
+    *BGCOL0 = 6
+}
+
+interrupt irq @ $0314 {
+    *VICIRQ = 1
+    draw_bar()
+    if second {
+        frames += 1
+        *RASTER = TOP + wave[(frames >> 1) & 31]
+    } else {
+        *RASTER = TOP + 100 - wave[(frames >> 1) & 31]
+    }
+    second = !second
+}
+
+fn main() {
+    asm { SEI }
+    *CIAICR = 0x7F
+    *CI2ICR = 0x7F
+    let a1 = *CIAICR
+    let a2 = *CI2ICR
+    *CINV = irq
+    *EXTCOL = 6
+    *BGCOL0 = 6
+    for i in 0..1000 {
+        screen[i] = 32
+        colours[i] = 1
+    }
+    for i in 0..16 { screen[12 * 40 + 12 + i as u16] = text[i] }
+    *SCROLY = 0x1B
+    *RASTER = TOP
+    *IRQMSK = 1
+    *VICIRQ = 1
+    asm { CLI }
+    while true {}
+}

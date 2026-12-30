@@ -1,0 +1,29 @@
+// The Apple II+: a frame and a parabola in hi-res graphics.
+const PAGE: *u8 = $2000
+
+let bits: [u8; 7] = [1, 2, 4, 8, 16, 32, 64]
+
+fn plot(x1: u16, y1: u8) {
+    let row = ((y1 & 7) as u16 << 10) + ((y1 & 0x38) as u16 << 4) + (y1 >> 6) as u16 * 40
+    let p = &PAGE[row]
+    p[x1 / 7] |= bits[x1 % 7]
+}
+
+fn main() {
+    for i in 0..0x2000 { PAGE[i] = 0 }
+    *TXTCLR = 0
+    *MIXCLR = 0
+    *LOWSCR = 0
+    *HIRES = 0
+    for x1 in 0..280 {
+        plot(x1, 0)
+        plot(x1, 191)
+        let d = x1 as i32 - 140
+        plot(x1, (d * d / 110) as u8 + 6)
+    }
+    for y1 in 0..192 {
+        plot(0, y1)
+        plot(279, y1)
+    }
+    while true {}
+}

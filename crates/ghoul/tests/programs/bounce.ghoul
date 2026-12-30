@@ -1,0 +1,85 @@
+// Four balls that bounce around the NES's screen, each made of one tile turned four ways.
+cartridge { prg_roms: 1, chr_roms: 1 }
+
+const quarter: [u8; 32] in chr = asm {
+    .fill 16                    ; tile 0 is empty
+    .db %00000111, %00011000, %00100000, %01000110, %01001100, %10011000, %10010000, %10000000
+    .db %00000000, %00000111, %00011111, %00111111, %00111111, %01111111, %01111111, %01111111
+}
+const colours: [u8; 20] = [
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x30, 0x16, 0x26,
+]
+
+struct Sprite { y: u8, tile: u8, flags: u8, x: u8 }
+struct Ball { x: u8, y: u8, dx: i8, dy: i8 }
+
+let sprites: [Sprite; 64] @ $0200
+let balls: [Ball; 4] = [
+    Ball { x: 20, y: 30, dx: 1, dy: 1 },
+    Ball { x: 200, y: 60, dx: -2, dy: 1 },
+    Ball { x: 100, y: 180, dx: 1, dy: -2 },
+    Ball { x: 60, y: 120, dx: 3, dy: 2 },
+]
+let frames: u8 in zp
+
+interrupt nmi @ $FFFA {
+    *OAMADDR = 0
+    *OAMDMA = 2
+    *PPUSCROLL = 0
+    *PPUSCROLL = 0
+    frames += 1
+}
+
+fn wait_vblank() { while *PPUSTATUS & 0x80 == 0 {} }
+
+fn setup() {
+    *JOY2 = 0x40
+    *DMC_FREQ = 0
+    *PPUCTRL = 0
+    *PPUMASK = 0
+    let stale = *PPUSTATUS      // the flag can be set at power-on: reading clears it
+    wait_vblank()
+    for s in sprites { s->y = 0xFF }
+    wait_vblank()
+    *PPUADDR = 0x20
+    *PPUADDR = 0
+    for i in 0..1024 { *PPUDATA = 0 }
+    *PPUADDR = 0x3F
+    *PPUADDR = 0
+    for c in colours { *PPUDATA = *c }
+}
+
+fn move(b: *Ball) {
+    let x1 = b->x + b->dx as u8
+    if x1 < 8 || x1 >= 232 { b->dx = -b->dx }
+    b->x = x1
+    let y1 = b->y + b->dy as u8
+    if y1 < 8 || y1 >= 216 { b->dy = -b->dy }
+    b->y = y1
+}
+
+fn put(first: u8, x1: u8, y1: u8, flags: u8) {
+    sprites[first] = Sprite { y: y1 - 1, tile: 1, flags: flags, x: x1 }
+}
+
+fn draw(n: u8) {
+    let b = balls[n]
+    let first = n * 4
+    put(first, b.x, b.y, 0)
+    put(first + 1, b.x + 8, b.y, 0x40)
+    put(first + 2, b.x, b.y + 8, 0x80)
+    put(first + 3, b.x + 8, b.y + 8, 0xC0)
+}
+
+fn main() {
+    setup()
+    *PPUCTRL = 0x80
+    *PPUMASK = 0x1E
+    while true {
+        for b in balls { move(b) }
+        for n in 0..4 { draw(n) }
+        let now = frames
+        while frames == now {}
+    }
+}

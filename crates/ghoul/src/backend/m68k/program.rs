@@ -1,6 +1,7 @@
 //! A whole program for a machine with a 68000: its start, functions, data and variables.
 
 use super::runtime;
+use crate::backend::{largest, numbers};
 use crate::emit::Emitter;
 use crate::hir::*;
 use crate::ir::Function;
@@ -120,12 +121,6 @@ pub fn program(p: &Program, code: &[Option<Function>], e: &mut Emitter) -> Resul
     Ok(())
 }
 
-/// The names and sizes of the three largest, for an error.
-fn largest(mut list: Vec<(&str, u32)>) -> String {
-    list.sort_by_key(|x| std::cmp::Reverse(x.1));
-    list.iter().take(3).map(|(name, size)| format!("'{name}' with {size}")).collect::<Vec<_>>().join(", ")
-}
-
 /// The constant data alone may not fit; code that takes the last of the room is left to an `.assert`.
 fn room_for_data(p: &Program) -> Result<()> {
     let region = p.target.program;
@@ -139,7 +134,7 @@ fn room_for_data(p: &Program) -> Result<()> {
         "the constant data takes {taken} bytes, {} more than there are on {}: the largest are {}",
         taken - room,
         p.target.name,
-        largest(p.data.iter().map(|d| (&d.name[..], p.size(&d.ty))).collect())
+        largest(p.data.iter().map(|d| (format!("'{}'", d.name), p.size(&d.ty))).collect())
     );
     Err(vec![Diagnostic::error(first.span, message)])
 }
@@ -174,7 +169,7 @@ fn places(p: &Program) -> Result<Vec<u32>> {
     if taken > room {
         let own = p.vars.iter().filter(|v| v.at.is_none());
         let first = own.clone().max_by_key(|v| p.size(&v.ty)).expect("something takes them");
-        let list = largest(own.map(|v| (&v.name[..], p.size(&v.ty))).collect());
+        let list = largest(own.map(|v| (format!("'{}'", v.name), p.size(&v.ty))).collect());
         let message = format!(
             "the variables take {taken} bytes, {} more than there are for them on {}: the largest are {}",
             taken - room,
@@ -329,25 +324,5 @@ fn repeat(e: &mut Emitter, word: &str, operands: &str, times: u32, label: &mut d
     } else {
         e.ins("subq.l", "#1,d1");
         e.ins("bne", &l);
-    }
-}
-
-/// The numbers and addresses of a value, each with its offset and size. False if an `asm` block gives
-/// some of them.
-fn numbers<'a>(p: &Program, ty: &Ty, v: &'a Value, at: u32, out: &mut Vec<(u32, u32, &'a Value)>) -> bool {
-    match (ty, v) {
-        (_, Value::Asm(_)) => false,
-        (Ty::Array(item, _), Value::List(items)) => {
-            let size = p.size(item);
-            items.iter().enumerate().all(|(i, v)| numbers(p, item, v, at + i as u32 * size, out))
-        }
-        (Ty::Struct(s), Value::List(items)) => {
-            let fields = &p.structs[*s].fields;
-            items.iter().zip(fields).all(|(v, f)| numbers(p, &f.ty, v, at + f.offset, out))
-        }
-        _ => {
-            out.push((at, p.size(ty), v));
-            true
-        }
     }
 }

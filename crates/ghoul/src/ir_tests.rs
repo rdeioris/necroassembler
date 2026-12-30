@@ -205,6 +205,7 @@ fn both(top: &str, body: &str) {
     let source = format!("{top}\nfn main() {{\n{body}\nwhile true {{ }} }}");
     assert!(compare("genesis", &source) && compare("nes", &source));
     crate::backend::m68k::tests::same(&source);
+    crate::backend::mos6502::tests::same(&source);
 }
 
 /// The optimised code of `f`.
@@ -339,4 +340,33 @@ fn random_programs() {
         }
     }
     assert!(run > 600, "{run}");
+}
+
+/// Takes lines and blocks out of a program for as long as it is still `wrong`.
+pub fn shrink(source: &str, wrong: &dyn Fn(&str) -> bool) -> String {
+    let mut lines: Vec<String> = source.lines().map(str::to_string).collect();
+    loop {
+        let before = lines.len();
+        let mut i = 0;
+        while i < lines.len() {
+            let depth = |l: &str| l.matches('{').count() as i32 - l.matches('}').count() as i32;
+            let mut open = 0;
+            let block = lines[i..].iter().position(|l| {
+                open += depth(l);
+                open <= 0
+            });
+            let end = i + block.unwrap_or(0) + 1;
+            // the block, or just what is around it
+            let whole: Vec<String> = [&lines[..i], &lines[end..]].concat();
+            let inside: Vec<String> = [&lines[..i], &lines[(i + 1).min(end - 1)..end - 1], &lines[end..]].concat();
+            let better = [whole, inside].into_iter().find(|l| l.len() < lines.len() && wrong(&l.join("\n")));
+            match better {
+                Some(b) => lines = b,
+                None => i += 1,
+            }
+        }
+        if lines.len() == before {
+            return lines.join("\n");
+        }
+    }
 }

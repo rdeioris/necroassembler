@@ -79,7 +79,7 @@ fn wrong_uses() {
     std::fs::write(dir.join("game.ghoul"), "fn main() {\n    while true {}\n}\n").unwrap();
     std::fs::write(dir.join("game.s"), " nop\n").unwrap();
     let e = errors(&necro(&dir, &["-t", "z80", "game.ghoul"]));
-    assert_eq!(e, "necro: Ghoul does not compile for 'z80': it does for genesis, amiga\n");
+    assert_eq!(e, "necro: Ghoul does not compile for 'z80': it does for genesis, amiga, nes, c64, atari2600, apple2\n");
     let e = errors(&necro(&dir, &["-t", "genesis", "--asm", "x.s", "game.s"]));
     assert!(e.contains("--asm is for .ghoul programs"), "{e}");
 }

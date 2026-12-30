@@ -228,31 +228,7 @@ fn compare(source: &str) -> Outcome {
 /// Takes lines and blocks out of a program for as long as it still goes wrong.
 fn shrink(source: &str) -> String {
     let wrong = |s: &str| matches!(std::panic::catch_unwind(|| compare(s)), Err(_) | Ok(Outcome::Different(_)));
-    let mut lines: Vec<String> = source.lines().map(str::to_string).collect();
-    loop {
-        let before = lines.len();
-        let mut i = 0;
-        while i < lines.len() {
-            let depth = |l: &str| l.matches('{').count() as i32 - l.matches('}').count() as i32;
-            let mut open = 0;
-            let block = lines[i..].iter().position(|l| {
-                open += depth(l);
-                open <= 0
-            });
-            let end = i + block.unwrap_or(0) + 1;
-            // the block, or just what is around it
-            let whole: Vec<String> = [&lines[..i], &lines[end..]].concat();
-            let inside: Vec<String> = [&lines[..i], &lines[(i + 1).min(end - 1)..end - 1], &lines[end..]].concat();
-            let better = [whole, inside].into_iter().find(|l| l.len() < lines.len() && wrong(&l.join("\n")));
-            match better {
-                Some(b) => lines = b,
-                None => i += 1,
-            }
-        }
-        if lines.len() == before {
-            return lines.join("\n");
-        }
-    }
+    crate::ir_tests::shrink(source, &wrong)
 }
 
 pub fn same(source: &str) {

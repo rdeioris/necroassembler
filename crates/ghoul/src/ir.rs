@@ -63,6 +63,8 @@ pub enum Base {
 pub struct Place {
     pub base: Base,
     pub index: Option<(Temp, Width)>,
+    /// The most the index can be while it stays inside what it indexes.
+    pub most: i64,
     pub offset: i64,
 }
 
@@ -74,7 +76,11 @@ impl Place {
             Value::Const(n) => (Base::Fixed, n),
             Value::Addr(s, n) => (Base::Symbol(s), n),
         };
-        Place { base, index: None, offset }
+        Place { base, index: None, most: 0, offset }
+    }
+
+    pub fn slot(slot: usize) -> Place {
+        Place { base: Base::Slot(slot), index: None, most: 0, offset: 0 }
     }
 
     pub fn plus(self, bytes: i64) -> Place {

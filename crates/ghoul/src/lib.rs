@@ -21,16 +21,11 @@ use necroassembler::Failure;
 
 /// True if Ghoul compiles for that target.
 pub fn supports(target: &str) -> bool {
-    target::by_name(target).is_some_and(compiles)
-}
-
-/// The 6502 has no backend yet.
-fn compiles(target: &target::Target) -> bool {
-    target.cpu == target::Cpu::M68000
+    target::by_name(target).is_some()
 }
 
 fn unsupported(target: &str) -> String {
-    let names: Vec<&str> = target::TARGETS.iter().filter(|t| compiles(t)).map(|t| t.name).collect();
+    let names: Vec<&str> = target::TARGETS.iter().map(|t| t.name).collect();
     format!("Ghoul does not compile for '{target}': it does for {}", names.join(", "))
 }
 
@@ -79,9 +74,7 @@ pub fn compile(
     });
     let done = match p.target.cpu {
         target::Cpu::M68000 => backend::m68k::program(&p, &code.collect::<Vec<_>>(), &mut e),
-        target::Cpu::Mos6502 => {
-            Err(vec![necroassembler::Diagnostic::error(Default::default(), unsupported(p.target.name))])
-        }
+        target::Cpu::Mos6502 => backend::mos6502::program(&p, &code.collect::<Vec<_>>(), &mut e),
     };
     match done {
         Ok(()) => Ok(Compiled { asm: e.finish(), warnings: p.warnings.clone(), files: p.files.clone() }),

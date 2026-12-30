@@ -1,7 +1,7 @@
 //! Writes the assembly: one layout for every CPU, the program's names, and where each line comes from.
 
 use crate::hir::*;
-use crate::target::Cpu;
+use crate::target::{Access, Cpu};
 use necroassembler::lexer::tokenize;
 use necroassembler::platform::{self, Platform};
 use necroassembler::Span;
@@ -172,12 +172,21 @@ impl<'a> Emitter<'a> {
 
     /// An address, by the name of the machine's register there if there is one.
     pub fn fixed(&self, address: i64) -> String {
+        self.fixed_for(address, None)
+    }
+
+    /// The same where one address has a register to read and another to write.
+    pub fn fixed_for(&self, address: i64, access: Option<Access>) -> String {
+        let fits = |a: Access| a == Access::Both || access.is_none_or(|b| a == b);
         for (name, value) in self.platform.symbols() {
-            if self.p.target.register(name).is_some_and(|r| r.1.address == address) {
+            if self.p.target.register(name).is_some_and(|r| r.1.address == address && fits(r.1.access)) {
                 return if *value == address { name.to_string() } else { format!("CUSTOM+{name}") };
             }
         }
-        format!("${address:X}")
+        match self.p.target.cpu {
+            Cpu::Mos6502 if address >= 0x100 => format!("${address:04X}"),
+            _ => format!("${address:X}"),
+        }
     }
 
     // --- lines ----------------------------------------------------------------------------------

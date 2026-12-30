@@ -1,0 +1,71 @@
+// The Atari 2600: a kernel in assembly draws bands of colour that scroll and a ship that moves by itself.
+const ship: [u8; 8] = [0xFF, 0x7E, 0x3C, 0x3C, 0x18, 0x18, 0x18, 0x00]
+const LINES: u8 = 192
+
+let shift: u8
+let ship_y: u8 = 100
+let down: bool = true
+
+fn update() {
+    shift += 1
+    if down { ship_y += 1 } else { ship_y -= 1 }
+    if ship_y == 150 || ship_y == 40 { down = !down }
+}
+
+fn kernel() {
+    asm {
+        LDX #LINES
+    .line:
+        TXA
+        SEC
+        SBC ship_y
+        CMP #8
+        BCC .inside
+        LDA #0
+        BEQ .draw
+    .inside:
+        TAY
+        LDA ship,Y
+    .draw:
+        STA WSYNC
+        STA GRP0
+        TXA
+        CLC
+        ADC shift
+        AND #$F8
+        STA COLUBK
+        DEX
+        BNE .line
+        STX COLUBK
+        STX GRP0
+    }
+}
+
+fn lines(count: u8) { for i in 0..count { *WSYNC = 0 } }
+
+fn main() {
+    *COLUP0 = 0x0E
+    *NUSIZ0 = 5
+    lines(1)
+    asm {
+        LDX #8
+    .wait:
+        DEX
+        BNE .wait
+        STA RESP0
+    }
+    while true {
+        *VSYNC = 2
+        lines(3)
+        *VSYNC = 0
+        *VBLANK = 2
+        *TIM64T = 42
+        update()
+        while *INTIM != 0 {}
+        lines(1)
+        *VBLANK = 0
+        kernel()
+        *VBLANK = 2
+        lines(31)
+    }
+}

@@ -122,6 +122,10 @@ impl Checker<'_> {
         if let Some((_, local)) = local {
             let i = local.ok_or_else(silent)?;
             let b = self.body.as_mut().unwrap();
+            if let (Cpu::Mos6502, Some(pin)) = (self.target.cpu, &b.locals[i].pin) {
+                let pin = pin.to_ascii_uppercase();
+                return err(span, format!("'{name}' is in {pin} and not in memory: write {pin} here"));
+            }
             b.locals[i].in_asm = true;
             b.assigned[i] = true;
             b.in_asm.push((i, span));

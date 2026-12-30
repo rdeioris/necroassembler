@@ -9,6 +9,7 @@ fn main() {
     *DMC_FREQ = 0
     *PPUCTRL = 0
     *PPUMASK = 0
+    let stale = *PPUSTATUS      // the flag can be set at power-on: reading clears it
     while *PPUSTATUS & 0x80 == 0 {}
     while *PPUSTATUS & 0x80 == 0 {}
     *PPUCTRL = 0x80
