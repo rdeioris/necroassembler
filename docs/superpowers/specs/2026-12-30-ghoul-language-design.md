@@ -45,11 +45,11 @@ const tiles: [u8; 128] = asm { .tiles "ball.bmp" }
 let balls: [Ball; 8]
 let frames: u16
 
-interrupt tick @ 0x78 { frames += 1 }
+interrupt tick @ $78 { frames += 1 }
 
 fn move(b: *Ball) {
-    b.x += b.dx
-    if b.x > 304 || b.x < 0 { b.dx = -b.dx }
+    b->x += b->dx
+    if b->x > 304 || b->x < 0 { b->dx = -b->dx }
 }
 
 fn main() {
@@ -74,13 +74,17 @@ fn main() {
   There are no semicolons.
 - Comments are `//` and `/* */`. Numbers are `123`, `0x7F` and `0b1010`, with `_` allowed between
   digits; `'A'` is a character's code.
+- `$C00004` is an address, and only an address: `0x` numbers are data. Using one where the other belongs
+  is an error. Inside `asm` blocks `$` keeps necroassembler's meaning, any hexadecimal number.
 - Names may be used before they are declared at the top level. Functions that nothing calls are
   checked but left out of the output.
 
 ### Types
 
-- `u8 i8 u16 i16 u32 i32 bool`, pointers `*T`, arrays `[T; N]` and structs.
-- A pointer is 16 bits on the 6502 and 32 on the 68000.
+- `u8 i8 u16 i16 u32 i32 bool`, pointers `*T`, `addr`, arrays `[T; N]` and structs.
+- `addr` is an address with no type behind it. Any pointer fits it. Going back to a pointer, or between
+  an address and a number, takes `as`.
+- A pointer or `addr` is 16 bits on the 6502 and 32 on the 68000.
 - Values of more than one byte are stored in the CPU's own byte order.
 - Struct fields stay in the order written. On the 68000, fields wider than a byte (and structs that
   hold one) start at even addresses, with padding where needed. On the 6502 there is no padding.
@@ -95,7 +99,9 @@ fn main() {
   program itself on machines that load into RAM).
 - `[1, 2, 3]` is an array value and `Ball { x: 100, y: 60, dx: 2, dy: 1 }` a struct value. Each must give
   every element or field, and a comma may follow the last. They can nest.
-- Struct and array assignment copies. Parameters and results are numbers, `bool` and pointers; larger
+- Initial values and constants use numbers, other constants, operators, and array and struct values, or an
+  `asm` block. A function call always runs on the machine, so it can't be one.
+- Struct and array assignment copies. Parameters and results are numbers, `bool`, pointers and `addr`; larger
   things are passed by pointer.
 
 ### Expressions
@@ -107,8 +113,9 @@ fn main() {
 - Division rounds towards zero. `>>` keeps the sign of signed values. `&&` and `||` stop early.
 - Dividing by zero, and shifting by the width or more, are errors when known at compile time. At run
   time their result is not defined.
-- `&x` takes an address, `*p` follows it, and `p.field` and `p[i]` work through a pointer. An index is
-  any unsigned type. A constant index outside its array is an error; there are no checks at run time.
+- `&x` is a variable's address, `*p` is what a pointer points to, and `p->field` is a field of it.
+  `x.field` works on a struct only, so a line always shows whether it goes through a pointer. `x[i]`
+  works on arrays and pointers. An index is any unsigned type. A constant index outside its array is an error; there are no checks at run time.
 
 ### Control flow
 
@@ -119,16 +126,25 @@ fn main() {
 
 ### Hardware and placement
 
-- The chosen machine's registers are available under the names the assembler already predefines, each
-  with its width. `VDP_CTRL = 0x8174` writes a word. On the Amiga, where the assembler's names are
-  offsets from `CUSTOM`, the Ghoul names are the registers themselves.
-- A port that takes several widths is declared again at the other one:
-  `let VDP_COMMAND: u32 @ 0xC00004` beside the predefined 16-bit `VDP_CTRL`.
-- A register that is read-only or write-only gives an error on the wrong access. This also catches
-  `PPUCTRL |= 0x80`.
-- `@` fixes an address: `let oam: [u8; 256] @ 0x0200`, `const sprite: [u8; 64] @ 0x2000 = ...`.
-  Every read and write of an `@` variable happens exactly once, in the order written and at its
-  width. Other variables are never placed over it.
+- A hardware register is a constant pointer, and `*` reaches it: `*VDP_CTRL = 0x8174` writes a word and
+  `*VDP_CTRL` reads one. The name alone is the address, as in assembly, so `move(COLOR00, 0x0113)` passes
+  the register itself.
+- The chosen machine's registers are available under the names the assembler already predefines, each as a
+  pointer to its width. Registers that hold an address are `*addr`: `*COP1LC = &copper`. On the Amiga,
+  where the assembler's names are offsets from `CUSTOM`, the Ghoul names are the registers' addresses.
+- A program declares others the same way. A port that takes several widths is declared again at the other
+  one: `const VDP_COMMAND: *u32 = $C00004` beside the predefined 16-bit `VDP_CTRL`.
+- A predefined register that is read-only or write-only gives an error on the wrong access. This also
+  catches `*PPUCTRL |= 0x80`.
+- Every read and write through a pointer happens exactly once, in the order written and at its width, or
+  a byte at a time from the lowest address where the CPU can't do that width. None is merged or dropped,
+  so registers stay safe when passed to a function. Code that reads a field often copies it to a local.
+- `@` puts a variable or data at an address: `let oam: [u8; 256] @ $0200`,
+  `const sprite: [u8; 64] @ $2000 = ...`. Its accesses are kept exactly as written too, and nothing else is
+  placed over it.
+- Hardware such as DMA and the copper reads variables without the compiler seeing it. So once a variable's
+  address is taken, writes to it are never dropped, and they finish before the next access through a
+  pointer or to an `@` variable, and before an `asm` block.
 - `in` gives a place: `let p: *u8 in zp` asks for zero page (6502 only), and
   `const font: [u8; 8192] in chr = asm { .tiles "font.png" }` puts data in the NES's tile ROM, which
   the CPU can't address.
@@ -161,14 +177,14 @@ asm(in a = tile, in x = col, out y = next, clobber memory) {
 A handler is declared with `interrupt` instead of `fn`, and `@` gives the address of its vector:
 
 ```
-interrupt tick @ 0xFFFA { frames += 1 }
+interrupt tick @ $FFFA { frames += 1 }
 ```
 
 | Machine | Vectors |
 |---|---|
-| `genesis`, `amiga` | `0x64` to `0x7C`: 68000 levels 1 to 7 |
-| `nes` | `0xFFFA` NMI, `0xFFFE` IRQ |
-| `c64` | `0x0314` (`CINV`) IRQ and `0x0318` (`NMINV`) NMI through the KERNAL; `0xFFFE` and `0xFFFA` with the KERNAL switched out |
+| `genesis`, `amiga` | `$64` to `$7C`: 68000 levels 1 to 7 |
+| `nes` | `$FFFA` NMI, `$FFFE` IRQ |
+| `c64` | `$0314` (`CINV`) IRQ and `$0318` (`NMINV`) NMI through the KERNAL; `$FFFE` and `$FFFA` with the KERNAL switched out |
 | `atari2600`, `apple2` | none: nothing on these machines raises an interrupt |
 
 - The address can be any constant expression. One that is not a vector on the target, or that has two
@@ -177,8 +193,8 @@ interrupt tick @ 0xFFFA { frames += 1 }
 - The compiler installs it. In ROM, it goes in the vector table. In RAM, startup writes it before
   `main`. A later CPU whose vectors hold code gets a jump there instead.
 - The compiler saves and restores what the handler uses, functions it calls included, and returns with
-  `RTE` or `RTI`. Through `0x0314`, the KERNAL has already pushed A, X and Y, so the handler only pulls
-  them. Through `0x0318` it has pushed nothing.
+  `RTE` or `RTI`. Through `$0314`, the KERNAL has already pushed A, X and Y, so the handler only pulls
+  them. Through `$0318` it has pushed nothing.
 - The program turns the source on, acknowledges it, and tells sources apart when they share a vector.
 - `interrupts_on()` and `interrupts_off()` change the CPU's mask. They don't affect the 6502's NMI or
   the 68000's level 7.
@@ -202,7 +218,7 @@ stores initial values and installs vectors in RAM. If `main` returns, the progra
 loop. A machine adds only what it can't run without:
 
 - `genesis`: writes `SEGA` to TMSS where the console has it.
-- `c64`: turns off the interrupts of both CIAs, since a handler at `0x0314` replaces the KERNAL's.
+- `c64`: turns off the interrupts of both CIAs, since a handler at `$0314` replaces the KERNAL's.
 - `amiga`: turns off DMA and interrupts, and enters supervisor mode through `TRAP #0`, as
   `examples/amiga/interrupts.s` does. The program never returns to AmigaOS.
 - `nes`: turns off the PPU's NMI and rendering and the APU's interrupts. Waiting for the PPU to warm up
@@ -311,8 +327,8 @@ debug adapter.
 - **Interrupts.** Programs whose handlers use every register and shared function run with a delay before
   `main`'s work that grows one step at a time, so the interrupt lands on each instruction. `main`'s
   results must never change. This runs on the NES, C64, Mega Drive and Amiga, for each kind of vector.
-- **Hardware accesses.** The machines' traces show that `@` variables and registers are read and written
-  exactly as often, and in the order, that the source says.
+- **Hardware accesses.** The machines' traces show that registers, pointers and `@` variables are read and
+  written exactly as often, and in the order, that the source says.
 - **Code size and speed.** The bytes and cycles of a few fixed functions are pinned, so a change that
   makes them worse shows up.
 - **Examples.** One per machine in `examples/ghoul/`, with its picture pinned as the other examples'
