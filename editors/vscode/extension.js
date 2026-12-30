@@ -13,14 +13,16 @@ const { pathToFileURL } = require("url");
 const LIB = path.join(__dirname, "lib");
 let core = null, refsearch = null, index = null;
 const docs = new Map();
-let diagnostics, output, status, lineDecoration;
+let diagnostics, output, status, lineDecoration, assemblyDecoration;
 /** fileName (normalised) -> { info: lineInfo map, version } for the files the last checks covered */
 const lineInfos = new Map();
 const timers = new Map();
 /** main file (normalised) -> the files its last check reported problems in */
 const reported = new Map();
 
-const isNecro = (document) => document && document.languageId.startsWith("necro-");
+/** The scheme of the read-only view of the assembly a Ghoul program is compiled to. */
+const ASSEMBLY = "necro-asm";
+const isNecro = (document) => document && document.languageId.startsWith("necro-") && document.uri.scheme !== ASSEMBLY;
 const norm = (p) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
 /** The defaults of the settings, from the manifest: a window opened before an update still knows
  *  only the settings of the version it started with, and gives undefined for the new ones. */
@@ -84,6 +86,9 @@ function assembleFor(document) {
   return { plan, result };
 }
 
+/** What a file has to be named, or set, to have a target. */
+const targetHint = (fileName) => (core.isGhoul(fileName) ? "name it game.<target>.ghoul, such as game.nes.ghoul, or set necro.target" : "name it game.<target>.s or set necro.target");
+
 /** Shows a result's problems, and remembers each file's line information. */
 function report(plan, result) {
   const byFile = new Map();
@@ -101,8 +106,9 @@ function report(plan, result) {
   diagnostics.delete(vscode.Uri.file(plan.main));
   for (const [file, list] of byFile) diagnostics.set(vscode.Uri.file(file), list);
   reported.set(norm(plan.main), [...byFile.keys()]);
+  if (core.isGhoul(plan.main)) assembly.update(plan, result);
   // line information for every file of the build
-  const files = new Set([plan.main, ...(result.ok ? result.listing.map((e) => e.file) : [])]);
+  const files = new Set([plan.main, ...(result.ok ? result.listing.map((e) => e.originFile ?? e.file) : [])]);
   for (const f of files) {
     const info = result.ok ? core.lineInfo(result, plan.target, f, textOf) : null;
     if (info) lineInfos.set(norm(f), { info, main: norm(plan.main) });
@@ -119,6 +125,11 @@ function checkSoon(document) {
     try {
       const a = assembleFor(document);
       if (a) report(a.plan, a.result);
+      else if (core.isGhoul(document.fileName)) {
+        const d = new vscode.Diagnostic(new vscode.Range(0, 0, 0, 1), `this program has no target: ${targetHint(document.fileName)}`, vscode.DiagnosticSeverity.Warning);
+        d.source = "necro";
+        diagnostics.set(document.uri, [d]);
+      }
     } catch (e) {
       output.appendLine(`check failed: ${e.message}`);
     }
@@ -129,7 +140,7 @@ function checkSoon(document) {
 function build(document, log = (s) => output.appendLine(s)) {
   const a = assembleFor(document);
   if (!a) {
-    log(`necro: no target for ${document.fileName} (name it game.<target>.s or set necro.target)`);
+    log(`necro: no target for ${document.fileName} (${targetHint(document.fileName)})`);
     return null;
   }
   const { plan, result } = a;
@@ -276,6 +287,76 @@ function updateStatus() {
   status.show();
 }
 
+// ------------------------------------------------------------------------------ Ghoul's assembly
+
+/** The read-only view of the assembly a Ghoul program is compiled to: its text follows the source as it
+ *  is checked, and the lines of the source line at the cursor, or the one the debugger is at, are tinted. */
+const assembly = {
+  /** the view's URI (as text) -> { text, target, lines: Map(normalised file, line -> [asm lines]) } */
+  shown: new Map(),
+  changed: new vscode.EventEmitter(),
+
+  uri: (main) => vscode.Uri.file(core.assemblyName(main)).with({ scheme: ASSEMBLY }),
+
+  /** A check or a build of a Ghoul program: a program with errors keeps the assembly it last gave. */
+  update(plan, result) {
+    if (result.asm === undefined) return;
+    const uri = this.uri(plan.main), lines = new Map();
+    for (const e of result.ok ? result.listing : []) {
+      if (!e.length || !e.originFile) continue;
+      const key = `${norm(e.originFile)}:${e.originLine}`;
+      lines.set(key, [...(lines.get(key) ?? []), e.line]);
+    }
+    const before = this.shown.get(uri.toString());
+    this.shown.set(uri.toString(), { text: result.asm, target: plan.target, main: norm(plan.main), lines });
+    if (before?.text !== result.asm) this.changed.fire(uri);
+  },
+
+  provideTextDocumentContent(uri) {
+    return assembly.shown.get(uri.toString())?.text ?? "; nothing to show yet: the program has errors\n";
+  },
+
+  async show() {
+    const document = documentToBuild();
+    const plan = document && buildPlan(document);
+    if (!plan || !core.isGhoul(plan.main)) return vscode.window.showWarningMessage("necroassembler: open a Ghoul program to see its assembly");
+    const uri = this.uri(plan.main);
+    if (!this.shown.has(uri.toString())) {
+      const a = assembleFor(document);
+      if (a) report(a.plan, a.result);
+    }
+    const doc = await vscode.workspace.openTextDocument(uri);
+    const language = plan.target && core.assemblyLanguage(plan.target);
+    if (language) await vscode.languages.setTextDocumentLanguage(doc, language);
+    await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true, preview: false });
+    this.follow(vscode.window.activeTextEditor);
+  },
+
+  /** Tints `lines` (from 1) in the views of `uri`, and brings the first into sight. */
+  tint(uri, lines) {
+    for (const e of vscode.window.visibleTextEditors) {
+      if (e.document.uri.toString() !== uri) continue;
+      const ranges = lines.filter((l) => l <= e.document.lineCount).map((l) => e.document.lineAt(l - 1).range);
+      e.setDecorations(assemblyDecoration, ranges);
+      if (ranges.length) e.revealRange(ranges[0], vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    }
+  },
+
+  /** The cursor moved in a Ghoul source: the assembly of its line, unless the debugger shows its own. */
+  follow(editor) {
+    if (this.debugging || !editor || !isNecro(editor.document) || !core.isGhoul(editor.document.fileName)) return;
+    const key = `${norm(editor.document.fileName)}:${editor.selection.active.line + 1}`;
+    for (const [uri, { lines }] of this.shown) if (lines.has(key)) this.tint(uri, lines.get(key));
+  },
+
+  /** The debugger is at line `line` of the assembly of `main`; with no `main`, it is over. */
+  at(main, line) {
+    this.debugging = !!main;
+    if (main) this.tint(this.uri(main).toString(), line ? [line] : []);
+    else this.follow(vscode.window.activeTextEditor);
+  },
+};
+
 // ------------------------------------------------------------------------------ hover help
 
 const headingId = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -309,6 +390,8 @@ function provideHover(document, position) {
   const target = core.targetFor(document.fileName, document.languageId, config(document.uri).get("target"));
   const where = target && index.targets[target];
   if (!where) return null;
+  // in Ghoul, only the machine's registers and what an `asm` block has: its own words aren't there
+  if (core.isGhoul(document.fileName) && !["hardware", "mnemonic"].includes(core.ghoulTokenAt(document.getText(), target, position.line, position.character))) return null;
   const doc = loadDoc(where.doc);
   const from = where.section ? (doc.headings.find((h) => h.id === where.section) || { row: 0 }).row : 0;
   const i = refsearch.findRow(word, doc.rows.map((r) => r.cells), from);
@@ -339,11 +422,14 @@ async function activate(context) {
     after: { color: new vscode.ThemeColor("editorCodeLens.foreground"), fontStyle: "normal" },
     rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
   });
+  assemblyDecoration = vscode.window.createTextEditorDecorationType({ isWholeLine: true, backgroundColor: new vscode.ThemeColor("editor.rangeHighlightBackground") });
   output.appendLine(`necroassembler ${core.version} (WebAssembly)`);
 
-  const selector = Object.keys(core.languages).flatMap((language) => [{ language, scheme: "file" }, { language, scheme: "untitled" }]);
+  const selector = [...Object.keys(core.languages), core.GHOUL].flatMap((language) => [{ language, scheme: "file" }, { language, scheme: "untitled" }]);
   const sub = (...d) => context.subscriptions.push(...d);
-  sub(diagnostics, output, status, lineDecoration);
+  sub(diagnostics, output, status, lineDecoration, assemblyDecoration, assembly.changed);
+  sub(vscode.workspace.registerTextDocumentContentProvider(ASSEMBLY, { onDidChange: assembly.changed.event, provideTextDocumentContent: assembly.provideTextDocumentContent }));
+  sub(vscode.commands.registerCommand("necro.showAssembly", () => assembly.show()));
   sub(vscode.languages.registerHoverProvider(selector, { provideHover }));
   sub(vscode.tasks.registerTaskProvider("necro", new TaskProvider()));
   sub(vscode.commands.registerCommand("necro.build", buildCommand));
@@ -358,7 +444,7 @@ async function activate(context) {
   sub(vscode.workspace.onDidChangeTextDocument((e) => checkSoon(e.document)));
   sub(vscode.workspace.onDidCloseTextDocument((d) => { if (!config(d.uri).get("mainFile")) diagnostics.delete(d.uri); }));
   sub(vscode.window.onDidChangeVisibleTextEditors(refreshEditors));
-  sub(vscode.window.onDidChangeTextEditorSelection(updateStatus));
+  sub(vscode.window.onDidChangeTextEditorSelection((e) => { updateStatus(); assembly.follow(e.textEditor); }));
   sub(vscode.window.onDidChangeActiveTextEditor(updateStatus));
   sub(vscode.workspace.onDidChangeConfiguration((e) => {
     if (!e.affectsConfiguration("necro")) return;
@@ -366,7 +452,7 @@ async function activate(context) {
     refreshEditors();
   }));
   vscode.workspace.textDocuments.forEach(checkSoon);
-  require("./debug").activate(context, { build, buildPlan, documentToBuild, includePathsOf });
+  require("./debug").activate(context, { build, buildPlan, documentToBuild, includePathsOf, targetHint, isGhoul: core.isGhoul, assemblyAt: (main, line) => assembly.at(main, line) });
 }
 
 module.exports = { activate, deactivate() {} };

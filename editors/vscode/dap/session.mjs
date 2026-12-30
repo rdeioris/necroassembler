@@ -1,7 +1,10 @@
 // The debugging engine: the WASM Debugger behind source lines, breakpoints, stepping, frames,
 // variables and memory. It knows nothing of VS Code or of the Debug Adapter Protocol, and nothing
 // of any machine beyond the description the VM gives (Debugger.describe): see
-// docs/superpowers/specs/2026-12-08-vscode-debugger-design.md.
+// docs/superpowers/specs/2026-12-08-vscode-debugger-design.md. A program generated from another
+// source (Ghoul) is debugged by that source's lines, the listing's origins.
+
+import { originRuns, originAt } from "../lib/origins.js";
 
 const norm = (p) => String(p).replace(/\\/g, "/").toLowerCase();
 const hex8 = (v) => (v >>> 0).toString(16).toUpperCase().padStart(8, "0");
@@ -53,7 +56,10 @@ export class Session {
     /** The launch's target ("psx", "genesis", "sms"): the lanes and the pad are the target's. */
     this.target = null;
     this.symbols = {};
-    /** normalised file -> Map(line -> { address, offset } of its first code) */
+    /** The assembly a Ghoul program was compiled to, { name, asm, functions, starts }, or null. */
+    this.generated = null;
+    /** normalised file -> Map(line -> [{ address, offset }] of its first code, or of each separate run
+     *  of the code a Ghoul line gave) */
     this.code = new Map();
     this.sourceBps = new Map(); // normalised file -> ["pc:..."] (or ["rom:..."], see _lineBp)
     this.filterBps = [];
@@ -105,8 +111,9 @@ export class Session {
       const f = norm(e.file);
       if (!this.code.has(f)) this.code.set(f, new Map());
       const lines = this.code.get(f);
-      if (!lines.has(e.line)) lines.set(e.line, { address: e.address >>> 0, offset: e.offset >>> 0 });
+      if (!lines.has(e.line)) lines.set(e.line, [{ address: e.address >>> 0, offset: e.offset >>> 0 }]);
     }
+    if (p.generated) this._generated(p.generated, listing);
     this.filterBps = this.desc.breakpoints.filter((b) => b.default).map((b) => b.id);
     this._apply();
     // quietEntry: the adapter reports the entry stop itself, once configurationDone has come
@@ -126,7 +133,8 @@ export class Session {
       if (stop.kind === "breakpoint") entry();
       else this._reportStop(stop);
     } else if (args.stopOnEntry !== false) {
-      if (Array.isArray(this.desc.frames)) this._toFirstFrame();
+      if (this.generated) this.d.step_line("", 0, this.desc.chunk); // to the program's own first line
+      else if (Array.isArray(this.desc.frames)) this._toFirstFrame();
       entry();
     } else {
       this.continue().catch((e) => {
@@ -136,6 +144,28 @@ export class Session {
       });
     }
     return { description: this.desc, target: this.target };
+  }
+
+  /** A Ghoul program: its lines' code, and for each line of the assembly the function it is in (the
+   *  last label that isn't local) and whether a function's code starts there. */
+  _generated({ name, asm }, listing) {
+    const functions = [""], starts = new Set();
+    let label = "", fresh = false;
+    asm.split("\n").forEach((text, i) => {
+      const m = /^([A-Za-z_]\w*):/.exec(text);
+      if (m) [label, fresh] = [m[1], true];
+      functions[i + 1] = label;
+      if (fresh && /^\s+[A-Za-z]/.test(text)) { starts.add(i + 1); fresh = false; }
+    });
+    this.generated = { name, asm, functions, starts };
+    for (const file of new Set(listing.filter((e) => e.originFile).map((e) => e.originFile))) {
+      this.code.set(norm(file), originRuns(listing, file, asm));
+    }
+  }
+
+  /** The generated assembly, for the lines that come from none of the program's. */
+  assembly() {
+    return this.generated && { name: this.generated.name, text: this.generated.asm };
   }
 
   /** A machine whose frames are state paths (the Mega Drive, the 6502 machines) has no
@@ -157,14 +187,14 @@ export class Session {
       while (l <= last && !code.has(l)) l++;
       if (!code.has(l)) { out.push({ line, verified: false, message: "no code on or after this line" }); continue; }
       out.push({ line: l, verified: true });
-      list.push(this._lineBp(code.get(l)));
+      list.push(...code.get(l).map((e) => this._lineBp(e)));
     }
     this.sourceBps.set(norm(file), list);
     this._apply();
     return out;
   }
 
-  /** The VM breakpoint on a line's first code (`{ address, offset }`): `pc:` and its address, or,
+  /** The VM breakpoint on some code of a line (`{ address, offset }`): `pc:` and its address, or,
    *  when the description says `"lineBreak": "rom"` (banked code: one address, different code per
    *  bank), `rom:` and its offset in the output, in at least 6 hex digits (a 16 MiB cartridge's),
    *  unless the code runs at or above `lineBreakRomBelow` (the Master System's RAM): `pc:` there. */
@@ -305,7 +335,12 @@ export class Session {
     return [...prefix, ...dasm(pc, count - prefix.length)];
   }
 
-  stepIn() {
+  /** One instruction; in a Ghoul program one line, into the functions it calls. */
+  async stepIn({ granularity } = {}) {
+    if (this.generated && granularity !== "instruction") {
+      const stop = await this._runToLine(this._place());
+      return stop ? this._reportStop(stop) : this._stopped("step");
+    }
     this.d.step_instr(1);
     this._stopped("step");
   }
@@ -324,8 +359,10 @@ export class Session {
   /** Until an instruction of another line retires. The highlighted instruction has already
    *  retired, so when it is a call, the callee (and a delay slot) is run through at once, to its
    *  return address; a call met on the way is a new line, and stops there. An instruction that
-   *  branches to itself (`bra.s *`) is one step. */
-  async next() {
+   *  branches to itself (`bra.s *`) is one step. In a Ghoul program it goes by the Ghoul lines, or is one
+   *  instruction if so asked. */
+  async next({ granularity } = {}) {
+    if (this.generated && granularity !== "instruction") return this._nextLine();
     const start = this.frames()[0];
     let top = start;
     for (let n = 0; n < LINE_LIMIT; n++) {
@@ -337,10 +374,52 @@ export class Session {
       }
       const was = top;
       top = this.frames()[0];
-      if (!top || !start || top.file !== start.file || top.line !== start.line) break;
+      if (this.generated || !top || !start || top.file !== start.file || top.line !== start.line) break;
       if (was && top.pc === was.pc) break;
     }
     this._stopped("step");
+  }
+
+  /** Where a Ghoul program is: the Ghoul line of the instruction that has just finished (none in code
+   *  that comes from no line), the function it is in, whether that starts there, and the stack. */
+  _place() {
+    const s = JSON.parse(this.d.state());
+    const { asmLine, ...top } = this._frames(s)[0] ?? {};
+    const { functions, starts } = this.generated;
+    return {
+      file: top.generated ? "" : top.file ?? "", line: top.generated ? 0 : top.line ?? 0, text: top.text ?? "",
+      fn: functions[asmLine], starts: starts.has(asmLine), sp: parseInt(at(s, this.desc.step.returnStack), 16) >>> 0,
+    };
+  }
+
+  /** Runs until an instruction of another Ghoul line than `from`'s finishes. What stopped it first (a
+   *  breakpoint, an error, Pause), if anything did. */
+  async _runToLine({ file, line }) {
+    const stop = await this._run((cycles) => this.d.step_line(file, line, cycles));
+    return stop.kind === "line" ? null : stop;
+  }
+
+  /** Step Over in a Ghoul program: until another line of the function, or of the one it returns to. The
+   *  functions the line calls and the interrupt handlers that come run through, unless a breakpoint stops
+   *  them. A line that waits runs until it is over, or until Pause. */
+  async _nextLine() {
+    const start = this._place();
+    const isReturn = new RegExp(this.desc.step.return);
+    let now = start, inside = !!start.line && this._returnOf(this.frames()[0]) !== undefined; // at a call
+    for (;;) {
+      if (inside && !isReturn.test(now.text)) {
+        // what it entered returns above here: `sp` is at or below what it was entered with
+        const sp = "return:" + hex8(now.sp);
+        if (await this._runWith(sp, (stop) => /^returned at /.test(stop.text))) return;
+      }
+      const stop = await this._runToLine(start);
+      if (stop) return this._reportStop(stop);
+      now = this._place();
+      // another function without the stack having gone up: called, jumped to at the end, or an interrupt's.
+      // The same one again, from its start and with more on the stack, called itself.
+      inside = !!start.line && (now.fn !== start.fn ? now.sp <= start.sp : now.starts && now.sp < start.sp);
+      if (!inside) return this._stopped("step");
+    }
   }
 
   /** Where the call `top` (a frame whose instruction has retired) returns to, or undefined when it
@@ -406,24 +485,26 @@ export class Session {
     const bps = [...this.sourceBps.values()].flat();
     if (this.desc.lineBreak !== "rom") return bps.includes("pc:" + hex8(addr));
     const top = this.frames()[0];
-    const e = top && top.file !== undefined && this.code.get(norm(top.file))?.get(top.line);
-    return !!e && e.address === addr >>> 0 && bps.includes(this._lineBp(e));
+    const runs = (top && top.file !== undefined && this.code.get(norm(top.file))?.get(top.line)) || [];
+    return runs.some((e) => e.address === addr >>> 0 && bps.includes(this._lineBp(e)));
   }
 
-  /** Runs a chunk at a time until a breakpoint, an error or Pause: { kind, text? }. */
-  _run() {
-    this.running = this._runLoop().finally(() => (this.running = null));
+  /** Runs a chunk at a time until a breakpoint, an error or Pause: { kind, text? }. `advance` runs one
+   *  chunk, as Debugger.run; Debugger.step_line can also be `done`, a stop of the kind "line". */
+  _run(advance = (cycles) => this.d.run(cycles)) {
+    this.running = this._runLoop(advance).finally(() => (this.running = null));
     return this.running;
   }
 
   /** The keys still to type when it stops wait for the next run: a release among them must reach
    *  the machine. */
-  async _runLoop() {
+  async _runLoop(advance) {
     this.paused = false;
     for (;;) {
       if (this.typed.length) this.d.input(...this.typed.shift());
-      const r = JSON.parse(this.d.run(this.desc.chunk));
+      const r = JSON.parse(advance(this.desc.chunk));
       if (r.stop) return r.stop;
+      if (r.done) return { kind: "line" };
       this.emit("status", this.status());
       await tick();
       if (this.paused) return { kind: "pause" };
@@ -455,13 +536,19 @@ export class Session {
     const s = JSON.parse(this.d.state());
     const k = this.desc.status;
     const cycle = Number(s[k.cycle]);
-    return { cycle, frame: Number(s[k.frame]), line: Number(s[k.line]), delta: cycle - this.lastStop, back: 0 };
+    // the line of a Ghoul program's assembly, for the view of it
+    const asmLine = this.generated ? { asmLine: this._frames(s)[0]?.asmLine } : {};
+    return { cycle, frame: Number(s[k.frame]), line: Number(s[k.line]), delta: cycle - this.lastStop, back: 0, ...asmLine };
   }
 
   /** The Call Stack: the description's `frames` is the key of the state's pipeline stages (shown
-   *  last stage first), or a list of `{ name, key }`, a state path each, top first. */
+   *  last stage first), or a list of `{ name, key }`, a state path each, top first. A Ghoul
+   *  program's are at its own lines; `generated` ones, in code that comes from none, at the assembly's. */
   frames() {
-    const s = JSON.parse(this.d.state());
+    return this._frames(JSON.parse(this.d.state())).map(({ asmLine, ...f }) => f);
+  }
+
+  _frames(s) {
     const f = this.desc.frames;
     const stages = Array.isArray(f) ? f.map(({ name, key }) => ({ ...(at(s, key) || {}), stage: name })) : [...s[f]].reverse();
     // a 6502's frame may be an interrupt sequence (RESET, NMI, IRQ) rather than an instruction
@@ -474,7 +561,14 @@ export class Session {
       file: st.file,
       line: st.line ? Number(st.line) : undefined,
       label: st.label,
+      ...this._origin(s, st),
     })).filter((f) => f.pc !== undefined);
+  }
+
+  _origin(s, { file, line }) {
+    if (!this.generated || file !== this.generated.name) return {};
+    const o = originAt(s, Number(line), file);
+    return o ? { ...o, asmLine: Number(line) } : { generated: true, asmLine: Number(line) };
   }
 
   scopes() {

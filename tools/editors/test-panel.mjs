@@ -381,6 +381,63 @@ test("relay: on a real adapter, the panel follows a launch, a breakpoint's stop 
   assertEqual(posted.at(-1).type, "ended");
 });
 
+test("relay: a Ghoul program's panel follows its lines", async () => {
+  const dap = (f) => url("editors", "vscode", "dap", f);
+  const { Adapter } = await import(dap("adapter.mjs"));
+  const { newLocalSession } = await import(dap("client.mjs"));
+  const { necro } = await import(dap("node-host.mjs"));
+  const fixture = join(root, "tools", "editors", "fixtures", "calls.nes.ghoul");
+  const lineOf = (mark) => readFileSync(fixture, "utf8").split(/\r?\n/).findIndex((l) => l.endsWith("@" + mark)) + 1;
+
+  const client = await newLocalSession();
+  const toCode = [], posted = [];
+  let a = null, seq = 1;
+  const relay = new MachineRelay({ client, description: () => a.description, onError: (e) => assert(false, "relay error: " + e.message) });
+  a = new Adapter({ client, send: (m) => { toCode.push(m); relay.sent(m); }, description: JSON.parse(necro.Debugger.describe("nes")) });
+  const req = async (command, args = {}) => {
+    const m = { seq: seq++, type: "request", command, arguments: args };
+    relay.request(m);
+    await a.handle(m);
+    return toCode.find((x) => x.type === "response" && x.request_seq === m.seq);
+  };
+  const until = async (what, ok) => {
+    for (let i = 0; i < 400 && !ok(); i++) await sleep(25);
+    assert(ok(), "timed out waiting for " + what);
+  };
+  const stops = () => toCode.filter((m) => m.type === "event" && m.event === "stopped");
+  const snaps = () => posted.filter((m) => m.type === "snapshot");
+
+  relay.attach((m) => posted.push(m));
+  relay.message({ type: "ready" });
+  await req("initialize", { adapterID: "necro", linesStartAt1: true });
+  const launching = req("launch", { program: fixture, stopOnEntry: true });
+  await req("setBreakpoints", { source: { path: fixture }, breakpoints: [{ line: lineOf("after") }] });
+  await req("configurationDone");
+  assert((await launching).success, "launched");
+  await until("init", () => posted.some((m) => m.type === "init"));
+  assertEqual(posted[0].description.machine, "nes");
+  relay.message({ type: "want", views: ["ppu"], timeline: { from: 0, to: 20000, width: 100, lanes: posted[0].lanes } });
+  await until("the first snapshot", () => snaps().length >= 1);
+  const top = async () => (await req("stackTrace", { threadId: 1 })).body.stackFrames[0];
+  assertEqual((await top()).line, lineOf("first"), "stopped at main's first line");
+  const first = snaps().at(-1).snapshot.state.cycle, n = snaps().length, stopped = stops().length;
+
+  await req("continue", { threadId: 1 });
+  await until("the breakpoint's stop", () => stops().length > stopped);
+  assertEqual(stops().at(-1).body.reason, "breakpoint");
+  assertEqual((await top()).line, lineOf("after"));
+  await until("a snapshot after the stop", () => snaps().length > n && snaps().at(-1).running === false);
+  assert(snaps().at(-1).snapshot.state.cycle > first, "the snapshot is the stop's");
+
+  // a seek from the panel lands on a line of the program too, or in code that has none
+  const goto = stops().length;
+  relay.message({ type: "seek", cycle: first });
+  await until("the goto stop", () => stops().length > goto);
+  assertEqual((await top()).line, lineOf("first"), "back at the first line");
+  await req("disconnect");
+  assertEqual(posted.at(-1).type, "ended");
+});
+
 // ---------------------------------------------------------------- the Mega Drive's windows
 
 /** Stubs for a playground window: every selector finds one element of its own (ids are unique). */

@@ -1,0 +1,32 @@
+// Calls, a loop that waits and a handler, for the debugger tests. `scale` is in calls_lib.ghoul.
+use "calls_lib.ghoul"
+cartridge { prg_roms: 1, chr_roms: 0 }
+
+let frames: u8
+let total: u8
+
+interrupt nmi @ $FFFA {
+    frames += 1                         // @handler
+}
+
+fn add(n: u8) -> u8 {
+    total += n                          // @add
+    return scale(total)                 // @tail
+}
+
+fn main() {
+    *JOY2 = 0x40                        // @first
+    let stale = *PPUSTATUS
+    while *PPUSTATUS & 0x80 == 0 {}     // @warm1
+    while *PPUSTATUS & 0x80 == 0 {}
+    *PPUCTRL = 0x80
+    total = 1                           // @one
+    total = add(2)                      // @call
+    total += 1                          // @after
+    asm { LDX #1 }                      // @asm
+    while true {
+        let now = frames                // @loop
+        while frames == now {}          // @wait
+        total += 1                      // @next
+    }
+}

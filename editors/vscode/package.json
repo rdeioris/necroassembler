@@ -1,7 +1,7 @@
 {
   "name": "necroassembler",
   "displayName": "necroassembler",
-  "description": "Build, check and look up necroassembler sources for retro consoles and computers (6502, 65816, SPC700, Z80, Game Boy, 68000, ARM, MIPS, PowerPC, SH-2, 8086), with the assembler built in",
+  "description": "Build, check, debug and look up necroassembler sources and Ghoul programs for retro consoles and computers (6502, 65816, SPC700, Z80, Game Boy, 68000, ARM, MIPS, PowerPC, SH-2, 8086), with the assembler built in",
   "version": "0.2.0",
   "publisher": "rdeioris",
   "license": "MIT",
@@ -20,6 +20,7 @@
     "Programming Languages"
   ],
   "keywords": [
+    "ghoul",
     "assembly",
     "asm",
     "6502",
@@ -49,6 +50,7 @@
     "onLanguage:necro-mips",
     "onLanguage:necro-ppc",
     "onLanguage:necro-sh2",
+    "onLanguage:necro-ghoul",
     "onDebugResolve:necro",
     "onDebugDynamicConfigurations:necro"
   ],
@@ -72,7 +74,7 @@
         "necro.target": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The necroassembler target (`nes`, `amiga`, `gba`…; `necro --targets` lists them). When empty it comes from the file name (`game.nes.s`), or from the language.",
+          "markdownDescription": "The necroassembler target (`nes`, `amiga`, `gba`…; `necro --targets` lists them). When empty it comes from the file name (`game.nes.s`, `game.nes.ghoul`), or, in assembly, from the language.",
           "scope": "resource"
         },
         "necro.mainFile": {
@@ -186,6 +188,18 @@
         "title": "Show the Machine",
         "category": "necroassembler",
         "icon": "$(circuit-board)"
+      },
+      {
+        "command": "necro.showAssembly",
+        "title": "Show the Generated Assembly",
+        "category": "necroassembler",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "necro.stepInstruction",
+        "title": "Step One Instruction",
+        "category": "necroassembler",
+        "icon": "$(debug-step-into)"
       }
     ],
     "menus": {
@@ -206,6 +220,11 @@
           "command": "necro.run",
           "when": "editorLangId =~ /^necro-/",
           "group": "navigation@2"
+        },
+        {
+          "command": "necro.showAssembly",
+          "when": "editorLangId == necro-ghoul",
+          "group": "navigation@3"
         }
       ],
       "commandPalette": [
@@ -224,6 +243,14 @@
         {
           "command": "necro.showMachine",
           "when": "inDebugMode && debugType == necro"
+        },
+        {
+          "command": "necro.showAssembly",
+          "when": "editorLangId == necro-ghoul"
+        },
+        {
+          "command": "necro.stepInstruction",
+          "when": "inDebugMode && debugType == necro"
         }
       ]
     },
@@ -233,6 +260,12 @@
         "key": "ctrl+f5",
         "mac": "cmd+f5",
         "when": "editorLangId =~ /^necro-/"
+      },
+      {
+        "command": "necro.stepInstruction",
+        "key": "ctrl+f11",
+        "mac": "cmd+f11",
+        "when": "inDebugMode && debugType == necro"
       }
     ],
     "taskDefinitions": [
@@ -434,6 +467,17 @@
           "*.saturn.inc"
         ],
         "configuration": "./language-configuration/sh2.json"
+      },
+      {
+        "id": "necro-ghoul",
+        "aliases": [
+          "Ghoul",
+          "necro-ghoul"
+        ],
+        "extensions": [
+          ".ghoul"
+        ],
+        "configuration": "./language-configuration/ghoul.json"
       }
     ],
     "grammars": [
@@ -491,6 +535,11 @@
         "language": "necro-sh2",
         "scopeName": "source.necro.sh2",
         "path": "./syntaxes/sh2.tmLanguage.json"
+      },
+      {
+        "language": "necro-ghoul",
+        "scopeName": "source.necro.ghoul",
+        "path": "./syntaxes/ghoul.tmLanguage.json"
       }
     ],
     "debuggers": [
@@ -607,7 +656,8 @@
           "necro-arm",
           "necro-mips",
           "necro-ppc",
-          "necro-sh2"
+          "necro-sh2",
+          "necro-ghoul"
         ]
       }
     ],
@@ -644,6 +694,9 @@
       },
       {
         "language": "necro-sh2"
+      },
+      {
+        "language": "necro-ghoul"
       }
     ]
   },

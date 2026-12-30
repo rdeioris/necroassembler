@@ -4,7 +4,9 @@
 // are in place before the program runs.
 
 const THREAD = 1;
-const COMMANDS = new Set(["initialize", "launch", "configurationDone", "setBreakpoints", "setExceptionBreakpoints", "threads", "stackTrace", "scopes", "variables", "continue", "pause", "next", "stepIn", "stepOut", "stepBack", "reverseContinue", "readMemory", "evaluate", "disconnect", "terminate"]);
+/** The sourceReference of the assembly a Ghoul program was compiled to, which is in no file. */
+const ASSEMBLY = 1;
+const COMMANDS = new Set(["initialize", "launch", "configurationDone", "setBreakpoints", "setExceptionBreakpoints", "threads", "stackTrace", "scopes", "variables", "continue", "pause", "next", "stepIn", "stepOut", "stepBack", "reverseContinue", "readMemory", "evaluate", "source", "disconnect", "terminate"]);
 
 export class Adapter {
   /** `description`: the machine's, known before launch (the Breakpoints view's filters); `error`:
@@ -39,8 +41,8 @@ export class Adapter {
   }
 
   // runs an engine call that may stop the program; a failure is reported as an exception stop
-  _go(method) {
-    Promise.resolve().then(() => this.client.call(method)).catch((e) => {
+  _go(method, params) {
+    Promise.resolve().then(() => this.client.call(method, params)).catch((e) => {
       if (this.closed) return;
       const text = String(e && e.message ? e.message : e);
       this._event("output", { category: "stderr", output: text + "\n" });
@@ -70,6 +72,7 @@ export class Adapter {
     return {
       supportsConfigurationDoneRequest: true,
       supportsStepBack: true,
+      supportsSteppingGranularity: true,
       supportsReadMemoryRequest: true,
       supportsEvaluateForHovers: true,
       supportsExceptionFilterOptions: true,
@@ -129,11 +132,17 @@ export class Adapter {
         name: f.name,
         line: f.line || 0,
         column: f.line ? 1 : 0,
-        ...(f.file ? { source: { path: f.file, name: f.file.split(/[\\/]/).pop() } } : { presentationHint: "subtle" }),
+        ...(f.file ? { source: { path: f.file, name: f.file.split(/[\\/]/).pop(), ...(f.generated ? { sourceReference: ASSEMBLY } : {}) } } : { presentationHint: "subtle" }),
         instructionPointerReference: (f.pc >>> 0).toString(16).toUpperCase().padStart(8, "0"),
       })),
       totalFrames: frames.length,
     };
+  }
+
+  async _source({ sourceReference }) {
+    const asm = sourceReference === ASSEMBLY ? await this.client.call("assembly") : null;
+    if (!asm) throw new Error("no such source");
+    return { content: asm.text, mimeType: "text/x-asm" };
   }
 
   async _scopes() {
@@ -148,8 +157,9 @@ export class Adapter {
 
   async _continue(_a, ctx) { ctx.after = () => this._go("continue"); return { allThreadsContinued: true }; }
   async _pause() { await this.client.call("pause"); }
-  async _next(_a, ctx) { ctx.after = () => this._go("next"); }
-  async _stepIn(_a, ctx) { ctx.after = () => this._go("stepIn"); }
+  // the granularity matters in a Ghoul program: "instruction", or by line
+  async _next({ granularity }, ctx) { ctx.after = () => this._go("next", { granularity }); }
+  async _stepIn({ granularity }, ctx) { ctx.after = () => this._go("stepIn", { granularity }); }
   async _stepOut(_a, ctx) { ctx.after = () => this._go("stepOut"); }
   async _stepBack(_a, ctx) { ctx.after = () => this._go("stepBack"); }
   async _reverseContinue(_a, ctx) { ctx.after = () => this._go("reverseContinue"); }

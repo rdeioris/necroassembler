@@ -6,11 +6,13 @@
 //
 // Needs the WASM build (sh tools/build-web.sh).
 
-import { readFileSync } from "node:fs";
+import { readFileSync, } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { SCOPES, language, tokenize, cpuFor } from "../../web/tools/highlight.js";
+import { SCOPES, language, ghoulLanguage, tokenize, cpuFor } from "../../web/tools/highlight.js";
+import { STARTERS } from "../../web/ghoul.js";
+import { examples as exampleFiles } from "../web/examples.mjs";
 import { necro } from "../web/harness.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -43,11 +45,18 @@ const sources = Object.entries(examples);
 const tests = readFileSync(join(root, "tools", "web", "tests", "highlight.test.mjs"), "utf8");
 for (const m of tests.matchAll(/\["(\w+)", "(\w+)", "((?:[^"\\]|\\.)*)", "/g)) sources.push([m[1], JSON.parse(`"${m[3]}"`)]);
 
+// Ghoul's: the starter programs and examples
+const ghoul = Object.entries(STARTERS);
+for (const e of exampleFiles().filter((x) => x.language === "ghoul")) ghoul.push([e.target, readFileSync(join(root, "examples", e.path), "utf8").replace(/\r\n/g, "\n")]);
+for (const s of sources) s.push(false);
+for (const [target, src] of ghoul) sources.push([target, src, true]);
+
 let bad = 0, total = 0;
-for (const [target, src] of sources) {
+for (const [target, src, isGhoul] of sources) {
   const cpu = cpuFor(target);
-  const lang = language(cpu, { mnemonics: necro.mnemonics(target), symbols: necro.symbols(target) });
-  const grammar = await registry.loadGrammar(`source.necro.${cpu}`);
+  const asm = language(cpu, { mnemonics: necro.mnemonics(target), symbols: necro.symbols(target) });
+  const lang = isGhoul ? ghoulLanguage(asm) : asm;
+  const grammar = await registry.loadGrammar(`source.necro.${isGhoul ? "ghoul" : cpu}`);
   let stack = vsctm.INITIAL, state = {};
   for (const line of src.split("\n")) {
     total++;

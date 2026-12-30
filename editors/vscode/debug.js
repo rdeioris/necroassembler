@@ -44,7 +44,7 @@ function activate(context, ext) {
       }
       const plan = ext.buildPlan(document);
       if (!plan.target && !config.target) {
-        vscode.window.showErrorMessage(`necroassembler: no target for ${config.program} (name it game.<target>.s or set necro.target)`);
+        vscode.window.showErrorMessage(`necroassembler: no target for ${config.program} (${ext.targetHint(config.program)})`);
         return undefined;
       }
       config.target = config.target || plan.target;
@@ -103,6 +103,11 @@ function activate(context, ext) {
     }
   }
   context.subscriptions.push(vscode.commands.registerCommand("necro.showMachine", () => showMachine()));
+  // a Ghoul program steps by its lines: this is one instruction of what a line became
+  context.subscriptions.push(vscode.commands.registerCommand("necro.stepInstruction", () => {
+    const session = vscode.debug.activeDebugSession;
+    if (session?.type === "necro") return session.customRequest("stepIn", { threadId: 1, granularity: "instruction" });
+  }));
 
   context.subscriptions.push(vscode.debug.registerDebugAdapterDescriptorFactory("necro", {
     async createDebugAdapterDescriptor(session) {
@@ -159,10 +164,12 @@ function activate(context, ext) {
     status.text = `$(debug) cycle ${fmt(s.cycle)} · frame ${s.frame} · line ${s.line} · ${s.delta < 0 ? "-" : "+"}${fmt(Math.abs(s.delta))}`;
     status.tooltip = "necro-vm: the cycle, video frame and scanline at the cursor, and the cycles since the last stop";
     status.show();
+    if (ext.isGhoul(e.session.configuration.program || "")) ext.assemblyAt(e.session.configuration.program, s.asmLine);
   }));
   context.subscriptions.push(vscode.debug.onDidTerminateDebugSession((s) => {
     if (s.type !== "necro") return;
     status.hide();
+    if (ext.isGhoul(s.configuration.program || "")) ext.assemblyAt(null);
     endSession(s.id);
   }));
 

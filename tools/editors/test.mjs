@@ -83,4 +83,72 @@ test("vscode: lines get their address, bytes and cycles, and selections add up",
   assertEqual(ri.get(bx).bytes.length, 2);
 });
 
+const GHOUL = join(root, "tools", "editors", "fixtures", "calls.nes.ghoul");
+const ghoulSource = readFileSync(GHOUL, "utf8").replace(/\r\n/g, "\n");
+const lineOf = (marker) => ghoulSource.split("\n").findIndex((l) => l.endsWith("@" + marker)) + 1;
+
+test("vscode: a Ghoul program builds with the files it uses, its assembly beside it", () => {
+  const r = core.assemble(ghoulSource, "nes", GHOUL);
+  assert(r.ok, JSON.stringify(r.problems));
+  assertEqual(r.asmName, GHOUL + ".s");
+  assert(r.asm.includes("LDA"), "the assembly");
+  assertEqual(core.assemblyLanguage("nes"), "necro-6502");
+  assertEqual(core.assemblyLanguage("amiga"), "necro-68000");
+});
+
+test("vscode: a Ghoul program's target comes from its name or the setting, never from the language", () => {
+  assertEqual(core.targetFor("/w/game.nes.ghoul", core.GHOUL), "nes");
+  assertEqual(core.targetFor("/w/game.ghoul", core.GHOUL), null);
+  assertEqual(core.targetFor("/w/game.ghoul", core.GHOUL, "amiga"), "amiga");
+  assertEqual(core.outputFor(join("w", "game.nes.ghoul"), "nes"), join("w", "game.nes"));
+});
+
+test("vscode: Ghoul's errors are at their lines, those of an asm block and of a used file included", () => {
+  const problem = (src, options) => {
+    const r = core.assemble(src, "nes", join("w", "game.nes.ghoul"), options);
+    assertEqual(r.ok, false);
+    const { severity, file, line, column, message } = r.problems[0];
+    return { severity, file, line, column, message };
+  };
+  const main = join("w", "game.nes.ghoul");
+  assertEqual(problem("fn main() {\n    let x: u8 = nothing\n    while true {}\n}\n"),
+    { severity: "error", file: main, line: 2, column: 17, message: "unknown name 'nothing'" });
+  const asm = problem("fn main() {\n    asm {\n        LDA #$1234\n    }\n    while true {}\n}\n");
+  assertEqual([asm.file, asm.line], [main, 3]);
+  const lib = join("w", "lib.ghoul");
+  const used = problem('use "lib.ghoul"\nfn main() { while true {} }\n', { read: core.reader({ open: (p) => (p === lib ? "fn f() {\n    bad()\n}\n" : null) }) });
+  assertEqual([used.file, used.line, used.message], [lib, 2, "unknown name 'bad'"]);
+  const psx = core.assemble("fn main() { while true {} }\n", "psx", main);
+  assertEqual(psx.ok, false);
+  assert(psx.problems[0].message.includes("psx"), psx.problems[0].message);
+});
+
+test("vscode: necro.defines are a Ghoul program's constants", () => {
+  const src = "let x: u8\nfn main() {\n    x = SPEED\n    while true {}\n}\n";
+  assertEqual(core.assemble(src, "nes", "/w/a.nes.ghoul").ok, false);
+  assert(core.assemble(src, "nes", "/w/a.nes.ghoul", { defines: { SPEED: 7 } }).ok);
+});
+
+test("vscode: a Ghoul line has the address of its first instruction, all its bytes and its cycles", () => {
+  const r = core.assemble(ghoulSource, "nes", GHOUL);
+  const info = core.lineInfo(r, "nes", GHOUL, () => ghoulSource);
+  const one = info.get(lineOf("one"));
+  assertEqual(Array.from(one.bytes).slice(0, 2), [0xA9, 0x01], "LDA #1");
+  assertEqual(one.bytes.length, 5);
+  assertEqual(one.cycles, "6", "LDA #1 and STA total");
+  assertEqual(info.has(1), false);
+  const lib = join(dirname(GHOUL), "calls_lib.ghoul");
+  assert(core.lineInfo(r, "nes", lib, () => "").size > 0, "a used file's lines too");
+});
+
+test("vscode: hover help tells a Ghoul program's registers and asm from its own words", () => {
+  const src = "fn main() {\n    *PPUCTRL = 0x80\n    let and = 1 as u8\n    asm { AND #1 }\n    asm {\n        STA PPUMASK\n    }\n}\n";
+  const type = (line, word) => core.ghoulTokenAt(src, "nes", line, src.split("\n")[line].indexOf(word));
+  assertEqual(type(1, "PPUCTRL"), "hardware");
+  assertEqual(type(2, "and"), "ident");
+  assertEqual(type(3, "AND"), "mnemonic");
+  assertEqual(type(5, "STA"), "mnemonic");
+  assertEqual(type(5, "PPUMASK"), "hardware");
+});
+
 process.exit((await runTests()) ? 1 : 0);

@@ -639,7 +639,7 @@ test("engine: an Amiga listing reaches the machine and the line map with the add
   const first = loaded.find((e) => e.length);
   assertEqual(raw.address, 0, "the assembler lists the hunk from 0");
   assert(first.address >= 0x400, `loaded at the hunk's runtime address: ${first.address.toString(16)}`);
-  assertEqual(s.code.get(String(program).replace(/\\/g, "/").toLowerCase()).get(first.line).address, first.address, "the line map");
+  assertEqual(s.code.get(String(program).replace(/\\/g, "/").toLowerCase()).get(first.line)[0].address, first.address, "the line map");
 });
 
 // ---------------------------------------------------------------- the Mega Drive
@@ -1268,6 +1268,168 @@ test("adapter (Master System): launch with options, a banked breakpoint, scopes,
   let err = "";
   try { await gg.req("launch", { program: SMS_FIXTURE, model: "gg", video: "pal" }); } catch (e) { err = e.message; }
   assertEqual(err, "launch: launch: the Game Gear has no PAL model: its timing is NTSC's everywhere (video: ntsc)");
+});
+
+// ---------------------------------------------------------------- Ghoul
+
+/** An engine stopped at the entry of a Ghoul fixture, and the line each marker is on. */
+async function ghoul(target) {
+  const file = join(here, "fixtures", `calls.${target}.ghoul`), lib = join(here, "fixtures", "calls_lib.ghoul");
+  const linesOf = (f) => readFileSync(f, "utf8").split(/\r?\n/);
+  const line = (marker) => [file, lib].map((f) => linesOf(f).findIndex((l) => l.endsWith("@" + marker)) + 1).find((n) => n > 0);
+  const e = engine();
+  await e.s.launch({ program: file, stopOnEntry: true });
+  const place = () => { const f = e.top(); return [f.file === lib ? "lib" : f.file === file ? "main" : f.file, f.line]; };
+  const to = async (marker, f = file) => { e.s.setBreakpoints({ file: f, lines: [line(marker)] }); await e.s.continue(); e.s.setBreakpoints({ file: f, lines: [] }); };
+  return { ...e, file, lib, line, place, to };
+}
+const TARGETS = ["nes", "genesis"];
+
+test("ghoul: the entry stop is the program's first line, and stepping back shows the assembly before it", async () => {
+  for (const target of TARGETS) {
+    const { s, stops, place, line, file, top } = await ghoul(target);
+    assertEqual(stops().map((x) => x.reason), ["entry"]);
+    assertEqual(place(), ["main", line("first")], target);
+    s.stepBack();
+    const f = top();
+    if (target === "nes") {
+      assertEqual([f.generated, f.file], [true, file + ".s"], "the code before main is in the assembly only");
+      const { name, text } = s.assembly();
+      assertEqual(name, f.file);
+      assert(text.split("\n")[f.line - 1].trim().toUpperCase().startsWith(f.text.slice(0, 3)), `${f.text}: ${text.split("\n")[f.line - 1]}`);
+    }
+  }
+});
+
+test("ghoul: breakpoints go by the source's lines, a used file's too, and move down to code", async () => {
+  for (const target of TARGETS) {
+    const { s, place, line, lib, file, stops } = await ghoul(target);
+    assertEqual(s.setBreakpoints({ file, lines: [line("call") - 0, 3, 9999] }).map((b) => [b.line, b.verified]),
+      [[line("call"), true], [line("handler"), true], [9999, false]], target);
+    s.setBreakpoints({ file, lines: [] });
+    s.setBreakpoints({ file: lib, lines: [line("twice")] });
+    await s.continue();
+    assertEqual(place(), ["lib", line("twice")], target);
+    assertEqual(stops().at(-1).reason, "breakpoint");
+  }
+});
+
+test("ghoul: Step Over goes to the next line, over calls; Step Into goes into them", async () => {
+  for (const target of TARGETS) {
+    const { s, place, line, to } = await ghoul(target);
+    await to("call");
+    assertEqual(place(), ["main", line("call")], target);
+    await s.next();
+    assertEqual(place(), ["main", line("after")], `${target}: over the call`);
+    await to("wait");
+    const b = await ghoul(target);
+    await b.to("call");
+    await b.s.stepIn();
+    assert(b.place()[1] < b.line("call"), `${target}: into the call, not at ${b.place()}`);
+    await b.s.stepOut();
+    assertEqual(b.place(), ["main", b.line("call")], `${target}: out to the rest of the line`);
+    await b.s.next();
+    assertEqual(b.place(), ["main", b.line("after")], `${target}: and on`);
+  }
+});
+
+test("ghoul: Step Over runs over a call at the end of a function, and a function's own return", async () => {
+  const { s, place, line, to } = await ghoul("nes");
+  await to("tail");
+  assertEqual(place(), ["main", line("tail")]);
+  await s.next();
+  assertEqual(place(), ["main", line("call")], "scale is run through, back where add was called");
+});
+
+test("ghoul: Step Over runs over a function that calls itself", async () => {
+  const { s, place, line, to } = await ghoul("genesis");
+  await to("again");
+  const sp = JSON.parse(s.d.state()).cpu.a[7];
+  await s.next();
+  assertEqual(place(), ["main", line("added")]);
+  assertEqual(JSON.parse(s.d.state()).cpu.a[7], sp, "in the same call");
+});
+
+test("ghoul: Step Over on a line that waits runs until it is over, handlers and all", async () => {
+  for (const target of TARGETS) {
+    const { s, place, line, to } = await ghoul(target);
+    await to("loop");
+    await s.next();
+    assertEqual(place(), ["main", line("wait")], target);
+    await s.next();
+    assertEqual(place(), ["main", line("next")], `${target}: not in the handler`);
+  }
+});
+
+test("ghoul: a breakpoint in what a line calls stops Step Over, and Pause ends it", async () => {
+  const { s, place, line, lib, to, stops } = await ghoul("nes");
+  await to("call");
+  s.setBreakpoints({ file: lib, lines: [line("twice")] });
+  await s.next();
+  assertEqual(place(), ["lib", line("twice")]);
+  assertEqual(stops().at(-1).reason, "breakpoint");
+  const b = await ghoul("nes");
+  await b.to("loop");
+  b.s.d.set_breakpoints([]);
+  await b.s.next();
+  const step = b.s.d.step_line.bind(b.s.d);
+  b.s.d.step_line = (f, l) => step(f, l, 10); // so short that the wait takes many
+  const over = b.s.next();
+  setTimeout(() => b.s.pause(), 5);
+  await over;
+  assertEqual(b.stops().at(-1).reason, "pause");
+  assertEqual(b.place(), ["main", b.line("wait")]);
+});
+
+test("ghoul: a step of one instruction stays on the line, and the status has the assembly's line", async () => {
+  const { s, place, line, to } = await ghoul("nes");
+  await to("one");
+  const before = s.status().asmLine, asm = s.assembly().text.split("\n");
+  assert(/LDA\s+#/.test(asm[before - 1]), asm[before - 1]);
+  await s.stepIn({ granularity: "instruction" });
+  assertEqual(place(), ["main", line("one")]);
+  assert(/STA\s+total/.test(asm[s.status().asmLine - 1]), asm[s.status().asmLine - 1]);
+});
+
+test("ghoul: over the protocol, code of no line has its source, and next takes a granularity", async () => {
+  const { local } = await import(dap("client.mjs"));
+  const { Adapter } = await import(dap("adapter.mjs"));
+  const listeners = [];
+  const s = new Session({ necro: host.necro, prepare: host.prepare, emit: (event, body) => listeners.forEach((f) => f(event, body)) });
+  const sent = [], waiting = [];
+  const adapter = new Adapter({ client: local(s, listeners), send: (m) => { sent.push(m); waiting.splice(0).forEach((f) => f()); } });
+  const until = async (f) => { while (!sent.some(f)) await new Promise((r) => waiting.push(r)); return sent.find(f); };
+  let seq = 0;
+  const ask = async (command, args = {}) => { const n = ++seq; adapter.handle({ seq: n, type: "request", command, arguments: args }); return until((m) => m.type === "response" && m.request_seq === n); };
+  const stop = () => { const n = sent.filter((m) => m.event === "stopped").length; return () => until(() => sent.filter((m) => m.event === "stopped").length > n); };
+  assertEqual((await ask("initialize")).body.supportsSteppingGranularity, true);
+  const entry = stop();
+  const launched = ask("launch", { program: join(here, "fixtures", "calls.nes.ghoul") });
+  await ask("configurationDone");
+  assert((await launched).success);
+  await entry();
+  const top = async () => (await ask("stackTrace")).body.stackFrames[0];
+  const go = async (command, args) => { const next = stop(); await ask(command, { threadId: 1, ...args }); await next(); return top(); };
+  const first = await top();
+  assertEqual([first.source.name, first.source.sourceReference], ["calls.nes.ghoul", undefined]);
+  const at1 = await go("next", { granularity: "instruction" });
+  const at2 = await go("next", {});
+  assert(at1.line === first.line && at2.line > first.line, `${first.line} ${at1.line} ${at2.line}`);
+  await go("stepBack");
+  for (let i = 0; i < 6 && !(await top()).source.sourceReference; i++) await go("stepBack");
+  const before = await top();
+  assertEqual([before.source.name, before.source.sourceReference], ["calls.nes.ghoul.s", 1]);
+  assert((await ask("source", { sourceReference: 1 })).body.content.includes("main:"));
+  assertEqual((await ask("source", { sourceReference: 2 })).success, false);
+});
+
+test("ghoul: a program that doesn't compile fails the launch at its line", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "necro-"));
+  const file = join(dir, "bad.nes.ghoul");
+  writeFileSync(file, "fn main() {\n    nothing()\n    while true {}\n}\n");
+  let msg = "";
+  try { await engine().s.launch({ program: file }); } catch (e) { msg = e.message; }
+  assertEqual(msg, `launch: ${file} does not compile: ${file}:2: unknown name 'nothing'`);
 });
 
 const failed = await runTests();

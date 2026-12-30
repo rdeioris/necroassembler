@@ -19,12 +19,12 @@ export function prepare(args) {
   if (!args.program) throw new Error("launch: no program (the source file to assemble)");
   const program = resolve(args.program);
   const target = core.targetFor(program, args.languageId || "necro-mips", args.target || "");
-  if (!target) throw new Error(`launch: no target for ${program} (name it game.psx.s or set "target")`);
+  if (!target) throw new Error(`launch: no target for ${program} (name it game.${core.isGhoul(program) ? "nes.ghoul" : "psx.s"} or set "target")`);
   const read = core.reader({ includePaths: (args.includePaths || []).map((p) => resolve(dirname(program), p)) });
   const r = core.assemble(readFileSync(program, "utf8"), target, program, { read, defines: args.defines || {} });
   if (!r.ok) {
     const first = r.problems.find((p) => p.severity === "error") || r.problems[0];
-    throw new Error(`launch: ${program} does not assemble: ${first.file || program}:${first.line}: ${first.message}`);
+    throw new Error(`launch: ${program} does not ${core.isGhoul(program) ? "compile" : "assemble"}: ${first.file || program}:${first.line}: ${first.message}`);
   }
   let bios;
   if (args.bios) {
@@ -39,5 +39,7 @@ export function prepare(args) {
     if (!existsSync(file)) throw new Error(`launch: no ${key} ROM at ${file}`);
     (roms ??= {})[key] = new Uint8Array(readFileSync(file));
   }
-  return { target, exe: r.bytes, listing: r.listing, symbols: r.symbols, bios, roms };
+  // a Ghoul program's lines are the listing's origins, `asm` being the listing's `name`
+  const generated = r.asm === undefined ? null : { name: r.asmName, asm: r.asm };
+  return { target, exe: r.bytes, listing: r.listing, symbols: r.symbols, bios, roms, generated };
 }

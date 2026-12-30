@@ -14,8 +14,10 @@
 import { padInput, heldNames, bit, portsOf, heldOf } from "./pad.js";
 import { rangeOf, playRange, audioOf } from "./audio.js";
 import { EVENTS_MAX } from "./timeline-view.js";
+import { originRuns, originAt } from "./origins.js";
 
 export { EVENTS_MAX, colourOf } from "./timeline-view.js";
+export { originRuns } from "./origins.js";
 
 /** Machine cycles per animation frame while running: about 15 ms of PlayStation time (33.87 MHz),
  * 65 ms of Mega Drive time (the 68000's 7.67 MHz). A description's `runChunk` replaces it. */
@@ -53,31 +55,6 @@ export function lineBreakOf({ address, offset }, desc) {
   const d = desc && typeof desc === "object" ? desc : { lineBreak: desc };
   const rom = d.lineBreak === "rom" && !(d.lineBreakRomBelow !== undefined && address >>> 0 >= d.lineBreakRomBelow);
   return rom ? "rom:" + hex6(offset) : "pc:" + hex8(address);
-}
-
-/** Whether a line of assembly is data, or something for the assembler, and not an instruction. */
-const isData = (text) => /^\s*(?:[\w.$@]+:+\s*)?(?:\.\w|(?:d[cs]|dcb)\.|incbin\b)/i.test(text);
-
-/** For a program generated from another source (`.srcline`): line of `file` -> where each separate run
- * of its code starts, as the listing's entries. `asm` is the generated source, the listing's main.s;
- * a line that gave only data has no code. */
-export function originRuns(listing, file, asm) {
-  const text = asm.split("\n"), m = new Map();
-  let last = null; // the entry before, when it is code of `file`
-  for (const e of listing || []) {
-    if (!(e.length > 0)) continue;
-    const code = e.originFile === file && !isData(text[e.line - 1] ?? "");
-    const goesOn = code && last?.originLine === e.originLine && last.section === e.section && last.address + last.length === e.address;
-    if (code && !goesOn) m.set(e.originLine, [...(m.get(e.originLine) ?? []), e]);
-    last = code ? e : null;
-  }
-  return m;
-}
-
-/** The origin `{ file, line }` of line `line` of the generated main.s in a state, or null. */
-export function originAt(s, line) {
-  const o = s?.origins?.find((x) => x.file === "main.s" && x.line === line);
-  return o ? { file: o.originFile, line: o.originLine } : null;
 }
 
 /** The tints of main.s ([[line, class]], `desc.sourceLines`) moved to the lines of `file` they come

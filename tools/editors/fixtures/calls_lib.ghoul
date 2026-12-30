@@ -1,0 +1,5 @@
+// Read by the calls.*.ghoul fixtures.
+fn scale(n: u8) -> u8 {
+    let twice = n * 2                   // @twice
+    return twice + 1                    // @scaled
+}
