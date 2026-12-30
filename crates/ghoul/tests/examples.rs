@@ -25,7 +25,8 @@ use necro_vm::nes::Nes;
 use necro_vm::{fnv64, Machine, Trace, FNV_START};
 use necroassembler::Output;
 
-const GAMES: [&str; 6] = ["bricks.nes", "hurdles.c64", "lander.amiga", "rocks.atari2600", "snake.apple2", "stars.genesis"];
+const GAMES: [&str; 6] =
+    ["bricks.nes", "hurdles.c64", "lander.amiga", "rocks.atari2600", "snake.apple2", "stars.genesis"];
 
 /// Builds an example for the machine its name ends in; none has a warning.
 fn game(name: &str) -> Output {

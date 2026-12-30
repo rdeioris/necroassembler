@@ -1,0 +1,742 @@
+# Ghoul
+
+Ghoul is a small language for writing games close to the metal. It has typed variables, structs, functions,
+loops and interrupt handlers, and it writes to the hardware's registers directly. Its compiler produces
+necroassembler source, which the assembler turns into a ROM or a program.
+
+There is no magic in it. A line of source does what it says and nothing else, and the little that the compiler
+adds by itself is [listed below](#what-the-compiler-adds).
+
+| `-t` | Machine | CPU |
+|---|---|---|
+| `genesis` | Mega Drive / Genesis | 68000 |
+| `amiga` | Amiga 500 | 68000 |
+| `nes` | NES | 6502 |
+| `c64` | Commodore 64 | 6502 |
+| `atari2600` | Atari 2600 | 6502 |
+| `apple2` | Apple II+ | 6502 |
+
+This whole program, for the NES, turns the screen blue and counts frames:
+
+```ghoul nes
+cartridge { prg_roms: 1, chr_roms: 1 }
+
+let frames: u8
+
+interrupt nmi @ $FFFA { frames += 1 }   // sixty times a second
+
+fn main() {
+    *JOY2 = 0x40                        // no interrupts from the sound chip
+    let stale = *PPUSTATUS              // the vblank flag may be set at power-on
+    for i in 0..2 {                     // the PPU takes two frames to be ready
+        while *PPUSTATUS & 0x80 == 0 {}
+    }
+    *PPUADDR = 0x3F                     // colour 0 is at $3F00 in the PPU's memory
+    *PPUADDR = 0x00
+    *PPUDATA = 0x12
+    *PPUCTRL = 0x80                     // the PPU raises an NMI at each vblank
+    while true {}
+}
+```
+
+```sh
+necro -t nes -o blue.nes blue.nes.ghoul
+```
+
+[examples/ghoul](../examples/ghoul) has a small game for each machine.
+
+- [Building](#building)
+- [Values and types](#values-and-types)
+- [Variables and constants](#variables-and-constants)
+- [Expressions](#expressions)
+- [Control flow](#control-flow)
+- [Functions](#functions)
+- [Structs, arrays and pointers](#structs-arrays-and-pointers)
+- [Hardware registers](#hardware-registers)
+- [Placing things in memory](#placing-things-in-memory)
+- [Assembly](#assembly)
+- [Interrupts](#interrupts)
+- [Writing fast code](#writing-fast-code)
+- [What the compiler adds](#what-the-compiler-adds)
+- [The machines](#the-machines)
+
+## Building
+
+`necro` compiles a file whose name ends in `.ghoul`, then assembles the result:
+
+```sh
+necro -t genesis -o game.md game.genesis.ghoul
+necro -t genesis --asm game.s -D LEVELS=3 --symbols game.sym --listing game.lst -o game.md game.genesis.ghoul
+```
+
+`--asm` also writes the assembly, with each source line as a comment above its code. `-D` defines a constant. The
+listing shows both the assembly's line and the program's.
+
+The [playground](https://rdeioris.github.io/necroassembler/) builds, runs and debugs Ghoul for these six
+machines: choose Ghoul beside the target. In VS Code, the extension takes the target from the file's name,
+such as `game.nes.ghoul`. It debugs programs by their Ghoul lines on every machine but the Amiga, where it
+only builds them.
+
+A program can be split over files. They share one set of names, and each file is read once:
+
+```
+use "player.ghoul"
+use "level.ghoul"
+```
+
+## Values and types
+
+| Type | |
+|---|---|
+| `u8 u16 u32` | unsigned numbers of 8, 16 and 32 bits |
+| `i8 i16 i32` | signed ones |
+| `bool` | `true` or `false` |
+| `*T` | a pointer to a `T` |
+| `addr` | an address, with no type behind it |
+| `[T; N]` | an array of `N` values |
+| a struct's name | a [struct](#structs-arrays-and-pointers) |
+
+Numbers and addresses are written differently, so that a line shows which one it means. `0x` numbers are data.
+`$` numbers are addresses. One in the place of the other is an error:
+
+```ghoul nes
+const SPEED: u8 = 0x02
+const SCORES: addr = $0700
+const MASK: u8 = 0b1100_0000            // `_` may separate digits
+const LETTER: u8 = 'A'
+```
+
+```ghoul nes
+const SCORES: addr = 0x0700             // error: expected addr, found a number: addresses are written with '$'
+```
+
+A pointer or an `addr` takes 16 bits on the 6502 and 32 on the 68000. Values of several bytes are stored in the
+CPU's own order. `sizeof(T)` and `offsetof(T, field)` are worked out by the compiler.
+
+A statement ends at the end of its line, unless a bracket is open or the line ends in an operator. Comments are
+`//` and `/* */`.
+
+## Variables and constants
+
+`let` declares a variable and `const` a value known when compiling:
+
+```ghoul genesis
+const LIVES: u8 = 3
+const speeds: [i16; 4] = [1, 2, 4, 8]   // constant data stays in the ROM
+
+let lives: u8 = LIVES                   // in RAM, set before `main` starts
+let score: u32                          // in RAM, zero before `main` starts
+
+fn step(level: u16) -> i16 {
+    let speed = speeds[level]           // a local takes its type from the value,
+    let bonus: i16 = 3                  // or gives it: a bare number has none of its own
+    return speed + bonus
+}
+```
+
+Top-level variables live in RAM, and every read or write of one in the source is a read or a write of memory, in
+that order. An interrupt handler, DMA or the Amiga's copper always sees them up to date, with nothing to mark.
+
+Locals can live in the CPU's registers. A local declared without a value holds whatever was there, and reading it
+before giving it one is an error. A constant without a type, `const N = 3`, is a bare number: it takes the type of
+where it is used.
+
+Initial values and constants are numbers, addresses such as `&ball`, other constants, operators, and array and
+struct values, or an [`asm` block](#data-from-files). A call runs on the machine, so it can't be one.
+
+## Expressions
+
+The operators, from the tightest:
+
+| | |
+|---|---|
+| `x[i]` `x.field` `p->field` `f(x)` | |
+| `-x` `~x` `!x` `*p` `&x` | |
+| `as` | changes the type |
+| `*` `/` `%` | |
+| `+` `-` | |
+| `<<` `>>` | |
+| `&` | |
+| `^` | |
+| `\|` | |
+| `==` `!=` `<` `<=` `>` `>=` | |
+| `&&` | stops at the first `false` |
+| `\|\|` | stops at the first `true` |
+
+`&`, `^` and `|` bind more tightly than comparisons, unlike in C, so `pad & 1 == 0` tests the bit.
+
+Both sides of an operator must have the same type. Nothing is widened or changes sign by itself: `as` does it, and
+a line shows where.
+
+```ghoul c64
+let x: u8
+let far: u16
+
+fn move(step: i8) {
+    x += step as u8                     // the same bits, read as unsigned
+    far = x as u16 * 2                  // widened before the multiplication
+}
+```
+
+```ghoul c64
+let x: u8
+let far: u16
+
+fn move() {
+    far = x                             // error: expected u16, found u8: convert it with 'as u16'
+}
+```
+
+Arithmetic wraps at the type's width. Division rounds towards zero, and `>>` keeps the sign of signed values.
+Dividing by zero and shifting by the width or more are errors when the compiler can tell. When it can't, the result
+is not defined.
+
+## Control flow
+
+```ghoul nes
+let table: [u8; 16]
+let total: u8
+
+fn sum() {
+    total = 0
+    for i in 0..16 { total += table[i] }    // 0 to 15
+    for e in table { *e = 0 }               // `e` points to each element in turn
+}
+
+fn find(value: u8) -> u8 {
+    let i: u8 = 0
+    while i < 16 {
+        if table[i] == value { break }
+        else if table[i] == 0xFF { return 0xFF }
+        i += 1
+    }
+    return i
+}
+```
+
+Conditions are `bool`: a number needs a comparison. `for i in a..b` works both bounds out once, stops before `b`,
+and gives `i` their type. With two plain numbers that is the smallest unsigned type that holds the last value, so
+`0..256` counts with a `u8`. `continue` goes on to the next turn.
+
+## Functions
+
+```ghoul amiga
+fn clamp(x1: i16, low: i16, high: i16) -> i16 {
+    if x1 < low { return low }
+    if x1 > high { return high }
+    return x1
+}
+
+fn main() {
+    let column = clamp(400, 0, 319)
+    while true {}
+}
+```
+
+Parameters and results are numbers, `bool`, pointers and `addr`. Structs and arrays are passed by pointer. A
+function may be used above its declaration. One that nothing calls is checked, then left out of the program.
+
+`main` is where the program starts. It has nowhere to return to, so it has no `return` and ends with a `while true`
+that has no `break`.
+
+On the 6502 locals have fixed addresses, so a function can't call itself, directly or through others.
+
+## Structs, arrays and pointers
+
+```ghoul genesis
+struct Ball { x: i16, y: i16, dx: i16, dy: i16 }
+
+let balls: [Ball; 8]
+
+fn move(b: *Ball) {                     // structs are passed by pointer
+    b->x += b->dx                       // `->` goes through a pointer
+    b->y += b->dy
+}
+
+fn start() {
+    balls[0] = Ball { x: 100, y: 60, dx: 2, dy: 1 }
+    balls[1] = balls[0]                 // copies it
+    balls[1].x = 20                     // `.` works on the struct itself
+    let first: *Ball = &balls[0]        // `&` is an address
+    let copy = *first                   // `*` is what is there
+    first->dx = -copy.dx
+}
+
+fn update() { for b in balls { move(b) } }
+```
+
+`.` and `->` are never exchangeable, so a line always shows whether it goes through a pointer. An index is any
+unsigned type, and `p[i]` works on pointers too. A constant index outside its array is an error. When the program
+runs, nothing is checked.
+
+An array or struct value gives every element or field. In the header of an `if`, `while` or `for` it needs
+parentheses around it.
+
+Fields stay in the order written. On the 68000, fields wider than a byte start at even addresses, with padding where
+needed. On the 6502 there is no padding.
+
+## Hardware registers
+
+The chosen machine's registers have the names necroassembler gives them, each a constant pointer of the register's
+width. The name is the address, and `*` reaches the register:
+
+```ghoul genesis
+fn background(colour: u16) {
+    let status = *VDP_CTRL              // reads a word
+    *VDP_CTRL = 0x8700                  // writes one
+}
+```
+
+```ghoul nes
+fn show() {
+    *PPUCTRL |= 0x80                    // error: 'PPUCTRL' can only be written: keep its value in a variable to change part of it
+}
+```
+
+Each read and write through a pointer happens once, in the order written, at its width, or a byte at a time from the
+lowest address where the CPU can't do that width. None is merged or dropped, so `let ignored = *VDP_CTRL` does read
+the port. (On the 6502, the CPU itself reads the address first when it writes with an index.)
+
+Others are declared the same way. A port that takes several widths is declared again at the other one:
+
+```ghoul genesis
+const VDP_COMMAND: *u32 = $C00004       // VDP_CTRL as one long
+
+fn vram(address: u16) {
+    *VDP_COMMAND = 0x40000000 | ((address & 0x3FFF) as u32 << 16) | (address >> 14) as u32
+}
+```
+
+A register that holds an address is a `*addr`: `*COP1LC = &copper`. On the Amiga these names are the registers'
+addresses, while in necroassembler, and so inside `asm`, they are offsets from `CUSTOM`.
+
+[docs/reference](reference) describes the registers of each machine.
+
+## Placing things in memory
+
+The compiler places variables and data where there is room. `@` gives a place instead, and nothing else is put
+there:
+
+```ghoul nes
+cartridge { chr_roms: 1 }
+
+struct Sprite { y: u8, tile: u8, flags: u8, x: u8 }
+
+let sprites: [Sprite; 64] @ $0200       // a whole page, for OAMDMA
+let p: *u8 in zp                        // in zero page (6502 only)
+
+const tiles: [u8; 16] in chr = asm {    // in the NES's tile ROM, which the CPU can't read
+    .db $3C, $7E, $FF, $FF, $FF, $FF, $7E, $3C
+    .fill 8
+}
+```
+
+An `@` variable can be hardware, so each access to it is made whole. Without `@`, a 16-bit variable on the 6502 may
+be changed a byte at a time.
+
+`in` with a register pins a local, a parameter or a result there. This is how hand-written code and Ghoul call each
+other:
+
+```ghoul nes
+let ticks: u8
+
+fn wait(turns: u8 in x) {
+    asm {
+    .loop:
+        INC ticks
+        DEX
+        BNE .loop
+    }
+}
+
+fn pause() { wait(100) }
+```
+
+If the code needs a register that a pinned variable holds, that is an error that names both places.
+
+## Assembly
+
+```ghoul atari2600
+const STEP: u8 = 3
+let tile: u8 = 65
+
+fn next() -> u8 {
+    let result: u8
+    asm {
+        LDA tile
+        CLC
+        ADC #STEP
+        STA result
+    }
+    return result
+}
+```
+
+An `asm` block is necroassembler source, with its own comments and with `$` meaning any hexadecimal number. It uses
+the program's names directly:
+
+- A constant number is its value, so it takes `#`.
+- A top-level variable, constant data, a function or a handler is its address.
+- A local is a memory address on the 6502 and a register on the 68000: `addq.w #1,speed` works.
+
+A block follows the rule of a function call. It may change A, X, Y and the flags on the 6502, and `d0`, `d1`, `a0`,
+`a1` and the flags on the 68000. It must leave the other registers as they were: saving them is up to it, and a
+write to one that the compiler recognises, with no save, is an error.
+
+Labels are local, with a colon (`.loop:`). Registers and mnemonics win over the program's names, so a variable called
+`x` can't be used in a 6502 block.
+
+### Data from files
+
+As the value of a constant, a block gives its bytes. They must fill the type exactly, and the assembler checks that:
+
+```
+const tiles: [u8; 8192] in chr = asm { .tiles "font.png" }
+const level: [u8; 960] = asm { .incbin "level.bin" }
+```
+
+```ghoul apple2
+const title: [u8; 6] = asm { .db "GHOUL", 0 }
+```
+
+## Interrupts
+
+A handler is declared with `interrupt`, and `@` gives the address of its vector:
+
+```ghoul genesis
+let frames: u16
+
+interrupt vblank @ $78 { frames += 1 }
+
+fn wait_frame() {
+    let now = frames
+    while frames == now {}
+}
+```
+
+The compiler saves and restores the registers that the handler and what it calls use, and returns from it with
+`RTE` or `RTI`. The program does the rest: it turns the source on in the video chip, lets the CPU take interrupts,
+acknowledges each one where the machine asks for it, and tells sources apart when they share a vector.
+
+On the cartridge machines the vectors are in ROM, and the compiler writes the handler's address there. On the C64
+and the Amiga they are in RAM, and the program stores it when it is ready, with `*CINV = raster`: a handler's
+name is its address. [Each machine](#the-machines) lists its vectors. Any other address is an error that lists them.
+
+On the 6502, a function can't be used both by a handler and by the code it interrupts, as its locals have fixed
+addresses. That is an error that names both. On the 68000 it is allowed.
+
+### Values that change in several steps
+
+A handler can come between any two instructions. A `u16` on the 6502 takes two writes, so a handler can see it with
+one byte new and the other old. The same goes for two variables that only make sense together, on any CPU. The
+compiler can't tell which code is safe, so it says nothing.
+
+There are two ways around it. One is to keep interrupts out for a moment:
+
+```ghoul c64
+let target: u16
+
+fn aim(at: u16) {
+    asm { SEI }
+    target = at
+    asm { CLI }
+}
+
+interrupt timer @ $0314 {
+    let ignored = *CIAICR               // acknowledges it
+    target += 1
+}
+```
+
+On the 68000 that is `asm { ori.w #$0700,sr }` and `asm { andi.w #$F8FF,sr }`.
+
+An NMI, on the NES, can't be kept out this way. There, write the value first and then a one-byte flag that says it is
+whole. The handler looks at the flag:
+
+```ghoul nes
+let address: u16
+let tile: u8
+let ready: bool                         // set last, once the others are whole
+
+fn put(at: u16, t: u8) {
+    while ready {}                      // the handler hasn't taken the last one yet
+    address = at
+    tile = t
+    ready = true
+}
+
+interrupt nmi @ $FFFA {
+    if ready {
+        *PPUADDR = (address >> 8) as u8
+        *PPUADDR = address as u8
+        *PPUDATA = tile
+        ready = false
+    }
+}
+```
+
+This works because writes to top-level variables happen in the order written.
+
+## Writing fast code
+
+Each use of a top-level variable goes to memory. In a loop, copy it into a local first, and store it back at the end:
+
+```ghoul genesis
+let score: u16
+let points: [u16; 32]
+
+fn slow() { for p in points { score += *p } }       // reads and writes `score` 32 times
+
+fn fast() {
+    let sum = score                                 // in a register
+    for p in points { sum += *p }
+    score = sum
+}
+```
+
+On the 6502:
+
+- `u8` is much cheaper than anything wider, and unsigned comparisons are cheaper than signed ones.
+- `items[i]` with a `u8` index is quick for arrays of bytes up to 256 long. Structs have to work the address out, so
+  several small arrays can beat one array of structs.
+- Pointers are the slowest way to reach a variable. Pass a small number instead where you can.
+- The CPU has no multiplication or division. By a power of two they become shifts; otherwise a routine runs.
+
+The listing shows what each line became. The playground and VS Code show its cycles.
+
+## What the compiler adds
+
+- Before `main`: it sets the stack, turns off the 6502's decimal mode, clears the top-level variables and stores their
+  initial values. In ROM it also writes the reset vector and the others. Those without a handler point at an endless
+  loop.
+- In handlers: saving, restoring and returning, as described above.
+- Routines to multiply, divide and shift, where the CPU has no instruction for it and the program needs one.
+
+That is all. Everything else a machine needs is written in the program, usually at the top of `main`.
+
+## The machines
+
+`cartridge { ... }` sets the header. Each field is the assembler's `.cartridge_` directive of that name. Machines
+without a header reject the block.
+
+Running out of memory is an error that says by how much and lists the largest users.
+
+### Mega Drive
+
+| | |
+|---|---|
+| Program | from `$000200` |
+| Variables | from `$FF0000`; the stack comes down from the top of RAM |
+| Vectors, in ROM | `$64` to `$7C`, levels 1 to 7: `$70` is the hblank, `$78` the vblank |
+
+Before the VDP is touched, consoles with TMSS want `SEGA` written to it. An interrupt has to be let through twice: by
+a VDP register and by the CPU.
+
+```ghoul genesis
+cartridge { title: "MY GAME" }
+
+let frames: u16
+
+interrupt vblank @ $78 { frames += 1 }
+
+fn main() {
+    if *IO_VERSION & 0x0F != 0 { *TMSS = 0x53454741 }   // "SEGA"
+    let status = *VDP_CTRL              // drops a half-written command
+    *VDP_CTRL = 0x8004                  // mode set 1
+    *VDP_CTRL = 0x8F02                  // two bytes on after each write
+    // ... the other VDP registers, the tiles and the colours
+    *VDP_CTRL = 0x8164                  // the display and the vblank interrupt on
+    asm { andi.w #$F8FF,sr }            // the CPU takes interrupts from here
+    while true {
+        let now = frames
+        while frames == now {}
+        // ... the game, once a frame
+    }
+}
+```
+
+### Amiga
+
+| | |
+|---|---|
+| Program | in chip RAM, wherever AmigaOS loads it |
+| Variables | in chip RAM too, with the stack |
+| Vectors, in RAM | `$64` to `$7C`, levels 1 to 7: `$6C` is the vertical blank, the copper and the blitter |
+
+The program takes the machine over: it turns off interrupts and DMA, and enters supervisor mode with a trap. It keeps
+the stack it started with. The Amiga is never given back.
+
+```ghoul amiga
+const LEVEL3: *addr = $6C
+
+let copper: [u32; 2]
+
+fn copper_move(reg: addr, value: u16) -> u32 { return ((reg as u32 & 0x1FE) << 16) | value as u32 }
+
+interrupt vblank @ $6C {
+    *INTREQ = 0x0020                    // acknowledges it
+}
+
+fn main() {
+    *INTENA = 0x7FFF                    // every interrupt and all DMA off
+    *DMACON = 0x7FFF
+    asm {
+        move.l #.super,$80
+        trap #0
+    .super:
+        move.w #$2700,sr
+        move.l usp,a0
+        move.l a0,sp
+    }
+    copper[0] = copper_move(COLOR00, 0x0113)
+    copper[1] = 0xFFFFFFFE              // the end of the list
+    *BPLCON0 = 0x0200                   // no bitplanes
+    *COP1LC = &copper
+    *COPJMP1 = 0
+    *LEVEL3 = vblank
+    *DMACON = 0x8280                    // copper DMA on
+    *INTENA = 0xC020                    // the vertical blank interrupt on
+    asm { andi.w #$F8FF,sr }
+    while true {}
+}
+```
+
+### NES
+
+| | |
+|---|---|
+| Program | from `$C000`, or from `$8000` with `prg_roms: 2` |
+| Tiles | `in chr`, 8 KB for each of `chr_roms` |
+| Variables | zero page, then `$0200` to `$07FF` |
+| Vectors, in ROM | `$FFFA` NMI, `$FFFE` IRQ |
+
+The sound chip's interrupts are turned off, and the PPU is left alone until it has warmed up.
+
+```ghoul nes
+cartridge { prg_roms: 1, chr_roms: 1 }
+
+let frames: u8
+
+interrupt nmi @ $FFFA { frames += 1 }
+
+fn wait_vblank() { while *PPUSTATUS & 0x80 == 0 {} }
+
+fn main() {
+    *JOY2 = 0x40                        // no frame interrupts from the sound chip
+    *DMC_FREQ = 0                       // nor from its samples
+    *PPUCTRL = 0
+    *PPUMASK = 0
+    let stale = *PPUSTATUS              // the flag may be set at power-on: reading clears it
+    wait_vblank()
+    wait_vblank()
+    // ... the palette and the picture, while the display is off
+    *PPUCTRL = 0x80                     // an NMI at each vblank
+    *PPUMASK = 0x1E                     // the display on
+    while true {
+        let now = frames
+        while frames == now {}
+        // ... the game, once a frame
+    }
+}
+```
+
+### Commodore 64
+
+| | |
+|---|---|
+| Program | from `$0801`, with a BASIC line that starts it |
+| Variables | zero page `$02` to `$8F`, then after the program, up to `$9FFF` |
+| Vectors, in RAM | `$0314` (`CINV`) IRQ and `$0318` (`NMINV`) NMI, through the KERNAL; `$FFFE` and `$FFFA` with the KERNAL switched out |
+
+The KERNAL's own interrupt comes from a CIA. Interrupts are masked and the CIAs' turned off before `CINV` is
+replaced. BASIC's zero page is the program's, so it never returns to BASIC.
+
+```ghoul c64
+let frames: u8
+
+interrupt raster @ $0314 {
+    *VICIRQ = 1                         // acknowledges it
+    frames += 1
+}
+
+fn main() {
+    asm { SEI }
+    *CIAICR = 0x7F                      // the CIAs' interrupts off,
+    *CI2ICR = 0x7F
+    let first = *CIAICR                 // and what they hold dropped
+    let second = *CI2ICR
+    *CINV = raster
+    *SCROLY = 0x1B                      // bit 7 is bit 8 of the raster line
+    *RASTER = 250
+    *IRQMSK = 1
+    asm { CLI }
+    while true {
+        let now = frames
+        while frames == now {}
+        // ... the game, once a frame
+    }
+}
+```
+
+### Atari 2600
+
+| | |
+|---|---|
+| Program | `$F000` to `$FFFF` |
+| Variables | `$80` to `$FF`, 128 bytes shared with the stack |
+| Vectors | none: nothing raises an interrupt |
+
+The program draws every line of the picture as the beam goes, 76 cycles each. Ghoul suits the game, which runs while
+nothing is drawn, with the timer to know when that ends. The picture's own loop is usually `asm`.
+
+```ghoul atari2600
+fn wait_timer() { while *INTIM != 0 {} }
+
+fn main() {
+    while true {
+        *VBLANK = 2
+        *VSYNC = 2                      // three lines: the frame starts
+        for i in 0..3 { *WSYNC = 0 }
+        *VSYNC = 0
+        *TIM64T = 43                    // 37 lines without a picture
+        // ... the game, once a frame
+        wait_timer()
+        *WSYNC = 0
+        *VBLANK = 0
+        for line in 0..192 {
+            *WSYNC = 0
+            *COLUBK = line
+        }
+        *VBLANK = 2
+        *TIM64T = 35                    // and 30 more
+        wait_timer()
+        *WSYNC = 0
+    }
+}
+```
+
+### Apple II+
+
+| | |
+|---|---|
+| Program | from `$0803`; past `$1FFF` a warning says that the first hi-res page is there |
+| Variables | zero page, then from `$6000` |
+| Vectors | none: nothing raises an interrupt |
+
+There is nothing to set up but the screen's mode. Zero page is the program's, so it never returns to the Monitor.
+
+```ghoul apple2
+const SCREEN: *u8 = $0400
+
+fn main() {
+    *TXTSET = 0                         // text, from the first page
+    *LOWSCR = 0
+    while true {
+        let key = *KBD
+        if key & 0x80 != 0 {            // a key is down
+            *KBDSTRB = 0                // taken
+            *SCREEN = key
+        }
+    }
+}
+```

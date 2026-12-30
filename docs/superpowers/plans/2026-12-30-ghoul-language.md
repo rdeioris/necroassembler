@@ -463,7 +463,26 @@ What differs from the plan, and why:
   its own, `web/panels/assembly.js`. The language is chosen beside the target, and each keeps its source. Where an
   instruction has just finished, both sources show that one's line: the 68000's panels already show the next.
   The project gained an "Add file…" button, as nothing else put a `.ghoul` file in it. `tools/web/examples.mjs`
-  takes `examples/ghoul/<target>*.ghoul`, which Task 25 fills.
+  takes the examples in `examples/ghoul`, which Task 25 fills.
+- Task 24: the target comes from the name, `game.nes.ghoul`, or from `necro.target`: there is no default. What
+  follows a program back to its source is shared with the playground in `web/origins.js`. The debugger steps by line,
+  and `necro.stepInstruction` by instruction. The generated assembly is a read-only editor. The extension has no
+  description of the Amiga's machine, so its programs are built but not debugged there. The debugger's "until this
+  function returns" never ended on the Mega Drive with the stack where Ghoul puts it, at the very top of RAM: fixed in
+  `genesis/breakpoint.rs`, which is the debugger's condition and not the machine.
+- Task 25: the examples are named `<name>.<target>.ghoul`, as VS Code wants them, and the playground reads the target
+  the same way. Their pictures and their answers to the player's input are pinned in `crates/ghoul/tests/examples.rs`.
+  What differs from the reference emulators:
+  - NES: MAME is one frame ahead and doesn't clear RAM at power-on; its picture is ours of the next frame, pixel
+    for pixel. Mesen2 wasn't run: the build box's image doesn't have it at the moment.
+  - Mega Drive: MAME's picture, RAM and video memory are the same. BlastEm stops one frame earlier.
+  - Atari 2600: MAME shows the average of two frames, and is two frames ahead in RAM; every pixel follows from that.
+  - Amiga: vAmiga's and MAME's chip RAM is the same, and FS-UAE's differs by the frame it runs more. FS-UAE's picture is
+    the same. vAmiga shows the two darkest blues as black, and MAME draws the sprite a pixel to the right.
+  - `compare.py` had the wrong place for MAME's Amiga screenshots, found on a picture made of horizontal bars. With the
+    right one, `examples/amiga/copper.s` has no different pixel.
+- Task 26: a test compiles each program in `docs/ghoul.md` for the machine its block names; a line with `// error:`
+  must give that error.
 
 ## Appendix: the programs agreed with the user
 

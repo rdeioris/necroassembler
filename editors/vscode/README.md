@@ -15,6 +15,7 @@ so there is nothing else to install.
 - **Build and Run** (Ctrl+F5): builds, then starts the emulator you set for the target.
 - **Hover help** from the hardware reference: an instruction's forms, encoding and cycles, a hardware
   register's address and bits.
+- **[Ghoul](#ghoul)**, a small language for games that compiles to assembly.
 - **Syntax colouring** for every CPU necroassembler supports: 6502, 65816, SPC700, Z80, Game Boy
   (LR35902), 68000, ARM/Thumb, MIPS, PowerPC, SH-2 and 8086, with every console's hardware register
   names (`PPUCTRL`, `COLOR00`, `REG_DISPCNT`, `GP0`…).
@@ -45,6 +46,28 @@ in your settings, and set the target:
 "files.associations": { "*.s": "necro-6502" },
 "necro.target": "nes"
 ```
+
+## Ghoul
+
+[Ghoul](https://github.com/rdeioris/necroassembler/blob/master/docs/ghoul.md) is a small structured language for the
+Mega Drive, the Amiga, the NES, the Commodore 64, the Atari 2600 and the Apple II+. Name the file after its target,
+`game.nes.ghoul` (`genesis`, `amiga`, `c64`, `atari2600`, `apple2`), or set `necro.target`: a program without one has a
+warning and isn't checked. Everything above works on it: building, errors as you type, and each line's address, bytes
+and cycles, which are those of all the instructions it became.
+
+For a program split with `use`, set `necro.mainFile` to the file that has `main`. Otherwise each file is checked as if
+it were a program of its own.
+
+**necroassembler: Show the Generated Assembly** opens the assembly beside the program. It is read-only, follows the
+program as you type, and tints the instructions of the line the cursor is on.
+
+F5 debugs a Ghoul program by its own lines, on every machine but the Amiga, which can only be built:
+
+* The program stops first at the first line of `main`, after the code that sets the variables.
+* A breakpoint stops where its line starts, at each place the compiler put code for it.
+* Step Over and Step Into go to the next line, and Step Into enters calls. **Step One Instruction** (Ctrl+F11) goes on
+  by one instruction. The generated assembly, when it is open, shows where the program is.
+* The Variables view shows the machine, not the program's variables.
 
 ## Debugging
 

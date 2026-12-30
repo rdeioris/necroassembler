@@ -76,6 +76,9 @@ Every CPU of the legacy Python version is now ported (x86 as the 16-bit 8086 onl
 * **The debuggers' machines** (PlayStation, Mega Drive, Master System and Game Gear): unit tests
   per component, test programs, and an instruction-by-instruction comparison with MAME, and BlastEm
   for the Sega machines (tools/vm/compare.py)
+* **Ghoul**: random programs are compiled for the 68000 and the 6502 and compared with an evaluator of the source,
+  every program of its guide is compiled, and its examples' pictures are pinned. The Mega Drive, Amiga, NES and Atari
+  2600 ones were compared with MAME, BlastEm, vAmiga and FS-UAE (`tools/vm/compare.py` takes `.ghoul` files).
 
 The tools run in a Docker image: `docker build -t necro-tools tools/docker` (give the emulator
 tests `--shm-size=1g`, as Dolphin keeps the emulated memory in `/dev/shm`).
@@ -91,6 +94,38 @@ necro -t gameboy game.s -o game.gb
 necro -t nes -I include -D DEBUG=1 --symbols game.sym --listing game.lst game.s
 necro --targets
 ```
+
+## Ghoul, a language for games
+
+[Ghoul](docs/ghoul.md) is a small structured language that compiles to necroassembler source: typed variables,
+structs, functions, loops, interrupt handlers and direct access to the hardware's registers, with `asm` blocks
+where they are needed. It has no hidden machinery: what the compiler adds by itself is a short list. It builds for the
+Mega Drive, the Amiga, the NES, the Commodore 64, the Atari 2600 and the Apple II+.
+
+```
+struct Ball { x: i16, y: i16, dx: i16, dy: i16 }
+
+let balls: [Ball; 8]
+let frames: u16
+
+interrupt vblank @ $78 { frames += 1 }
+
+fn move(b: *Ball) {
+    b->x += b->dx
+    if b->x > 304 || b->x < 0 { b->dx = -b->dx }
+}
+```
+
+`necro` takes `.ghoul` files as it takes assembly, and `--asm` writes what they compile to:
+
+```sh
+necro -t nes -o bricks.nes examples/ghoul/bricks.nes.ghoul
+necro -t nes --asm bricks.s -o bricks.nes examples/ghoul/bricks.nes.ghoul
+```
+
+[docs/ghoul.md](docs/ghoul.md) is its guide, and [examples/ghoul](examples/ghoul) has a small game for each machine.
+The playground and the VS Code extension build Ghoul too, and debug it by its own lines, with the assembly beside it
+(VS Code only builds it for the Amiga).
 
 ## Python
 
