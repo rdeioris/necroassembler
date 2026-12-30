@@ -45,7 +45,7 @@ const tiles: [u8; 128] = asm { .tiles "ball.bmp" }
 let balls: [Ball; 8]
 let frames: u16
 
-fn tick() interrupt 0x78 { frames += 1 }
+interrupt tick @ 0x78 { frames += 1 }
 
 fn move(b: *Ball) {
     b.x += b.dx
@@ -158,10 +158,10 @@ asm(in a = tile, in x = col, out y = next, clobber memory) {
 
 ### Interrupts
 
-A handler is a function that names the address of its vector:
+A handler is declared with `interrupt` instead of `fn`, and `@` gives the address of its vector:
 
 ```
-fn tick() interrupt 0xFFFA { frames += 1 }
+interrupt tick @ 0xFFFA { frames += 1 }
 ```
 
 | Machine | Vectors |
@@ -173,7 +173,7 @@ fn tick() interrupt 0xFFFA { frames += 1 }
 
 - The address can be any constant expression. One that is not a vector on the target, or that has two
   handlers, is an error; the first lists the valid addresses.
-- A handler takes no parameters, returns nothing and can't be called.
+- A handler has no parameter list, returns nothing and can't be called. Its body is like any function's.
 - The compiler installs it. In ROM, it goes in the vector table. In RAM, startup writes it before
   `main`. A later CPU whose vectors hold code gets a jump there instead.
 - The compiler saves and restores what the handler uses, functions it calls included, and returns with
