@@ -48,24 +48,27 @@ pub fn supports(target: &str) -> bool;
 
 // ir.rs — one function's code, naming no CPU
 pub enum Width { B1, B2, B4 }
-pub struct Temp(pub u32);
+pub struct Temp(pub u32);                   // may be read narrower than it was written, never wider
 pub enum Value { Temp(Temp), Const(i64), Addr(Symbol, i64) }        // Addr: a symbol plus an offset
-pub enum Place { Global(Symbol, i64), Ptr(Value, i64), Slot(LocalId, i64) }
+pub enum Base { Symbol(Symbol), Fixed, Pointer(Temp), Slot(usize) } // Slot: a local in memory
+pub struct Place { base: Base, index: Option<(Temp, Width)>, offset: i64 }   // the index is in bytes
 pub enum Op {
     Bin { op: BinOp, width: Width, signed: bool, dst: Temp, a: Value, b: Value },
-    Un { op: UnOp, width: Width, dst: Temp, a: Value },
-    Convert { from: Width, to: Width, signed: bool, dst: Temp, a: Value },
-    Copy { width: Width, dst: Temp, a: Value },
+    MulWide { signed: bool, dst: Temp, a: Value, b: Value },        // 16 by 16 bits, 32 of result
+    Neg, Not, Copy { width: Width, dst: Temp, a: Value },
+    Widen { from: Width, to: Width, signed: bool, dst: Temp, a: Value },
+    Fresh { dst: Temp },                                            // a local with no value yet
+    AddressOf { dst: Temp, place: Place },
     Load { width: Width, dst: Temp, from: Place },                  // always kept, always in order
     Store { width: Width, to: Place, a: Value },                    // always kept, always in order
-    CopyMemory { to: Place, from: Place, len: u32 },                // struct and array assignment
-    Call { func: FuncId, args: Vec<Value>, dst: Option<Temp> },
-    Asm { block: AsmId, uses: Vec<LocalId> },
+    CopyMemory { to: Place, from: Place, len: u32, even: bool },    // struct and array assignment
+    Call { func: usize, args: Vec<(Value, Width)>, dst: Option<Temp> },
+    Asm { block: usize, locals: Vec<(usize, Temp)> },
 }
-pub enum End { Jump(BlockId), Branch { cond: Cond, yes: BlockId, no: BlockId }, Return(Option<Value>) }
+pub enum End { Jump(usize), Branch { cond: Cond, yes: usize, no: usize }, Return(Option<(Value, Width)>) }
 
-// backend/mod.rs
-pub trait Backend { fn function(&self, f: &IrFunction, p: &Program, out: &mut Emitter) -> Result<()>; }
+// backend/m68k: a whole program, to text; lib.rs calls the one for the target's CPU
+pub fn program(p: &Program, code: &[Option<Function>], e: &mut Emitter) -> Result<(), Vec<Diagnostic>>;
 
 // target/mod.rs
 pub struct Target {
@@ -264,7 +267,7 @@ unchanged), README's directive table.
 
 ### Task 15: Random programs and interrupts on the 68000
 
-**Files:** `crates/ghoul/tests/{random.rs,interrupts.rs}`.
+**Files:** `src/backend/m68k/tests.rs`.
 
 - A generator, seeded and with no outside crate, writes valid programs: expressions at every width,
   nested control flow, calls, arrays, structs and pointers, no undefined results. Final memory must match
@@ -417,6 +420,20 @@ What differs from the plan, and why:
   instead of being repeated, so only its width and access are written here. `BLTDDAT` and `DSKDATR`, which
   only the DMA writes, are left out with the chip bases and the library calls.
 - Tasks 5 and 6: `src/check/{mod,expr,stmt,calls,asm,fold}.rs`, tests in `check/tests.rs`.
+- Task 9: assertions are written without spaces, as an operand of Motorola syntax ends at the first.
+- Tasks 10 and 11: registers are given by colouring the graph of values needed at the same time, not by a
+  scan over ranges, as pins and calls are then registers like the others. A function's code goes through
+  `m68k/{select,alloc,peephole}.rs`, and `mod.rs` has its frame and text. `runtime.rs` holds the routines
+  as source. One function's locals can take 32000 bytes of stack at most, what the CPU reaches from `sp`.
+- Tasks 12 and 14: `m68k/program.rs` lays out both machines, which differ in little. Data too large for a
+  cartridge is an error that says by how much. When only the code goes past the end, the compiler can't
+  tell by how much, as it doesn't assemble: an `.assert` reports it at the largest data.
+- Task 12: 1024 bytes are kept for the stack beside the variables. Task 14: the Amiga's stack has 4096.
+- Task 13: `necro` depends on the `ghoul` crate, so a release publishes that too. An unsupported target's
+  error lists only `genesis` and `amiga` until the 6502 backend is there.
+- Task 15: the random programs, the interrupts and the pinned costs are in `src/backend/m68k/tests.rs`, as
+  they need the evaluator, which isn't public. They run on necro-vm's 68000 with a cartridge and 64 KB,
+  much faster than the whole Mega Drive.
 
 ## Appendix: the programs agreed with the user
 

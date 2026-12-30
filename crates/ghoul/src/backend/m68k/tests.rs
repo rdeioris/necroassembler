@@ -286,6 +286,17 @@ fn some_random_programs() {
     random_programs(0..300);
 }
 
+/// Addresses there are only known once a program is loaded, which some instructions can't have.
+#[test]
+fn programs_assemble_for_the_amiga() {
+    let bare = "fn main() { while true { } }".to_string();
+    for source in (0..100).map(random::program).chain([bare]) {
+        let c = crate::compile("t.ghoul", &source, "amiga", &[], &NoFs).unwrap_or_else(|f| panic!("{source}\n{f}"));
+        necroassembler::assemble_str(&c.asm, "amiga", &NoFs)
+            .unwrap_or_else(|f| panic!("{}\n{}", numbered(&c.asm), f.render()));
+    }
+}
+
 /// `GHOUL_SEEDS=1000..2000 cargo test --release -p ghoul many_random -- --ignored`
 #[test]
 #[ignore]

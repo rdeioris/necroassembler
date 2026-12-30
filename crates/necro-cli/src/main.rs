@@ -167,7 +167,10 @@ fn compile(args: &Args, target: &str, input: &str, fs: &StdFs) -> Option<String>
     let out = match ghoul::compile(input, &source, target, &args.defines, fs) {
         Ok(out) => out,
         Err(f) => {
-            eprintln!("{}", f.render());
+            // one about no line is about the target
+            for d in &f.diagnostics {
+                if d.span.line == 0 { eprintln!("necro: {}", d.message) } else { eprintln!("{}", d.render(&f.files)) }
+            }
             return None;
         }
     };
