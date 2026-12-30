@@ -502,3 +502,23 @@ Found while reading the code the build touches; none changes what the user gets:
 - `pads.s` and `levels.s` join the test programs (Tasks 10 and 27).
 - The comparison with MAME comes before the windows (Tasks 26 and 27), a stage earlier than in the
   spec, so that the windows are built on corrected timing.
+
+---
+
+## As built (2026-12-30)
+
+All seven stages are on the branch, but for Task 32: Geolith waits for the user's word on the download, and
+until then MAME 0.276 is the only reference, as the reference page says.
+
+- **Options.** One `system` ROM, for the model chosen, in place of `aes` and `mvs`.
+- **Windows.** The buttons and coins are in the Pads window and the switches in the Debug bar, not in the
+  System window. The VS Code panel fetches the big ROMs a part at a time, and can't save a memory card.
+- **Examples.** Ten, with `tools/neogeo_assets.py` for their images and samples; their sound programs share
+  `sound.inc` and `fm.inc`. Their pictures equal MAME's on both models, pixel by pixel. The hashes of 60 frames
+  of picture and sound are pinned in `crates/necro-vm/tests/neogeo_examples.rs`.
+- **Found by the examples.** On the AES the SSG's phase in `music.s` leaves MAME's from the fifth step on. The
+  recordings' edges show why: between the two bytes of a new period the chip has a short one for some 25 us, and
+  the tone flips once more; MAME's doesn't in that run, and does on the MVS.
+- **Speed.** A frame takes 11 ms native and 31 to 34 ms in the browser, about half the console's speed (the
+  Mega Drive's takes 18). A seek anywhere in ten seconds of recording takes 6 ms, 11 at worst.
+  No part stands out in the profile, so nothing was bent for speed.

@@ -71,10 +71,10 @@ take a `.neo` file and:
 | `model` | `aes`, `mvs` | `aes` |
 | `region` | `japan`, `us`, `europe` | `us` |
 | `dips` | the MVS's eight switches, a byte | all off |
-| `roms` | real ROMs: `aes`, `mvs`, `sm1`, `sfix`, `lo` | none |
+| `roms` | real ROMs: `system` (the chosen model's), `sm1`, `sfix`, `lo` | none |
 
 `dips` with `aes` is a load error. A real system ROM replaces ours for its model; each other file
-replaces ours on its own. The playground looks for them in `web/roms/`, which is never committed, as
+replaces ours on its own. The playground looks for them in `web/roms/neogeo/` (`aes.rom`, `mvs.rom`, `sound.rom`, `fix.rom`, `shrink.rom`), which is never committed, as
 it does for the Apple II and the C64. The options are in the state JSON and every snapshot.
 
 ## Clock
@@ -473,8 +473,9 @@ Spaces: `cpu` (no side effects), `rom` (P by offset), `ram`, `vram`, `palette`, 
 - **Sound** (`neogeo-sound.js`): FM channels (note, Hz, volume, algorithm, operators), SSG, ADPCM-A and
   ADPCM-B (sample addresses, position, volume, pan, rate); play, loop, stop, selection playback and WAV
   through the shared audio, and a V ROM sample played on its own.
-- **System** (`neogeo-system.js`): the pads, coins, start, select and service buttons; DIPs; the latch;
-  the system's variables by name; the clock; the card (insert, remove, load, save); the watchdog.
+- **System** (`neogeo-system.js`): the DIP switches as they are read; the latch; the system's variables by
+  name; the clock; the card (insert, remove, load, and in the playground save); the watchdog. The pads, coins,
+  start, select, service and test buttons are in the Pads window, the switches in the Debug bar.
 - **Z80**, **Memory**, **registers**, **find**, **timeline**, **pad**: the shared ones.
 - The Debug menu offers the options. The playground's output offers the `.neo` file.
 - **VS Code**: `NeoGeo` gets a `DESCRIPTION` (scopes: 68000, LSPC, Z80, FM, SSG, ADPCM, System), the
