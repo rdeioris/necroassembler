@@ -15,8 +15,8 @@
 //!
 //! The YM2608's manual asks for clocks between writes: 17 after an address and 83 after a datum (47 from $A0
 //! on) in the FM and ADPCM-A registers, 576 after ADPCM-A's keys, none in the SSG's and ADPCM-B's. The chip
-//! takes a write that comes sooner here, and the `YM2610` lane marks it. ESTIMATE: the busy flag is up for the
-//! 17 and the 83.
+//! takes a write that comes sooner here, and the `YM2610` lane marks it. ESTIMATE: the busy flag is up for 32 of
+//! the chip's cycles (slots) after any datum, as the YM2612's; MAME 0.276 answers the same.
 //!
 //! **The mix**, once in 216 ticks: the FM channels' 14 bits, both ADPCMs and the SSG, at the levels below, on
 //! the sides their pans say (the SSG on both), limited to 16 bits. The SSG's output is always positive: the
@@ -38,6 +38,8 @@ const fn ticks(n: u32) -> u16 {
 
 const AFTER_ADDRESS: u16 = ticks(17);
 const AFTER_DATA: u16 = ticks(83);
+/// The busy flag after a datum, any register's.
+const BUSY: u16 = 32 * TICKS_PER_SLOT as u16;
 /// After $A0-$B6.
 const AFTER_CHANNEL: u16 = ticks(47);
 /// After ADPCM-A's $00.
@@ -174,7 +176,6 @@ impl Ym2610 {
             self.addr[half] = v;
             // the FM's own address is set with each datum
             self.wait = if self.waits(half) { AFTER_ADDRESS } else { 0 };
-            self.busy = self.busy.max(self.wait);
             return;
         }
         let reg = self.addr[half];
@@ -185,7 +186,7 @@ impl Ym2610 {
             _ if self.waits(half) => AFTER_DATA,
             _ => 0,
         };
-        self.busy = self.busy.max(self.wait.min(AFTER_DATA));
+        self.busy = BUSY;
         match (half, reg) {
             (0, 0x00..=0x0D) => {
                 self.ssg.write(reg, v);
@@ -639,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn busy_after_fm_and_adpcm_a_only() {
+    fn busy_after_a_datum() {
         let busy = |half: u8, reg: u8| {
             let mut y = Ym2610::default();
             set(&mut y, half, reg, 0);
@@ -651,9 +652,9 @@ mod tests {
                 })
                 .count()
         };
-        // 83 clocks of 1.5 ticks, rounded up; 47 from $A0 on
-        assert_eq!((busy(0, 0x40), busy(1, 0x08), busy(0, 0xA1)), (125, 125, 71));
-        assert_eq!((busy(0, 0x07), busy(0, 0x1B)), (0, 0));
+        for (half, reg) in [(0, 0x40), (1, 0x08), (0, 0xA1), (0, 0x07), (0, 0x1B)] {
+            assert_eq!(busy(half, reg), 288, "{half} {reg:02X}");
+        }
         // a write that comes too soon is taken, and marked
         let (mut y, mut t) = (Ym2610::default(), Trace::on());
         y.write(2, 1, &mut t, 0);

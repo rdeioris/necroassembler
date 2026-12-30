@@ -343,3 +343,12 @@ fn watchdog() {
         finish(&mut m, "w again", 60);
     }
 }
+
+/// The answers no document gives are MAME's (tools/vm/compare.py).
+#[test]
+fn edges() {
+    for m in passes("edges", 80) {
+        let got: Vec<u8> = (0x10..0x1C).map(|a| m.sys.ram.read8(a)).collect();
+        assert_eq!(got, [0, 0, 0, 0x80, 0, 0x80, 0, 1, 2, 2, 2, 2]);
+    }
+}

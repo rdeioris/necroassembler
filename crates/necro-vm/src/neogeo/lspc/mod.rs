@@ -176,7 +176,7 @@ impl Lspc {
         }
     }
 
-    /// REG_LSPCMODE as a program reads it. ESTIMATE: bits 6-4 read 0.
+    /// REG_LSPCMODE as a program reads it. No document gives bits 6-4: 0, as in MAME 0.276.
     pub fn status(&self) -> u16 {
         self.raster() << 7 | self.animation as u16
     }
@@ -218,8 +218,8 @@ impl Lspc {
     }
 
     /// The first tick of a line: the vertical blank's interrupt, the timer's reload and the animation on the
-    /// first line after the picture. ESTIMATE: the line is raster $1F0 and the moment its first pixel; SNK
-    /// says "when the vertical blank starts", and no document gives the counter's value.
+    /// first line after the picture. SNK says "when the vertical blank starts"; no document gives the
+    /// counter's value: $1F0, as in MAME 0.276. ESTIMATE: the moment is the line's first pixel.
     fn start_line(&mut self, trace: &mut Trace, cycle: u64) {
         self.sprites.start_line(self.line);
         if self.raster() != FIRST_BLANK {

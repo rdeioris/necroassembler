@@ -55,7 +55,7 @@ pub const IACK_VPA_WAIT: u8 = 6;
 
 /// Ticks the watchdog lets go by without a write to REG_DIPSW. ESTIMATE: 3,244,030 mclk, about 8 frames
 /// (mvstech.txt's figure for the reset's length, which the wiki marks unverified; it also tells of a 128 ms
-/// loop that sometimes resets).
+/// loop that sometimes resets). MAME 0.276's is the same.
 pub const WATCHDOG_TICKS: u64 = 3_244_030 / 2;
 
 /// The master clock, in Hz.

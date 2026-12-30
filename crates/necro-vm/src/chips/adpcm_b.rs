@@ -9,7 +9,8 @@
 //! A sample starts and stops at 256-byte units, with 24 bits of address. After the last nibble the channel
 //! stops and raises its end flag, or with REPEAT starts over, its level and step too (as the manual's
 //! initialisation has them at a start).
-//! ESTIMATE: writing START while the channel plays starts it again, and a channel that ends goes silent.
+//! ESTIMATE: writing START while the channel plays starts it again (as in MAME 0.276), and a channel that ends
+//! goes silent.
 
 use crate::{Component, Reader, Writer};
 
