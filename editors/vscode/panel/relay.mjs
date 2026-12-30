@@ -75,7 +75,9 @@ export class MachineRelay {
     }
     if (!msg || this.ended) return;
     if (msg.type === "want") {
-      this.want = { views: msg.views || [], timeline: msg.timeline || null, ...(Array.isArray(msg.ranges) ? { ranges: msg.ranges } : {}) };
+      // a want that replaces one not sent yet keeps its ranges: the panel asks for each once
+      const ranges = [...(this.want?.ranges ?? []), ...(Array.isArray(msg.ranges) ? msg.ranges : [])];
+      this.want = { views: msg.views || [], timeline: msg.timeline || null, ...(ranges.length ? { ranges } : {}) };
       // a wheel or a drag sends one a frame: while running they wait for the next throttled refresh
       if (this.running) this._throttled();
       else this.refresh();
@@ -167,7 +169,10 @@ export class MachineRelay {
     // the ROMs' ranges are asked for once
     if (want.ranges) this.want = { views: want.views, timeline: want.timeline };
     this._call("snapshot", want)
-      .then((snapshot) => this._post({ type: "snapshot", snapshot, running }), () => {})
+      .then((snapshot) => this._post({ type: "snapshot", snapshot, running }), () => {
+        // it failed: its ranges go with the next one
+        if (want.ranges && this.want) this.want.ranges = [...want.ranges, ...(this.want.ranges ?? [])];
+      })
       .finally(() => {
         this.inFlight = false;
         if (this.again) {

@@ -70,11 +70,13 @@ vblank:         move.w  #4,REG_IRQACK
                 cmp.w   #16+1,d4
                 bne.s   .mark
 
-                addq.w  #1,started              ; the song starts by itself after 8 frames
+                cmp.w   #8,started              ; the song starts by itself after 8 frames
+                beq.s   .buttons
+                addq.w  #1,started
                 moveq   #PLAY,d2
                 cmp.w   #8,started
                 beq.s   .send
-                move.b  REG_P1CNT,d0            ; the buttons just pressed
+.buttons:       move.b  REG_P1CNT,d0            ; the buttons just pressed
                 move.b  pad_before,d1
                 move.b  d0,pad_before
                 not.b   d0

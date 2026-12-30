@@ -732,6 +732,8 @@ test("panel: the Neo Geo's Video, Z80, Sound and System windows render from an e
   assert(/the memory card|a memory card is in/.test(note), note);
   assertEqual(session.inputShown(3, snap.state, 0), 1, "shown at the cursor");
   assertEqual(session.inputShown(3, { cycle: snap.state.cycle + 1 }, 0), 0, "until it moves");
+  session.reset();
+  assertEqual(session.inputShown(3, snap.state, 0), 0, "or another session starts");
   s.setInput(input);
   s.stepIn();
   assert(s.snapshot({}).state.card.inserted, "and the machine has it");
@@ -770,6 +772,14 @@ test("relay: the ROMs' ranges are asked for once, and a card's inputs go in one 
   const snaps = calls.filter((c) => c[0] === "snapshot").map((c) => c[1]);
   assertEqual(snaps.at(-2).ranges, [{ space: "crom", addr: 0, len: 4 }]);
   assertEqual([snaps.at(-1).views, snaps.at(-1).ranges], [["lspc"], undefined]);
+  // while it runs, a want that replaces another before the refresh keeps its ranges
+  r.running = true;
+  r.message({ type: "want", views: ["sound"], timeline: null, ranges: [{ space: "vrom", addr: 8, len: 4 }] });
+  r.message({ type: "want", views: ["lspc"], timeline: null });
+  r.stopped();
+  await sleep(5);
+  const last = calls.filter((c) => c[0] === "snapshot").at(-1)[1];
+  assertEqual([last.views, last.ranges], [["lspc"], [{ space: "vrom", addr: 8, len: 4 }]]);
   r.message({ type: "inputs", list: [[3, 1]] });
   await sleep(5);
   assertEqual(calls.find((c) => c[0] === "setInputs")[1], { list: [[3, 1]] });

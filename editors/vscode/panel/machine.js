@@ -133,6 +133,7 @@ function init(msg) {
   gpuView?.clear();
   for (const p of Object.values(webPanels)) p.unmount();
   webPanels = {};
+  webSession.reset();
   mounted?.abort();
   mounted = new AbortController();
   const signal = mounted.signal;

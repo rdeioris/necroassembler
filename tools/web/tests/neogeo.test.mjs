@@ -216,4 +216,7 @@ test("neogeo tools: colours, fix tiles and the cartridge's map", () => {
   const source = "    nop\n    .crom\nart:\n    dc.b 1,2\n    .vrom\nhit:\n    dc.b 4\n", map = memoryMap(check("neogeo", source), { "main.s": source }, "neogeo");
   assertEqual(map.segments.map((sg) => [map.spaces[sg.space].name, sg.size]), [["P ROM", 2], ["V ROM", 1], ["C ROM", 2]], "a segment a ROM");
   assertEqual(map.labels.map((l) => [l.name, map.spaces[l.space].name]), [["hit", "V ROM"], ["art", "C ROM"]], "labels in theirs");
+  const main = "start:\n    nop\n    .mrom\n    .z80 \"z.s\"\n", z = "    di\nplay:\n    ret\n";
+  const both = memoryMap(check("neogeo", main, { "z.s": z }), { "main.s": main, "z.s": z }, "neogeo");
+  assertEqual(both.labels.map((l) => [l.name, both.spaces[l.space].name]), [["start", "P ROM"], ["play", "M ROM"]], "the Z80 file's in the M ROM");
 });

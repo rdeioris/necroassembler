@@ -1,9 +1,8 @@
-; The sound program of adpcm.s. A command $10-$15 plays a drum on an ADPCM-A channel, $20-$2C plays the pluck
+; The sound program of adpcm.s. A command $10-$12 plays a drum on an ADPCM-A channel, $20-$2F plays the pluck
 ; on ADPCM-B, a semitone up each.
 
 	.include	"sound.inc"
 
-; The samples' places, which the 68000's source gives: ADPCM addresses are in units of 256 bytes
 irq:	reti
 
 main:	ld	de,$01<<8 | $3F			; ADPCM-A's master volume
@@ -90,6 +89,7 @@ pluck:	ld	a,c
 	.db	$12,PLUCK & $FF, $13,PLUCK >> 8, $14,PLUCK_END & $FF, $15,PLUCK_END >> 8
 	.db	$1B,$C0, $FF			; the volume
 
+; The samples' places come from the 68000's source, over 256: that is how the chip takes them
 drums:	.dw	KICK,KICK_END
 	.db	$DF,$01,0,0
 	.dw	SNARE,SNARE_END

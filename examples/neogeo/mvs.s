@@ -85,11 +85,13 @@ game:           btst    #CNT_A,BIOS_P1CHANGE
                 jmp     BIOS_SYSTEM_RETURN
 
 ; A frame of the clock: Z when the seconds are over.
-clock:          subq.w  #1,frames
+clock:          tst.w   seconds
+                beq.s   .over
+                subq.w  #1,frames
                 bne.s   .on
                 move.w  #60,frames
                 subq.w  #1,seconds
-                rts
+.over:          rts
 .on:            moveq   #1,d0
                 rts
 

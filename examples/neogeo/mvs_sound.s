@@ -1,4 +1,4 @@
-; The sound program of mvs.s: any command from $10 on is a coin's sound, two notes on the SSG.
+; The sound program of mvs.s: any command but the system's own is a coin's sound, two notes on the SSG.
 
 	.include	"sound.inc"
 
@@ -11,6 +11,8 @@ main:	ld	de,$07<<8 | $3E			; channel A's tone alone
 	or	a
 	jr	z,.loop
 	ld	(hl),0
+	cp	$10
+	jr	c,.loop
 	ld	c,95				; the periods: 125000 / frequency, 1319 Hz
 	call	.note
 	ld	c,63				; and 1976

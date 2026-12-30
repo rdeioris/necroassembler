@@ -6,8 +6,6 @@
 
 FIX             equ     FIXMAP
 BAND            equ     8                       ; lines
-BEFORE          equ     4                       ; interrupts from the blank's start to the picture's
-BANDS           equ     28
 
 LOAD_AT_ZERO    equ     $80                     ; REG_LSPCMODE's bits
 LOAD_AT_BLANK   equ     $40

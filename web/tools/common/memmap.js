@@ -215,13 +215,17 @@ export function memoryMap(result, sources = {}, target = "") {
   const constants = constantNames(Object.values(sources).filter((t) => typeof t === "string"));
   const spaceOfLabel = (name) => {
     if (!spaces) return 0;
-    const lines = linesOf["main.s"] || [];
     const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const re = new RegExp(`^(${esc}\\b:?|\\s+${esc}:)`);
-    const at = lines.findIndex((l) => re.test(l));
-    if (at < 0) return 0;
-    const e = all.find((x) => x.file === "main.s" && x.line >= at + 1);
-    return e ? e.space : all.length ? all[all.length - 1].space : 0;
+    // the main source's first, then the files it reads: a Neo Geo's Z80 program is in one of its own
+    for (const file of ["main.s", ...Object.keys(linesOf).filter((f) => f !== "main.s")]) {
+      const at = (linesOf[file] || []).findIndex((l) => re.test(l));
+      if (at < 0) continue;
+      const e = all.find((x) => x.file === file && x.line >= at + 1) ?? all.findLast((x) => x.file === file);
+      if (e) return e.space;
+      if (file === "main.s") return all.length ? all[all.length - 1].space : 0;
+    }
+    return 0;
   };
   const labels = [];
   for (const [name, address] of Object.entries(result.symbols)) {

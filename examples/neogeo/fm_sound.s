@@ -40,8 +40,12 @@ main:	ld	b,0				; channels 0-2, the chords, have the soft instrument
 half:	ld	a,(command)
 	or	a
 	jr	z,.flag
+	ld	c,a
 	xor	a
 	ld	(command),a
+	ld	a,c
+	cp	$10				; the lower ones are the system's
+	jr	c,.flag
 	ld	a,(patch)
 	xor	1
 	ld	(patch),a

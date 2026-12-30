@@ -19,17 +19,17 @@ const MODELS: [Model; 2] = [Model::Aes, Model::Mvs];
 /// (example, on the AES the hashes of the frame buffer and of the samples, the same on the MVS); 0 for the
 /// samples of one that must be silent.
 const EXPECTED: &[(&str, [(u64, u64); 2])] = &[
-    // every pixel agrees with MAME, and the sound but for its clock on the AES: MAME runs the
-    // AES's YM2610 at the MVS's 8 MHz, so long notes drift apart; on the MVS the samples follow MAME's
+    // every pixel agrees, and the sound: 0.9 or more in nearly every frame at the best alignment
     ("adpcm.s", [(12246679799841162696, 12956718129907345721), (13553959246883949880, 8718861237347044629)]),
     // every pixel agrees; the sound at a correlation of 0.999
-    ("fm.s", [(6038015556139191895, 6948976317979791613), (9738225414498068903, 273068678984011117)]),
+    ("fm.s", [(6038015556139191895, 341162975309027753), (9738225414498068903, 10431582811607151025)]),
     // every pixel agrees
     ("hello.s", [(7872921048692564373, 0), (3141092435123202633, 0)]),
     // every pixel agrees
     ("input.s", [(16466052730777537173, 0), (16466052730777537173, 0)]),
-    // every pixel agrees; the sound at 0.998 on the MVS, and as adpcm.s's on the AES
-    ("music.s", [(5677777966364098932, 3306666121221121388), (2588990775764314756, 11311326705119282948)]),
+    // every pixel agrees; the sound at 0.998 on the MVS. On the AES an SSG note's phase differs from the
+    // fifth step on: the chip sees the short period between a new one's two bytes, and there MAME doesn't
+    ("music.s", [(5677777966364098932, 7934424669812981533), (2588990775764314756, 5171633666814061496)]),
     // every pixel agrees, and every instruction of the system ROM's and the example's
     ("mvs.s", [(5230002383632134719, 0), (8104587589376223260, 0)]),
     // every pixel agrees

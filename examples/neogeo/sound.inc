@@ -40,7 +40,8 @@ ram	equ	$F801			; the program's own variables
 	ld	hl,.in_ram
 	push	hl
 	retn
-.in_ram:	ld	hl,$FFFD
+.in_ram:	di				; the RETN put the interrupts back as they were
+	ld	hl,$FFFD
 	ld	(hl),$C3
 	ld	($FFFE),hl
 	ld	a,1
@@ -57,6 +58,8 @@ begin:	di
 	ldir
 	ld	hl,.silence
 	call	ym_list
+	ld	de,$00<<8 | $BF			; ADPCM-A's channels
+	call	ym_b
 	xor	a
 	out	(COMMAND),a
 	out	(REPLY),a

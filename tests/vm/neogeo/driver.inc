@@ -58,7 +58,8 @@ wait_in_ram:
 	ld	hl,.loop
 	push	hl
 	retn
-.loop:	ld	hl,$FFFD
+.loop:	di
+	ld	hl,$FFFD
 	ld	(hl),$C3
 	ld	($FFFE),hl
 	ld	a,1

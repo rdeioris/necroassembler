@@ -164,6 +164,8 @@ export function viewSession(h) {
     h.note?.(`From cycle ${cycle.toLocaleString()} on: ${text}. What was recorded after it is gone.`);
   };
   return {
+    /** Another session starts: what the last one's inputs set is gone. */
+    reset() { inputAt.clear(); },
     get desc() { return h.desc?.() ?? null; },
     get dbg() {
       const snap = h.snapshot();
