@@ -129,8 +129,8 @@ impl Machine for NeoGeo {
     }
 
     /// Ports 0 and 1 are the pads (bits 0 Up, 1 Down, 2 Left, 3 Right, 4 A, 5 B, 6 C, 7 D, 8 Start, 9
-    /// Select), port 2 the MVS's cabinet (bits 0-3 coins 1-4, 4 the service button, 5 the test button), ports 3
-    /// and 4 the memory card (`card.rs`).
+    /// Select), port 2 the MVS's cabinet (bits 0-3 coins 1-4, 4 the service button, 5 the test button), port 3
+    /// and those from $1000 on the memory card (`card.rs`).
     fn input(&mut self, port: u32, value: u32) {
         let opts = self.sys.opts;
         self.sys.io.input(port, value, &opts);

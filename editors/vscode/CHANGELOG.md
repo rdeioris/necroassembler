@@ -13,6 +13,9 @@
   (each left out from the ROM header), the Z80, mapper, VDP, PSG, YM2413 and pads in Variables,
   breakpoints on banked code by its bank, Step Over and Step Out through `CALL`, `RST` and `RET`,
   and the VDP, Z80 and Sound views, both pads and the console's buttons in the Machine panel.
+- Debug Neo Geo programs, AES and MVS: the 68000 and the Z80, the video chip, the YM2610, the memory
+  card and the MVS's coins and clock, on a built-in system ROM (or your own, with `"system"`,
+  `"sm1"`, `"sfix"` and `"lo"`), with the Video, Z80, Sound and System views in the Machine panel.
 - Debug NES, Atari 2600, Apple II and Commodore 64 programs too: the 6502 and each machine's
   chips in Variables, Step Over and Step Out through `jsr` and `rts`, their chips' breakpoints, and
   the PPU and APU, TIA and TIA sound, Video and Speaker, VIC-II, SID and CIAs, Keyboard and console

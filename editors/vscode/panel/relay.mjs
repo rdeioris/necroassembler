@@ -75,7 +75,7 @@ export class MachineRelay {
     }
     if (!msg || this.ended) return;
     if (msg.type === "want") {
-      this.want = { views: msg.views || [], timeline: msg.timeline || null };
+      this.want = { views: msg.views || [], timeline: msg.timeline || null, ...(Array.isArray(msg.ranges) ? { ranges: msg.ranges } : {}) };
       // a wheel or a drag sends one a frame: while running they wait for the next throttled refresh
       if (this.running) this._throttled();
       else this.refresh();
@@ -86,6 +86,8 @@ export class MachineRelay {
       this._call("setButtons", { buttons: msg.buttons, ...(Array.isArray(msg.ports) ? { ports: msg.ports } : {}) }).then(() => { if (!this.running) this.refresh(); }, () => {});
     } else if (msg.type === "input") {
       this._call("setInput", { port: msg.port, value: msg.value }).then(() => { if (!this.running) this.refresh(); }, () => {});
+    } else if (msg.type === "inputs") {
+      this._call("setInputs", { list: msg.list || [] }).then(() => { if (!this.running) this.refresh(); }, () => {});
     } else if (msg.type === "keys") {
       this._call("typeKeys", { list: msg.list || [] }).catch(() => {});
     } else if (msg.type === "breakpoints") {
@@ -161,7 +163,10 @@ export class MachineRelay {
     // whether it ran when asked: a snapshot taken mid-run that lands after a stop isn't paused's;
     // the stop's own refresh follows it
     const running = this.running;
-    this._call("snapshot", this.want)
+    const want = this.want;
+    // the ROMs' ranges are asked for once
+    if (want.ranges) this.want = { views: want.views, timeline: want.timeline };
+    this._call("snapshot", want)
       .then((snapshot) => this._post({ type: "snapshot", snapshot, running }), () => {})
       .finally(() => {
         this.inFlight = false;

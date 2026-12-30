@@ -5,15 +5,16 @@
 //! upper half of a word reads $FF; ESTIMATE, as is an odd byte's $FF. Writes need both of the latch's locks off
 //! and a card that isn't protected. The registers REG_CRDREGSEL chooses are not on this card: they read $FF.
 //!
-//! Inserting, removing and filling a card are inputs (`INPUT_CARD`, `INPUT_BYTE`), so a replay has them.
+//! Inserting, removing and filling a card are inputs (`INPUT_CARD`, `INPUT_BYTES`), so a replay has them.
 
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 pub const SIZE: usize = 0x800;
 /// The input port of the slot: bit 0 a card is in, bit 1 it is write-protected.
 pub const INPUT_CARD: u32 = 3;
-/// The input port that sets a byte of the card: its offset << 8 | the byte.
-pub const INPUT_BYTE: u32 = 4;
+/// The input ports that set the card's bytes: this one the first, a port each, since the timeline keeps one
+/// input a port and cycle.
+pub const INPUT_BYTES: u32 = 0x1000;
 
 pub struct Card {
     pub mem: PagedMem,
@@ -33,8 +34,12 @@ impl Card {
     pub fn input(&mut self, port: u32, value: u32) {
         match port {
             INPUT_CARD => (self.inserted, self.protected) = (value & 1 != 0, value & 3 == 3),
-            INPUT_BYTE => self.mem.write8((value >> 8) as usize & (SIZE - 1), value as u8),
-            _ => {}
+            _ => {
+                let at = port.wrapping_sub(INPUT_BYTES) as usize;
+                if at < SIZE {
+                    self.mem.write8(at, value as u8);
+                }
+            }
         }
     }
 
@@ -102,7 +107,7 @@ mod tests {
     fn a_card_answers_on_the_low_byte() {
         let mut c = Card::default();
         assert_eq!((c.status(), c.read(0x80_0000, true)), (0x70, 0xFFFF));
-        c.input(INPUT_BYTE, 5 << 8 | 0x42);
+        c.input(INPUT_BYTES + 5, 0x42);
         c.input(INPUT_CARD, 1);
         assert_eq!((c.status(), c.read(0x80_000A, true)), (0, 0xFF42));
         assert_eq!(c.read(0xBF_F00A, true), 0xFF42, "it repeats");

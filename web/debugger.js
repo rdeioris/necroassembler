@@ -519,6 +519,14 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     refresh();
   }
 
+  /** Several inputs at once ([[port, value]]) from the cursor on, as setInput: a memory card's bytes. */
+  function setInputs(list, text) {
+    if (!dbg) return;
+    for (const [port, value] of list) dbg.input(port, value);
+    const last = list.at(-1);
+    if (last) setInput(last[0], last[1], text);
+  }
+
   /** The cycles to play: "view" is the selection, or the visible range without one; "cursor"
    * from the cursor to the furthest cycle reached. Null with nothing recorded there. */
   function audioRange(which) {
@@ -605,6 +613,7 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     /** What pad 1 (or pad 2) holds at state `s`: what a click set there, or the machine's. */
     padShown: (s, which = 1) => (padAt?.cycle === s.cycle ? (which === 2 ? padAt.held2 : padAt.held) : padOf(s, which)),
     setInput: guarded(setInput),
+    setInputs: guarded(setInputs),
     typeKeys, keyDown, keyUp, takesCtrl, releaseKeys,
     /** Port `port`'s value for the state `s`, as the state gives it (`value`) or as setInput
      *  just set it at the cursor. */

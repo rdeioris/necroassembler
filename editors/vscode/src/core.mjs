@@ -24,7 +24,7 @@ export const targets = () => necro.targets();
 export { sumCycles };
 
 /** The extension of each target's output; a plain binary for the rest. */
-export const OUTPUT_EXTENSIONS = { gameboy: "gb", nes: "nes", atari2600: "a26", apple2: "bin", c64: "prg", sms: "sms", genesis: "md", amiga: "exe", gba: "gba", psx: "exe", gamecube: "dol", dos: "com", snes: "sfc", saturn: "bin" };
+export const OUTPUT_EXTENSIONS = { gameboy: "gb", nes: "nes", atari2600: "a26", apple2: "bin", c64: "prg", sms: "sms", genesis: "md", neogeo: "neo", amiga: "exe", gba: "gba", psx: "exe", gamecube: "dol", dos: "com", snes: "sfc", saturn: "bin" };
 
 /** The target a file is assembled for: the setting, the file name (`game.nes.s`), the language. */
 export function targetFor(fileName, languageId, setting = "") {

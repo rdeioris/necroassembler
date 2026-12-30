@@ -63,14 +63,17 @@ fn a_replay_from_a_snapshot_mid_sample_makes_the_same_audio() {
 /// MVS's clock at the same place of its second.
 #[test]
 fn a_replay_has_the_card_and_the_clock() {
-    use necro_vm::neogeo::card::{INPUT_BYTE, INPUT_CARD};
+    use necro_vm::neogeo::card::{INPUT_BYTES, INPUT_CARD};
     use necro_vm::{Machine, Timeline};
     let rom = assemble_for("neogeo", "tests/vm/neogeo/card.s");
     let mut t = Timeline::new(make(&rom, Model::Mvs));
     t.run(1_000_001);
-    t.set_input(INPUT_BYTE, 0x7FF << 8 | 0x5A);
+    (0..0x800).for_each(|k| t.set_input(INPUT_BYTES + k, k & 0xFF));
     t.set_input(INPUT_CARD, 1);
-    t.run(3_000_000);
+    assert!(t.m.sys.card.mem.bytes().iter().all(|b| *b == 0), "on the next cycle");
+    t.run(1);
+    assert!(t.m.sys.card.mem.bytes().iter().enumerate().all(|(k, b)| *b == k as u8));
+    t.run(2_999_999);
     let card = |t: &Timeline<NeoGeo>| (t.m.sys.card.mem.bytes().to_vec(), t.m.sys.rtc.time, t.m.state_hash());
     let first = card(&t);
     assert_eq!(first.0[0x20], b'N', "card.s has formatted it");

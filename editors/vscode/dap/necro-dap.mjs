@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // necroassembler's debug adapter over stdio, for any editor that speaks the Debug Adapter
 // Protocol (Neovim's nvim-dap, Zed, Emacs' dape...):
-// `node necro-dap.mjs [--target psx|genesis|sms|nes|atari2600|apple2|c64]`.
+// `node necro-dap.mjs [--target psx|genesis|sms|neogeo|nes|atari2600|apple2|c64]`.
 // The VS Code extension runs the same adapter in process instead (debug.js).
 
 import { Adapter } from "./adapter.mjs";

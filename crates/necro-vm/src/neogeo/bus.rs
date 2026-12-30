@@ -134,6 +134,11 @@ impl System {
         self.watchdog = 0;
     }
 
+    /// The fix tiles are the board's, which only the MVS has, not the cartridge's.
+    pub fn board_fix(&self) -> bool {
+        self.mvs() && !self.latch.on(latch::CART_ROMS)
+    }
+
     /// One tick of what isn't a CPU, before the 68000's.
     pub fn tick(&mut self, trace: &mut Trace, cycle: u64) {
         self.happened = Happened::default();
@@ -152,11 +157,9 @@ impl System {
                 self.rtc.tick();
             }
         }
-        // the board's fix tiles are the MVS's only
-        let board = self.mvs() && !self.latch.on(latch::CART_ROMS);
         let gfx = Gfx {
             c: &self.cart.c,
-            s: if board { &self.board.sfix } else { &self.cart.s },
+            s: if self.board_fix() { &self.board.sfix } else { &self.cart.s },
             lo: &self.board.lo,
             shadow: self.latch.on(latch::SHADOW),
             palette1: self.latch.on(latch::PALETTE1),

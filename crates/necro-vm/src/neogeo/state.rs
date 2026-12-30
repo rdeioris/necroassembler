@@ -47,9 +47,8 @@ impl NeoGeo {
             ("on", arr((0..8).map(|b| str(latch::NAMES[b as usize | (sys.latch.on(b) as usize) << 3])))),
         ]);
         let io = &sys.io;
+        let pad = obj(&[("pads", arr(io.pads.iter().map(|p| p.to_string())))]);
         let io = obj(&[
-            ("pad1", io.pads[0].to_string()),
-            ("pad2", io.pads[1].to_string()),
             ("cabinet", io.cabinet.to_string()),
             ("outputs", h2(io.outputs)),
             ("cardbank", io.card_bank.to_string()),
@@ -77,6 +76,7 @@ impl NeoGeo {
             ("irq", obj(&[("ipl", sys.lspc.ipl().to_string()), ("pending", sys.lspc.irq.to_string())])),
             ("z80", self.z80_json()),
             ("ym", sys.ym.state_json(master_hz(o.model) as f64 / (2 * TICKS_PER_SAMPLE) as f64)),
+            ("pad", pad),
             ("io", io),
             ("card", card),
             ("rtc", self.rtc_json()),

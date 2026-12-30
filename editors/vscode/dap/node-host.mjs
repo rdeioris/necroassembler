@@ -13,6 +13,10 @@ export const necro = core.necro;
  *  file paths, read into `Debugger.load`'s options of the same names. */
 export const ROM_OPTIONS = ["rom", "charrom", "kernal", "basic", "chargen"];
 
+/** The Neo Geo's real ROMs, read into `Debugger.load`'s `roms`: the system ROM, the board's sound
+ *  program, its fix tiles and the shrink table. */
+export const NEOGEO_ROMS = ["system", "sm1", "sfix", "lo"];
+
 /** { program, target?, languageId?, bios?, rom?..., includePaths?, defines? } -> what
  *  Session.launch loads. */
 export function prepare(args) {
@@ -34,10 +38,11 @@ export function prepare(args) {
     bios = { rom: new Uint8Array(readFileSync(rom)), symbols: existsSync(sym) ? readFileSync(sym, "utf8") : "" };
   }
   let roms;
-  for (const key of ROM_OPTIONS.filter((k) => args[k])) {
+  for (const key of [...ROM_OPTIONS, ...(target === "neogeo" ? NEOGEO_ROMS : [])].filter((k) => args[k])) {
     const file = resolve(args[key]);
     if (!existsSync(file)) throw new Error(`launch: no ${key} ROM at ${file}`);
     (roms ??= {})[key] = new Uint8Array(readFileSync(file));
   }
+  if (roms && target === "neogeo") roms = { roms };
   return { target, exe: r.bytes, listing: r.listing, symbols: r.symbols, bios, roms };
 }

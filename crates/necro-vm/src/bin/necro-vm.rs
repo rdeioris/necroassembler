@@ -526,7 +526,7 @@ fn neogeo(args: &[String]) {
     let read = |p: &String| std::fs::read(p).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
     let frames: u64 =
         opt.get("frames").map(|c| c.parse().unwrap_or_else(|_| fail("--frames: not a number"))).unwrap_or(2);
-    let inputs = opt.get("input").map(|s| sms_inputs(s, 5)).unwrap_or_default();
+    let inputs = opt.get("input").map(|s| sms_inputs(s, 4)).unwrap_or_default();
     let mut opts = neogeo::Options::default();
     if let Some(s) = opt.get("model") {
         opts.model = neogeo::Model::parse(s).unwrap_or_else(|e| fail(&e));
@@ -545,7 +545,7 @@ fn neogeo(args: &[String]) {
             fail(&format!("{p}: a memory card is {} bytes, not {}", neogeo::card::SIZE, card.len()));
         }
         for (k, v) in card.iter().enumerate() {
-            m.input(neogeo::card::INPUT_BYTE, (k as u32) << 8 | *v as u32);
+            m.input(neogeo::card::INPUT_BYTES + k as u32, *v as u32);
         }
         m.input(neogeo::card::INPUT_CARD, 1);
     }

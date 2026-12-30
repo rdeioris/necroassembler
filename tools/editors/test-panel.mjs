@@ -12,7 +12,7 @@ import { test, assert, assertEqual, runTests } from "../web/harness.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const url = (...p) => "file://" + join(root, ...p).replace(/\\/g, "/");
-const { wantFor, zoomView, followCursor, memoryProxy, fetched, blockDasm, viewSession, mountWebPanel, padMessage } = await import(url("editors", "vscode", "panel", "protocol.mjs"));
+const { wantFor, zoomView, followCursor, memoryProxy, fetched, blockDasm, viewSession, mountWebPanel, padMessage, FixedRanges } = await import(url("editors", "vscode", "panel", "protocol.mjs"));
 const { zoom } = await import(url("web", "debugger.js"));
 
 const DESCRIPTION = {
@@ -675,6 +675,104 @@ test("panel: the pads' buttons reach every input port the machine reads them on"
   const state = s.snapshot({}).state;
   assertEqual(pad.heldOf(state.pad, "sms", 1), sms("2") | sms("Pause"), "pad 1 and Pause, as drawn");
   assertEqual(pad.heldOf(state.pad, "sms", 2), bit("Down", "sms"), "pad 2, as drawn");
+});
+
+// ---------------------------------------------------------------- the Neo Geo's windows
+
+test("panel: the Neo Geo's Video, Z80, Sound and System windows render from an engine's snapshot", async () => {
+  const { Session } = await import(url("editors", "vscode", "dap", "session.mjs"));
+  const host = await import(url("editors", "vscode", "dap", "node-host.mjs"));
+  const { z80Window } = await import(url("web", "panels", "z80.js"));
+  const view = await import(url("web", "neogeo-view.js"));
+  const { NEOGEO } = view;
+  const s = new Session({ necro: host.necro, prepare: host.prepare, emit() {} });
+  const program = join(root, "tools", "editors", "fixtures", "calls.neogeo.s");
+  const { description } = await s.launch({ program, stopOnEntry: true, model: "mvs" });
+  assertEqual(description.views, ["lspc", "z80", "sound", "system", "pad", "timeline"]);
+  const page = readFileSync(join(root, "editors", "vscode", "panel", "machine.html"), "utf8");
+  for (const v of description.views.slice(0, 4)) assert(page.includes(`<section id="${v}" hidden></section>`), `a section for ${v}`);
+  s.setBreakpoints({ file: program, lines: [readFileSync(program, "utf8").split(/\r?\n/).findIndex((l) => l.includes("@frames")) + 1] });
+  await s.continue();
+
+  let snap = null, wants = 0, note = "";
+  const posted = [], fixed = new FixedRanges(description.fixed, () => { wants++; });
+  const session = viewSession({
+    snapshot: () => snap, description: () => description, running: () => false, post: (m) => posted.push(m), audio: () => null,
+    play: () => true, stop() {}, playing: () => false, desc: () => NEOGEO, fixed: () => fixed, note: (t) => { note = t; },
+  });
+  const signal = new AbortController().signal, web = async (f) => (await import(url("web", "panels", f))).default;
+  /** Mounted, and drawn until every range it reads is here, as machine.js does. */
+  const shown = (panel, v, state = {}) => {
+    const r = anyRoot(), m = mountWebPanel(panel, r, { session, signal, state });
+    for (let k = 0; k < 4; k++) {
+      const want = wantFor({ description, lanes: [], tab: v, view: [0, 1], width: 1, ranges: fixed.take() });
+      snap = s.snapshot({ views: want.views, ranges: want.ranges });
+      fixed.add(snap.ranges);
+      assert(fetched(snap, description, v), v + ": its memories");
+      m.emit("refresh", { s: snap.state, prev: null, light: false });
+      if (!fixed.missing.size) return { r, m };
+    }
+    throw new Error(v + ": still asks for ranges");
+  };
+  const lspc = await web("neogeo-lspc.js");
+  for (const tab of ["picture", "sprites", "fixmap", "tiles", "fix", "palettes"]) assert(shown(lspc, "lspc", { tab }).r.puts.length > 0, tab + " drawn");
+  assert(wants > 0, "the sprite tiles came by ranges");
+  assert([...fixed.kept.values()].some((b) => b.includes(0x55)), "with their bytes");
+  const z80 = shown(z80Window({ ...NEOGEO.z80View, breakMenu: NEOGEO.breakMenu }), "z80").r;
+  assert(/data-pc=/.test(z80.querySelector("#dbgz80body").innerHTML), "the Z80's disassembly");
+  const sound = await web("neogeo-sound.js");
+  assert(shown(sound, "sound").r.querySelector(".snd-body").innerHTML.includes("ADPCM"), "the YM2610");
+  const system = shown(await web("neogeo-system.js"), "system").r;
+  assert(system.querySelector(".neo-state").textContent.includes("MVS"), "the board");
+
+  // a card put in, paused: its input goes out, and shows until the cursor moves
+  system.querySelector(".card-in").fire("click");
+  const input = posted.filter((p) => p.type === "input").at(-1);
+  assertEqual(input, { type: "input", port: 3, value: 1 });
+  assert(/the memory card|a memory card is in/.test(note), note);
+  assertEqual(session.inputShown(3, snap.state, 0), 1, "shown at the cursor");
+  assertEqual(session.inputShown(3, { cycle: snap.state.cycle + 1 }, 0), 0, "until it moves");
+  s.setInput(input);
+  s.stepIn();
+  assert(s.snapshot({}).state.card.inserted, "and the machine has it");
+  session.setInputs(view.cardInputs(new Uint8Array(2048)), "the card is in");
+  assertEqual([posted.at(-1).type, posted.at(-1).list.length], ["inputs", 2049]);
+});
+
+test("panel: a sample's bytes come after the click that plays it", async () => {
+  let wants = 0;
+  const fixed = new FixedRanges(["vrom"], () => { wants++; });
+  const session = viewSession({ snapshot: () => ({ state: {}, memories: {} }), fixed: () => fixed, post() {}, running: () => false });
+  let got = null;
+  session.dbg.fetch(16, 4, "vrom").then((b) => { got = [...b]; });
+  await sleep(1);
+  assertEqual([got, wants], [null, 1], "asked for");
+  assertEqual(fixed.take(), [{ space: "vrom", addr: 16, len: 4 }]);
+  assertEqual(fixed.take(), [], "once");
+  fixed.add([{ space: "vrom", addr: 16, len: 4, bytes: Uint8Array.of(1, 2) }]);
+  await sleep(1);
+  assertEqual(got, [1, 2, 0, 0], "here, padded to the length");
+  assertEqual([...session.dbg.memory(16, 4, "vrom")], [1, 2, 0, 0], "and kept");
+  assertEqual(fixed.read(0, 4, "ram"), null, "no fixed memory");
+  for (let i = 0; i < 80; i++) fixed.add([{ space: "vrom", addr: i, len: 1, bytes: Uint8Array.of(i) }]);
+  assertEqual(fixed.kept.size, 64, "the last ones read are kept");
+});
+
+test("relay: the ROMs' ranges are asked for once, and a card's inputs go in one call", async () => {
+  const { r, calls, launch } = relay();
+  launch();
+  r.message({ type: "ready" });
+  await sleep(5);
+  r.message({ type: "want", views: ["lspc"], timeline: null, ranges: [{ space: "crom", addr: 0, len: 4 }] });
+  await sleep(5);
+  r.refresh();
+  await sleep(5);
+  const snaps = calls.filter((c) => c[0] === "snapshot").map((c) => c[1]);
+  assertEqual(snaps.at(-2).ranges, [{ space: "crom", addr: 0, len: 4 }]);
+  assertEqual([snaps.at(-1).views, snaps.at(-1).ranges], [["lspc"], undefined]);
+  r.message({ type: "inputs", list: [[3, 1]] });
+  await sleep(5);
+  assertEqual(calls.find((c) => c[0] === "setInputs")[1], { list: [[3, 1]] });
 });
 
 const failed = await runTests();

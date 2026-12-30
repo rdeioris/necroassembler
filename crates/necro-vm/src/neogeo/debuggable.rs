@@ -44,7 +44,7 @@ impl Debuggable for NeoGeo {
         r#"{"name":"Status","keys":["options","frame","scanline","pixel","audiorate","irq","watchdog","cart","latch"]},"#,
         r#"{"name":"LSPC","keys":["lspc"]},{"name":"Z80","keys":["z80"]},{"name":"FM","keys":["ym.fm","ym.timers","ym.lfo"]},"#,
         r#"{"name":"SSG","keys":["ym.ssg"]},{"name":"ADPCM","keys":["ym.adpcma","ym.adpcmb"]},"#,
-        r#"{"name":"System","keys":["io","card","rtc"]}],"#,
+        r#"{"name":"System","keys":["pad","io","card","rtc"]}],"#,
         r#""breakpoints":[{"id":"unmapped","label":"Unmapped access","default":true},"#,
         r#"{"id":"vramfast","label":"VRAM access too soon","default":true},"#,
         r#"{"id":"watchdog","label":"Watchdog ran out","default":true},"#,
@@ -70,8 +70,9 @@ impl Debuggable for NeoGeo {
         r#""lineBreak":"rom","lineBreakRam":[1048576,2097152],"#,
         r#""step":{"call":"^(jsr|bsr)","returnAt":"cpu.retired.after","return":"^(rts|rtr|rte)","returnStack":"cpu.a.7"},"#,
         r#""memory":"cpu","endian":"big","chunk":202752,"eventsMax":500000,"#,
-        r#""views":["lspc","z80","sound","system","timeline"],"#,
-        r#""memories":{"lspc":[["vram",69632],["palette",16384],["frame",405504]]},"#,
+        r#""views":["lspc","z80","sound","system","pad","timeline"],"#,
+        r#""memories":{"lspc":[["vram",69632],["palette",16384],["frame",405504],["srom",131072]],"#,
+        r#""system":[["ram",65536],["card",2048]]},"fixed":["lo","crom","vrom"],"#,
         r#""disassembly":{"z80":"z80.instr.pc"},"#,
         r#""audio":{"cycles":216,"rate":55944}}"#
     ));
@@ -91,11 +92,15 @@ impl Debuggable for NeoGeo {
     }
     /// "cpu" is the 68000's 24 bits, with no side effect; "rom" the P ROM by offset; "ram" work RAM; "vram"
     /// VRAM's words, two bytes each, high byte first ($8000 at $10000); "palette" both banks; "z80" the
-    /// Z80's 64 KB as it sees them; "mrom" the cartridge's sound program; "srom" and "crom" its tiles; "vrom"
-    /// its samples, V1 and then V2; "backup" the MVS's RAM; "card" the memory card's
-    /// bytes; "frame" the frame buffer (`lspc/render.rs`).
+    /// Z80's 64 KB as it sees them; "mrom" the cartridge's sound program; "srom" the fix tiles in use, its
+    /// own or the MVS board's; "crom" its sprite tiles; "vrom" its samples, V1 and then V2; "lo" the shrink
+    /// table; "backup" the MVS's RAM; "card" the memory card's bytes; "frame" the frame buffer
+    /// (`lspc/render.rs`).
     fn spaces() -> &'static [&'static str] {
-        &["cpu", "rom", "ram", "vram", "palette", "z80", "mrom", "srom", "crom", "vrom", "backup", "card", "frame"]
+        &[
+            "cpu", "rom", "ram", "vram", "palette", "z80", "mrom", "srom", "crom", "vrom", "lo", "backup", "card",
+            "frame",
+        ]
     }
     fn peek(&self, space: &str, a: u32) -> u8 {
         let s = &self.sys;
@@ -110,7 +115,9 @@ impl Debuggable for NeoGeo {
                 let (v1, a) = (&s.cart.v1, a as usize);
                 return v1.get(a).or_else(|| s.cart.v2.get(a - v1.len())).copied().unwrap_or(0);
             }
+            "srom" if s.board_fix() => &s.board.sfix,
             "srom" => &s.cart.s,
+            "lo" => &s.board.lo,
             "crom" => &s.cart.c,
             "backup" => s.backup.bytes(),
             "card" => s.card.mem.bytes(),

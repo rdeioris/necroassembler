@@ -828,6 +828,94 @@ test("adapter (Mega Drive): launch, the description's filters, scopes, and a ste
   assertEqual(stackFrames[0].line, mdAt("after"), "after the bsr");
 });
 
+// ---------------------------------------------------------------- the Neo Geo
+
+const NEO_FIXTURE = join(here, "fixtures", "calls.neogeo.s");
+const neoLines = readFileSync(NEO_FIXTURE, "utf8").split(/\r?\n/);
+const neoAt = (marker) => neoLines.findIndex((l) => l.includes("@" + marker + " ") || l.endsWith("@" + marker)) + 1;
+
+function neoEngine() {
+  const e = engine();
+  return { ...e, launch: (args = {}) => e.s.launch({ program: NEO_FIXTURE, stopOnEntry: true, ...args }) };
+}
+
+test("engine (Neo Geo): the file name's target, stopped on the program's first instruction, its scopes", async () => {
+  const { s, stops, top, launch } = neoEngine();
+  const { description, target } = await launch();
+  assertEqual([description.machine, target], ["neogeo", "neogeo"]);
+  assertEqual(stops().map((x) => x.reason), ["entry"]);
+  s.setBreakpoints({ file: NEO_FIXTURE, lines: [neoAt("after")] });
+  await s.continue();
+  assertEqual(top().line, neoAt("after"), "on the line, past the system ROM's start");
+  const scopes = s.scopes();
+  const cpu = s.variables({ ref: scopes[0].ref });
+  assertEqual(s.variables({ ref: cpu.find((v) => v.name === "d").ref })[1].value, "0000002A", "d1 = 21 doubled");
+  for (const sc of scopes) assert(s.variables({ ref: sc.ref }).length > 0, `${sc.name} has members`);
+  assertEqual(s.lanes()[0], host.necro.Debugger.lanes("neogeo")[0], "the target's lanes");
+});
+
+test("engine (Neo Geo): the launch's model, region and DIP switches; a wrong one says why", async () => {
+  const { s, launch } = neoEngine();
+  await launch({ model: "mvs", region: "japan", dips: 0x41 });
+  const { state } = s.snapshot({});
+  assertEqual([state.options.model, state.options.region, state.options.dips, state.audiorate], ["mvs", "japan", 0x41, 55556]);
+  for (const [opts, want] of [
+    [{ model: "cd" }, /^launch: .*cd/], [{ region: "export" }, /^launch: .*export/], [{ dips: 256 }, /^launch: dips/],
+    [{ dips: "1" }, /^launch: "dips" must be a number/], [{ system: join(here, "none.rom") }, /^launch: no system ROM at /],
+    [{ lo: NEO_FIXTURE }, /^launch: .*bytes, not 64 KB/],
+  ]) {
+    let err = "";
+    try { await neoEngine().launch(opts); } catch (e) { err = e.message; }
+    assert(want.test(err), `${JSON.stringify(opts)}: ${err}`);
+  }
+});
+
+test("engine (Neo Geo): step over a bsr, into it and out of it", async () => {
+  const { s, top, launch } = neoEngine();
+  await launch();
+  s.setBreakpoints({ file: NEO_FIXTURE, lines: [neoAt("call")] });
+  await s.continue();
+  await s.next();
+  assertEqual(top().line, neoAt("after"), "over it");
+  const b = neoEngine();
+  await b.launch();
+  b.s.setBreakpoints({ file: NEO_FIXTURE, lines: [neoAt("double")] });
+  await b.s.continue();
+  assertEqual(b.top().line, neoAt("double"), "in it");
+  await b.s.stepOut();
+  assertEqual(b.top().line, neoAt("after"), "back in the caller, after the call");
+});
+
+test("engine (Neo Geo): a snapshot brings the ROMs' ranges asked for, and a card's bytes go in at once", async () => {
+  const { s, launch } = neoEngine();
+  await launch();
+  assertEqual(s.snapshot({}).ranges, undefined, "none asked for");
+  const { ranges } = s.snapshot({ ranges: [{ space: "crom", addr: 128, len: 4 }, { space: "vrom", addr: 0, len: 2 }, { space: "crom", addr: 0, len: 1 << 28 }, { space: "ram", addr: 0, len: 4 }] });
+  assertEqual(ranges.map((r) => [r.space, [...r.bytes]]), [["crom", [0x55, 0x55, 0x55, 0x55]], ["vrom", [0x17, 0x17]], ["crom", []]], "the fixed memories' alone; too long, none");
+  s.setInputs({ list: [[0x1000, 7], [0x1001, 9], [3, 1]] });
+  s.stepIn();
+  const snap = s.snapshot({ views: ["system"] });
+  assert(snap.state.card.inserted, "the card is in");
+  assertEqual([...snap.memories.card.subarray(0, 2)], [7, 9]);
+});
+
+test("adapter (Neo Geo): launch, the description's filters, a stop on the line", async () => {
+  const { a, req, event, out } = await adapter("neogeo");
+  const caps = await req("initialize", { adapterID: "necro", linesStartAt1: true });
+  const ids = caps.exceptionBreakpointFilters.map((f) => f.filter);
+  for (const id of ["unmapped", "vramfast", "watchdog", "irq", "lspcreg", "z80pc", "soundcmd", "fmkey", "adpcma"]) assert(ids.includes(id), `${id} in ${ids}`);
+  const launching = req("launch", { program: NEO_FIXTURE, stopOnEntry: true, model: "mvs" });
+  await req("setBreakpoints", { source: { path: NEO_FIXTURE }, breakpoints: [{ line: neoAt("call") }] });
+  await req("configurationDone");
+  await launching;
+  assertEqual(a.target, "neogeo");
+  await event("stopped");
+  const n = out.length;
+  await req("continue", { threadId: 1 });
+  assertEqual((await event("stopped", n)).body.reason, "breakpoint");
+  assertEqual((await req("stackTrace", { threadId: 1 })).stackFrames[0].line, neoAt("call"));
+});
+
 // ---------------------------------------------------------------- the 6502 machines
 
 /** Each machine's fixture (tools/editors/fixtures/calls.<target>.s, the file name choosing the
