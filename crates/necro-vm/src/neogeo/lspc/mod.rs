@@ -119,7 +119,8 @@ impl Default for Lspc {
             modulo: 0,
             mode: 0,
             reload: 0,
-            timer: 0,
+            // it has nothing to count until the program loads it
+            timer: u32::MAX,
             timer_stop: 0,
             irq: IRQ_RESET,
             animation: 0,

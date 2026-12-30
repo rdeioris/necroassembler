@@ -517,8 +517,12 @@ until then MAME 0.276 is the only reference, as the reference page says.
   `sound.inc` and `fm.inc`. Their pictures equal MAME's on both models, pixel by pixel. The hashes of 60 frames
   of picture and sound are pinned in `crates/necro-vm/tests/neogeo_examples.rs`.
 - **Found by the examples.** On the AES the SSG's phase in `music.s` leaves MAME's from the fifth step on. The
-  recordings' edges show why: between the two bytes of a new period the chip has a short one for some 25 us, and
-  the tone flips once more; MAME's doesn't in that run, and does on the MVS.
+  driver writes a new period's two bytes 16 us apart, and between them the period is a short one, which the count
+  is past: the tone flips once more. A probe with the gap widened to a sample (18 us) or more agrees with MAME in
+  every frame on both models; with the driver's gap MAME misses the short period in some rounds, on both.
+- **Found by the reviews**, and fixed: a `.org` region open across a `.z80` file; tiles and samples in the
+  debugger's line table; the `timer` breakpoint at power-on; the game's settings (`BIOS_GAME_DIP`), which our
+  system ROM left at 0; an `.org` with a mistyped address, which took all the memory.
 - **Speed.** A frame takes 11 ms native and 31 to 34 ms in the browser, about half the console's speed (the
   Mega Drive's takes 18). A seek anywhere in ten seconds of recording takes 6 ms, 11 at worst.
   No part stands out in the profile, so nothing was bent for speed.

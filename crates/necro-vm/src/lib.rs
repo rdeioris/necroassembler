@@ -109,6 +109,11 @@ pub trait Debuggable: Machine + Sized {
     fn listing_key(l: &session::Line, k: u32) -> u32 {
         Self::line_key(l.address.wrapping_add(k))
     }
+    /// Whether listing line `l` is code the CPU can run, or data it can see: the line table has only
+    /// those (a Neo Geo cartridge's tiles and samples are tens of megabytes at addresses of their own).
+    fn lists(&self, _l: &session::Line) -> bool {
+        true
+    }
     /// The memory spaces `memory` knows, the first being the CPU's.
     fn spaces() -> &'static [&'static str];
     /// Bytes of `space` without side effects; addresses with nothing read 0.

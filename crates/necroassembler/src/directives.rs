@@ -391,7 +391,7 @@ pub(crate) fn rom_org(ctx: &mut Ctx, args: &[Operand], span: Span) -> Result<()>
         return Ok(());
     }
     let fill = fill_value(ctx, None)?;
-    ctx.emit(&vec![fill; (start - ctx.cursor()) as usize]);
+    ctx.pad(start - ctx.cursor(), fill, span)?;
     core_directive("org", args, span, ctx)
 }
 

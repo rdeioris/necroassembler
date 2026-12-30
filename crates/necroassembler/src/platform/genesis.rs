@@ -200,6 +200,14 @@ mod tests {
         let o = files(".z80 \"sound.s\"\ndc.w irq", " JP irq\n .org $38\nirq: RETI").unwrap();
         assert_eq!((o.bytes.len(), &o.bytes[0x38..0x3C]), (0x3C, &[0xED, 0x4D, 0, 0x38][..]));
         assert!(files(".z80 \"sound.s\"", " NOP\n NOP\n .org 1").unwrap_err().render().contains("cannot go back to $1"));
+        // a region ends with the file, filled, and the main CPU's own goes on after it
+        let o = files(".z80 \"sound.s\"\n .fill 512,1", " .org 0,7\n NOP\n .org $10,$17\n RETI").unwrap();
+        assert_eq!((o.bytes.len(), &o.bytes[0x10..0x1A]), (0x218, &[0xED, 0x4D, 0, 0, 0, 0, 0, 0, 1, 1][..]));
+        let o = files(" .org 0,$3F\n .z80 \"sound.s\"\n .fill 1,1", " .org $10\n RETI").unwrap();
+        assert_eq!((o.bytes.len(), &o.bytes[0x10..0x13]), (0x40, &[0xED, 0x4D, 1][..]));
+        let e = files(".z80 \"sound.s\"", " .org 0,1\n .fill 3").unwrap_err().render();
+        assert!(e.contains("overflows the .org region"), "{e}");
+        assert!(files(".z80 \"sound.s\"", " .org $FFFFFFFFFF").unwrap_err().render().contains("is the address right?"));
     }
 
     #[test]

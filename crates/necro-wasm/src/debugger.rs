@@ -300,7 +300,8 @@ impl Debugger {
 
     /// A copy of assemble()'s `listing` with each entry's `address` the one the CPU sees: for
     /// "amiga", the hunk's load address added to the entry's address in its `section` (entries
-    /// outside the hunks are dropped); for every other target, the same entries.
+    /// outside the hunks are dropped); for "neogeo", the same without the 68000's entries outside the
+    /// P ROM, which it never runs; for every other target, the same entries.
     pub fn listing(target: &str, exe: &[u8], listing: JsValue) -> Result<Array, JsValue> {
         let entries: Vec<JsValue> = if Array::is_array(&listing) { Array::from(&listing).to_vec() } else { vec![] };
         let at: Vec<(usize, u32)> = entries
@@ -314,8 +315,16 @@ impl Debugger {
         }
         let runtime = runtime_addresses(target, exe, &at).map_err(|e| JsValue::from_str(&e))?;
         let out = Array::new();
+        // a .neo file says its P ROM's size after its first four bytes
+        let prom = match exe.get(4..8) {
+            Some(b) if target == "neogeo" => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
+            _ => f64::INFINITY,
+        };
         for (e, address) in entries.iter().zip(runtime) {
             let Some(address) = address else { continue };
+            if get(e, "cpu").is_undefined() && get(e, "offset").as_f64().is_some_and(|o| o >= prom) {
+                continue;
+            }
             let copy = Object::assign(&Object::new(), &Object::from(e.clone()));
             Reflect::set(&copy, &JsValue::from_str("address"), &JsValue::from_f64(address as f64))?;
             out.push(&copy);

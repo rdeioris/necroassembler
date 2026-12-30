@@ -121,6 +121,8 @@ pub struct Ctx<'a> {
     region_start: i64,
     /// Open `.logical` blocks: (address where the bytes really go, logical start).
     logical: Vec<(i64, i64)>,
+    /// The `.org` region the main CPU's code was in while a `.z80` file is assembled, and where it began.
+    outer_region: Option<(Option<(i64, i64)>, i64)>,
     symbols: HashMap<String, i64>,
     prev: &'a HashMap<String, i64>,
     vars: &'a std::collections::HashSet<String>,
@@ -390,10 +392,20 @@ impl<'a> Ctx<'a> {
             if self.pc > end + 1 {
                 return Err(self.error(span, format!("code overflows the .org region (ends at ${:X}, reached ${:X})", end, self.pc - 1)));
             }
-            let n = (end + 1 - self.pc) as usize;
             let fill = self.flags.get("fill").copied().unwrap_or(0) as u8;
-            self.emit(&vec![fill; n]);
+            self.pad(end + 1 - self.pc, fill, span)?;
         }
+        Ok(())
+    }
+
+    /// `n` bytes of `fill` up to an `.org`'s address, or an error when no ROM is that big: a mistyped address
+    /// must not take all the memory there is.
+    pub(crate) fn pad(&mut self, n: i64, fill: u8, span: Span) -> Result<()> {
+        const MOST: i64 = 256 << 20;
+        if n > MOST {
+            return Err(self.error(span, format!("'.org' would fill ${n:X} bytes: is the address right?")));
+        }
+        self.emit(&vec![fill; n as usize]);
         Ok(())
     }
 
@@ -636,6 +648,7 @@ impl<'a> Assembler<'a> {
             region: None,
             region_start: base,
             logical: Vec::new(),
+            outer_region: None,
             symbols: HashMap::new(),
             prev,
             vars,
@@ -812,6 +825,9 @@ impl<'a> Assembler<'a> {
             Err(e) => (0, Some(e)),
         };
         ctx.begin_logical(at);
+        // the regions of the two CPUs' addresses are apart
+        ctx.outer_region = Some((ctx.region.take(), ctx.region_start));
+        ctx.region_start = at;
         err.map_or(Ok(()), Err)
     }
 
@@ -820,8 +836,13 @@ impl<'a> Assembler<'a> {
         ctx.cpu = p.cpu();
         ctx.big_endian = p.cpu().big_endian();
         let start = ctx.logical.last().map_or(0, |l| l.1);
+        let region = ctx.finish_region(span);
         let end = ctx.pc;
+        if let Some((outer, at)) = ctx.outer_region.take() {
+            (ctx.region, ctx.region_start) = (outer, at);
+        }
         ctx.end_logical(span)?;
+        region?;
         p.z80_check(start, end - start).map_err(|m| ctx.error(span, m))
     }
 

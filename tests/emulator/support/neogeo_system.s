@@ -23,6 +23,7 @@ COINAGE		equ	$D0003A			coins for a credit, credits a coin: player 1's, 2's
 BACKUP_TEXT	equ	$D00010
 
 * The cartridge's header
+GAME_SETTINGS	equ	$116			the settings' lists: Japan's, the US's, Europe's
 EYECATCHER	equ	$114			1: the game shows its own boot animation
 USER		equ	$122
 PLAYER_START	equ	$128
@@ -103,6 +104,7 @@ power_on
 	move.b	SYSROM_AT+$401,BIOS_COUNTRY_CODE
 	move.l	#MESS_BUFFER,BIOS_MESS_POINT
 	bsr.w	controller_setup
+	bsr.w	game_settings
 
 	tst.b	BIOS_MVS_FLAG
 	beq.s	.home
@@ -153,6 +155,32 @@ system_return
 	bra.s	request
 .demo	moveq	#2,d0
 	bra.s	request
+
+* The game's settings at their defaults, from the header's list for the region: a name of 16 bytes, two times
+* and two counts as they are, and ten bytes with the default choice in the upper half and how many there are
+* in the lower. ESTIMATE: the game finds them in that order, each choice as its number.
+game_settings
+	moveq	#0,d0
+	move.b	BIOS_COUNTRY_CODE,d0
+	add.w	d0,d0
+	add.w	d0,d0
+	lea	GAME_SETTINGS.w,a0
+	move.l	(a0,d0.w),d0
+	beq.s	.done
+	cmp.l	#$100000-32,d0
+	bhi.s	.done				no list in the ROM's first megabyte
+	move.l	d0,a0
+	lea	16(a0),a0
+	lea	BIOS_GAME_DIP,a1
+	moveq	#6-1,d1
+.special move.b	(a0)+,(a1)+
+	dbra	d1,.special
+	moveq	#10-1,d1
+.simple	move.b	(a0)+,d0
+	lsr.b	#4,d0
+	move.b	d0,(a1)+
+	dbra	d1,.simple
+.done	rts
 
 * The palette bank selected goes black: SNK's black has the dark bit.
 black	lea	PALETTES,a0

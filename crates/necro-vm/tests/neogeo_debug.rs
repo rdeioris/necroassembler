@@ -43,6 +43,32 @@ fn stop(s: &mut Session<NeoGeo>, b: &str) -> String {
 }
 
 #[test]
+fn the_other_roms_data_takes_no_line_of_the_code_in_ram() {
+    let src = " .vrom\n .fill $100010,1\n .prom\n dcb.l 64,0\n .cartridge 0\n .logical $100000\nram: nop\n .endlogical";
+    let s = session(&assemble("main.s", src), Model::Aes);
+    assert_eq!(s.line_of(necro_vm::neogeo::debuggable::RAM_KEY | 0x10_0000).map(|l| l.1), Some(7));
+}
+
+#[test]
+fn a_timer_never_loaded_never_ends() {
+    let mut s = session(&program("fix"), Model::Aes);
+    let r = stop(&mut s, "timer");
+    assert!(r.contains("\"stop\":null"), "{r}");
+}
+
+#[test]
+fn the_systems_rom_loads_the_games_settings() {
+    let src = " dc.l $10F300,$C00402\n dcb.l 62,start\n .cartridge start\n .cartridge_dips_us dips\nstart: move.b d0,$300001\n bra.s start\n\
+        dips: dc.b \"GAME            \",$01,$30,$FF,$FF,$05,$FF,$24,$02,$13,0,0,0,0,0,0,0";
+    for model in [Model::Aes, Model::Mvs] {
+        let mut s = session(&assemble("main.s", src), model);
+        s.run(40 * 202_752);
+        let got: Vec<u8> = (0..16).map(|k| s.t.m.peek(0x10_FD84 + k)).collect();
+        assert_eq!(got, [1, 0x30, 0xFF, 0xFF, 5, 0xFF, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0], "{model:?}");
+    }
+}
+
+#[test]
 fn every_breakpoint_hits() {
     // the program, the breakpoint, and what the stop says
     let cases: &[(&str, &[(&str, &str)])] = &[

@@ -220,3 +220,13 @@ test("neogeo tools: colours, fix tiles and the cartridge's map", () => {
   const both = memoryMap(check("neogeo", main, { "z.s": z }), { "main.s": main, "z.s": z }, "neogeo");
   assertEqual(both.labels.map((l) => [l.name, both.spaces[l.space].name]), [["start", "P ROM"], ["play", "M ROM"]], "the Z80 file's in the M ROM");
 });
+
+test("neogeo: only the P ROM's lines are the 68000's, and the Z80's stay", () => {
+  const main = "    nop\nfar: nop\n    .vrom\n    .fill $100010,1\nhit:\n    dc.b 1\n    .mrom\n    .z80 \"z.s\"\n";
+  const src = "    dcb.l 64,0\n    .cartridge 0\n" + main, r = check("neogeo", src, { "z.s": "    di\n    ret\n" });
+  const lines = necro.Debugger.listing("neogeo", r.bytes, r.listing).filter((e) => e.length > 0);
+  const at = (cpu, file) => lines.filter((e) => (e.cpu ?? "") === cpu && e.file === file).map((e) => e.line);
+  assert(at("", "main.s").includes(4), "the code's");
+  assert(!at("", "main.s").some((l) => l >= 6), "not the samples'");
+  assertEqual(at("z80", "z.s"), [1, 2], "the Z80's");
+});

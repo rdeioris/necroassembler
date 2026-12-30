@@ -153,7 +153,7 @@ Words.
 | Name | Value | Description |
 |---|---|---|
 | `REG_VRAMADDR` | `$3C0000` | Write: the video RAM's address, in words. Read: as REG_VRAMRW. |
-| `REG_VRAMRW` | `$3C0002` | Write: the word at the address, which then grows by REG_VRAMMOD. Read: the word there (it doesn't grow). Leave 12 clocks between two writes, 16 from a write or a new address to a read or a new address. |
+| `REG_VRAMRW` | `$3C0002` | Write: the word at the address, which then grows by REG_VRAMMOD. Read: the word there (it doesn't grow). Leave 12 clocks between two writes, 16 from a write or a new address to a read, 16 from a write to a new address. |
 | `REG_VRAMMOD` | `$3C0004` | Write: what the address grows by after a write, signed; the address's bit 15 never changes. Read: the same. |
 | `REG_LSPCMODE` | `$3C0006` | Write: bits 15-8 the automatic animation's speed (frames a step, less one), 7 load the timer when it gets to 0, 6 load it at the start of the vertical blank, 5 load it when REG_TIMERLOW is written, 4 the timer's interrupt on, 3 the automatic animation off. Read: bits 15-7 the raster counter ($0F8 at the vertical sync, $110-$1EF the picture, to $1FF), 3 PAL, 2-0 the animation's counter. |
 | `REG_TIMERHIGH` | `$3C0008` | Write: the high word of the timer's value to load, in pixels (384 a line). |
@@ -226,7 +226,7 @@ In work RAM. Bytes, but where the description says otherwise.
 | `BIOS_SYSRET_STATUS` | `$10FD81` | The system's state on SYSTEM_RETURN. |
 | `BIOS_MVS_FLAG` | `$10FD82` | Not 0 on the MVS. |
 | `BIOS_COUNTRY_CODE` | `$10FD83` | The region: 0 Japan, 1 US, 2 Europe. |
-| `BIOS_GAME_DIP` | `$10FD84` | The game's settings, as `.cartridge_dips_*` lists them: 16 bytes. |
+| `BIOS_GAME_DIP` | `$10FD84` | The game's settings, 16 bytes: the list's two times and two counts, then its ten choices, a number from 0 each. |
 | `BIOS_P1STATUS` | `$10FD94` | Pad 1: what is connected (0 nothing, 1 a pad). |
 | `BIOS_P1PREVIOUS` | `$10FD95` | Pad 1: the buttons held a frame ago, 1 while held. |
 | `BIOS_P1CURRENT` | `$10FD96` | Pad 1: the buttons held now. |
@@ -314,7 +314,7 @@ A source starts in `.prom`, the 68000's ROM; `.srom`, `.mrom`, `.vrom` and `.cro
 | `.cartridge_ngh $1234` | The game's number, four decimal digits, by which the system tells memory cards and saved data apart |
 | `.cartridge_eyecatcher who[, bank]` | Who shows the boot animation: 0 the system ROM, 1 the program, 2 nobody |
 | `.cartridge_backup address, size` | The work RAM the MVS keeps in backup RAM |
-| `.cartridge_dips_jp`, `_us`, `_eu label` | The game's settings for each region |
+| `.cartridge_dips_jp`, `_us`, `_eu label` | The game's settings for each region: a name of 16 bytes; two times (minutes and seconds in BCD, $FFFF for none) and two counts ($FF for none); ten bytes with a setting's default choice in the upper four bits and how many it has in the lower four; then their texts, 12 characters each |
 | `.cartridge_security "file"` | The security code, from the user's own copy (below) |
 | `.tiles "image"` | A BMP or PNG of up to 16 colours: 8x8 fix tiles in `.srom`, 16x16 sprite tiles in `.crom`, row by row |
 | `.adpcm_a "file.wav"`, `.adpcm_b "file.wav"` | In `.vrom`: a sample, compressed, on a 256-byte boundary, as the chip needs; ADPCM-A plays at 18519 Hz only |
@@ -425,7 +425,7 @@ SNK's own system ROM starts a cartridge only if its header points, at $182, to a
 
 necro-vm runs both models: the 68000 exact to the bus cycle, with the wait clocks of each area; the video chip by its access slots, with the sprites' lists and line buffers, the 96-sprite limit, shrinking and chains, the fix layer, the timer and both palette banks; the Z80 T-state by T-state with its banks; the YM2610 sample by sample (55556 a second on the MVS, 55944 on the AES); the memory card, and on the MVS the coins, switches, backup RAM and clock. Not emulated: the Neo Geo CD, boards with protection or bank schemes of their own (a P ROM bank is the number written), more fix tiles than 4096, more than one slot, links between cabinets, and controllers other than the pad.
 
-The system ROM, the MVS's sound ROM, its fix tiles and the shrink table are this project's own, written from public documentation, with nothing of SNK's; the real ones can be given instead (`--system`, `--sm1`, `--sfix` and `--lo` in `necro-vm`, the same names in VS Code's launch configuration, and in the playground `aes.rom`, `mvs.rom`, `sound.rom`, `fix.rom` and `shrink.rom` in web/roms/neogeo, with "real ROMs" on in the Debug bar). Ours leaves out the boot animation, the service menus, the screens of HOW_TO_PLAY and CARD_ERROR, the bookkeeping and the saving of a game's data in backup RAM.
+The system ROM, the MVS's sound ROM, its fix tiles and the shrink table are this project's own, written from public documentation, with nothing of SNK's; the real ones can be given instead (`--system`, `--sm1`, `--sfix` and `--lo` in `necro-vm`, the same names in VS Code's launch configuration, and in the playground `aes.rom`, `mvs.rom`, `sound.rom`, `fix.rom` and `shrink.rom` in web/roms/neogeo, with "real ROMs" on in the Debug bar). Ours leaves out the boot animation, the service menus, the screens of HOW_TO_PLAY and CARD_ERROR, the changing of a game's settings (they are at their defaults), the bookkeeping and the saving of a game's data in backup RAM.
 
 ### Debugger windows and breakpoints
 
@@ -472,7 +472,7 @@ What no public document gives is marked ESTIMATE in crates/necro-vm/src/neogeo a
 MAME 0.276 is the only reference: every program in tests/vm/neogeo and examples/neogeo is compared with it on both models, on the same system ROM (ours): `python3 tools/vm/compare.py --target neogeo --model mvs --picture --wav program.s` compares the 68000's instructions, the memories, the picture's pixels and the sound. The differences known, none settled by a document, are these:
 
 - MAME runs the AES from the MVS's 24 MHz clock; here it has its own, 24.167829 MHz, so everything in it is 0.7% faster, pitches too.
-- The two bytes of an SSG period go to the chip one after the other. When the period they make in between is short, the tone can flip once more, as the count is past it: here always, in MAME not on every run. From there on the tone's phase differs, as in examples/neogeo/music.s on the AES.
+- The two bytes of an SSG period go to the chip one after the other. When the period they make in between is short and the count is past it, the tone flips once more. MAME flips too when the two writes are a sample (18 us) apart or more; closer, it sometimes misses that period, and the tone's phase differs from there on, as in examples/neogeo/music.s on the AES.
 - The registers only the MVS has read $FF on the AES here, 0 in MAME.
 - MAME stops making the sprites' lists ($8600-$86FF) in the vertical blank.
 - MAME's clock chip has a first second of under 2 ms after the time is set; the chip's data sheet restarts it whole.

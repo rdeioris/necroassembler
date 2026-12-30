@@ -38,7 +38,7 @@ pub const FAST_CPU_SLOT: u32 = 7;
 /// two writes, a round is 8, and the 4 left are what the slot must see before it starts.
 pub const VRAM_SYNC: u64 = 4;
 /// SNK's least 68000 clocks between VRAM accesses (the wiki's VRAM page): from an address or a data write to
-/// a read or a new address, and from a data write to the next.
+/// a read, from a data write to a new address, and from a data write to the next.
 pub const VRAM_GAP: u64 = 16;
 pub const VRAM_WRITE_GAP: u64 = 12;
 

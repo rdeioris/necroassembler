@@ -90,6 +90,10 @@ impl Debuggable for NeoGeo {
             l.offset + k
         }
     }
+    /// The P ROM's: the other ROMs' labels are places in them, not addresses of the 68000's.
+    fn lists(&self, l: &Line) -> bool {
+        (l.offset as usize) < self.sys.cart.p.len()
+    }
     /// "cpu" is the 68000's 24 bits, with no side effect; "rom" the P ROM by offset; "ram" work RAM; "vram"
     /// VRAM's words, two bytes each, high byte first ($8000 at $10000); "palette" both banks; "z80" the
     /// Z80's 64 KB as it sees them; "mrom" the cartridge's sound program; "srom" the fix tiles in use, its

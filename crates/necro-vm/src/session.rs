@@ -43,7 +43,7 @@ pub struct Session<M: Debuggable> {
 impl<M: Debuggable> Session<M> {
     pub fn new(m: M, listing: &[Line]) -> Session<M> {
         let mut lines = HashMap::new();
-        for l in listing.iter().filter(|l| l.length > 0) {
+        for l in listing.iter().filter(|l| l.length > 0 && m.lists(l)) {
             for k in (0..l.length).step_by(M::CODE_STEP as usize) {
                 lines.entry(M::listing_key(l, k)).or_insert_with(|| (l.file.clone(), l.line));
             }
