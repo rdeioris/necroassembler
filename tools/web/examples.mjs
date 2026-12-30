@@ -20,6 +20,7 @@ export const TARGET_OF = { wii: "gamecube" };
 
 /** The order of the features in the menu; other examples follow, by name. */
 export const FEATURES = ["video", "sprites", "scroll", "input", "audio", "interrupts", "dma"];
+const SAME_AS = { hello: "video", sprite: "sprites", raster: "interrupts" };
 
 const COMMENT = /^\s*(?:;|\*|#|@|\/\/)\s?(.*)$/;
 
@@ -64,13 +65,18 @@ export function examples() {
       const text = readFileSync(join(dir, file), "utf8");
       const { title, description } = describe(text);
       const files = {};
-      for (const f of filesRead(text)) {
-        if (existsSync(join(dir, f))) files[f] = { from: join(dir, f), path: `${platform}/files/${basename(f)}` };
-      }
+      const add = (source) => {
+        for (const f of filesRead(source)) {
+          if (files[f] || !existsSync(join(dir, f))) continue;
+          files[f] = { from: join(dir, f), path: `${platform}/files/${basename(f)}` };
+          if (/\.(s|asm|inc)$/i.test(f)) add(readFileSync(join(dir, f), "utf8")); // what that source reads too
+        }
+      };
+      add(text);
       list.push({ platform, target: TARGET_OF[platform] || platform, name, title: title || name, description, path: `${platform}/${file}`, files });
     }
   }
-  const rank = (e) => { const i = FEATURES.indexOf(e.name); return i < 0 ? FEATURES.length : i; };
+  const rank = (e) => { const i = FEATURES.indexOf(SAME_AS[e.name] || e.name); return i < 0 ? FEATURES.length : i; };
   return list.sort((a, b) => a.platform.localeCompare(b.platform) || rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
