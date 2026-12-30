@@ -75,6 +75,19 @@
 //! per low-res pixel and two rows per line, from pixel $3C of line $1A) and slots.bin (the owner of
 //! every colour clock of the frame, 227 a line, `Owner::code`'s bytes).
 //!
+//!     necro-vm --target neogeo GAME.NEO [--model aes|mvs] [--region japan|us|europe] [--dips HEX]
+//!                                       [--system FILE] [--sm1 FILE] [--sfix FILE] [--lo FILE]
+//!                                       [--frames N] [--trace FILE] [--dump DIR] [--picture OUT.PPM]
+//!                                       [--input F:N:BITS,...] [--state]
+//!
+//! Runs the Neo Geo from reset for N frames of time (default 2; a frame is 202,752 68000 clocks)
+//! with our system ROM, or the real files given, and writes "cycle pc" for every 68000
+//! instruction that finishes, as for the Mega Drive, then work RAM, backup RAM, VRAM, both
+//! palette banks and the frame buffer (384x264 pixels of 4 bytes, `neogeo::lspc::render`) to DIR
+//! as ram.bin, backup.bin, vram.bin, palette.bin and frame.bin; --picture writes the 320x224
+//! picture, --state prints the machine's state as JSON. --input as the Master System's, a bit a
+//! button as `NeoGeo::input` takes them.
+//!
 //! `--target nes` (or `atari2600`, `apple2`, `c64`) is the same as the machine's subcommand, as
 //! `--target genesis`, `--target amiga` and `--target psx` are for theirs.
 
@@ -85,6 +98,7 @@ use necro_vm::atari2600::Atari2600;
 use necro_vm::c64::C64;
 use necro_vm::genesis::timing::{LINES, MCLK_PER_CPU, MCLK_PER_LINE};
 use necro_vm::genesis::Genesis;
+use necro_vm::neogeo::{self, NeoGeo};
 use necro_vm::nes::Nes;
 use necro_vm::psx::symbols::Symbols;
 use necro_vm::psx::{Bios, Psx};
@@ -497,6 +511,85 @@ fn amiga(args: &[String]) {
     }
 }
 
+fn neogeo(args: &[String]) {
+    const USAGE: &str = concat!(
+        "usage: necro-vm --target neogeo GAME.NEO [--model aes|mvs] [--region japan|us|europe] [--dips HEX] ",
+        "[--system FILE] [--sm1 FILE] [--sfix FILE] [--lo FILE] [--frames N] [--trace FILE] [--dump DIR] ",
+        "[--picture OUT.PPM] [--input F:N:BITS,...] [--state]"
+    );
+    let state = args.iter().any(|a| a == "--state");
+    let args: Vec<String> = args.iter().filter(|a| *a != "--state").cloned().collect();
+    let Some(rom) = args.first().filter(|a| !a.starts_with("--")) else { fail(USAGE) };
+    let opt = options(&args[1..]);
+    let read = |p: &String| std::fs::read(p).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    let frames: u64 =
+        opt.get("frames").map(|c| c.parse().unwrap_or_else(|_| fail("--frames: not a number"))).unwrap_or(2);
+    let inputs = opt.get("input").map(|s| sms_inputs(s)).unwrap_or_default();
+    let mut opts = neogeo::Options::default();
+    if let Some(s) = opt.get("model") {
+        opts.model = neogeo::Model::parse(s).unwrap_or_else(|e| fail(&e));
+    }
+    if let Some(s) = opt.get("region") {
+        opts.region = neogeo::Region::parse(s).unwrap_or_else(|e| fail(&e));
+    }
+    opts.dips = opt.get("dips").map(|s| u8::from_str_radix(s, 16).unwrap_or_else(|_| fail("--dips: not a hex byte")));
+    let file = |name: &str| opt.get(name).map(read);
+    let roms = neogeo::Roms { system: file("system"), sm1: file("sm1"), sfix: file("sfix"), lo: file("lo") };
+    let mut m = NeoGeo::new(&read(rom), opts, roms).unwrap_or_else(|e| fail(&e));
+    m.breakpoints.clear();
+    let mut out = opt.get("trace").map(|p| create(p));
+    let mut trace = Trace::default();
+    let mut started = false;
+    const FRAME: u64 = neogeo::timing::TICKS_PER_FRAME;
+    while m.cycle() < frames * FRAME {
+        if m.cycle() % FRAME == 0 {
+            let frame = m.cycle() / FRAME;
+            for &(_, port, bits) in inputs.iter().filter(|i| i.0 == frame) {
+                m.input(port, bits);
+            }
+        }
+        m.tick(&mut trace);
+        if !started && m.cpu.opcode().is_some() {
+            started = true;
+            if let Some(out) = out.as_mut() {
+                writeln!(out, "# first instruction starts at cycle {}", m.cycle() - 1).unwrap();
+            }
+        }
+        if let Some(why) = m.halted() {
+            eprintln!("necro-vm: stopped at cycle {}: {why}", m.cycle());
+            break;
+        }
+        if let (Some(pc), Some(out)) = (m.retired(), out.as_mut()) {
+            writeln!(out, "{} {pc:08X}", m.cycle() - 1).unwrap();
+        }
+    }
+    if let Some(out) = out.as_mut() {
+        out.flush().unwrap();
+    }
+    let (s, v) = (&m.sys, &m.sys.lspc);
+    if let Some(dir) = opt.get("dump") {
+        std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("{dir}: {e}")));
+        for (name, mem) in [
+            ("ram", &s.ram),
+            ("backup", &s.backup),
+            ("vram", &v.vram),
+            ("palette", &v.palette),
+            ("frame", &v.frame_buffer),
+        ] {
+            let p = std::path::Path::new(dir).join(format!("{name}.bin"));
+            std::fs::write(&p, mem.bytes()).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
+        }
+    }
+    if let Some(p) = opt.get("picture") {
+        let mut ppm = b"P6 320 224 255\n".to_vec();
+        ppm.extend(neogeo::lspc::render::picture(v.frame_buffer.bytes()));
+        std::fs::write(p, ppm).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+    }
+    if state {
+        println!("{}", m.state_json(&|_| None));
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("c64") {
@@ -520,8 +613,9 @@ fn main() {
             Some("c64") => return c64(&args[2..]),
             Some("sms") => return sms(&args[2..]),
             Some("amiga") => return amiga(&args[2..]),
+            Some("neogeo") => return neogeo(&args[2..]),
             Some("psx") => {}
-            _ => fail("--target: psx, genesis, sms, nes, atari2600, apple2, c64 or amiga"),
+            _ => fail("--target: psx, genesis, sms, neogeo, nes, atari2600, apple2, c64 or amiga"),
         }
     }
     let args: Vec<String> =

@@ -13,6 +13,7 @@ pub mod json;
 pub mod m68k;
 pub mod mem;
 pub mod mos6502;
+pub mod neogeo;
 pub mod nes;
 pub mod psx;
 pub mod session;

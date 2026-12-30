@@ -98,6 +98,20 @@ pub enum Lane {
     CiaA,
     /// The Amiga's CIA-B (level 6: timers, TOD, the disk lines).
     CiaB,
+    /// The Neo Geo's video chip: its register accesses, decoded, and palette writes.
+    Video,
+    /// The Neo Geo's sprites: how many are on each line's list, and those dropped.
+    Sprites,
+    /// The Neo Geo's Z80's bus: its accesses and the ROM windows' banks.
+    Z80Bus,
+    /// The Neo Geo's commands from the 68000 to the Z80, and the replies.
+    SoundCmd,
+    /// The YM2610: register writes, decoded, keys and timers.
+    Ym2610,
+    /// The YM2610's ADPCM: sample ROM reads, starts and ends.
+    Adpcm,
+    /// The Neo Geo's system latch, bank, watchdog, card and clock chip.
+    System,
 }
 
 impl Lane {
@@ -158,6 +172,13 @@ impl Lane {
             Lane::Paula => "Paula".into(),
             Lane::CiaA => "CIA-A".into(),
             Lane::CiaB => "CIA-B".into(),
+            Lane::Video => "video".into(),
+            Lane::Sprites => "sprites".into(),
+            Lane::Z80Bus => "Z80 bus".into(),
+            Lane::SoundCmd => "sound cmd".into(),
+            Lane::Ym2610 => "YM2610".into(),
+            Lane::Adpcm => "ADPCM".into(),
+            Lane::System => "system".into(),
         }
     }
     /// The lane of `lanes` called `s`.

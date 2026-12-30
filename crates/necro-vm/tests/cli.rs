@@ -86,7 +86,7 @@ fn the_6502_machines_answer_to_target_too() {
     let out = Command::new(env!("CARGO_BIN_EXE_necro-vm")).args(["--target", "snes", "x"]).output().unwrap();
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("psx, genesis, sms, nes, atari2600, apple2, c64 or amiga"), "{err}");
+    assert!(err.contains("psx, genesis, sms, neogeo, nes, atari2600, apple2, c64 or amiga"), "{err}");
 }
 
 /// necro-vm `args` (after `--target sms`): its output.

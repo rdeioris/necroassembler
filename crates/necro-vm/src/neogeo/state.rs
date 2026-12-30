@@ -1,0 +1,102 @@
+//! The Neo Geo's state at the cursor as JSON, for the debugger's windows: the options, the beam, the 68000
+//! (`crate::m68k::state::cpu_json`), the cartridge and its bank, the latch, the video chip, the inputs and
+//! outputs, the watchdog.
+
+use super::lspc::{mode_text, render, sprites};
+use super::timing::audio_rate;
+use super::{latch, NeoGeo};
+use crate::json::{arr, obj, str};
+
+fn h2(v: u8) -> String {
+    format!("\"{v:02X}\"")
+}
+
+fn h4(v: u16) -> String {
+    format!("\"{v:04X}\"")
+}
+
+impl NeoGeo {
+    /// The state; `line_of` gives the source line of a line key (`debuggable.rs`).
+    pub fn state_json(&self, line_of: &dyn Fn(u32) -> Option<(String, u32)>) -> String {
+        let sys = &self.sys;
+        let cpu = crate::m68k::state::cpu_json(&self.cpu, sys, &|pc| line_of(self.key_of(pc)?));
+        let o = &sys.opts;
+        let options = obj(&[
+            ("model", str(o.model.name())),
+            ("region", str(o.region.name())),
+            ("dips", o.dips.map_or("null".into(), |d| d.to_string())),
+            ("system", str(if sys.board.ours { "ours" } else { "real" })),
+        ]);
+        let c = &sys.cart;
+        let cart = obj(&[
+            ("name", str(&c.name)),
+            ("maker", str(&c.maker)),
+            ("p", c.p.len().to_string()),
+            ("s", c.s.len().to_string()),
+            ("m", c.m.len().to_string()),
+            ("v", c.v1.len().to_string()),
+            ("c", c.c.len().to_string()),
+            ("banks", c.banks().to_string()),
+            ("bank", if c.banks() > 0 { (c.bank as usize + 1).to_string() } else { "null".into() }),
+        ]);
+        let latches = obj(&[
+            ("bits", h2(sys.latch.bits)),
+            ("on", arr((0..8).map(|b| str(latch::NAMES[b as usize | (sys.latch.on(b) as usize) << 3])))),
+        ]);
+        let io = &sys.io;
+        let io = obj(&[
+            ("pad1", io.pads[0].to_string()),
+            ("pad2", io.pads[1].to_string()),
+            ("cabinet", io.cabinet.to_string()),
+            ("outputs", h2(io.outputs)),
+            ("cardbank", io.card_bank.to_string()),
+            ("slot", io.slot.to_string()),
+            ("leds", arr(io.leds.iter().map(|v| h2(*v)))),
+            ("coinoutputs", io.coin_outputs.to_string()),
+        ]);
+        obj(&[
+            ("machine", str("neogeo")),
+            ("cycle", self.cycle.to_string()),
+            ("options", options),
+            ("frame", sys.lspc.frame.to_string()),
+            ("scanline", sys.lspc.line.to_string()),
+            ("pixel", sys.lspc.pixel().to_string()),
+            ("audiorate", audio_rate(o.model).to_string()),
+            ("cpu", cpu),
+            ("cart", cart),
+            ("latch", latches),
+            ("lspc", self.lspc_json()),
+            ("irq", obj(&[("ipl", sys.lspc.ipl().to_string()), ("pending", sys.lspc.irq.to_string())])),
+            ("io", io),
+            ("watchdog", sys.watchdog.to_string()),
+        ])
+    }
+
+    fn lspc_json(&self) -> String {
+        let v = &self.sys.lspc;
+        let list = |line: u16| {
+            let at = sprites::LISTS | line << 7 & 0x80;
+            arr((0..sprites::LIST_SIZE).map(|k| v.word(at | k) & 0x1FF).take_while(|n| *n != 0).map(|n| n.to_string()))
+        };
+        obj(&[
+            ("addr", h4(v.addr)),
+            ("at", str(&render::vram_name(v.addr))),
+            ("modulo", (v.modulo as i16).to_string()),
+            ("buffer", h4(v.buffer[(v.addr >> 15) as usize])),
+            ("waiting", v.write.map_or("null".into(), |w| obj(&[("addr", h4(w.addr)), ("value", h4(w.value))]))),
+            ("mode", h4(v.mode)),
+            ("modetext", str(&mode_text(v.mode))),
+            ("status", h4(v.status())),
+            ("raster", format!("\"{:03X}\"", v.raster())),
+            ("animation", v.animation.to_string()),
+            ("animationtimer", v.animation_timer.to_string()),
+            ("timer", v.timer.to_string()),
+            ("reload", v.reload.to_string()),
+            ("timerstop", (v.timer_stop & 1).to_string()),
+            // the list the line being drawn into a buffer comes from
+            ("list", list(v.raster() + 1)),
+            ("crossing", v.sprites.found.0.to_string()),
+            ("dropped", v.sprites.found.1.to_string()),
+        ])
+    }
+}

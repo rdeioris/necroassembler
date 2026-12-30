@@ -1,0 +1,36 @@
+//! The timeline on the Neo Geo: a cycle reached through a snapshot is the same machine as reached by running,
+//! on both models, and stepping back visits the same instructions as forwards.
+
+mod common;
+
+use common::{assemble_for, snapshots};
+use necro_vm::neogeo::timing::TICKS_PER_FRAME;
+use necro_vm::neogeo::{Model, NeoGeo, Options, Roms};
+
+fn make(rom: &[u8], model: Model) -> NeoGeo {
+    let mut m = NeoGeo::new(rom, Options { model, ..Options::default() }, Roms::default()).unwrap();
+    m.breakpoints.clear();
+    m
+}
+
+/// Around the snapshots at multiples of 100,000, and in the middle of a line, a round of slots and a frame.
+const SEEKS: &[u64] = &[0, 99_999, 100_000, 100_001, 256_011, 1_099_999, 1_100_123, 1_199_999];
+
+#[test]
+fn seeking_matches_running() {
+    let rom = assemble_for("neogeo", "tests/vm/neogeo/limit.s");
+    // the AES has set itself up and draws by frame 5
+    let first = 5 * TICKS_PER_FRAME + 12_345;
+    snapshots::seeking_matches_running(|| make(&rom, Model::Mvs), 1_200_000, SEEKS);
+    snapshots::seeking_matches_running(
+        || make(&rom, Model::Aes),
+        first + 300_000,
+        &[first - 1, first, first + 250_001],
+    );
+}
+
+#[test]
+fn stepping_back_matches_forwards() {
+    let rom = assemble_for("neogeo", "tests/vm/neogeo/irq.s");
+    snapshots::stepping_back_matches_forwards(|| make(&rom, Model::Aes), 30_000, 1_000);
+}
