@@ -1,0 +1,162 @@
+// Hurdles: a runner that jumps over what comes.
+// The fire button of a joystick in port 2, or the space bar, jumps. The runner and the hurdle are
+// sprites, and the VIC-II itself says when they touch. A raster interrupt through the KERNAL's
+// vector counts the frames, and gives the ground its own colour on the way.
+//
+//   necro -t c64 -o hurdles.prg examples/ghoul/hurdles.c64.ghoul
+
+const GROUND: u8 = 200                  // the raster line the ground starts at
+const RUNNER_Y: u8 = 178                // the runner's when on it
+const SPACE: u8 = 32
+
+// The sprites' pictures: 24 by 21 pixels, 3 bytes a row, 64 bytes each. The VIC-II finds one by its
+// address divided by 64, so they are at an address of their own.
+const pictures: [u8; 192] @ $2000 = asm {
+    .db $00,$7C,$00, $00,$FE,$00, $00,$FA,$00, $00,$FE,$00, $00,$7C,$00, $00,$38,$00, $01,$FE,$00
+    .db $03,$7F,$00, $06,$7D,$80, $0C,$7C,$C0, $00,$7C,$C0, $00,$7C,$00, $00,$7C,$00, $00,$FE,$00
+    .db $00,$EF,$00, $01,$C7,$80, $03,$81,$C0, $07,$00,$E0, $0E,$00,$60, $0C,$00,$70, $00,$00,$00
+    .db 0
+    .db $00,$7C,$00, $00,$FE,$00, $00,$FA,$00, $00,$FE,$00, $00,$7C,$00, $00,$38,$00, $00,$FC,$00
+    .db $00,$FE,$00, $00,$FF,$00, $00,$FB,$00, $00,$7E,$00, $00,$7C,$00, $00,$7C,$00, $00,$7C,$00
+    .db $00,$7C,$00, $00,$6C,$00, $00,$EC,$00, $01,$CC,$00, $00,$0C,$00, $00,$0E,$00, $00,$00,$00
+    .db 0
+    .db $00,$00,$00, $00,$00,$00, $00,$00,$00, $00,$00,$00, $00,$00,$00, $0F,$FF,$F0, $0F,$FF,$F0
+    .db $0C,$00,$30, $0F,$FF,$F0, $0C,$00,$30, $0C,$00,$30, $0C,$00,$30, $0C,$00,$30, $0C,$00,$30
+    .db $0C,$00,$30, $0C,$00,$30, $0C,$00,$30, $0C,$00,$30, $0C,$00,$30, $3F,$00,$FC, $00,$00,$00
+    .db 0
+}
+const label: [u8; 6] = [19, 3, 15, 18, 5, 32]   // SCORE, in the screen's own codes
+
+let screen: [u8; 1000] @ $0400
+let shapes: [u8; 8] @ $07F8                     // each sprite's picture
+let colours: [u8; 1000] @ $D800
+
+let frames: u8
+let low: bool                                   // which of the two lines the interrupt is at
+
+let height: u8                                  // above the ground
+let speed: i8                                   // upwards
+let hurdle: u16 = 340
+let pace: u8 = 2
+let score: u8
+let stunned: u8                                 // frames left on the ground after a fall
+
+// Two interrupts a frame: the sky's colour at the bottom, the ground's at its line.
+interrupt raster @ $0314 {
+    *VICIRQ = 1
+    if low {
+        *BGCOL0 = 5
+        *RASTER = 251
+    } else {
+        *BGCOL0 = 6
+        *RASTER = GROUND
+        frames += 1
+    }
+    low = !low
+}
+
+fn setup() {
+    asm { SEI }
+    *CIAICR = 0x7F                      // the CIAs' interrupts off, and what they hold dropped
+    *CI2ICR = 0x7F
+    let a1 = *CIAICR
+    let a2 = *CI2ICR
+
+    *EXTCOL = 0
+    *BGCOL0 = 6
+    for i in 0..1000 {
+        screen[i] = SPACE
+        colours[i] = 1
+    }
+    for i in 0..6 { screen[41 + i as u16] = label[i] }
+
+    for i in 0..8 { shapes[i] = 128 }   // $2000 / 64
+    shapes[1] = 130
+    *SPENA = 3
+    *SPMC = 0
+    *YXPAND = 0
+    *XXPAND = 0
+    *SP0X = 80
+    *SP1Y = RUNNER_Y
+    *SP0COL = 7
+    *SP1COL = 10
+    let touched = *SPSPCL               // reading clears it
+
+    *CINV = raster
+    *SCROLY = 0x1B                      // the screen on, and bit 8 of the raster line 0
+    *RASTER = GROUND
+    low = true
+    *IRQMSK = 1
+    *VICIRQ = 0xFF
+    asm { CLI }
+}
+
+// The fire button of port 2, or the space bar: row 7 of the keyboard, bit 4. Both read 0 when pressed.
+fn jump_pressed() -> bool {
+    *CIAPRA = 0xFF
+    let fire = *CIAPRA & 0x10
+    *CIAPRA = 0x7F
+    let space_bar = *CIAPRB & 0x10
+    return fire == 0 || space_bar == 0
+}
+
+fn move_runner() {
+    if height == 0 && jump_pressed() {
+        speed = 8
+        height = 1
+    }
+    if height == 0 { return }
+    if frames & 1 == 0 { speed -= 1 }
+    let next = height as i8 + speed
+    if next <= 0 { next = 0 }
+    height = next as u8
+}
+
+fn move_hurdle() {
+    if hurdle >= pace as u16 { hurdle -= pace as u16 }
+    else {
+        hurdle = 344
+        score += 1
+        if score & 3 == 0 && pace < 6 { pace += 1 }
+    }
+}
+
+fn draw() {
+    *SP0Y = RUNNER_Y - height
+    if stunned != 0 { shapes[0] = 129 }
+    else { shapes[0] = 128 + ((frames >> 3) & 1) }
+    *SP1X = hurdle as u8
+    *MSIGX = (hurdle >> 8) as u8 << 1   // bit 8 of each sprite's column
+    screen[47] = 48 + score / 100
+    screen[48] = 48 + score / 10 % 10
+    screen[49] = 48 + score % 10
+}
+
+fn fall() {
+    *SP0COL = 2
+    stunned = 50
+    height = 0
+    score = 0
+    pace = 2
+}
+
+fn main() {
+    setup()
+    while true {
+        let now = frames
+        while frames == now {}
+        draw()
+        if stunned != 0 {
+            stunned -= 1
+            if stunned == 0 {
+                hurdle = 344
+                *SP0COL = 7
+            }
+            let ignored = *SPSPCL
+        } else {
+            move_runner()
+            move_hurdle()
+            if *SPSPCL & 1 != 0 { fall() }
+        }
+    }
+}

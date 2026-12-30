@@ -1,0 +1,176 @@
+// Stars: catch them in a basket before they reach the ground.
+// Left and right on the pad move the basket. The stars and the basket are sprites, and the score
+// is text on plane A. The vblank handler only counts frames: the main loop waits for it, then
+// writes the sprites while the VDP isn't drawing.
+//
+//   necro -t genesis -o stars.md examples/ghoul/stars.genesis.ghoul
+
+cartridge { title: "GHOUL STARS" }
+
+// The VDP's ports take a long too, written as two words.
+const VDP_COMMAND: *u32 = $C00004
+const VDP_LONG: *u32 = $C00000
+
+const PLANE_A: u16 = 0xC000
+const SPRITES: u16 = 0xF000
+const DIGITS: u16 = 1                   // the first tile of the digits
+const STAR: u16 = 11                    // four tiles
+const BASKET: u16 = 15                  // four tiles
+const GRASS: u16 = 19
+const GROUND: u16 = 20
+
+const vdp_setup: [u16; 14] = [
+    0x8004, 0x8104, 0x8230, 0x8300, 0x8407, 0x8578, 0x8700,
+    0x8B00, 0x8C81, 0x8D3D, 0x8F02, 0x9001, 0x9100, 0x9200,
+]
+
+// Blue, green, red, three bits each: 0x0BGR. Colour 0 is the sky.
+const palette: [u16; 8] = [0x0600, 0x0EEE, 0x00EE, 0x008E, 0x0248, 0x046C, 0x0262, 0x04A4]
+
+// The digits, one bit a pixel: `load_digits` gives them their colour.
+const font: [u8; 80] = [
+    0x3C, 0x66, 0x6E, 0x76, 0x66, 0x66, 0x3C, 0x00,
+    0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00,
+    0x3C, 0x66, 0x06, 0x1C, 0x30, 0x66, 0x7E, 0x00,
+    0x3C, 0x66, 0x06, 0x1C, 0x06, 0x66, 0x3C, 0x00,
+    0x1C, 0x3C, 0x6C, 0xCC, 0xFE, 0x0C, 0x1E, 0x00,
+    0x7E, 0x60, 0x7C, 0x06, 0x06, 0x66, 0x3C, 0x00,
+    0x1C, 0x30, 0x60, 0x7C, 0x66, 0x66, 0x3C, 0x00,
+    0x7E, 0x66, 0x06, 0x0C, 0x18, 0x18, 0x18, 0x00,
+    0x3C, 0x66, 0x66, 0x3C, 0x66, 0x66, 0x3C, 0x00,
+    0x3C, 0x66, 0x66, 0x3E, 0x06, 0x0C, 0x38, 0x00,
+]
+
+// Eight longs a tile, a hexadecimal digit a pixel. A sprite's tiles go down, then right.
+const pictures: [u32; 80] = [
+    0x00000002, 0x00000002, 0x00000022, 0x00000022, 0x22222222, 0x03222212, 0x00322212, 0x00032222,
+    0x00032222, 0x00322222, 0x00322223, 0x03222230, 0x03223000, 0x32230000, 0x33000000, 0x00000000,
+    0x20000000, 0x20000000, 0x22000000, 0x22000000, 0x22222222, 0x21222230, 0x21222300, 0x22223000,
+    0x22223000, 0x22222300, 0x32222300, 0x03222230, 0x00032230, 0x00003223, 0x00000033, 0x00000000,
+
+    0x00000000, 0x00000000, 0x44000000, 0x54444444, 0x55555555, 0x45454545, 0x54545454, 0x45454545,
+    0x04545454, 0x05454545, 0x04545454, 0x05454545, 0x00545454, 0x00454545, 0x00444444, 0x00000000,
+    0x00000000, 0x00000000, 0x00000044, 0x44444445, 0x55555555, 0x54545454, 0x45454545, 0x54545454,
+    0x45454540, 0x54545450, 0x45454540, 0x54545450, 0x45454500, 0x54545400, 0x44444400, 0x00000000,
+
+    0x70070070, 0x77777777, 0x67767766, 0x66666666, 0x66666666, 0x66666666, 0x66666666, 0x66666666,
+    0x66666666, 0x66666666, 0x66666666, 0x66666666, 0x66666666, 0x66666666, 0x66666666, 0x66666666,
+]
+
+const COUNT: u16 = 6
+struct Star { x: i16, y: i16, speed: i16 }
+
+let stars: [Star; 6]
+let basket: i16 = 152
+let score: u16
+let frames: u16
+let seed: u16 = 0xACE1
+
+interrupt vblank @ $78 { frames += 1 }
+
+// The address in video memory that VDP_DATA writes from.
+fn vram(address: u16) {
+    *VDP_COMMAND = 0x40000000 | ((address & 0x3FFF) as u32 << 16) | (address >> 14) as u32
+}
+
+fn random() -> u16 {
+    let low = seed & 1
+    seed >>= 1
+    if low != 0 { seed ^= 0xB400 }
+    return seed
+}
+
+fn load_digits() {
+    for row in font {
+        let line: u32 = 0
+        for bit in 0..8 {
+            line <<= 4
+            if *row & (0x80 >> bit) != 0 { line |= 1 }
+        }
+        *VDP_LONG = line
+    }
+}
+
+fn setup_video() {
+    if *IO_VERSION & 0x0F != 0 { *TMSS = 0x53454741 }   // "SEGA", for the consoles that ask
+    let status = *VDP_CTRL                              // drops a half-written command
+    for r in vdp_setup { *VDP_CTRL = *r }
+    vram(0)
+    for i in 0..0x8000 { *VDP_DATA = 0 }
+    *VDP_COMMAND = 0x40000010                           // the scrolling
+    for i in 0..40 { *VDP_DATA = 0 }
+    *VDP_COMMAND = 0xC0000000                           // the colours
+    for c in palette { *VDP_DATA = *c }
+    vram(DIGITS * 32)
+    load_digits()
+    for p in pictures { *VDP_LONG = *p }
+    vram(PLANE_A + 26 * 128)                            // two rows of ground
+    for i in 0..64 { *VDP_DATA = GRASS }
+    for i in 0..64 { *VDP_DATA = GROUND }
+}
+
+// A star starts again above the screen.
+fn launch(s: *Star) {
+    s->x = (random() & 0xFF) as i16 + 24
+    s->y = -16 - (random() & 0x7F) as i16
+    s->speed = (random() & 1) as i16 + 1
+}
+
+// The pad answers in halves. With TH, bit 6, high: C, B, Right, Left, Down, Up from bit 5, 0 when pressed.
+fn move_basket() {
+    *IO_DATA1 = 0x40
+    let pad = *IO_DATA1
+    if pad & 4 == 0 && basket > 0 { basket -= 4 }
+    if pad & 8 == 0 && basket < 304 { basket += 4 }
+}
+
+fn move_stars() {
+    for s in stars {
+        s->y += s->speed
+        let across = s->x - basket
+        if s->y > 180 && s->y < 200 && across > -14 && across < 14 {
+            score += 1
+            launch(s)
+        } else if s->y >= 194 { launch(s) }
+    }
+}
+
+// A sprite's entry: its line, its size and the entry after it, its first tile, its column.
+fn sprite(x: i16, y: i16, tile: u16, next: u16) {
+    *VDP_DATA = (y + 128) as u16
+    *VDP_DATA = 0x0500 | next           // 2 by 2 tiles
+    *VDP_DATA = tile
+    *VDP_DATA = (x + 128) as u16
+}
+
+fn draw() {
+    vram(SPRITES)
+    sprite(basket, 192, BASKET, 1)
+    for i in 0..COUNT {
+        let next = i + 2
+        if next > COUNT { next = 0 }    // the last one
+        sprite(stars[i].x, stars[i].y, STAR, next)
+    }
+    let rest = score
+    for i in 1..5 as u16 {              // the last digit first
+        vram(PLANE_A + 128 + (7 - i) * 2)
+        *VDP_DATA = DIGITS + rest % 10
+        rest /= 10
+    }
+}
+
+fn main() {
+    setup_video()
+    *IO_CTRL1 = 0x40                    // TH is ours to write, the pad's other lines are read
+    for s in stars { launch(s) }
+    draw()
+    *VDP_CTRL = 0x8164                  // the display and the vblank interrupt on
+    asm { andi.w #$F8FF,sr }            // the 68000 takes interrupts from here
+    while true {
+        move_basket()
+        move_stars()
+        let now = frames
+        while frames == now {}
+        draw()
+    }
+}

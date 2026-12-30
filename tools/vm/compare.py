@@ -641,13 +641,18 @@ KNOWN_GENESIS_TRACE_DIFFERENCES = {
 DIRECTIVES = {"dc.b", "dc.w", "dc.l", "dcb.b", "dcb.w", "dcb.l", "ds.b", "ds.w", "ds.l", "incbin", "equ"}
 
 
+def assembly_of(program, tmp):
+    """The options that make necro keep the assembly of a Ghoul program: its listing's lines are the assembly's."""
+    return ["--asm", os.path.join(tmp, "program.s")] if program.endswith(".ghoul") else []
+
+
 def code_addresses(listing, root):
     """The address of every instruction of a ROM, from necro's --listing ("ADDR  BYTES  file:line"
     for each line that made bytes): lines whose source is a directive (dc, dcb, ds, incbin, or
-    one starting with a dot) are data. Source paths are taken from `root`."""
+    one starting with a dot) are data. A Ghoul program's have the assembly's line first. Source paths are taken from `root`."""
     sources, out = {}, set()
     for line in listing:
-        m = re.match(r"([0-9A-F]{6})  ([0-9A-F]{2}(?: [0-9A-F]{2})*)\s+(\S+):(\d+)$", line.strip())
+        m = re.match(r"([0-9A-F]{6})  ([0-9A-F]{2}(?: [0-9A-F]{2})*)\s+(\S+):(\d+)(?: <- .*)?$", line.strip())
         if not m:
             continue
         path = m.group(3)
@@ -987,7 +992,8 @@ def genesis_main(args):
         tmp = os.path.abspath(tmp)
         rom = os.path.join(tmp, "program.bin")
         listing = os.path.join(tmp, "program.lst")
-        run([os.path.abspath(args.necro), "-t", "genesis", "-o", rom, "--listing", listing, args.program])
+        run([os.path.abspath(args.necro), "-t", "genesis", "-o", rom, "--listing", listing, *assembly_of(args.program, tmp),
+             args.program])
         data = pad_rom(open(rom, "rb").read())
         open(rom, "wb").write(data)
         entry = int.from_bytes(data[4:8], "big")
@@ -1986,11 +1992,12 @@ AMIGA_RESULT_LEN = 48
 AMIGA_STACKS = (0x7E000, 0x80000)
 # Where each emulator's screenshot, in low-res pixels and one row a line (see `lores`), sits against
 # necro-vm's frame buffer (pixel $3C of line $1A at 0, 0): found with the full search on
-# examples/amiga/copper.s, whose bars and logo leave one answer (vAmiga with its viewport tracking
-# off, as amiga_vamiga.retrosh sets it). The comparison searches a few pixels around it, so a
+# examples/amiga/copper.s (vAmiga with its viewport tracking off, as amiga_vamiga.retrosh sets it), and
+# MAME's checked on sprites.s, input.s, scroll.s and examples/ghoul/lander.amiga.ghoul too: a search of
+# colour bars alone can settle anywhere along a line. The comparison searches a few pixels around it, so a
 # picture placed a pixel or a line off shows as that offset. FS-UAE has none: it centres its
 # screenshot on the display window, so it is searched for everywhere.
-AMIGA_SHOT_OFFSETS = {"vAmiga": (-38, 0), "MAME": (80, -2), "FS-UAE": None}
+AMIGA_SHOT_OFFSETS = {"vAmiga": (-38, 0), "MAME": (-32, -2), "FS-UAE": None}
 
 # Chip RAM where an emulator is known to differ from necro-vm, by program: (source file name,
 # ranges (end excluded), the number of 16-bit words that differ there, why and the reference that

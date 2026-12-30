@@ -237,7 +237,7 @@ test("ghoul: an asm block is the assembler's, as far as its own closing brace", 
 });
 
 test("ghoul: an example's target is in its name, and its title in its comment", () => {
-  assertEqual(["nes.ghoul", "c64_bars.ghoul", "apple2-plot.ghoul"].map((f) => targetOf("ghoul", f)), ["nes", "c64", "apple2"]);
+  assertEqual(["bricks.nes.ghoul", "bars.c64.ghoul", "a.plot.apple2.ghoul"].map((f) => targetOf("ghoul", f)), ["nes", "c64", "apple2"]);
   assertEqual([targetOf("wii", "a.s"), targetOf("nes", "a.s")], ["gamecube", "nes"], "the others' is their folder's");
   assertEqual(describe("// Four balls.\n// They bounce.\ncartridge {}\n"), { title: "Four balls.", description: "They bounce." });
   assertEqual(filesRead('use "lib.ghoul"\nasm { .incbin "a.bin" }\n// use "no.ghoul"\n'), ["lib.ghoul", "a.bin"]);

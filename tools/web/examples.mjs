@@ -1,4 +1,4 @@
-// Copies the example programs (examples/<platform>/*.s and examples/ghoul/<target>*.ghoul) into the playground, web/examples (not
+// Copies the example programs (examples/<platform>/*.s and examples/ghoul/*.ghoul) into the playground, web/examples (not
 // committed, like web/pkg), with an index the playground's Examples menu reads:
 //
 //   node tools/web/examples.mjs        writes web/examples/<platform>/*.s and web/examples/index.json
@@ -42,10 +42,10 @@ export function describe(text) {
   return { title: head[0] || "", description: head.slice(1).join(" ") };
 }
 
-/** The target of an example: its folder's, or for a Ghoul one (examples/ghoul/nes.ghoul,
- *  examples/ghoul/nes_scroll.ghoul) what its name starts with. */
+/** The target of an example: its folder's, or for a Ghoul one (examples/ghoul/bricks.nes.ghoul) the
+ *  part of its name before `.ghoul`, as in VS Code. */
 export function targetOf(platform, file) {
-  if (/\.ghoul$/i.test(file)) return file.replace(/\.ghoul$/i, "").split(/[_-]/)[0];
+  if (/\.ghoul$/i.test(file)) return file.split(".").at(-2);
   return TARGET_OF[platform] || platform;
 }
 

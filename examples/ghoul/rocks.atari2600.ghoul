@@ -1,0 +1,138 @@
+// Rocks: a ship under falling rocks.
+// The left joystick moves the ship, player 0. The rock is player 1, and falls again somewhere else
+// when it is gone. The TIA says when they touch, and the sky goes red. The game is Ghoul, run
+// while the television draws nothing; the picture has 76 cycles a line, so its loop is assembly.
+//
+//   necro -t atari2600 -o rocks.bin examples/ghoul/rocks.atari2600.ghoul
+
+const LINES: u8 = 192
+const HEIGHT: u8 = 10                   // of both pictures, bottom row first
+
+const ship: [u8; 10] = [0x00, 0x66, 0xFF, 0x7E, 0x3C, 0xFF, 0x3C, 0x18, 0x18, 0x00]
+const rock: [u8; 10] = [0x00, 0x3C, 0x7E, 0xDF, 0xFF, 0xFB, 0xBF, 0x7E, 0x1C, 0x00]
+
+let ship_x: u8 = 76
+let rock_x: u8 = 40
+let rock_y: u8 = 180                    // the line of the bottom row, counted from the bottom
+let speed: u8 = 1
+let flash: u8                           // frames the sky stays red
+let picture: u8                         // the ship's row for the next line
+let seed: u8 = 0x5A
+
+fn random() -> u8 {
+    let low = seed & 1
+    seed >>= 1
+    if low != 0 { seed ^= 0xB8 }
+    return seed
+}
+
+fn new_rock() {
+    rock_y = 182
+    rock_x = random() & 127
+    if speed < 4 && random() & 3 == 0 { speed += 1 }
+}
+
+// SWCHA's bits 7 and 6 are the left joystick's right and left, 0 when pushed.
+fn update() {
+    let stick = *SWCHA
+    if stick & 0x80 == 0 && ship_x < 150 { ship_x += 2 }
+    if stick & 0x40 == 0 && ship_x > 1 { ship_x -= 2 }
+
+    if rock_y <= speed { new_rock() } else { rock_y -= speed }
+
+    if *CXPPMM & 0x80 != 0 {            // the players touched in the last picture
+        flash = 30
+        speed = 1
+        new_rock()
+    }
+    *CXCLR = 0
+    if flash != 0 {
+        flash -= 1
+        *COLUBK = 0x44
+    } else { *COLUBK = 0x90 }
+}
+
+// Puts player `n` at column `column`. The TIA has no register for it: a write to RESP0 puts the
+// player where the beam is. The loop waits 15 pixels a turn, and HMOVE makes up the rest later.
+fn place(column: u8 in a, n: u8 in x) {
+    asm {
+        SEC
+        STA WSYNC
+    .wait:
+        SBC #15
+        BCS .wait
+        EOR #7
+        ASL
+        ASL
+        ASL
+        ASL
+        STA.w HMP0,X
+        STA RESP0,X
+    }
+}
+
+// The 192 lines. Each turn works out both rows for the next line, then writes them as it starts.
+fn draw() {
+    asm {
+        LDY #LINES
+        LDA #0
+        TAX
+    .line:
+        STA WSYNC
+        STA GRP0
+        STX GRP1
+        DEY
+        BEQ .done
+        LDA #0                  ; the ship stands on line 8
+        CPY #18
+        BCS .no_ship
+        CPY #8
+        BCC .no_ship
+        LDA ship-8,Y
+    .no_ship:
+        STA picture
+        LDX #0
+        TYA
+        SEC
+        SBC rock_y
+        CMP #HEIGHT
+        BCS .no_rock
+        TAX
+        LDA rock,X
+        TAX
+    .no_rock:
+        LDA picture
+        JMP .line
+    .done:
+        STA WSYNC               ; the last line to its end
+        STY GRP0
+        STY GRP1
+    }
+}
+
+fn wait_timer() { while *INTIM != 0 {} }
+
+fn main() {
+    *COLUP0 = 0x1E
+    *COLUP1 = 0x0A
+    while true {
+        *VBLANK = 2
+        *VSYNC = 2                      // three lines that tell the television to start again
+        for i in 0..3 { *WSYNC = 0 }
+        *VSYNC = 0
+        *TIM64T = 43                    // 37 lines with no picture, for the game
+        update()
+        place(ship_x, 0)
+        place(rock_x, 1)
+        *WSYNC = 0
+        *HMOVE = 0
+        wait_timer()
+        *WSYNC = 0
+        *VBLANK = 0
+        draw()
+        *VBLANK = 2
+        *TIM64T = 35                    // 30 more after it
+        wait_timer()
+        *WSYNC = 0
+    }
+}

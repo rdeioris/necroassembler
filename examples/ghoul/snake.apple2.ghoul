@@ -1,0 +1,149 @@
+// Snake: eat the apples, don't bite yourself.
+// The keys I, J, K and M turn, or the arrows for left and right. The game is drawn with
+// characters on the text screen. The Apple II+ has no timer and no interrupts, so a loop of a
+// known length sets the pace; each key is read as it comes.
+//
+//   necro -t apple2 -o snake.bin examples/ghoul/snake.apple2.ghoul
+
+const WIDTH: u8 = 40
+const HEIGHT: u8 = 23                   // the last line of the screen has the score
+const EMPTY: u8 = 0xA0                  // a space; the top bit set makes characters normal
+const BODY: u8 = 0x20                   // an inverse space: a white block
+const HEAD: u8 = 0x0F                   // an inverse O
+const APPLE: u8 = 0xAA                  // a star
+
+struct Cell { x: u8, y: u8 }
+
+// The snake, head at `head`. New cells go in after it, round and round.
+let body: [Cell; 256]
+let head: u8
+let length: u8
+let grow: u8
+
+let across: u8                          // the step, 0xFF being one back
+let down: u8
+let score: u16
+let seed: u16 = 0x1D2B
+
+fn random() -> u8 {
+    let low = seed & 1
+    seed >>= 1
+    if low != 0 { seed ^= 0xB400 }
+    return seed as u8
+}
+
+// The address of a character: the screen's lines are not in order in memory.
+fn cell(x1: u8, y1: u8) -> *u8 {
+    let line = ((y1 & 7) as u16 << 7) + (y1 >> 3) as u16 * 40
+    return &TEXT_SCREEN[line + x1 as u16]
+}
+const TEXT_SCREEN: *u8 = $0400
+
+fn put_apple() {
+    while true {
+        let x1 = random() % WIDTH
+        let y1 = random() % HEIGHT
+        let place = cell(x1, y1)
+        if *place == EMPTY {
+            *place = APPLE
+            return
+        }
+    }
+}
+
+fn show_score() {
+    let rest = score
+    let place = cell(8, HEIGHT)
+    for i in 0..4 {
+        place[3 - i] = 0xB0 + (rest % 10) as u8
+        rest /= 10
+    }
+}
+
+const label: [u8; 6] = ['S', 'C', 'O', 'R', 'E', ' ']
+
+fn start() {
+    for y1 in 0..24 {
+        let line = cell(0, y1)
+        for x1 in 0..WIDTH { line[x1] = EMPTY }
+    }
+    let place = cell(1, HEIGHT)
+    for i in 0..6 { place[i] = label[i] | 0x80 }
+    head = 0
+    body[0] = Cell { x: 8, y: 11 }
+    length = 1
+    grow = 5
+    across = 1
+    down = 0
+    score = 0
+    show_score()
+    put_apple()
+}
+
+fn turn(x1: u8, y1: u8) {
+    if x1 != 0 && across != 0 || y1 != 0 && down != 0 { return }        // not back on itself
+    across = x1
+    down = y1
+}
+
+fn read_key() {
+    let key = *KBD
+    if key & 0x80 == 0 { return }
+    *KBDSTRB = 0                        // taken
+    key &= 0x7F
+    if key == 'I' { turn(0, 0xFF) }
+    if key == 'M' { turn(0, 1) }
+    if key == 'J' || key == 8 { turn(0xFF, 0) }
+    if key == 'K' || key == 21 { turn(1, 0) }
+}
+
+// One step on. False when the snake bit itself.
+fn step() -> bool {
+    let from = body[head]
+    *cell(from.x, from.y) = BODY
+    let x1 = from.x + across            // off one side is in at the other
+    if x1 == 0xFF { x1 = WIDTH - 1 }
+    if x1 == WIDTH { x1 = 0 }
+    let y1 = from.y + down
+    if y1 == 0xFF { y1 = HEIGHT - 1 }
+    if y1 == HEIGHT { y1 = 0 }
+
+    let place = cell(x1, y1)
+    let there = *place
+    *place = HEAD
+    head += 1
+    body[head] = Cell { x: x1, y: y1 }
+    if there == APPLE {
+        score += 1
+        if length < 240 { grow += 3 }
+        show_score()
+        put_apple()
+        let click = *SPKR
+    }
+    if grow != 0 {
+        grow -= 1
+        length += 1
+    } else {
+        let tail = body[head - length]
+        *cell(tail.x, tail.y) = EMPTY
+    }
+    return there != BODY
+}
+
+fn pause(turns: u16) {
+    for i in 0..turns { read_key() }
+}
+
+fn main() {
+    *TXTSET = 0                         // text, from the first page
+    *LOWSCR = 0
+    while true {
+        start()
+        while step() { pause(1500) }
+        for i in 0..60 {                // a rattle at the end
+            let click = *SPKR
+            for j in 0..200 { asm { NOP } }
+        }
+        pause(20000)
+    }
+}

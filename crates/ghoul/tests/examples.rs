@@ -1,0 +1,213 @@
+//! Every program in `examples/ghoul`, one game per machine, run in necro-vm: its picture after some frames
+//! is pinned, and it takes its player's input. The pictures were looked at on 2026-12-30
+//! (`NECRO_DUMP_FRAMES=1` writes them to `target/ghoul-frames`), against each header comment:
+//! - bricks.nes: four pairs of rows of bricks in red, orange, green and blue, a blue one gone, the ball
+//!   leaving at the bottom right and the white bat in the middle (the test's own PPM is grey);
+//! - stars.genesis: five yellow stars on dark blue, 0000 at the top left, the basket on the grass;
+//! - hurdles.c64: the yellow runner on green ground in front of a hurdle, SCORE 000 above;
+//! - rocks.atari2600: the grey rock at the left above the yellow ship, on 192 blue lines;
+//! - snake.apple2: the white snake with its inverse O for a head, a star, SCORE 0000 at the bottom;
+//! - lander.amiga: the white ship on a sky from black to blue, over brown land with its pad.
+
+#[path = "../../necro-vm/tests/common/amiga.rs"]
+mod boot;
+mod common;
+
+use common::*;
+use necro_vm::amiga::timing::{FRAME_H, FRAME_W, TICKS_PER_FRAME};
+use necro_vm::amiga::Amiga;
+use necro_vm::apple2::Apple2;
+use necro_vm::atari2600::{timing::LINES_NTSC, Atari2600};
+use necro_vm::c64::timing::{VISIBLE_HEIGHT, VISIBLE_WIDTH};
+use necro_vm::c64::{Roms, C64};
+use necro_vm::genesis::Genesis;
+use necro_vm::nes::Nes;
+use necro_vm::{fnv64, Machine, Trace, FNV_START};
+use necroassembler::Output;
+
+const GAMES: [&str; 6] = ["bricks.nes", "hurdles.c64", "lander.amiga", "rocks.atari2600", "snake.apple2", "stars.genesis"];
+
+/// Builds an example for the machine its name ends in; none has a warning.
+fn game(name: &str) -> Output {
+    let source = std::fs::read_to_string(repo("examples/ghoul").join(format!("{name}.ghoul"))).unwrap();
+    let target = name.rsplit('.').next().unwrap();
+    let c = ghoul::compile(name, &source, target, &[], &necroassembler::source::NoFs).ok().unwrap();
+    assert!(c.warnings.is_empty(), "{name}: {} warnings", c.warnings.len());
+    build(&source, target)
+}
+
+/// Runs a machine until it has shown `frames` frames.
+fn run<M: Machine>(m: &mut M, frames: u64, count: impl Fn(&M) -> u64) {
+    let mut t = Trace::default();
+    while count(m) < frames {
+        m.tick(&mut t);
+        assert!(m.take_stop().is_none() && m.halted().is_none(), "stopped at cycle {}", m.cycle());
+    }
+}
+
+/// The address of a variable.
+fn at(o: &Output, name: &str) -> u16 {
+    o.symbols.iter().find(|s| s.0 == name).unwrap_or_else(|| panic!("no '{name}'")).1 as u16
+}
+
+#[test]
+fn each_example_is_tested() {
+    let mut names: Vec<String> = std::fs::read_dir(repo("examples/ghoul"))
+        .unwrap()
+        .filter_map(|e| Some(e.ok()?.file_name().into_string().ok()?.strip_suffix(".ghoul")?.to_string()))
+        .collect();
+    names.sort();
+    assert_eq!(names, GAMES);
+}
+
+#[test]
+fn bricks() {
+    let o = game("bricks.nes");
+    let mut m = Nes::new(&o.bytes).unwrap();
+    let (bat, left) = (at(&o, "bat"), at(&o, "left"));
+    let frame = |m: &Nes| m.bus.ppu.frame_count;
+    run(&mut m, 130, frame);
+    let fb = m.bus.ppu.frame.bytes();
+    let rgb: Vec<u8> = fb.chunks(2).flat_map(|c| [c[0] * 4; 3]).collect();
+    dump("bricks", 256, 240, &rgb);
+    assert_eq!(fnv64(FNV_START, fb), 18766924191368328);
+    assert_eq!((m.peek(bat), m.peek(left)), (112, 111));
+    m.input(0, 0x40); // left
+    run(&mut m, 150, frame);
+    assert!(m.peek(bat) < 60);
+    m.input(0, 0x80);
+    run(&mut m, 250, frame);
+    assert_eq!(m.peek(bat), 214, "right, as far as it goes");
+}
+
+#[test]
+fn stars() {
+    let o = game("stars.genesis");
+    let mut m = Genesis::new(&o.bytes).unwrap();
+    let basket = o.symbols.iter().find(|s| s.0 == "basket").unwrap().1 as usize & 0xFFFF;
+    let x = |m: &Genesis| u16::from_be_bytes([m.sys.ram.read8(basket), m.sys.ram.read8(basket + 1)]);
+    let frame = |m: &Genesis| m.sys.vdp.frame as u64;
+    run(&mut m, 130, frame);
+    let fb = m.sys.vdp.frame_buffer.bytes();
+    let level = |w: &[u8], n: u32| (u16::from_be_bytes([w[0], w[1]]) >> n & 7) as u8 * 36;
+    let rgb: Vec<u8> = fb.chunks(2).flat_map(|w| [level(w, 0), level(w, 3), level(w, 6)]).collect();
+    dump("stars", 320, 240, &rgb);
+    assert_eq!(fnv64(FNV_START, fb), 12980861014183100320);
+    assert_eq!(x(&m), 152);
+    m.input(0, 0x04); // left
+    run(&mut m, 180, frame);
+    assert_eq!(x(&m), 0);
+    m.input(0, 0x08);
+    run(&mut m, 270, frame);
+    assert_eq!(x(&m), 304);
+}
+
+#[test]
+fn hurdles() {
+    let o = game("hurdles.c64");
+    let mut m = C64::new(&o.bytes, Roms::default()).unwrap();
+    let (height, score) = (at(&o, "height"), at(&o, "score"));
+    let frame = |m: &C64| m.bus.vic.frame_count;
+    run(&mut m, 118, frame);
+    let rgb = m.picture();
+    dump("hurdles", VISIBLE_WIDTH, VISIBLE_HEIGHT, &rgb);
+    assert_eq!(fnv64(FNV_START, &rgb), 14716783497912696024);
+    assert_eq!(m.peek(height), 0);
+    m.input(0, 0x10); // fire
+    run(&mut m, 122, frame);
+    m.input(0, 0);
+    run(&mut m, 136, frame);
+    assert!(m.peek(height) > 40);
+    run(&mut m, 200, frame);
+    assert_eq!((m.peek(height), m.peek(score)), (0, 1), "over the first");
+    run(&mut m, 400, frame);
+    assert_eq!(m.peek(score), 0, "and into the second");
+}
+
+/// Every frame has the 262 lines a television expects, whatever the game does in it.
+#[test]
+fn rocks() {
+    let o = game("rocks.atari2600");
+    let mut m = Atari2600::new(&o.bytes).unwrap();
+    let (ship, flash) = (at(&o, "ship_x"), at(&o, "flash"));
+    let frame = |m: &Atari2600| m.bus.tia.frame_count;
+    let mut end = 0;
+    let mut to = |m: &mut Atari2600, frames: u64, each: &mut dyn FnMut(&Atari2600)| {
+        while frame(m) < frames {
+            let n = frame(m);
+            run(m, n + 1, frame);
+            if n > 1 {
+                assert_eq!(m.cycle() / 76 - end, LINES_NTSC, "frame {n}");
+            }
+            end = m.cycle() / 76;
+            each(m);
+        }
+    };
+    to(&mut m, 40, &mut |_| ());
+    let fb = m.bus.tia.frame.bytes();
+    dump("rocks", 160, fb.len() / 160, &fb.iter().flat_map(|&c| [c; 3]).collect::<Vec<_>>());
+    assert_eq!(fnv64(FNV_START, fb), 18227297520440951765);
+    assert_eq!(m.peek(ship), 76);
+    m.input(0, 0x04); // left, under the first rock
+    to(&mut m, 58, &mut |_| ());
+    m.input(0, 0);
+    let mut hits = 0;
+    to(&mut m, 200, &mut |m| hits += (m.peek(flash) == 29) as u32);
+    assert_eq!(hits, 1);
+    m.input(0, 0x08);
+    to(&mut m, 400, &mut |_| ());
+    assert_eq!(m.peek(ship), 150);
+}
+
+#[test]
+fn snake() {
+    let o = game("snake.apple2");
+    let mut m = Apple2::new(&o.bytes, None, None).unwrap();
+    let down = at(&o, "down");
+    let frame = |m: &Apple2| m.bus.video.frame_count;
+    run(&mut m, 60, frame);
+    let rgb = m.picture();
+    dump("snake", 560, 192, &rgb);
+    assert_eq!(fnv64(FNV_START, &rgb), 2130436177235139133);
+    assert_eq!(m.peek(down), 0);
+    m.input(0, 'I' as u32);
+    run(&mut m, 70, frame);
+    assert_eq!(m.peek(down), 0xFF, "up");
+    m.input(0, 'M' as u32);
+    run(&mut m, 80, frame);
+    assert_eq!(m.peek(down), 0xFF, "it can't turn back on itself");
+}
+
+#[test]
+fn lander() {
+    let o = game("lander.amiga");
+    // the colour the land has, which says how the landing went, after holding `stick` for some frames
+    let play = |moves: &[(u32, u64)]| {
+        let mut m = Amiga::new(&boot::boot_rom(&o.bytes)).unwrap();
+        let mut t = Trace::default();
+        for &(stick, frames) in moves {
+            m.input(1, stick);
+            for _ in 0..frames * TICKS_PER_FRAME {
+                m.tick(&mut t);
+                assert!(m.halted().is_none(), "{:?}", m.halted());
+                assert!(m.sys.happened.unmapped.is_none(), "{:?}", m.sys.happened.unmapped);
+            }
+        }
+        m
+    };
+    let land = |m: &Amiga| {
+        let at = ((270 - 0x1A) * 2 * FRAME_W + 600) * 2;
+        let fb = m.sys.denise.frame.bytes();
+        u16::from_le_bytes([fb[at], fb[at + 1]]) & 0xFFF
+    };
+    let m = play(&[(0, 60)]);
+    let fb = m.sys.denise.frame.bytes();
+    let rgb: Vec<u8> = fb.chunks(2).flat_map(|c| [(c[1] & 15) * 17, (c[0] >> 4) * 17, (c[0] & 15) * 17]).collect();
+    dump("lander", FRAME_W, FRAME_H, &rgb);
+    assert_eq!(fnv64(FNV_START, fb), 7485945456702428293);
+    assert_eq!(land(&m), 0x864);
+    assert_eq!(land(&play(&[(0, 120)])), 0xC22, "with no engine it comes down hard");
+    // a short fall, then the engine every third frame: that keeps the speed
+    let gently: Vec<(u32, u64)> = [(0, 14)].into_iter().chain([(0, 2), (1, 1)].repeat(78)).collect();
+    assert_eq!(land(&play(&gently)), 0x4C4, "down on the pad");
+}

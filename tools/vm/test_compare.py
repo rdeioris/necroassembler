@@ -196,8 +196,12 @@ class Genesis(unittest.TestCase):
             with open(os.path.join(d, "a.s"), "w") as f:
                 f.write("\n".join(["        dc.l    $00FFFE00, start", "start:  nop", "X equ 1",
                                     "        bra.s   start", ""]))
-            listing = ["000000  00 FF FE 00 00 00 02 00  a.s:1", "000200  4E 71  a.s:2", "000202  60 FC  a.s:4"]
+            listing = ["000000  00 FF FE 00 00 00 02 00  a.s:1", "000200  4E 71  a.s:2", "000202  60 FC  a.s:4 <- g.ghoul:7"]
             self.assertEqual(compare.code_addresses(listing, d), {0x200, 0x202})
+
+    def test_a_ghoul_program_keeps_its_assembly_for_the_listing(self):
+        self.assertEqual(compare.assembly_of("a/game.genesis.ghoul", "t"), ["--asm", os.path.join("t", "program.s")])
+        self.assertEqual(compare.assembly_of("a/game.s", "t"), [])
 
     def test_blastem_script_has_a_breakpoint_a_pc_and_the_entry_once(self):
         template = "\n".join(["# comment", "@start", "S", "@each", "B {pc} {n}", "@entry", "E", "{clear}", "@stop",

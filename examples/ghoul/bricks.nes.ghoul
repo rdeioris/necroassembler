@@ -1,0 +1,191 @@
+// Bricks: a bat, a ball and a wall to knock down.
+// Left and right on the pad move the bat. Where the ball hits it decides how it leaves. The
+// wall is made of background tiles, the ball and the bat of sprites. The game writes to its own
+// memory, and the vblank handler passes the changes on to the PPU, which can't be reached while
+// it draws.
+//
+//   necro -t nes -o bricks.nes examples/ghoul/bricks.nes.ghoul
+
+cartridge { prg_roms: 1, chr_roms: 1 }
+
+const COLUMNS: u8 = 14          // bricks in a row, each two tiles wide
+const ROWS: u8 = 8
+const BRICKS: u8 = 112          // COLUMNS * ROWS
+const TOP: u8 = 4               // the row of tiles the wall starts at
+const LEFT: u8 = 2              // and the column
+const BAT_Y: u8 = 208
+const BAT_WIDTH: u8 = 32
+
+// The pictures, 16 bytes a tile: eight for bit 0 of the pixels, eight for bit 1.
+const tiles: [u8; 80] in chr = asm {
+    .fill 16                                    ; 0: nothing
+    .db $00, $7F, $7F, $7F, $7F, $7F, $7F, $00  ; 1 and 2: a brick
+    .db $FF, $80, $80, $80, $80, $80, $80, $80
+    .db $00, $FE, $FE, $FE, $FE, $FE, $FE, $00
+    .db $FF, $00, $00, $00, $00, $00, $00, $00
+    .db $3C, $7E, $FF, $FF, $FF, $FF, $7E, $3C  ; 3: the ball
+    .db $00, $18, $30, $20, $00, $00, $00, $00
+    .db $FF, $FF, $FF, $FF, $FF, $00, $00, $00  ; 4: a piece of the bat
+    .db $00, $FF, $FF, $00, $00, $00, $00, $00
+}
+
+// Four palettes for the background, one for every two rows of bricks, and one for the sprites.
+const colours: [u8; 20] = [
+    0x0F, 0x16, 0x26, 0x36,
+    0x0F, 0x27, 0x37, 0x38,
+    0x0F, 0x1A, 0x2A, 0x3A,
+    0x0F, 0x12, 0x22, 0x32,
+    0x0F, 0x10, 0x30, 0x20,
+]
+
+struct Sprite { y: u8, tile: u8, flags: u8, x: u8 }
+
+let sprites: [Sprite; 64] @ $0200       // copied to the PPU every frame, a page at a time
+let bricks: [bool; 112]                 // which ones still stand
+let left: u8                            // and how many
+let frames: u8
+
+let bat: u8 = 112                       // its left edge
+let ball_x: u8
+let ball_y: u8
+let step_x: i8
+let step_y: i8
+
+// A brick to rub out: where it is in the PPU's memory. The handler takes it when `rub` is true, so
+// `rub` is set last, with the address already whole.
+let rub_at: u16
+let rub: bool
+
+interrupt nmi @ $FFFA {
+    *OAMADDR = 0
+    *OAMDMA = 2                         // the page of `sprites`
+    if rub {
+        *PPUADDR = (rub_at >> 8) as u8
+        *PPUADDR = rub_at as u8
+        *PPUDATA = 0
+        *PPUDATA = 0
+        rub = false
+    }
+    *PPUCTRL = 0x80                     // writing PPUADDR moved the picture: put it back
+    *PPUSCROLL = 0
+    *PPUSCROLL = 0
+    frames += 1
+}
+
+fn wait_vblank() { while *PPUSTATUS & 0x80 == 0 {} }
+
+fn ppu_address(at: u16) {
+    *PPUADDR = (at >> 8) as u8
+    *PPUADDR = at as u8
+}
+
+// Draws the whole wall. The picture and the handler are off while it does.
+fn build_wall() {
+    *PPUCTRL = 0
+    *PPUMASK = 0
+    ppu_address(0x2000)
+    for i in 0..1024 { *PPUDATA = 0 }
+    for row in 0..ROWS {
+        ppu_address(0x2000 + (TOP + row) as u16 * 32 + LEFT as u16)
+        for column in 0..COLUMNS {
+            *PPUDATA = 1
+            *PPUDATA = 2
+        }
+    }
+    ppu_address(0x23C8)                 // the palettes: 4x4 tiles a byte, 2 bits for each quarter
+    for i in 0..8 { *PPUDATA = 0x50 }
+    for i in 0..8 { *PPUDATA = 0xFA }
+    for b in bricks { *b = true }
+    left = BRICKS
+    wait_vblank()
+    *PPUCTRL = 0x80
+    *PPUMASK = 0x1E
+}
+
+fn serve() {
+    ball_x = bat + 12
+    ball_y = BAT_Y - 8
+    step_x = 1
+    step_y = -2
+}
+
+// The pad's buttons, 1 when pressed: A, B, Select, Start, Up, Down, Left, Right from bit 7.
+fn read_pad() -> u8 {
+    *JOY1 = 1
+    *JOY1 = 0
+    let buttons: u8 = 0
+    for i in 0..8 { buttons = (buttons << 1) | (*JOY1 & 1) }
+    return buttons
+}
+
+fn move_bat() {
+    let buttons = read_pad()
+    if buttons & 2 != 0 && bat >= 11 { bat -= 3 }
+    if buttons & 1 != 0 && bat <= 213 { bat += 3 }
+}
+
+// The brick under the middle of the ball, if one stands there, goes.
+fn hit_brick() {
+    let column = (ball_x + 4) >> 3
+    let row = (ball_y + 4) >> 3
+    if column < LEFT || column >= LEFT + COLUMNS * 2 || row < TOP || row >= TOP + ROWS { return }
+    let n = (row - TOP) * COLUMNS + ((column - LEFT) >> 1)
+    if !bricks[n] { return }
+    bricks[n] = false
+    left -= 1
+    step_y = -step_y
+    rub_at = 0x2000 + row as u16 * 32 + (column & 0xFE) as u16
+    rub = true
+}
+
+fn move_ball() {
+    ball_x += step_x as u8
+    ball_y += step_y as u8
+    if ball_x < 9 || ball_x >= 240 { step_x = -step_x }
+    if ball_y < 16 { step_y = -step_y }
+    hit_brick()
+    let over = ball_x + 7 - bat         // from the bat's left edge: past its width if beside it
+    if ball_y >= BAT_Y - 7 && ball_y < BAT_Y && over < BAT_WIDTH + 7 {
+        step_y = -2
+        if over < 10 { step_x = -2 }
+        else if over < 20 { step_x = -1 }
+        else if over < 30 { step_x = 1 }
+        else { step_x = 2 }
+    }
+    if ball_y >= 232 { serve() }        // missed
+}
+
+// A sprite shows one line below its `y`.
+fn draw() {
+    sprites[0] = Sprite { y: ball_y - 1, tile: 3, flags: 0, x: ball_x }
+    for i in 0..4 {
+        sprites[i + 1] = Sprite { y: BAT_Y - 1, tile: 4, flags: 0, x: bat + i * 8 }
+    }
+}
+
+fn main() {
+    *JOY2 = 0x40                        // no interrupts from the sound chip
+    *DMC_FREQ = 0
+    *PPUCTRL = 0
+    *PPUMASK = 0
+    let stale = *PPUSTATUS              // the flag can be set at power-on: reading clears it
+    wait_vblank()                       // the PPU takes two frames to be ready
+    for s in sprites { s->y = 0xFF }    // below the screen
+    wait_vblank()
+    ppu_address(0x3F00)
+    for c in colours { *PPUDATA = *c }
+
+    build_wall()
+    serve()
+    while true {
+        move_bat()
+        move_ball()
+        draw()
+        if left == 0 {
+            build_wall()
+            serve()
+        }
+        let now = frames                // until the next frame
+        while frames == now {}
+    }
+}

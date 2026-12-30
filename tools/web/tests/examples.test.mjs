@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { test, assert, necro } from "../harness.mjs";
 import { examples, describe, filesRead, FEATURES } from "../examples.mjs";
+import { buildGhoul } from "../../../web/ghoul.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const list = examples();
@@ -15,7 +16,7 @@ test("examples: every example assembles on its own in the playground", () => {
   for (const e of list) {
     const src = readFileSync(join(root, "examples", e.path), "utf8");
     const files = Object.fromEntries(Object.entries(e.files).map(([k, f]) => [k, readFileSync(f.from)]));
-    const r = necro.assemble(src, e.target, files);
+    const r = e.language === "ghoul" ? buildGhoul(necro, src, e.target, files) : necro.assemble(src, e.target, files);
     if (!r.ok) failed.push(`${e.path}: ${r.diagnostics.slice(0, 3).map((d) => `${d.line}: ${d.message}`).join("; ")}`);
   }
   assert(!failed.length, failed.join("\n"));
@@ -27,6 +28,9 @@ test("examples: every example has a title, and every platform every core feature
   const platforms = ["nes", "snes", "sms", "gameboy", "genesis", "amiga", "gba", "psx", "gamecube", "saturn", "dos"];
   const missing = [];
   for (const p of platforms) for (const f of FEATURES) if (!list.some((e) => e.platform === p && e.name === f)) missing.push(`${p}/${f}.s`);
+  for (const t of necro.targets().filter((t) => t.ghoul)) {
+    if (!list.some((e) => e.language === "ghoul" && e.target === t.name)) missing.push(`ghoul/*.${t.name}.ghoul`);
+  }
   assert(!missing.length, `missing: ${missing.join(", ")}`);
 });
 

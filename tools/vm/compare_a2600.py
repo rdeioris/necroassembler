@@ -11,7 +11,8 @@ with $A5 at $80 (common.inc), so the frame they are stopped on doesn't matter; f
 difference fails, except the KNOWN_A2600_MAME_DIFFERENCES, and so does a side that didn't finish.
 An example's differences are reported. --picture compares the last frame (MAME's snapshot with
 necro-vm's --dump-frame, colour for colour; MAME crops its picture, so only the overlap is
-compared); --wav correlates the two sides' audio. Both are reports.
+compared), where anything that moves differs: MAME shows the average of two
+frames; --wav correlates the two sides' audio. Both are reports.
 
 It lives apart from compare.py, which hands --target atari2600 to `cli` here, and borrows its
 helpers.

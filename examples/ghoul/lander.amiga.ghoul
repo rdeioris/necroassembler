@@ -1,0 +1,167 @@
+// Lander: bring the ship down gently on the pad.
+// The joystick in port 2 pushes the ship: up for the engine, left and right to steer. It is a
+// hardware sprite over a sky that the copper colours line by line, and the land is one bitplane.
+// The game itself runs in the vertical blank interrupt, once a frame.
+//
+//   necro -t amiga -o lander.exe examples/ghoul/lander.amiga.ghoul
+
+const LEVEL3: *addr = $6C               // the vector of the vertical blank interrupt
+
+const ROW: u16 = 40                     // bytes in a line of the bitplane
+const LAND: u16 = 216                   // the line the land starts at
+const PAD: u16 = 200                    // the pad's first column, and its width
+const PAD_WIDTH: u16 = 48
+const BANDS: u16 = 27                   // bands of sky, 8 lines each
+
+// The ship, 16 pixels by 12, two words a line: bit 0 and bit 1 of each pixel's colour.
+const ship: [u16; 24] = [
+    0x0180, 0x0180, 0x03C0, 0x03C0, 0x07E0, 0x0660, 0x07E0, 0x0660,
+    0x0FF0, 0x0FF0, 0x1FF8, 0x1FF8, 0x3FFC, 0x2004, 0x3FFC, 0x3FFC,
+    0x0FF0, 0x0000, 0x3C3C, 0x0000, 0x7006, 0x0000, 0xF00F, 0x0000,
+]
+const flame: [u16; 8] = [0x0180, 0x03C0, 0x0000, 0x03C0, 0x0000, 0x0180, 0x0000, 0x0180]
+
+// What the chips read is in chip memory, as every variable is.
+let plane: [u8; 10240]
+let copper: [u32; 74]
+let sprite: [u16; 36]                   // two words of position, 16 lines, two words of end
+let nothing: [u16; 2]                   // the other seven sprites
+
+let ship_x: i16                         // in sixteenths of a pixel, as the speeds
+let ship_y: i16
+let speed_x: i16
+let speed_y: i16
+let still: u16                          // frames until the next try, when the ship is down
+
+fn copper_move(reg: addr, value: u16) -> u32 { return ((reg as u32 & 0x1FE) << 16) | value as u32 }
+
+// The two copper instructions that write an address, from `at` on.
+fn copper_address(at: *u32, reg: addr, value: addr) {
+    at[0] = copper_move(reg, (value as u32 >> 16) as u16)
+    at[1] = copper_move((reg as u32 + 2) as addr, value as u16)
+}
+
+fn build_copper() {
+    let at = &copper[0]
+    copper_address(at, BPL1PT, &plane)
+    copper_address(&at[2], SPR0PT, &sprite)
+    for i in 1..8 as u32 {
+        copper_address(&at[2 + i * 2], (SPR0PT as u32 + i * 4) as addr, &nothing)
+    }
+    at[18] = copper_move(COLOR00, 0)    // after the plane's and the eight sprites'
+    at = &at[19]
+    for i in 0..BANDS {                 // wait for a line, change the background
+        at[0] = ((0x2C + i * 8) as u32 << 24) | 0x0007FFFE
+        at[1] = copper_move(COLOR00, i >> 1)
+        at = &at[2]
+    }
+    *at = 0xFFFFFFFE                    // a line that never comes: the end
+}
+
+// The land fills the bottom of the picture, and the pad stands four lines above it.
+fn draw_land() {
+    for i in LAND * ROW..256 * ROW { plane[i] = 0xFF }
+    for line in LAND - 4..LAND {
+        for i in PAD / 8..(PAD + PAD_WIDTH) / 8 { plane[line * ROW + i] = 0xFF }
+    }
+}
+
+fn start() {
+    ship_x = 40 * 16
+    ship_y = 10 * 16
+    speed_x = 12
+    speed_y = 0
+    still = 0
+    *COLOR01 = 0x0864
+}
+
+// The joystick's switches come mixed: right and left are bits 1 and 9, and each differs from the bit
+// below it when down or up is pushed.
+fn fly() -> bool {
+    let stick = *JOY1DAT
+    let up = (stick >> 1 ^ stick) & 0x100 != 0
+    if up { speed_y -= 2 } else { speed_y += 1 }
+    if stick & 0x002 != 0 { speed_x += 1 }
+    if stick & 0x200 != 0 { speed_x -= 1 }
+    ship_x += speed_x
+    ship_y += speed_y
+    if ship_x < 0 || ship_x > 304 * 16 {
+        speed_x = -speed_x
+        ship_x += speed_x
+    }
+    if ship_y < 0 {
+        ship_y = 0
+        speed_y = 0
+    }
+    return up
+}
+
+// Down on the pad and slowly enough, or not.
+fn touch() {
+    let column = (ship_x >> 4) as u16
+    let bottom = (ship_y >> 4) as u16 + 12
+    let over_pad = column >= PAD - 4 && column <= PAD + PAD_WIDTH - 12
+    if bottom < LAND - 4 || bottom < LAND && !over_pad { return }
+    if over_pad && speed_y < 20 { *COLOR01 = 0x04C4 } else { *COLOR01 = 0x0C22 }
+    still = 100
+}
+
+// The sprite's position is in the beam's own lines and columns, nine bits each in two words.
+fn draw_ship(engine: bool) {
+    let column = (ship_x >> 4) as u16 + 128
+    let line = (ship_y >> 4) as u16 + 0x2C
+    let end = line + 16
+    sprite[0] = line << 8 | (column >> 1 & 0xFF)
+    sprite[1] = end << 8 | (line >> 8 & 1) << 2 | (end >> 8 & 1) << 1 | column & 1
+    for i in 0..24 { sprite[2 + i] = ship[i] }
+    for i in 0..8 { if engine { sprite[26 + i] = flame[i] } else { sprite[26 + i] = 0 } }
+}
+
+interrupt vblank @ $6C {
+    *INTREQ = 0x0020
+    let engine = false
+    if still == 0 {
+        engine = fly()
+        touch()
+    } else {
+        still -= 1
+        if still == 0 { start() }
+    }
+    draw_ship(engine)
+}
+
+fn main() {
+    *INTENA = 0x7FFF                    // every interrupt and all DMA off
+    *DMACON = 0x7FFF
+    asm {
+        move.l #.super,$80              ; a program starts in user mode: a trap gets out of it
+        trap #0
+    .super:
+        move.w #$2700,sr
+        move.l usp,a0                   ; and keeps the same stack
+        move.l a0,sp
+    }
+    draw_land()
+    build_copper()
+    start()
+    draw_ship(false)
+
+    *DIWSTRT = 0x2C81                   // the usual 320 by 256 picture
+    *DIWSTOP = 0x2CC1
+    *DDFSTRT = 0x0038
+    *DDFSTOP = 0x00D0
+    *BPL1MOD = 0
+    *BPLCON0 = 0x1200                   // one bitplane
+    *BPLCON1 = 0
+    *BPLCON2 = 0x0024                   // the sprites in front
+    *COLOR17 = 0x0AAC
+    *COLOR18 = 0x0FC3
+    *COLOR19 = 0x0EEF
+    *COP1LC = &copper
+    *COPJMP1 = 0
+    *LEVEL3 = vblank
+    *DMACON = 0x83A0                    // bitplanes, copper and sprites
+    *INTENA = 0xC020                    // the vertical blank's interrupt
+    asm { andi.w #$F8FF,sr }
+    while true {}
+}
