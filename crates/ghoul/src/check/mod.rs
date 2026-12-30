@@ -112,7 +112,7 @@ pub fn check(
     target: &'static Target,
     defines: &[(String, i64)],
 ) -> std::result::Result<Program, (Vec<Diagnostic>, Vec<String>)> {
-    let Parsed { items, files, errors } = parsed;
+    let Parsed { items, files, texts, errors } = parsed;
     let mut c = Checker {
         target,
         files,
@@ -187,6 +187,7 @@ pub fn check(
             return Ok(Program {
                 target,
                 files,
+                texts,
                 cartridge,
                 structs,
                 vars,

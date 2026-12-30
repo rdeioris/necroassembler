@@ -10,12 +10,15 @@ use necroassembler::source::FileProvider;
 pub struct Parsed {
     pub items: Vec<Item>,
     pub files: Vec<String>,
+    /// What each file holds.
+    pub texts: Vec<String>,
     pub errors: Vec<Diagnostic>,
 }
 
 /// Parses `source` and every file it uses, each once.
 pub fn parse(name: &str, source: &str, fs: &dyn FileProvider) -> Parsed {
-    let mut parsed = Parsed { items: Vec::new(), files: vec![name.to_string()], errors: Vec::new() };
+    let (files, texts) = (vec![name.to_string()], vec![source.to_string()]);
+    let mut parsed = Parsed { items: Vec::new(), files, texts, errors: Vec::new() };
     file(source, 0, fs, &mut parsed);
     parsed
 }
@@ -37,7 +40,9 @@ fn file(source: &str, id: u32, fs: &dyn FileProvider, parsed: &mut Parsed) {
                     Ok((name, data)) => {
                         parsed.files.push(name);
                         let id = parsed.files.len() as u32 - 1;
-                        file(&String::from_utf8_lossy(&data), id, fs, parsed);
+                        let text = String::from_utf8_lossy(&data).into_owned();
+                        parsed.texts.push(text.clone());
+                        file(&text, id, fs, parsed);
                     }
                     Err(e) => p.errors.push(Diagnostic::error(span, e)),
                 },

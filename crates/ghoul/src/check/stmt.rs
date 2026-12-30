@@ -171,8 +171,7 @@ impl<'a> Checker<'a> {
     fn statement(&mut self, s: &ast::Stmt) -> Result<StmtKind> {
         Ok(match &s.kind {
             Ast::Let(l) => match self.let_local(l) {
-                Ok(Some((i, e))) => StmtKind::Let(i, e),
-                Ok(None) => StmtKind::Block(Vec::new()),
+                Ok((i, e)) => StmtKind::Let(i, e),
                 Err(e) => {
                     // with its type known, the rest of the function can still be checked
                     let ty = l.ty.as_ref().and_then(|t| self.ty(t).ok());
@@ -340,7 +339,7 @@ impl<'a> Checker<'a> {
         Ok((place, *item))
     }
 
-    fn let_local(&mut self, l: &ast::Let) -> Result<Option<(usize, Expr)>> {
+    fn let_local(&mut self, l: &ast::Let) -> Result<(usize, Option<Expr>)> {
         let ty = l.ty.as_ref().map(|t| self.ty(t)).transpose()?;
         if let Some(at) = &l.at {
             return err(at.span, "only a top-level variable can be placed with '@'");
@@ -365,7 +364,7 @@ impl<'a> Checker<'a> {
             None => {}
         }
         let i = self.add_local(&l.name, Some(new), value.is_some(), false);
-        Ok(value.map(|e| (i, e)))
+        Ok((i, value))
     }
 
     fn assign(&mut self, target: &ast::Expr, op: Option<BinOp>, value: &ast::Expr, span: Span) -> Result<StmtKind> {

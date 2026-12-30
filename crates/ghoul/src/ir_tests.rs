@@ -100,7 +100,7 @@ impl Machine<'_> {
 
     fn note(&mut self, f: &Function, p: &Place, write: bool, address: u32, bytes: u32, value: i64) {
         if f.seen(p) {
-            self.accesses.push(Access { write, address, bytes, value: value as u32 });
+            self.accesses.push(Access { write, address, bytes, value: value as u32, copy: false });
         }
     }
 
@@ -152,7 +152,7 @@ impl Machine<'_> {
                     temps[t.0 as usize] = r;
                 }
             }
-            Op::Asm { .. } => panic!("asm"),
+            Op::Asm { .. } | Op::Fresh { .. } => panic!("asm"),
         }
     }
 }
@@ -204,6 +204,7 @@ fn compare(target: &str, source: &str) -> bool {
 fn both(top: &str, body: &str) {
     let source = format!("{top}\nfn main() {{\n{body}\nwhile true {{ }} }}");
     assert!(compare("genesis", &source) && compare("nes", &source));
+    crate::backend::m68k::tests::same(&source);
 }
 
 /// The optimised code of `f`.
@@ -326,7 +327,7 @@ fn short_code() {
 }
 
 #[path = "../tests/common/random.rs"]
-mod random;
+pub mod random;
 
 #[test]
 fn random_programs() {

@@ -131,7 +131,7 @@ fn mentions(p: &Program, stmts: &[Stmt], local: usize) -> bool {
         }
     }
     stmts.iter().any(|s| match &s.kind {
-        StmtKind::Let(_, e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => expr(local, e),
+        StmtKind::Let(_, Some(e)) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => expr(local, e),
         StmtKind::Assign(x, _, e) => place(local, x) || expr(local, e),
         StmtKind::If(c, yes, no) => expr(local, c) || mentions(p, yes, local) || mentions(p, no, local),
         StmtKind::While(c, body) => expr(local, c) || mentions(p, body, local),
@@ -139,7 +139,7 @@ fn mentions(p: &Program, stmts: &[Stmt], local: usize) -> bool {
         StmtKind::ForEach(_, x, body) => place(local, x) || mentions(p, body, local),
         StmtKind::Asm(a) => p.asms[*a].names.iter().any(|n| n.1 == AsmName::Local(local)),
         StmtKind::Block(b) => mentions(p, b, local),
-        StmtKind::Break | StmtKind::Continue | StmtKind::Return(None) => false,
+        StmtKind::Let(_, None) | StmtKind::Break | StmtKind::Continue | StmtKind::Return(None) => false,
     })
 }
 
@@ -205,12 +205,17 @@ impl Lower<'_> {
         match &s.kind {
             StmtKind::Let(i, e) => {
                 match self.homes[*i] {
+                    // `asm` may be the first to use it: nothing before this holds its value
+                    Home::Temp(t) if e.is_none() && self.out.temps[t.0 as usize].kept => {
+                        self.emit(Op::Fresh { dst: t });
+                    }
+                    _ if e.is_none() => {}
                     Home::Temp(t) => {
-                        self.value_into(e, t);
+                        self.value_into(e.as_ref().unwrap(), t);
                     }
                     Home::Slot(slot) => {
                         let to = ir::Place { base: Base::Slot(slot), index: None, offset: 0 };
-                        self.assign(to, e);
+                        self.assign(to, e.as_ref().unwrap());
                     }
                 }
                 if self.f.locals[*i].pin.is_some() {

@@ -129,6 +129,10 @@ pub enum Op {
         dst: Temp,
         a: Value,
     },
+    /// A new local with no value yet.
+    Fresh {
+        dst: Temp,
+    },
     AddressOf {
         dst: Temp,
         place: Place,
@@ -265,6 +269,7 @@ impl Op {
             | Op::Not { dst, .. }
             | Op::Widen { dst, .. }
             | Op::Copy { dst, .. }
+            | Op::Fresh { dst }
             | Op::AddressOf { dst, .. }
             | Op::Load { dst, .. } => Some(*dst),
             Op::Call { dst, .. } => *dst,
@@ -427,6 +432,7 @@ impl std::fmt::Display for Function {
                         format!("{a} {} to {}", kind(*from, *signed), kind(*to, *signed))
                     }
                     Op::Copy { width, a, .. } => format!("{a} {}", kind(*width, false)),
+                    Op::Fresh { .. } => "nothing".into(),
                     Op::AddressOf { place, .. } => format!("&{place}"),
                     Op::Load { width, from, .. } => format!("{from} {}", kind(*width, false)),
                     Op::Store { width, to, a } => format!("{to} = {a} {}", kind(*width, false)),

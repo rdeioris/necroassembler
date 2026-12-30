@@ -644,7 +644,8 @@ fn remove_unused(f: &mut Function) -> bool {
         let mut keep = vec![true; ins.len()];
         for (n, x) in ins.iter_mut().enumerate().rev() {
             if let Some(dst) = x.op.dst().filter(|t| !live.has(t.0 as usize)) {
-                let unseen = matches!(&x.op, Op::Load { from, .. } if !f.seen(from));
+                let unseen =
+                    matches!(&x.op, Op::Load { from, .. } if !f.seen(from)) || matches!(x.op, Op::Fresh { .. });
                 if is_pure(&x.op) || unseen {
                     keep[n] = false;
                     changed = true;

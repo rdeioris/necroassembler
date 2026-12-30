@@ -19,6 +19,8 @@ pub struct Access {
     pub bytes: u32,
     /// Of up to 4 bytes; 0 for a copied array or struct.
     pub value: u32,
+    /// Of an array or struct copied whole.
+    pub copy: bool,
 }
 
 #[derive(Debug)]
@@ -201,11 +203,11 @@ impl Machine<'_> {
         fold::wrap_to(n, ty, self.p.target.cpu.pointer_size())
     }
 
-    fn note(&mut self, write: bool, address: u32, bytes: u32, value: i64) -> Out<()> {
+    fn note(&mut self, write: bool, address: u32, bytes: u32, value: Option<i64>) -> Out<()> {
         if bytes > 1 && address % 2 == 1 && self.p.target.cpu == Cpu::M68000 {
             return Err(format!("${address:X} is odd"));
         }
-        self.accesses.push(Access { write, address, bytes, value: value as u32 });
+        self.accesses.push(Access { write, address, bytes, value: value.unwrap_or(0) as u32, copy: value.is_none() });
         Ok(())
     }
 
@@ -220,7 +222,7 @@ impl Machine<'_> {
         let bytes = self.bytes(address, self.p.size(ty))?;
         let value = if ty.is_scalar() { Val::Num(self.decode(&bytes, ty)) } else { Val::Bytes(bytes, true) };
         if seen {
-            self.note(false, address, self.p.size(ty), if let Val::Num(n) = value { n } else { 0 })?;
+            self.note(false, address, self.p.size(ty), if let Val::Num(n) = value { Some(n) } else { None })?;
         }
         Ok(value)
     }
@@ -242,13 +244,13 @@ impl Machine<'_> {
                 let bytes = self.encode(n, ty);
                 self.store(address, &bytes);
                 if seen {
-                    self.note(true, address, bytes.len() as u32, n)?;
+                    self.note(true, address, bytes.len() as u32, Some(n))?;
                 }
             }
             Val::Bytes(bytes, true) => {
                 self.store(address, &bytes);
                 if seen {
-                    self.note(true, address, bytes.len() as u32, 0)?;
+                    self.note(true, address, bytes.len() as u32, None)?;
                 }
             }
             Val::Bytes(bytes, false) => self.write_parts(address, ty, &bytes, seen)?,
@@ -294,7 +296,7 @@ impl Machine<'_> {
                 let bytes = self.encode(*n, &l.ty);
                 self.store(address, &bytes);
                 let size = bytes.len() as u32;
-                self.accesses.push(Access { write: true, address, bytes: size, value: *n as u32 });
+                self.accesses.push(Access { write: true, address, bytes: size, value: *n as u32, copy: false });
             }
             frame.push(Slot::Memory(address, l.addressed));
         }
@@ -343,7 +345,8 @@ impl Machine<'_> {
 
     fn statement(&mut self, s: &Stmt, frame: &mut Vec<Slot>) -> Out<Next> {
         match &s.kind {
-            StmtKind::Let(i, e) => {
+            StmtKind::Let(_, None) => {}
+            StmtKind::Let(i, Some(e)) => {
                 let v = self.value(e, frame)?;
                 self.write(self.local(*i, frame), &e.ty, v, frame)?;
             }

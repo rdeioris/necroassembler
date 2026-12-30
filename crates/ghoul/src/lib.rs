@@ -1,7 +1,9 @@
 //! Ghoul: a small language for writing games close to the metal, compiled to necroassembler source.
 
 pub mod ast;
+mod backend;
 pub mod check;
+mod emit;
 #[doc(hidden)]
 pub mod eval;
 pub mod hir;
@@ -19,7 +21,17 @@ use necroassembler::Failure;
 
 /// True if Ghoul compiles for that target.
 pub fn supports(target: &str) -> bool {
-    target::by_name(target).is_some()
+    target::by_name(target).is_some_and(compiles)
+}
+
+/// The 6502 has no backend yet.
+fn compiles(target: &target::Target) -> bool {
+    target.cpu == target::Cpu::M68000
+}
+
+fn unsupported(target: &str) -> String {
+    let names: Vec<&str> = target::TARGETS.iter().filter(|t| compiles(t)).map(|t| t.name).collect();
+    format!("Ghoul does not compile for '{target}': it does for {}", names.join(", "))
 }
 
 /// Parses and checks a program. `defines` are constants given from outside the source.
@@ -32,9 +44,47 @@ pub fn check(
 ) -> Result<hir::Program, Failure> {
     let parsed = parser::parse(name, source, fs);
     let Some(target) = target::by_name(target) else {
-        let message = format!("Ghoul does not compile for '{target}'");
-        let diagnostics = vec![necroassembler::Diagnostic::error(Default::default(), message)];
+        let diagnostics = vec![necroassembler::Diagnostic::error(Default::default(), unsupported(target))];
         return Err(Failure { diagnostics, files: parsed.files });
     };
     check::check(parsed, target, defines).map_err(|(diagnostics, files)| Failure { diagnostics, files })
+}
+
+/// What compiling a program gives.
+#[derive(Debug)]
+pub struct Compiled {
+    /// Source for the assembler, with `.srcline` telling where each part comes from.
+    pub asm: String,
+    pub warnings: Vec<necroassembler::Diagnostic>,
+    /// The Ghoul files, indexed by `Span::file`.
+    pub files: Vec<String>,
+}
+
+/// Compiles a program to necroassembler source. `defines` are constants given from outside the source.
+pub fn compile(
+    name: &str,
+    source: &str,
+    target: &str,
+    defines: &[(String, i64)],
+    fs: &dyn FileProvider,
+) -> Result<Compiled, Failure> {
+    let p = check(name, source, target, defines, fs)?;
+    let mut e = emit::Emitter::new(&p);
+    let code = (0..p.funcs.len()).map(|i| {
+        p.funcs[i].used.then(|| {
+            let mut f = lower::lower(&p, i);
+            opt::optimise(&mut f, p.target.cpu);
+            f
+        })
+    });
+    let done = match p.target.cpu {
+        target::Cpu::M68000 => backend::m68k::program(&p, &code.collect::<Vec<_>>(), &mut e),
+        target::Cpu::Mos6502 => {
+            Err(vec![necroassembler::Diagnostic::error(Default::default(), unsupported(p.target.name))])
+        }
+    };
+    match done {
+        Ok(()) => Ok(Compiled { asm: e.finish(), warnings: p.warnings.clone(), files: p.files.clone() }),
+        Err(diagnostics) => Err(Failure { diagnostics, files: p.files.clone() }),
+    }
 }

@@ -152,6 +152,8 @@ pub enum AsmName {
 pub struct Program {
     pub target: &'static Target,
     pub files: Vec<String>,
+    /// What each file holds.
+    pub texts: Vec<String>,
     pub cartridge: Vec<(String, Setting)>,
     pub structs: Vec<Struct>,
     pub vars: Vec<Var>,
@@ -176,8 +178,8 @@ pub struct Stmt {
 
 #[derive(Clone, Debug)]
 pub enum StmtKind {
-    /// Gives a local its first value.
-    Let(usize, Expr),
+    /// Gives a local its first value, if it has one there.
+    Let(usize, Option<Expr>),
     /// `place = value`, or `place op= value`, which finds the place once.
     Assign(Place, Option<BinOp>, Expr),
     Expr(Expr),
