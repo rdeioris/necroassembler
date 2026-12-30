@@ -167,10 +167,12 @@ export class Session {
   /** The VM breakpoint on a line's first code (`{ address, offset }`): `pc:` and its address, or,
    *  when the description says `"lineBreak": "rom"` (banked code: one address, different code per
    *  bank), `rom:` and its offset in the output, in at least 6 hex digits (a 16 MiB cartridge's),
-   *  unless the code runs at or above `lineBreakRomBelow` (the Master System's RAM): `pc:` there. */
+   *  unless the code runs at or above `lineBreakRomBelow` (the Master System's RAM) or in the range
+   *  `lineBreakRam` ([first, end], the Neo Geo's): `pc:` there. */
   _lineBp({ address, offset }) {
-    const { lineBreak, lineBreakRomBelow: below } = this.desc;
-    const rom = lineBreak === "rom" && !(below !== undefined && address >>> 0 >= below);
+    const { lineBreak, lineBreakRomBelow: below, lineBreakRam: ram } = this.desc;
+    const at = address >>> 0;
+    const rom = lineBreak === "rom" && !(below !== undefined && at >= below) && !(ram && at >= ram[0] && at < ram[1]);
     return rom ? "rom:" + hex6(offset) : "pc:" + hex8(address);
   }
 

@@ -1,5 +1,5 @@
 //! The debugger behind the playground's Debug button (web/debugger.js): a session on a
-//! PlayStation, Mega Drive, Amiga, Master System, NES, Atari 2600, Apple II or Commodore 64
+//! PlayStation, Mega Drive, Neo Geo, Amiga, Master System, NES, Atari 2600, Apple II or Commodore 64
 //! program, cycle by cycle, with snapshots for going back. Cycles are
 //! numbers; state, run results and events are JSON text (JSON.parse them). See necro_vm::session.
 //!
@@ -21,6 +21,7 @@
 //! JSON.parse(Debugger.sms_defaults(rom.bytes)); // { model: "sms2", video: "ntsc", ... }
 //! const sms = Debugger.load("sms", rom.bytes, rom.listing, { model: "gg" }); // the region from the header
 //! JSON.parse(sms.z80_dasm(0, 4));  // from its "cpu" space
+//! Debugger.load("neogeo", neo.bytes, neo.listing, { model: "mvs" }); // a .neo file; model, region, dips, roms
 //! Debugger.load("nes", rom.bytes, rom.listing, {});       // an iNES cartridge
 //! Debugger.load("atari2600", rom.bytes, rom.listing, {}); // a 2K or 4K cartridge
 //! Debugger.load("apple2", bin.bytes, bin.listing, {});    // or { rom, charrom }: Uint8Arrays
@@ -40,6 +41,7 @@ use necro_vm::atari2600::Atari2600;
 use necro_vm::c64::{Roms, C64};
 use necro_vm::genesis::Genesis;
 use necro_vm::json::{arr, obj, str};
+use necro_vm::neogeo::{self, NeoGeo};
 use necro_vm::nes::Nes;
 use necro_vm::psx::symbols::Symbols;
 use necro_vm::psx::{Bios, Psx};
@@ -54,7 +56,7 @@ fn get(o: &JsValue, key: &str) -> JsValue {
 }
 
 /// The targets the debugger knows, for its errors.
-const TARGETS: &str = "psx, genesis, sms, nes, atari2600, apple2, c64 and amiga";
+const TARGETS: &str = "psx, genesis, neogeo, sms, nes, atari2600, apple2, c64 and amiga";
 
 /// The error for a target the debugger does not run.
 fn unknown(target: &str) -> JsValue {
@@ -84,6 +86,7 @@ macro_rules! per_machine {
         match $target {
             "psx" => Some($f::<Psx>()),
             "genesis" => Some($f::<Genesis>()),
+            "neogeo" => Some($f::<NeoGeo>()),
             "amiga" => Some($f::<Amiga>()),
             "sms" => Some($f::<Sms>()),
             "nes" => Some($f::<Nes>()),
@@ -119,6 +122,29 @@ fn sms_options(rom: &[u8], options: &JsValue) -> Result<SmsOptions, String> {
     let video = get(options, "video").as_string().map(|v| Video::parse(&v)).transpose()?;
     let region = get(options, "region").as_string().map(|r| Region::parse(&r)).transpose()?;
     Ok(o.with_overrides(model, video, region, get(options, "fm").as_bool()))
+}
+
+/// The Neo Geo's options: `options`' `model`, `region` and `dips` (a number, for the MVS), each missing one the
+/// AES's default, and the real ROMs of `roms`.
+fn neogeo_options(options: &JsValue) -> Result<(neogeo::Options, neogeo::Roms), String> {
+    let mut o = neogeo::Options::default();
+    if !options.is_object() {
+        return Ok((o, neogeo::Roms::default()));
+    }
+    if let Some(m) = get(options, "model").as_string() {
+        o.model = neogeo::Model::parse(&m)?;
+    }
+    if let Some(r) = get(options, "region").as_string() {
+        o.region = neogeo::Region::parse(&r)?;
+    }
+    o.dips = match get(options, "dips").as_f64() {
+        Some(d) if d.fract() == 0.0 && (0.0..256.0).contains(&d) => Some(d as u8),
+        Some(d) => return Err(format!("dips: expected a byte, not {d}")),
+        None => None,
+    };
+    let roms = get(options, "roms");
+    let [system, sm1, sfix, lo] = ["system", "sm1", "sfix", "lo"].map(|k| bytes_option(&roms, k));
+    Ok((o, neogeo::Roms { system: system?, sm1: sm1?, sfix: sfix?, lo: lo? }))
 }
 
 /// What the bindings need from a session, whatever the machine.
@@ -185,14 +211,15 @@ pub struct Debugger {
     s: Box<dyn DebugSession>,
     /// Where the last search stopped short, to go on from.
     resume: Option<u64>,
-    /// The memory space holding the machine's Z80's 64 KB (`z80` on the Mega Drive, `cpu` on the
+    /// The memory space holding the machine's Z80's 64 KB (`z80` on the Mega Drive and the Neo Geo, `cpu` on the
     /// Master System), the one `z80_dasm` reads by default; none without a Z80.
     z80: Option<&'static str>,
 }
 
 #[wasm_bindgen]
 impl Debugger {
-    /// A session on `exe`: a PS-X EXE for "psx", a cartridge ROM for "genesis" and "sms", an AmigaOS
+    /// A session on `exe`: a PS-X EXE for "psx", a cartridge ROM for "genesis" and "sms", a .neo file
+    /// for "neogeo", an AmigaOS
     /// hunk executable for "amiga", an iNES file for "nes", a 2K or 4K cartridge for "atari2600", a
     /// DOS 3.3 binary (4-byte header) for "apple2", a PRG file for "c64". `listing` is assemble()'s,
     /// for source lines (for "amiga", `Debugger.listing`'s: it must already hold runtime addresses).
@@ -205,7 +232,10 @@ impl Debugger {
     /// - "sms": `{ model: "sms1" | "sms2" | "gg", video: "ntsc" | "pal", region: "export" | "japan",
     ///   fm: bool }`, each missing one from the ROM's header (`sms_defaults`), but NTSC and no FM
     ///   for a Game Gear when they are missing; one the model can't have (PAL or FM chosen on the
-    ///   Game Gear) is an error saying so.
+    ///   Game Gear) is an error saying so;
+    /// - "neogeo": `{ model: "aes" | "mvs", region: "japan" | "us" | "europe", dips: number, roms: { system,
+    ///   sm1, sfix, lo } }`: an American AES without them; `dips` (switch 1 in bit 0, 1 on) is for the MVS;
+    ///   each of `roms` is a Uint8Array in place of the project's own.
     pub fn load(target: &str, exe: &[u8], listing: JsValue, options: JsValue) -> Result<Debugger, JsValue> {
         install_panic_hook();
         let lines: Vec<Line> = if Array::is_array(&listing) {
@@ -242,6 +272,10 @@ impl Debugger {
                 Box::new(Session::new(Amiga::new(&rom).map_err(err)?, &lines))
             }
             "sms" => Box::new(Session::new(Sms::new(exe, sms_options(exe, &options).map_err(err)?).map_err(err)?, &lines)),
+            "neogeo" => {
+                let (opts, roms) = neogeo_options(&options).map_err(err)?;
+                Box::new(Session::new(NeoGeo::new(exe, opts, roms).map_err(err)?, &lines))
+            }
             "nes" => Box::new(Session::new(Nes::new(exe).map_err(err)?, &lines)),
             "atari2600" => Box::new(Session::new(Atari2600::new(exe).map_err(err)?, &lines)),
             "apple2" => {
@@ -257,7 +291,7 @@ impl Debugger {
             _ => return Err(unknown(target)),
         };
         let z80 = match target {
-            "genesis" => Some("z80"),
+            "genesis" | "neogeo" => Some("z80"),
             "sms" => Some("cpu"),
             _ => None,
         };

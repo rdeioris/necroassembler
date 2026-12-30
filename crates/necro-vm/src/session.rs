@@ -213,6 +213,7 @@ mod tests {
         }
         check::<Psx>();
         check::<crate::genesis::Genesis>();
+        check::<crate::neogeo::NeoGeo>();
         check::<crate::nes::Nes>();
         check::<crate::atari2600::Atari2600>();
         check::<crate::apple2::Apple2>();

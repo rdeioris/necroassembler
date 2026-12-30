@@ -37,7 +37,8 @@ export function lineAddresses(listing, file = "main.s") {
  * `pc:` and its address, or, when the machine's description says `"lineBreak": "rom"` (banked
  * code: one address, different code per bank), `rom:` and its offset in the output, in at least
  * 6 hex digits (a 16 MiB cartridge's) — but for code assembled to run at or above the
- * description's `lineBreakRomBelow` (the Master System's RAM, $C000), which is `pc:` again.
+ * description's `lineBreakRomBelow` (the Master System's RAM, $C000), or in its `lineBreakRam`
+ * ([first, end], the Neo Geo's), which is `pc:` again.
  * `desc` is the description, or just its `lineBreak`. */
 export function lineBreakpoints(listing, desc, file = "main.s") {
   const m = new Map();
@@ -51,7 +52,9 @@ export function lineBreakpoints(listing, desc, file = "main.s") {
 /** A listing entry's (`{ address, offset }`) line breakpoint, as `lineBreakpoints` says. */
 export function lineBreakOf({ address, offset }, desc) {
   const d = desc && typeof desc === "object" ? desc : { lineBreak: desc };
-  const rom = d.lineBreak === "rom" && !(d.lineBreakRomBelow !== undefined && address >>> 0 >= d.lineBreakRomBelow);
+  const at = address >>> 0, ram = d.lineBreakRam;
+  const rom = d.lineBreak === "rom" && !(d.lineBreakRomBelow !== undefined && at >= d.lineBreakRomBelow)
+    && !(ram && at >= ram[0] && at < ram[1]);
   return rom ? "rom:" + hex6(offset) : "pc:" + hex8(address);
 }
 

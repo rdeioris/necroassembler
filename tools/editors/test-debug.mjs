@@ -216,6 +216,13 @@ test("engine: with lineBreakRomBelow a line assembled at or above it is pc: its 
   assertEqual(s._lineBp({ address: 0xc000, offset: 0x200 }), "pc:0000C000", "RAM code by address");
 });
 
+test("engine: with lineBreakRam a line assembled in it is pc: its address", async () => {
+  const { s } = wrapped((d) => d, (d) => ({ ...d, lineBreak: "rom", lineBreakRam: [0x100000, 0x200000] }));
+  await s.launch({ program: FIXTURE, stopOnEntry: true });
+  const at = [[0xffffe, 0xffffe], [0x100000, 0x400], [0x1ffffe, 0x500], [0x200000, 0x300000]];
+  assertEqual(at.map(([address, offset]) => s._lineBp({ address, offset })), ["rom:0FFFFE", "pc:00100000", "pc:001FFFFE", "rom:300000"]);
+});
+
 test("engine: a run that throws after launch is reported, not left unhandled", async () => {
   const { s, events } = wrapped((d) => new Proxy(d, { get: (t, k) => (k === "run" ? () => { throw new Error("boom"); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) }));
   await s.launch({ program: FIXTURE, stopOnEntry: false });
