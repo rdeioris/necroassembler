@@ -141,7 +141,7 @@ test("panels: every panel mounts, unmounts and gives its state", async () => {
       id: 1, kind, state: {}, signal: ac.signal, session: () => null,
       on() {}, setTitle() {}, close() {}, open() {},
       app: {
-        toolContext: () => ({}), target: () => "psx",
+        toolContext: () => ({}), target: () => "psx", assembly: () => ({ html: "", error: "" }),
         referenceIndex: () => Promise.resolve(null),
       },
     };
@@ -1106,6 +1106,8 @@ test("docks: folded areas show drop strips where they would be, without overlapp
 test("docks: a kind opens where the mode's default has it, else in its home area", () => {
   assertEqual(docks.openArea("edit", "output"), "center", "the output beside the editor when editing");
   assertEqual(docks.openArea("psx", "output"), "left", "under the editor's strip when debugging");
+  assertEqual(docks.openArea("edit", "assembly"), "center", "a Ghoul program's assembly by the output when editing");
+  assertEqual(docks.openArea("nes", "assembly"), "bottom", "in sight beside the source when debugging");
   assertEqual(docks.openArea("edit", "reference"), "right", "not in the default: home");
   assertEqual(docks.openArea("psx", "memory"), "bottom", "memory");
   assertEqual(docks.openArea("nonsense", "editor"), "left", "an unknown mode is editing's");

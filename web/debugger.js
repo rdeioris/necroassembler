@@ -55,6 +55,42 @@ export function lineBreakOf({ address, offset }, desc) {
   return rom ? "rom:" + hex6(offset) : "pc:" + hex8(address);
 }
 
+/** Whether a line of assembly is data, or something for the assembler, and not an instruction. */
+const isData = (text) => /^\s*(?:[\w.$@]+:+\s*)?(?:\.\w|(?:d[cs]|dcb)\.|incbin\b)/i.test(text);
+
+/** For a program generated from another source (`.srcline`): line of `file` -> where each separate run
+ * of its code starts, as the listing's entries. `asm` is the generated source, the listing's main.s;
+ * a line that gave only data has no code. */
+export function originRuns(listing, file, asm) {
+  const text = asm.split("\n"), m = new Map();
+  let last = null; // the entry before, when it is code of `file`
+  for (const e of listing || []) {
+    if (!(e.length > 0)) continue;
+    const code = e.originFile === file && !isData(text[e.line - 1] ?? "");
+    const goesOn = code && last?.originLine === e.originLine && last.section === e.section && last.address + last.length === e.address;
+    if (code && !goesOn) m.set(e.originLine, [...(m.get(e.originLine) ?? []), e]);
+    last = code ? e : null;
+  }
+  return m;
+}
+
+/** The origin `{ file, line }` of line `line` of the generated main.s in a state, or null. */
+export function originAt(s, line) {
+  const o = s?.origins?.find((x) => x.file === "main.s" && x.line === line);
+  return o ? { file: o.originFile, line: o.originLine } : null;
+}
+
+/** The tints of main.s ([[line, class]], `desc.sourceLines`) moved to the lines of `file` they come
+ * from; of several on one line the strongest (the last by name, dbg-s4) stays. */
+export function originLines(s, bars, file) {
+  const m = new Map();
+  for (const [line, cls] of bars) {
+    const o = originAt(s, line);
+    if (o?.file === file && !(m.get(o.line) >= cls)) m.set(o.line, cls);
+  }
+  return [...m];
+}
+
 /** The cycle range [a, b] zoomed by `factor` around cycle `at`, within [0, max]. */
 export function zoom([a, b], at, factor, max) {
   const w = Math.max(16, Math.round((b - a) * factor));
@@ -135,14 +171,22 @@ export function describedAudio(Debugger, target) {
  * machine loaded, the Game Gear's or the Master System's; `desc.runChunk`, when it has one, is the
  * cycles a frame while running, RUN_CHUNK otherwise; `desc.keyOf(e, down)`, on a machine with a
  * keyboard, the inputs a key event types, which typeKeys sends);
+ * `source`, for a program generated from another source (Ghoul), is `{ file, asm }`: the file the
+ * user sees, whose lines the breakpoints, "to caret" and the step by line go by, and the generated
+ * assembly, which is the listing's main.s;
  * `frame(fn)` calls fn on the next animation frame; `gamepads()` lists the connected gamepads.
  */
-export function createSession({ Debugger, target, exe, listing, desc, emit, frame, gamepads = () => [], options = {} }) {
+export function createSession({ Debugger, target, exe, listing, desc, emit, frame, gamepads = () => [], options = {}, source = null }) {
   // the listing at the addresses the CPU sees (an Amiga program's hunks are where the ROM put them)
   const runtime = Debugger.listing(target, exe, listing);
-  const lineAddr = lineAddresses(runtime);
-  // a line's breakpoint: `pc:` its address, or `rom:` its offset for banked code (`lineBreak`)
-  const lineBreak = lineBreakpoints(runtime, described(Debugger, target));
+  const runs = source && originRuns(runtime, source.file, source.asm);
+  const lineAddr = runs ? new Map([...runs].map(([l, r]) => [l, r[0].address >>> 0])) : lineAddresses(runtime);
+  // a line's breakpoints: `pc:` its address, or `rom:` its offset for banked code (`lineBreak`); one
+  // for each run of the code a line of a generated program's source gave
+  const machine = described(Debugger, target);
+  const lineBreak = runs
+    ? new Map([...runs].map(([l, r]) => [l, r.map((e) => lineBreakOf(e, machine))]))
+    : new Map([...lineBreakpoints(runtime, machine)].map(([l, b]) => [l, [b]]));
   const breakpoints = new Map(); // line -> address
   const lanes = Debugger.lanes(target);
   /** `{ cycles, rate }`: the description's audio log, cycles per stereo sample and rate; null
@@ -194,8 +238,8 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
 
   function applyBreakpoints() {
     if (!dbg) return;
-    const list = [...desc.alwaysBreak, ...[...extra.values()].flat(), ...[...breakpoints.keys()].map((l) => lineBreak.get(l))];
-    if (tempLine !== null && lineBreak.has(tempLine)) list.push(lineBreak.get(tempLine));
+    const list = [...desc.alwaysBreak, ...[...extra.values()].flat(), ...[...breakpoints.keys()].flatMap((l) => lineBreak.get(l))];
+    if (tempLine !== null && lineBreak.has(tempLine)) list.push(...lineBreak.get(tempLine));
     dbg.set_breakpoints(list);
   }
 
@@ -314,7 +358,29 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     refresh();
   }
 
-  function run() {
+  /** The line of the generated assembly the machine is at: where an instruction has just finished, as
+   *  after a step or a breakpoint, that one's (the 68000 is already in the next by then). */
+  const asmLine = (s) => (s.cpu?.retired?.file === "main.s" ? s.cpu.retired.line : desc.focusLine(s));
+  /** The tints of the generated assembly: that line's the strongest. */
+  const asmLines = (s) => {
+    const at = asmLine(s);
+    const others = desc.sourceLines(s).filter(([l]) => l !== at).map(([l, cls]) => [l, cls === "dbg-s4" ? "dbg-s1" : cls]);
+    return at === undefined ? others : [...others, [at, "dbg-s4"]];
+  };
+  /** The source position the machine is at, `{ file, line }`, for a generated program: null in code
+   *  that comes from no line. */
+  const originNow = (s = prev) => (source && s ? originAt(s, asmLine(s)) : null);
+
+  /** A step by line of a generated program's source: runs until an instruction of another line
+   * finishes. A line that waits runs until it is over, or until the user stops it. */
+  function stepLine() {
+    if (!source) return;
+    const from = originNow() ?? { file: "", line: 0 };
+    run((cycles) => dbg.step_line(from.file, from.line, cycles));
+  }
+
+  /** Runs in chunks, `advance(cycles)` running one (`Debugger.run`), until it stops or is `done`. */
+  function run(advance = (cycles) => dbg.run(cycles)) {
     if (running || !dbg) return;
     lastSent = new Map(padPorts());
     // the mouse's buttons where the run starts (set at the cursor, or as the machine holds them),
@@ -334,11 +400,16 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
         sendPad();
         if (desc.mousePort !== undefined) sendMouse();
         if (typed.length) dbg.input(...typed.shift());
-        const r = JSON.parse(dbg.run(runChunk));
+        const r = JSON.parse(advance(runChunk));
         if (r.stop) {
           stop();
           message((r.stop.kind === "error" ? "Stopped: " : "Breakpoint: ") + r.stop.text, r.stop.kind === "error" ? "error" : "");
           emit("stop", r.stop);
+          refresh();
+          return;
+        }
+        if (r.done) {
+          stop();
           refresh();
           return;
         }
@@ -592,10 +663,22 @@ export function createSession({ Debugger, target, exe, listing, desc, emit, fram
     get playback() { return playback; },
     set playback(v) { setPlayback(v); },
     get breakpoints() { return sorted(); },
+    /** `{ file, asm }` for a program generated from another source, else null. */
+    source, originNow,
+    /** The machine's tints in the source the user sees, and the line to keep in view. */
+    sourceLines: (s) => (source ? originLines(s, asmLines(s), source.file) : desc.sourceLines(s)),
+    focusLine(s) {
+      const o = originNow(s);
+      return source ? (o?.file === source.file ? o.line : undefined) : desc.focusLine(s);
+    },
+    /** The same for the generated assembly. */
+    asmLines, asmLine,
+    /** The lines of the generated assembly the breakpoints are at. */
+    get asmBreakpoints() { return runs ? [...breakpoints.keys()].flatMap((l) => runs.get(l).map((e) => e.line)) : []; },
     get options() { return opts; },
     /** The mouse's sum not sent yet, for tests: { dx, dy, buttons }. */
     get mousePending() { return { ...mouseSum }; },
-    restart, run, stop, toggleRun, runToLine, toggleBreakpoint, setExtraBreakpoints,
+    restart, run: () => run(), stepLine, stop, toggleRun, runToLine, toggleBreakpoint, setExtraBreakpoints,
     /** The mouse's sum not sent yet, for tests: { dx, dy, buttons }. */
     get mousePending() { return { ...mouseSum }; },
     find: guarded(find), seek: guarded(seek), togglePad: guarded(togglePad), mouse: guarded(mouse), audio, audioRange, play, refresh, close,

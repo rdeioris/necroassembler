@@ -456,6 +456,14 @@ What differs from the plan, and why:
   `PPUSTATUS` once before the waits, as the examples in assembly do.
 - Task 21: the tests are in `src/backend/mos6502/tests.rs`, on necro-vm's 6502 with plain memory. They compare
   every access in order, not only results. The C64's handlers run on the same board, through its vectors.
+- Task 22: the state lists the origins of the lines it names (`origins`) at its end, so no machine changed. The
+  starts of a line's runs are found from the listing in `web/debugger.js` (`originRuns`); lines that gave only
+  data have none. A step by line only goes forward. `targets()` says which targets have Ghoul.
+- Task 23: the page's logic for Ghoul is in `web/ghoul.js` (with the starters), and the assembly is a panel of
+  its own, `web/panels/assembly.js`. The language is chosen beside the target, and each keeps its source. Where an
+  instruction has just finished, both sources show that one's line: the 68000's panels already show the next.
+  The project gained an "Add file…" button, as nothing else put a `.ghoul` file in it. `tools/web/examples.mjs`
+  takes `examples/ghoul/<target>*.ghoul`, which Task 25 fills.
 
 ## Appendix: the programs agreed with the user
 

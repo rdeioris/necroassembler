@@ -762,7 +762,8 @@ export function createDesktop({ root, panels, context, storage, toast = () => {}
     if (n) toast(`${n} panel${n === 1 ? " was" : "s were"} in a browser window of ${n === 1 ? "its" : "their"} own: click ${n === 1 ? "its tab" : "their tabs"} (dashed ⧉) to detach ${n === 1 ? "it" : "them"} again`);
   }
 
-  /** Saves this mode's layout, closes the tabs that don't belong to the next, and arranges the
+  /** Saves this mode's layout, closes the tabs that don't belong to the next (or have a place of their
+   * own in each mode: `perMode`), and arranges the
    * next's: the tabs both have (the editor, the output, tools) stay open and move. */
   function setMode(next) {
     if (next === mode) return;
@@ -770,7 +771,7 @@ export function createDesktop({ root, panels, context, storage, toast = () => {}
     quiet = true;
     try {
       mode = next;
-      for (const t of [...tabs.values()]) if (!panels[t.kind].modes.includes(next)) close(t.id);
+      for (const t of [...tabs.values()]) if (!panels[t.kind].modes.includes(next) || panels[t.kind].perMode) close(t.id);
       applyLayout(loadLayout(storage, next));
     } finally {
       quiet = false;

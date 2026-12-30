@@ -3,6 +3,7 @@
 
 import editor from "./editor.js";
 import output from "./output.js";
+import assembly from "./assembly.js";
 import registers from "./registers.js";
 import memory from "./memory.js";
 import stop from "./stop.js";
@@ -38,5 +39,5 @@ import reference from "./reference.js";
 const smsZ80 = z80Window({ ...SMS.z80View, breakMenu: SMS.breakMenu });
 
 export const PANELS = Object.fromEntries(
-  [editor, output, registers, memory, stop, find, timeline, pad, psxGpu, psxGte, psxSpu, mdVdp, mdZ80, mdSound, amigaChipset, amigaPaula, smsVdp, smsZ80, smsSound, nesPpu, nesApu, a26Tia, a26Audio, apple2Video, apple2Speaker, keyboard, c64Vic, c64Sid, c64Cia, tool, reference].map((p) => [p.kind, p]),
+  [editor, output, assembly, registers, memory, stop, find, timeline, pad, psxGpu, psxGte, psxSpu, mdVdp, mdZ80, mdSound, amigaChipset, amigaPaula, smsVdp, smsZ80, smsSound, nesPpu, nesApu, a26Tia, a26Audio, apple2Video, apple2Speaker, keyboard, c64Vic, c64Sid, c64Cia, tool, reference].map((p) => [p.kind, p]),
 );

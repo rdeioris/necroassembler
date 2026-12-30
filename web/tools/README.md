@@ -50,8 +50,8 @@ export function source(target, st) { const s = syntax(target); return s.words("n
 |---|---|
 | `ctx.target`, `ctx.cpu`, `ctx.console` | the selected target, its CPU and console |
 | `ctx.syntax` | `syntax(ctx.target)` |
-| `ctx.insert(text)` | inserts lines at the cursor and reassembles |
-| `ctx.selection()`, `ctx.replaceSelection(text)`, `ctx.source()` | the editor's text |
+| `ctx.insert(text)` | inserts lines at the cursor and reassembles (with a Ghoul program it only says to use Copy: the text is assembly) |
+| `ctx.selection()`, `ctx.replaceSelection(text)`, `ctx.source()` | the editor's text (`source()` is the generated assembly for a Ghoul program) |
 | `ctx.files`, `ctx.addFile(name, data)`, `ctx.removeFile(name)` | project files (string or `Uint8Array`), passed to the assembler for `.incbin` and `.include`, kept in the browser's storage |
 | `ctx.assemble()`, `ctx.lastResult()` | `{ ok, bytes, symbols, listing: [{ file, line, address, offset, length }], warnings }` or `{ ok: false, diagnostics }` |
 | `ctx.toast(msg)`, `ctx.close()` | |

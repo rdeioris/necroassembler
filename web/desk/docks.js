@@ -7,7 +7,7 @@ export const AREAS = ["left", "center", "right", "bottom"];
 
 /** The area a kind opens in when the current layout doesn't place it. */
 export const HOME = {
-  editor: "left", output: "left",
+  editor: "left", output: "left", assembly: "bottom",
   "psx-gpu": "center", "md-vdp": "center", "amiga-chipset": "center", "sms-vdp": "center", "nes-ppu": "center", "a26-tia": "center", "apple2-video": "center", "c64-vic": "center",
   registers: "right", "psx-gte": "right", "psx-spu": "right", "md-z80": "right", "md-sound": "right",
   "amiga-paula": "right",
@@ -19,7 +19,7 @@ export const HOME = {
 };
 /** The colour family of a kind's tab. */
 export const CATEGORY = {
-  editor: "code", output: "code",
+  editor: "code", output: "code", assembly: "code",
   "psx-gpu": "machine", "psx-gte": "machine", "psx-spu": "machine", "md-vdp": "machine", "md-z80": "machine",
   "md-sound": "machine", "amiga-chipset": "machine", "amiga-paula": "machine", "sms-vdp": "machine", "sms-z80": "machine", "sms-sound": "machine", "nes-ppu": "machine", "nes-apu": "machine", "a26-tia": "machine", "a26-audio": "machine",
   "apple2-video": "machine", "apple2-speaker": "machine", keyboard: "machine", "c64-vic": "machine",
@@ -288,6 +288,8 @@ export function dropStrips(sizes, occupied, desk) {
 
 /** The area a kind opens in for a mode: where the mode's default layout has it, else its home. */
 export function openArea(mode, kind) {
+  // the generated assembly: beside the source, the output's neighbour while editing
+  if (kind === "assembly" && mode === "edit") return "center";
   const l = DEFAULTS[mode] ?? DEFAULTS.edit;
   return AREAS.find((a) => l.areas[a].tabs.some((t) => t.kind === kind)) ?? homeOf(kind);
 }

@@ -1,8 +1,9 @@
 // The playground page: the WASM assembler, the target and its examples, assembling, project files,
 // the tools and the reference, the menus, and starting and stopping the debugger.
 
-import init, { assemble, targets, mnemonics, symbols, Debugger } from "./pkg/necro_wasm.js";
+import init, { assemble, compile_ghoul, targets, mnemonics, symbols, Debugger } from "./pkg/necro_wasm.js";
 import { createSession } from "./debugger.js";
+import { STARTERS, GHOUL_MAIN, buildGhoul } from "./ghoul.js";
 import { PSX, loadBios } from "./psx-view.js";
 import { MD } from "./md-view.js";
 import { AMIGA } from "./amiga-view.js";
@@ -16,7 +17,7 @@ import { toolsFor, syntax, cpuOf, consoleOf } from "./tools/core.js";
 import { loadTools } from "./tools/index.js";
 import { wordAt } from "./tools/refsearch.js";
 import { mnemonicOf, matchForm, formCycles, sumCycles } from "./tools/cycles.js";
-import { language, cpuFor, highlight } from "./tools/highlight.js";
+import { language, ghoulLanguage, cpuFor, highlight } from "./tools/highlight.js";
 import { createDesktop } from "./desk/desktop.js";
 import { createBus } from "./desk/bus.js";
 import { PANELS } from "./panels/index.js";
@@ -52,7 +53,9 @@ const EXAMPLES = {
 
 const $ = (id) => document.getElementById(id);
 let last = null, lastResult = null;
-// project files for .include / .incbin: name -> string or Uint8Array
+// the assembly the last Ghoul program that compiled gave, and why it isn't the source's (or "")
+let generated = "", generatedNote = "";
+// project files for .include / .incbin / Ghoul's use: name -> string or Uint8Array
 const files = new Map();
 
 // ------------------------------------------------------------------------------ the desktop
@@ -64,6 +67,13 @@ let refIndex = null;
 const app = {
   toolContext: () => toolContext(),
   target: () => $("target").value,
+  /** What the Assembly panel shows: the generated source, coloured, and why it is out of date. */
+  assembly: () => ({ html: !generated ? "" : asmLang() ? highlight(generated, asmLang()) : esc(generated), error: generatedNote }),
+  /** Goes to the Ghoul line that line `line` of the generated assembly comes from. */
+  showOrigin(line) {
+    const e = !generatedNote && lastResult?.listing?.find((x) => x.file === "main.s" && x.line === line && x.originFile === GHOUL_MAIN);
+    if (e) jumpTo(e.originLine, 1);
+  },
   toast: (msg) => toast(msg),
   referenceIndex: () => (refIndex ??= fetch("reference/index.json").then((r) => (r.ok ? r.json() : null)).catch(() => null)),
 };
@@ -143,13 +153,16 @@ function jumpTo(line, column) {
 // ------------------------------------------------------------------- syntax colouring
 // tools/highlight.js colours the editor (a <pre> under the transparent textarea) and the listing
 // with the assembler's own mnemonics and the console's hardware register names.
-let langCache = { target: null, lang: null };
-function lang() {
+let langCache = { target: null, lang: null, ghoul: null };
+/** The language of the source in the editor. */
+const lang = () => { const asm = asmLang(); return ghoulOn() ? langCache.ghoul : asm; };
+/** The target's assembly, which is also what a Ghoul program becomes. */
+function asmLang() {
   const target = $("target").value;
   if (langCache.target !== target) {
     let l = null;
     try { l = language(cpuFor(target), { mnemonics: mnemonics(target), symbols: symbols(target) }); } catch (e) { console.warn(e); }
-    langCache = { target, lang: l };
+    langCache = { target, lang: l, ghoul: l && ghoulLanguage(l) };
   }
   return langCache.lang;
 }
@@ -167,8 +180,12 @@ function paintSoon() {
 }
 
 function run() {
+  clearTimeout(checkSoon.timer);
   paint();
-  const r = assemble(editor.ta.value, $("target").value, Object.fromEntries(files));
+  const source = editor.ta.value, target = $("target").value, project = Object.fromEntries(files);
+  const r = ghoulOn() ? buildGhoul({ assemble, compile_ghoul }, source, target, project) : assemble(source, target, project);
+  if (r.asm) generated = r.asm;
+  generatedNote = !ghoulOn() || r.asm ? "" : generated ? "The program has errors: this is what it last gave." : "The program has errors: nothing to show yet.";
   lastResult = r;
   const diags = r.ok ? r.warnings : r.diagnostics;
   O("diags").innerHTML = "";
@@ -176,7 +193,7 @@ function run() {
     const li = document.createElement("li");
     li.className = d.severity;
     li.textContent = d.text;
-    if (d.file === "main.s") li.onclick = () => jumpTo(d.line, d.column);
+    if (d.file === mainFile()) li.onclick = () => jumpTo(d.line, d.column);
     O("diags").append(li);
   }
   if (r.ok) {
@@ -193,8 +210,60 @@ function run() {
     O("out").innerHTML = "";
   }
   $("download").disabled = !last;
+  if (!session) editor.setBars(diagnosticBars());
   showSelectionCycles();
   bus.emit("assembled", lastResult);
+}
+
+/** The tints of the lines of a Ghoul program with errors and warnings. */
+function diagnosticBars() {
+  if (!ghoulOn() || !lastResult) return [];
+  const diags = lastResult.ok ? lastResult.warnings : lastResult.diagnostics;
+  return diags.filter((d) => d.file === GHOUL_MAIN).map((d) => [d.line, "src-" + d.severity]);
+}
+
+/** Ghoul's errors show as you type. */
+function checkSoon() {
+  clearTimeout(checkSoon.timer);
+  if (ghoulOn()) checkSoon.timer = setTimeout(run, 300);
+}
+
+// ------------------------------------------------------------------------------ language
+// A target is programmed in assembly or, where the compiler knows it, in Ghoul.
+const ghoulTargets = new Set();
+const ghoulOn = () => $("language").value === "ghoul" && ghoulTargets.has($("target").value);
+/** The name the program in the editor has in errors and listings. */
+const mainFile = () => (ghoulOn() ? GHOUL_MAIN : "main.s");
+const starter = () => (ghoulOn() ? STARTERS : EXAMPLES)[$("target").value] ?? "";
+// the source left in the other language: { language, target, text }
+let otherSource = null;
+
+/** The language menu, for the targets that have a choice, and the Assembly panel, for Ghoul. */
+function showLanguage() {
+  $("language").hidden = !ghoulTargets.has($("target").value);
+  const open = desktop.find("assembly");
+  if (!ghoulOn()) { for (const id of open) desktop.close(id); return; }
+  if (open.length || !PANELS.assembly.modes.includes(desktop.mode)) return;
+  desktop.open("assembly");
+  if (desktop.mode === "edit") desktop.open("output"); // its neighbour stays the one shown
+}
+
+/** The other language was chosen: its source comes back, or the target's first program. */
+function changeLanguage() {
+  stopDebugging();
+  const language = $("language").value, target = $("target").value, kept = otherSource;
+  otherSource = { language: language === "ghoul" ? "asm" : "ghoul", target, text: editor.ta.value };
+  editor.ta.value = kept?.language === language && kept.target === target ? kept.text : starter();
+  editor.ta.scrollTop = 0;
+  sourceReplaced();
+}
+
+/** The editor holds another program: nothing of the one before is shown. */
+function sourceReplaced() {
+  generated = "";
+  showLanguage();
+  saveState();
+  run();
 }
 
 // ------------------------------------------------------------------- listing and cycles
@@ -206,12 +275,13 @@ fetch("reference/cycles.json").then((r) => (r.ok ? r.json() : null)).then((t) =>
 
 /** The text of a source file the listing names. */
 function fileText(name) {
-  if (name === "main.s") return editor.ta.value;
+  if (name === "main.s") return ghoulOn() ? generated : editor.ta.value;
   const f = files.get(name);
   return typeof f === "string" ? f : null;
 }
 
-/** [{file, line, address, length, cycles, unit}] for every listing entry. */
+/** [{file, line, address, length, cycles, unit}] for every listing entry; `source` is the line of the
+ *  program in the editor it is for, if any. */
 function cyclesOf(r) {
   const target = $("target").value;
   const cpus = cycleTable?.targets[target] || [];
@@ -238,13 +308,14 @@ function cyclesOf(r) {
       const m = matchForm(table, cpu, w.words, w.rests, r.bytes.subarray(e.offset, e.offset + e.length));
       if (m) cycles = formCycles(m.form, m.word);
     }
-    return { file: e.file, line: e.line, address: e.address, offset: e.offset, length: e.length, text, cycles, unit: table?.unit || "Cycles" };
+    const source = ghoulOn() ? e.originFile === GHOUL_MAIN && e.originLine : e.file === "main.s" && e.line;
+    return { source, file: e.file, line: e.line, address: e.address, offset: e.offset, length: e.length, text, cycles, unit: table?.unit || "Cycles" };
   });
 }
 
 /** A source line for the listing, coloured, without its indentation. */
 function colour(text) {
-  const l = lang();
+  const l = asmLang();
   return l ? highlight(text, l).replace(/^\s+/, "").replace(/\s+$/, "") : esc(text.trim());
 }
 
@@ -263,7 +334,7 @@ function showSelectionCycles() {
   const ta = editor.ta, el = O("selcycles");
   const lineAt = (p) => ta.value.slice(0, p).split("\n").length;
   const a = lineAt(ta.selectionStart), b = lineAt(Math.max(ta.selectionStart, ta.selectionEnd - (ta.selectionEnd > ta.selectionStart && ta.value[ta.selectionEnd - 1] === "\n" ? 1 : 0)));
-  const sel = lineCycles.filter((c) => c.file === "main.s" && c.line >= a && c.line <= b && c.cycles);
+  const sel = lineCycles.filter((c) => c.source && c.source >= a && c.source <= b && c.cycles);
   if (!sel.length) { el.textContent = ""; return; }
   const total = sumCycles(sel.map((c) => c.cycles));
   const unit = sel[0].unit.toLowerCase();
@@ -343,11 +414,11 @@ async function loadExample() {
     }
     showFiles();
     if ([...$("target").options].some((o) => o.value === e.target)) $("target").value = e.target;
+    $("language").value = e.language ?? "asm";
     editor.ta.value = text;
     editor.ta.scrollTop = 0;
     fillExamples();
-    saveState();
-    run();
+    sourceReplaced();
   } catch (err) {
     toast(`could not load ${e.path}: ${err.message}`);
   }
@@ -357,6 +428,8 @@ function saveState() {
   try {
     localStorage.setItem("necro.target", $("target").value);
     localStorage.setItem("necro.src", editor.ta.value);
+    localStorage.setItem("necro.language", $("language").value);
+    localStorage.setItem("necro.other", JSON.stringify(otherSource));
     const enc = {};
     for (const [k, v] of files) {
       if (typeof v === "string") { enc[k] = { t: v }; continue; }
@@ -369,6 +442,7 @@ function saveState() {
 }
 
 function loadState() {
+  try { otherSource = JSON.parse(localStorage.getItem("necro.other")); } catch (e) { /* ignore */ }
   try {
     const enc = JSON.parse(localStorage.getItem("necro.files") || "{}");
     for (const [k, v] of Object.entries(enc)) files.set(k, v.t !== undefined ? v.t : Uint8Array.from(atob(v.b), (c) => c.charCodeAt(0)));
@@ -377,13 +451,16 @@ function loadState() {
 
 function showFiles() {
   const el = O("files");
-  el.replaceChildren();
+  const add = document.createElement("button");
+  add.textContent = "Add file…";
+  add.title = "Add a file for the program to read: assembly (.include), Ghoul (use) or data (.incbin)";
+  add.onclick = addFiles;
+  el.replaceChildren(add);
   if (!files.size) return;
-  el.append("files:");
   for (const [name, data] of files) {
     const f = document.createElement("span");
     f.className = "file";
-    f.title = `${data.length} bytes: use .incbin "${name}" or .include "${name}"`;
+    f.title = `${data.length} bytes: ` + (/\.ghoul$/i.test(name) ? `use "${name}"` : `use .incbin "${name}" or .include "${name}"`);
     f.textContent = name;
     const dl = document.createElement("button"); dl.textContent = "↓"; dl.title = "download";
     dl.onclick = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([data])); a.download = name; a.click(); };
@@ -392,6 +469,23 @@ function showFiles() {
     f.append(dl, rm);
     el.append(f);
   }
+}
+
+/** Adds files of the user's to the project: sources as text, anything else as bytes. */
+function addFiles() {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.multiple = true;
+  input.onchange = async () => {
+    for (const f of input.files) {
+      const text = /\.(ghoul|s|asm|inc|i|txt|json|csv)$/i.test(f.name);
+      files.set(f.name, text ? await f.text() : new Uint8Array(await f.arrayBuffer()));
+    }
+    showFiles();
+    saveState();
+    run();
+  };
+  input.click();
 }
 
 function toast(msg) {
@@ -407,10 +501,13 @@ function toast(msg) {
 function toolContext() {
   const ta = editor.ta;
   const target = $("target").value;
+  // the tools write assembly, which a Ghoul program takes only inside `asm`: it isn't put there for you
+  const refused = () => ghoulOn() && (toast("This tool writes assembly. Use Copy, and paste it in an asm block."), true);
   return {
     target, cpu: cpuOf(target), console: consoleOf(target), syntax: syntax(target),
     /** Inserts text at the cursor, on lines of its own. */
     insert(text) {
+      if (refused()) return;
       const s = ta.selectionStart, e = ta.selectionEnd, v = ta.value;
       const before = v.slice(0, s), after = v.slice(e);
       const pre = before && !before.endsWith("\n") ? "\n" : "";
@@ -421,8 +518,9 @@ function toolContext() {
       saveState(); run();
     },
     selection: () => ta.value.slice(ta.selectionStart, ta.selectionEnd),
-    replaceSelection(text) { ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, "end"); saveState(); run(); },
-    source: () => ta.value,
+    replaceSelection(text) { if (refused()) return; ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, "end"); saveState(); run(); },
+    /** The assembly: the editor's, or what the Ghoul program in it became. */
+    source: () => fileText("main.s"),
     files,
     addFile(name, data) { files.set(name, data); showFiles(); saveState(); run(); },
     removeFile(name) { files.delete(name); showFiles(); saveState(); run(); },
@@ -473,7 +571,7 @@ function showWindowMenu() {
   if (!menu.hidden) { menu.hidden = true; return; }
   menu.replaceChildren();
   for (const p of Object.values(PANELS)) {
-    if (!p.modes.includes(desktop.mode) || p.kind === "tool") continue;
+    if (!p.modes.includes(desktop.mode) || p.kind === "tool" || (p.ghoul && !ghoulOn())) continue;
     const b = document.createElement("button");
     b.textContent = p.title;
     b.onclick = () => { menu.hidden = true; desktop.open(p.kind); };
@@ -512,11 +610,13 @@ for (const t of targets()) {
   o.value = t.name;
   o.textContent = `${t.name} — ${t.description}`;
   $("target").append(o);
+  if (t.ghoul) ghoulTargets.add(t.name);
 }
 loadState();
 const savedTarget = localStorage.getItem("necro.target");
 $("target").value = savedTarget && [...$("target").options].some((o) => o.value === savedTarget) ? savedTarget : "nes";
-const savedSrc = localStorage.getItem("necro.src") ?? EXAMPLES[$("target").value] ?? "";
+$("language").value = localStorage.getItem("necro.language") === "ghoul" ? "ghoul" : "asm";
+const savedSrc = localStorage.getItem("necro.src") ?? starter();
 // The editor and the output open first, with the source in the editor, because a restored tool
 // panel reads it; then the saved layout is restored: it moves those two tabs into the areas it
 // says (it reuses open tabs) and mounts the others, which need the tools and the target.
@@ -524,10 +624,13 @@ for (const kind of ["editor", "output"]) desktop.open(kind);
 editor = desktop.api("editor");
 editor.ta.value = savedSrc;
 desktop.start("edit");
-$("target").onchange = () => { stopDebugging(); for (const id of desktop.find("tool")) desktop.close(id); editor.ta.value = EXAMPLES[$("target").value] || ""; fillExamples(); saveState(); run(); debugReady(); };
+showLanguage();
+$("language").onchange = changeLanguage;
+$("target").onchange = () => { stopDebugging(); for (const id of desktop.find("tool")) desktop.close(id); editor.ta.value = starter(); fillExamples(); sourceReplaced(); debugReady(); };
 $("example").onchange = (e) => { stopDebugging(); loadExample(e); };
 loadExampleIndex();
 editor.ta.addEventListener("input", paintSoon);
+editor.ta.addEventListener("input", checkSoon);
 editor.ta.addEventListener("input", () => { clearTimeout(saveState.timer); saveState.timer = setTimeout(saveState, 500); });
 $("tools").onclick = showToolMenu;
 $("reference").onclick = () => desktop.open("reference");
@@ -568,6 +671,7 @@ async function startDebugging() {
       frame: nextFrame,
       gamepads: () => (navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : []),
       options,
+      source: ghoulOn() ? { file: GHOUL_MAIN, asm: lastResult.asm } : null,
     });
     $("dbgbioslabel").hidden = target !== "psx";
     $("dbgsmsopts").hidden = target !== "sms";
@@ -585,7 +689,9 @@ async function startDebugging() {
       : `No ROM found: put the machine's own ROMs at ${files} to boot it as the real machine (the stubs run without them)`;
     $("dbgbar").hidden = false;
     editor.setReadOnly(true);
+    $("dbgline").hidden = !ghoulOn();
     desktop.setMode(MODE_OF[target]);
+    showLanguage();
     session.restart();
   } finally {
     starting = false;
@@ -610,24 +716,27 @@ function stopDebugging() {
   const s = session;
   session = null;
   desktop.setMode("edit");
+  showLanguage();
   s.close();
   $("dbgbar").hidden = true;
   editor.setReadOnly(false);
-  editor.setBars([]);
+  editor.setBars(diagnosticBars());
+  bus.emit("closed");
 }
 
 // the editor follows the machine: the lines it is at and the breakpoints, tinted; paused, the
 // line it is at is scrolled into view
 function drawLines(s) {
   if (!session || !s) return;
-  editor.setBars([...session.breakpoints.map(([line]) => [line, "dbg-bp"]), ...session.desc.sourceLines(s)]);
+  editor.setBars([...session.breakpoints.map(([line]) => [line, "dbg-bp"]), ...session.sourceLines(s)]);
 }
 bus.on("refresh", ({ s }) => {
   if (!session) return;
-  $("dbgpos").textContent = `cycle ${s.cycle.toLocaleString()} · ${session.desc.position(s)}`;
+  const at = session.originNow(s); // the line of a Ghoul program, which may be in another file of it
+  $("dbgpos").textContent = `${at ? `${at.file}:${at.line} · ` : ""}cycle ${s.cycle.toLocaleString()} · ${session.desc.position(s)}`;
   drawLines(s);
   if (!session.running) {
-    const line = session.desc.focusLine(s);
+    const line = session.focusLine(s);
     if (line) editor.reveal(line);
   }
 });
@@ -644,6 +753,7 @@ $("dbgbacki").onclick = () => session?.stepInstr(-1);
 $("dbgbackc").onclick = () => session?.stepCycle(-1);
 $("dbgfwdc").onclick = () => session?.stepCycle(1);
 $("dbgfwdi").onclick = () => session?.stepInstr(1);
+$("dbgline").onclick = () => session?.stepLine();
 $("dbgrun").onclick = () => session?.toggleRun();
 $("dbgcursor").onclick = () => session?.runToLine(editor.caretLine());
 $("dbgclose").onclick = stopDebugging;
@@ -664,7 +774,7 @@ $("dbgroms").onchange = () => {
   session.restart({ ...session.options, useRoms: $("dbgroms").checked });
 };
 
-// Keys while debugging: ←/→ step by instruction, Shift+←/→ by cycle, F5 runs or stops, F9 sets
+// Keys while debugging: ←/→ step by instruction, Shift+←/→ by cycle, F10 by line of Ghoul, F5 runs or stops, F9 sets
 // or clears a breakpoint on the caret's line. While it runs, the pad's keys (web/pad.js) press
 // port 1's pad instead, and on a machine with a keyboard the keys typed into its Keyboard window
 // or its picture (an element of the class `dbg-keys`, never the editor) go to its keyboard
@@ -690,6 +800,9 @@ function onKey(e) {
   if (e.key === "F5") {
     e.preventDefault();
     S.toggleRun();
+  } else if (e.key === "F10" && S.source) {
+    e.preventDefault();
+    S.stepLine();
   } else if (e.key === "F9") {
     e.preventDefault();
     S.toggleBreakpoint(editor.caretLine());
@@ -718,7 +831,7 @@ setView(view);
 O("out").addEventListener("click", (e) => {
   const row = e.target.closest(".row");
   const c = row && lineCycles[+row.dataset.i];
-  if (c && c.file === "main.s") jumpTo(c.line, 1);
+  if (c?.source) jumpTo(c.source, 1);
 });
 for (const ev of ["select", "keyup", "mouseup"]) editor.ta.addEventListener(ev, showSelectionCycles);
 run();

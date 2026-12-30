@@ -46,6 +46,12 @@ export function bareDirectives(cpu) {
   return cpu === "z80" || cpu === "lr35902" ? words.filter((w) => w !== "set") : words;
 }
 
+/** Ghoul's own words (crates/ghoul/src/lexer.rs), and its built-in types. */
+export const GHOUL = {
+  keywords: "as asm break cartridge const continue else false fn for if in interrupt let offsetof return sizeof struct true use while".split(" "),
+  types: "u8 i8 u16 i16 u32 i32 bool addr".split(" "),
+};
+
 /** The token types, with the TextMate scope each one becomes in the editor grammars. */
 export const SCOPES = {
   comment: "comment.line.necro",
@@ -81,6 +87,12 @@ export function language(cpu, { mnemonics = [], symbols = [] } = {}) {
   };
 }
 
+/** What the tokenizer needs to know about Ghoul for a target: the language of its CPU (`language`'s),
+ * which colours the `asm` blocks and gives the hardware's names. */
+export function ghoulLanguage(asm) {
+  return { ghoul: true, asm, keywords: new Set(GHOUL.keywords), types: new Set(GHOUL.types) };
+}
+
 const isMnemonic = (lang, w) => candidates(w.replace(/[.+-]$/, "")).some((c) => lang.mnemonics.has(c));
 
 /** A number at the start of `s` in this dialect, or "". */
@@ -111,6 +123,7 @@ function motorolaCommentAt(line, i) {
  * a block comment from line to line: pass the previous call's `state` back in.
  */
 export function tokenize(line, lang, state = {}) {
+  if (lang.ghoul) return tokenizeGhoul(line, lang, state);
   const s = lang.spec;
   const out = [];
   const push = (type, text) => {
@@ -225,6 +238,86 @@ export function tokenize(line, lang, state = {}) {
     lastValue = c === ")" || (c === "+" && line[i - 2] === ")");
   }
   return { tokens: out, state: { block } };
+}
+
+/** Where the `asm` block that `line` is in at `i`, `depth` braces deep, ends on this line: the index of
+ * its closing brace (or the line's end) and the depth there. As crates/ghoul/src/lexer.rs finds it. */
+function asmEnd(line, i, depth, block) {
+  for (; i < line.length; i++) {
+    if (block) {
+      const e = line.indexOf("*/", i);
+      if (e < 0) return [line.length, depth];
+      i = e + 1;
+      block = false;
+      continue;
+    }
+    const c = line[i];
+    if (c === ";" || (c === "/" && line[i + 1] === "/")) break;
+    if (c === "/" && line[i + 1] === "*") { block = true; i++; continue; }
+    if (c === '"' || c === "'") {
+      const m = (c === '"' ? /^"(?:\\.|[^"\\])*"/ : /^'(?:\\.|[^'\\])*'/).exec(line.slice(i));
+      if (m) i += m[0].length - 1;
+    } else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return [i, 0];
+  }
+  return [line.length, depth];
+}
+
+/** tokenize() for Ghoul. `state` also says whether an `asm` is waiting for its brace (`asm: 0`), or how
+ * many braces deep its block is, with the assembler's own state in `inner`. An address ($C000) is
+ * coloured as the hardware's names are, so that it doesn't look like data. */
+function tokenizeGhoul(line, lang, state) {
+  const out = [];
+  const push = (type, text) => {
+    const last = out[out.length - 1];
+    if (last && last.type === type && (type === "text" || type === "comment")) last.text += text;
+    else if (text) out.push({ type, text });
+  };
+  let i = 0, { block = false, asm = null, inner = {} } = state;
+  while (i < line.length) {
+    if (asm) {
+      const [end, depth] = asmEnd(line, i, asm, !!inner.block);
+      // not at the start of the line: a space first, so that Motorola syntax sees no label there
+      const pad = i > 0 ? " " : "";
+      const r = tokenize(pad + line.slice(i, end), lang.asm, inner);
+      if (pad && r.tokens.length) r.tokens[0] = { ...r.tokens[0], text: r.tokens[0].text.slice(1) };
+      for (const t of r.tokens) push(t.type, t.text);
+      [i, asm, inner] = [end, depth, r.state];
+      if (depth === 0) { push("op", "}"); i++; asm = null; inner = {}; }
+      continue;
+    }
+    if (block) {
+      const e = line.indexOf("*/", i);
+      push("comment", line.slice(i, e < 0 ? line.length : e + 2));
+      if (e < 0) break;
+      i = e + 2;
+      block = false;
+      continue;
+    }
+    const rest = line.slice(i);
+    let m;
+    if ((m = /^\s+/.exec(rest))) push("text", m[0]);
+    else if ((m = /^\/\/.*/.exec(rest))) push("comment", m[0]);
+    else if ((m = /^\/\*/.exec(rest))) { push("comment", m[0]); block = true; }
+    else if ((m = /^(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?)/.exec(rest))) push("string", m[0]);
+    else if ((m = /^\$\w+/.exec(rest))) push("hardware", m[0]);
+    else if ((m = /^\d\w*/.exec(rest))) push("number", m[0]);
+    else if ((m = /^[A-Za-z_]\w*/.exec(rest))) {
+      const word = m[0], before = /(\w+)\s+$/.exec(line.slice(0, i))?.[1];
+      if (word === "asm") asm = 0;
+      if (lang.keywords.has(word)) push("directive", word);
+      else if (lang.types.has(word)) push("keyword", word);
+      else if (["fn", "interrupt", "struct"].includes(before)) push("label", word);
+      else if (lang.asm?.symbols.has(word)) push("hardware", word);
+      else push(/^\s*\(/.test(rest.slice(word.length)) ? "macro" : "ident", word);
+    } else {
+      m = [rest[0]];
+      push("op", m[0]);
+      if (asm === 0) { asm = m[0] === "{" ? 1 : null; }
+    }
+    i += m[0].length;
+  }
+  return { tokens: out, state: { block, asm, inner } };
 }
 
 /** The identifier, register or macro parameter at the start of `s`, or "". */

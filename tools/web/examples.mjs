@@ -1,4 +1,4 @@
-// Copies the example programs (examples/<platform>/*.s) into the playground, web/examples (not
+// Copies the example programs (examples/<platform>/*.s and examples/ghoul/<target>*.ghoul) into the playground, web/examples (not
 // committed, like web/pkg), with an index the playground's Examples menu reads:
 //
 //   node tools/web/examples.mjs        writes web/examples/<platform>/*.s and web/examples/index.json
@@ -42,10 +42,17 @@ export function describe(text) {
   return { title: head[0] || "", description: head.slice(1).join(" ") };
 }
 
-/** The files a source reads, as written: `.incbin "x"`, `.tiles "x"`, `incbin "x"`... */
+/** The target of an example: its folder's, or for a Ghoul one (examples/ghoul/nes.ghoul,
+ *  examples/ghoul/nes_scroll.ghoul) what its name starts with. */
+export function targetOf(platform, file) {
+  if (/\.ghoul$/i.test(file)) return file.replace(/\.ghoul$/i, "").split(/[_-]/)[0];
+  return TARGET_OF[platform] || platform;
+}
+
+/** The files a source reads, as written: `.incbin "x"`, `.tiles "x"`, `incbin "x"`, `use "x"`... */
 export function filesRead(text) {
   const out = [];
-  for (const m of text.matchAll(/^[^;*#\n]*?\.?\b(?:incbin|include|tiles|binary)\s+"([^"]+)"/gim)) out.push(m[1]);
+  for (const m of text.matchAll(/^(?!\s*\/\/)[^;*#\n]*?\.?\b(?:incbin|include|tiles|binary|use)\s+"([^"]+)"/gim)) out.push(m[1]);
   return [...new Set(out)];
 }
 
@@ -56,7 +63,7 @@ export function examples() {
   for (const platform of readdirSync(src).sort()) {
     const dir = join(src, platform);
     let files;
-    try { files = readdirSync(dir).filter((f) => /\.(s|asm)$/i.test(f)); } catch { continue; }
+    try { files = readdirSync(dir).filter((f) => /\.(s|asm|ghoul)$/i.test(f)); } catch { continue; }
     for (const file of files) {
       const name = file.replace(/\.[^.]*$/, "");
       const text = readFileSync(join(dir, file), "utf8");
@@ -65,7 +72,8 @@ export function examples() {
       for (const f of filesRead(text)) {
         if (existsSync(join(dir, f))) files[f] = { from: join(dir, f), path: `${platform}/files/${basename(f)}` };
       }
-      list.push({ platform, target: TARGET_OF[platform] || platform, name, title: title || name, description, path: `${platform}/${file}`, files });
+      const language = /\.ghoul$/i.test(file) ? "ghoul" : "asm";
+      list.push({ platform, target: targetOf(platform, file), language, name, title: title || name, description, path: `${platform}/${file}`, files });
     }
   }
   const rank = (e) => { const i = FEATURES.indexOf(e.name); return i < 0 ? FEATURES.length : i; };

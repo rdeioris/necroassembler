@@ -1,0 +1,237 @@
+// Ghoul in the playground, with no DOM: compiling a program and assembling what comes out, and the
+// program each target starts from.
+
+/** The name of the program in the editor, which its errors and its listing's origins give. */
+export const GHOUL_MAIN = "main.ghoul";
+
+/**
+ * Compiles `source` for `target` and assembles the result; `necro` is the WASM module. Returns what
+ * assemble() does, with `asm`, the assembly (missing when the program doesn't compile), and the
+ * compiler's warnings before the assembler's. Errors are at their lines in the Ghoul source.
+ */
+export function buildGhoul(necro, source, target, files) {
+  const g = necro.compile_ghoul(source, target, files, { name: GHOUL_MAIN });
+  if (!g.ok) return g;
+  const r = necro.assemble(g.asm, target, files, {});
+  return r.ok ? { ...r, asm: g.asm, warnings: [...g.warnings, ...r.warnings] } : { ...r, asm: g.asm };
+}
+
+/** The program each target Ghoul compiles for starts from. */
+export const STARTERS = {
+  genesis: `// Mega Drive: a sprite that bounces around the screen.
+cartridge { title: "MOVING SPRITE" }
+
+const VDP_COMMAND: *u32 = $C00004
+const VDP_LONG: *u32 = $C00000
+const SPRITES: u16 = 0xF000
+const BALL_TILE: u16 = 1
+
+const vdp_setup: [u16; 14] = [
+    0x8004, 0x8104, 0x8230, 0x8300, 0x8407, 0x8578, 0x8700,
+    0x8B00, 0x8C81, 0x8D3D, 0x8F02, 0x9001, 0x9100, 0x9200,
+]
+const palette: [u16; 4] = [0x0400, 0x0000, 0x000E, 0x0EEE]
+const ball_art: [u32; 8] = [
+    0x00111100, 0x01222210, 0x12332221, 0x12322221,
+    0x12222221, 0x12222221, 0x01222210, 0x00111100,
+]
+
+struct Ball { x: i16, y: i16, dx: i16, dy: i16 }
+
+let ball: Ball = Ball { x: 100, y: 60, dx: 2, dy: 1 }
+let frames: u16
+
+interrupt vblank @ $78 { frames += 1 }
+
+fn vram(address: u16) {
+    *VDP_COMMAND = 0x40000000 | ((address & 0x3FFF) as u32 << 16) | ((address >> 14) as u32)
+}
+
+fn setup() {
+    if *IO_VERSION & 0x0F != 0 { *TMSS = 0x53454741 }   // "SEGA"
+    let status = *VDP_CTRL
+    for r in vdp_setup { *VDP_CTRL = *r }
+    vram(0)
+    for i in 0..0x8000 { *VDP_DATA = 0 }
+    *VDP_COMMAND = 0x40000010
+    for i in 0..40 { *VDP_DATA = 0 }
+    *VDP_COMMAND = 0xC0000000
+    for c in palette { *VDP_DATA = *c }
+    vram(BALL_TILE * 32)
+    for row in ball_art { *VDP_LONG = *row }
+}
+
+fn update(b: *Ball) {
+    b->x += b->dx
+    b->y += b->dy
+    if b->x <= 0 || b->x >= 312 { b->dx = -b->dx }
+    if b->y <= 0 || b->y >= 216 { b->dy = -b->dy }
+}
+
+fn draw(b: *Ball) {
+    vram(SPRITES)
+    *VDP_DATA = (b->y + 128) as u16
+    *VDP_DATA = 0
+    *VDP_DATA = BALL_TILE
+    *VDP_DATA = (b->x + 128) as u16
+}
+
+fn main() {
+    setup()
+    draw(&ball)
+    *VDP_CTRL = 0x8164
+    asm { andi.w #$F8FF,sr }
+    while true {
+        update(&ball)
+        let now = frames
+        while frames == now {}
+        draw(&ball)
+    }
+}
+`,
+  amiga: `// Amiga: a copper bar that moves up and down.
+const LEVEL3: *addr = $6C
+const TOP: u16 = 60
+const END: u32 = 0xFFFFFFFE
+const bar: [u16; 6] = [0x0040, 0x0080, 0x00F0, 0x0080, 0x0040, 0x0113]
+
+let copper: [u32; 14]
+let bar_y: u16 = TOP
+let down: bool = true
+
+fn move(reg: addr, value: u16) -> u32 { return ((reg as u32 & 0x1FE) << 16) | value as u32 }
+fn wait(line: u16) -> u32 { return (line as u32 << 24) | 0x0007FFFE }
+
+fn build_copper() {
+    copper[0] = move(COLOR00, 0x0113)
+    for i in 0..6 {
+        copper[i * 2 + 1] = wait(TOP + i as u16)
+        copper[i * 2 + 2] = move(COLOR00, bar[i])
+    }
+    copper[13] = END
+}
+
+interrupt vblank @ $6C {
+    *INTREQ = 0x0020
+    if down { bar_y += 1 } else { bar_y -= 1 }
+    if bar_y == 200 { down = false }
+    if bar_y == TOP { down = true }
+    for i in 0..6 { copper[i * 2 + 1] = wait(bar_y + i as u16) }
+}
+
+fn main() {
+    *INTENA = 0x7FFF
+    *DMACON = 0x7FFF
+    asm {
+        move.l #.super,$80
+        trap #0
+    .super:
+        move.w #$2700,sr
+        move.l usp,a0
+        move.l a0,sp
+    }
+    *LEVEL3 = vblank
+    build_copper()
+    *BPLCON0 = 0x0200
+    *COP1LC = &copper
+    *COPJMP1 = 0
+    *DMACON = 0x8280
+    *INTENA = 0xC020
+    asm { andi.w #$F8FF,sr }
+    while true {}
+}
+`,
+  nes: `// NES: the background goes through the colours, one every 16 frames.
+cartridge { prg_roms: 1, chr_roms: 0 }
+
+let frames: u8
+
+interrupt nmi @ $FFFA {
+    frames += 1
+    *PPUADDR = 0x3F
+    *PPUADDR = 0
+    *PPUDATA = 0x11 + (frames >> 4) % 12
+    *PPUADDR = 0
+    *PPUADDR = 0
+}
+
+fn wait_vblank() { while *PPUSTATUS & 0x80 == 0 {} }
+
+fn main() {
+    *JOY2 = 0x40                // no interrupts from the sound chip
+    *DMC_FREQ = 0
+    *PPUCTRL = 0
+    *PPUMASK = 0
+    let stale = *PPUSTATUS      // the flag can be set at power-on: reading clears it
+    wait_vblank()
+    wait_vblank()
+    *PPUADDR = 0x20
+    *PPUADDR = 0
+    for i in 0..2048 { *PPUDATA = 0 }
+    *PPUMASK = 0x08
+    *PPUCTRL = 0x80
+    while true {}
+}
+`,
+  atari2600: `// Atari 2600: a frame of 262 lines, with a colour per line that scrolls.
+let shift: u8
+
+fn lines(count: u8) { for i in 0..count { *WSYNC = 0 } }
+
+fn main() {
+    while true {
+        *VSYNC = 2
+        lines(3)
+        *VSYNC = 0
+        *VBLANK = 2
+        lines(37)
+        *VBLANK = 0
+        for line in 0..192 {
+            *WSYNC = 0
+            *COLUBK = line + shift
+        }
+        *VBLANK = 2
+        shift += 1
+        lines(30)
+    }
+}
+`,
+  apple2: `// Apple II+: HELLO on the text screen, then the keys typed.
+const message: [u8; 5] = ['H', 'E', 'L', 'L', 'O']
+
+let screen: [u8; 1024] @ $0400
+
+fn main() {
+    for i in 0..1024 { screen[i] = 0xA0 }
+    for i in 0..5 { screen[i] = message[i] | 0x80 }
+    while true {
+        let key = *KBD
+        if key & 0x80 != 0 {
+            screen[128] = key
+            *KBDSTRB = 0
+        }
+    }
+}
+`,
+  c64: `// Commodore 64: HELLO, and a border colour a frame.
+const message: [u8; 5] = [8, 5, 12, 12, 15]     // in the screen's own codes
+
+let screen: [u8; 1000] @ $0400
+let colours: [u8; 1000] @ $D800
+let border: u8
+
+fn main() {
+    for i in 0..1000 {
+        screen[i] = 32
+        colours[i] = 1
+    }
+    for i in 0..5 { screen[i] = message[i] }
+    while true {
+        while *RASTER != 251 {}
+        border += 1
+        *EXTCOL = border
+        while *RASTER == 251 {}
+    }
+}
+`,
+};
