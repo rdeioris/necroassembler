@@ -6,10 +6,12 @@ use necroassembler::source::{NoFs, StdFs};
 use necroassembler::{assembler_for, targets};
 
 const USAGE: &str = "usage: necro -t <target> [-o out.bin] [-I dir] [-D NAME=VALUE] [--symbols file] [--listing file] <source.s>
+       necro -t <target> [--asm out.s] [the same options] <game.ghoul>   (compile a Ghoul program)
        necro --targets
        necro -t <target> --lines <file>   (assemble every line on its own and print its bytes; for testing)
 
-The output defaults to the source name with a .bin extension.";
+The output defaults to the source name with a .bin extension.
+--asm also writes the assembly that a Ghoul program is compiled to.";
 
 struct Args {
     target: Option<String>,
@@ -19,6 +21,7 @@ struct Args {
     defines: Vec<(String, i64)>,
     symbols: Option<String>,
     listing: Option<String>,
+    asm: Option<String>,
     lines: bool,
 }
 
@@ -32,7 +35,7 @@ fn parse_value(s: &str) -> Option<i64> {
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
-    let mut a = Args { target: None, output: None, input: None, includes: vec![], defines: vec![], symbols: None, listing: None, lines: false };
+    let mut a = Args { target: None, output: None, input: None, includes: vec![], defines: vec![], symbols: None, listing: None, asm: None, lines: false };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut next = |name: &str| it.next().ok_or_else(|| format!("{} needs a value", name));
@@ -58,6 +61,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "--symbols" => a.symbols = Some(next(&arg)?),
             "--listing" => a.listing = Some(next(&arg)?),
+            "--asm" => a.asm = Some(next(&arg)?),
             "--lines" => a.lines = true,
             s if s.starts_with('-') => return Err(format!("unknown option {}", s)),
             s => {
@@ -91,8 +95,20 @@ fn main() -> ExitCode {
         eprintln!("necro: unknown target '{}' (see --targets)", target);
         return ExitCode::from(2);
     };
-    asm.defines = args.defines.clone();
-    match asm.assemble_file(input) {
+    let ghoul = std::path::Path::new(input).extension().is_some_and(|e| e.eq_ignore_ascii_case("ghoul"));
+    if args.asm.is_some() && !ghoul {
+        eprintln!("necro: --asm is for .ghoul programs, and '{}' is assembly already", input);
+        return ExitCode::from(2);
+    }
+    let result = if ghoul {
+        let Some(text) = compile(&args, target, input, &fs) else { return ExitCode::FAILURE };
+        let name = args.asm.clone().unwrap_or_else(|| GENERATED.to_string());
+        asm.assemble_source(&name, &text).inspect_err(|f| report_bug(f, &text))
+    } else {
+        asm.defines = args.defines.clone();
+        asm.assemble_file(input)
+    };
+    match result {
         Ok(out) => {
             for w in &out.warnings {
                 eprintln!("{}", w.render(&out.files));
@@ -133,6 +149,46 @@ fn main() -> ExitCode {
             eprintln!("{}", f.render());
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The name of the assembly made from a Ghoul program that --asm doesn't write.
+const GENERATED: &str = "<generated assembly>";
+
+/// Compiles a Ghoul program to assembly, and writes that if --asm asks for it. None after an error.
+fn compile(args: &Args, target: &str, input: &str, fs: &StdFs) -> Option<String> {
+    let source = match std::fs::read_to_string(input) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("necro: {}: {}", input, e);
+            return None;
+        }
+    };
+    let out = match ghoul::compile(input, &source, target, &args.defines, fs) {
+        Ok(out) => out,
+        Err(f) => {
+            eprintln!("{}", f.render());
+            return None;
+        }
+    };
+    for w in &out.warnings {
+        eprintln!("{}", w.render(&out.files));
+    }
+    if let Some(path) = &args.asm {
+        if let Err(e) = std::fs::write(path, &out.asm) {
+            eprintln!("necro: cannot write {}: {}", path, e);
+            return None;
+        }
+    }
+    Some(out.asm)
+}
+
+/// An error in assembly that no line of the program gave is the compiler's own mistake.
+fn report_bug(f: &necroassembler::Failure, text: &str) {
+    // the generated assembly is the first file
+    for d in f.diagnostics.iter().filter(|d| d.span.file == 0) {
+        eprintln!("necro: this is a bug in the Ghoul compiler, not in the program: it wrote assembly with an error");
+        eprintln!("  {}", text.lines().nth((d.span.line as usize).saturating_sub(1)).unwrap_or_default().trim());
     }
 }
 

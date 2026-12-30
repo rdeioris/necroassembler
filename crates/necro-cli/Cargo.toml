@@ -16,3 +16,4 @@ path = "src/main.rs"
 
 [dependencies]
 necroassembler = { path = "../necroassembler", version = "0.9.2" }
+ghoul = { path = "../ghoul", version = "0.9.2" }

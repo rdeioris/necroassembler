@@ -141,8 +141,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      # necro-cli depends on the published necroassembler, so the library goes first
-      - run: cargo publish -p necroassembler && cargo publish -p necro-cli
+      # each depends on the published ones before it
+      - run: cargo publish -p necroassembler && cargo publish -p ghoul && cargo publish -p necro-cli
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
