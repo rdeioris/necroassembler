@@ -15,6 +15,13 @@
 //! assemble(text, "nes", read, { name: "/home/me/game.s", defines: { DEBUG: 1 } });
 //! ```
 //!
+//! `compile_ghoul` turns a Ghoul program into source for `assemble`, taking the same arguments:
+//!
+//! ```js
+//! const g = compile_ghoul(text, "nes", files, {});      // { ok, asm, warnings } or { ok, diagnostics }
+//! const r = g.ok ? assemble(g.asm, "nes", files, {}) : g;  // its listing gives the Ghoul lines
+//! ```
+//!
 //! `Debugger` runs an assembled PlayStation, Mega Drive or Amiga program cycle by cycle, with
 //! stepping both ways, breakpoints, state, memory and event queries (see `debugger.rs`).
 
@@ -86,6 +93,24 @@ impl FileProvider for JsFs {
     }
 }
 
+/// Calls `f` with the files JavaScript gave, by name or through a function.
+fn with_files<T>(files: JsValue, f: impl FnOnce(&dyn FileProvider) -> T) -> T {
+    if files.is_function() {
+        f(&JsFs(files.unchecked_into()))
+    } else {
+        f(&files_from(&files))
+    }
+}
+
+/// `options.name`, or `default`.
+fn name_from(options: &JsValue, default: &str) -> String {
+    Reflect::get(options, &JsValue::from_str("name")).ok().and_then(|n| n.as_string()).unwrap_or_else(|| default.into())
+}
+
+fn diags(list: &[Diagnostic], files: &[String]) -> Array {
+    list.iter().map(|d| diag(d, files)).collect()
+}
+
 /// `{ name: value }` as the assembler's predefined symbols.
 fn defines_from(options: &JsValue) -> Vec<(String, i64)> {
     let Ok(d) = Reflect::get(options, &JsValue::from_str("defines")) else { return vec![] };
@@ -109,22 +134,14 @@ fn defines_from(options: &JsValue) -> Vec<(String, i64)> {
 /// `originLine`, the line of the source it was generated from.
 #[wasm_bindgen]
 pub fn assemble(source: &str, target: &str, files: JsValue, options: JsValue) -> Result<JsValue, JsValue> {
-    let memory;
-    let reader;
-    let fs: &dyn FileProvider = if files.is_function() {
-        reader = JsFs(files.unchecked_into());
-        &reader
-    } else {
-        memory = files_from(&files);
-        &memory
-    };
+    with_files(files, |fs| assemble_with(source, target, fs, &options))
+}
+
+fn assemble_with(source: &str, target: &str, fs: &dyn FileProvider, options: &JsValue) -> Result<JsValue, JsValue> {
     let mut asm = assembler_for(target, fs).ok_or_else(|| JsValue::from_str(&format!("unknown target '{}'", target)))?;
-    let name = if options.is_object() { Reflect::get(&options, &JsValue::from_str("name")).ok().and_then(|n| n.as_string()) } else { None };
-    if options.is_object() {
-        asm.defines = defines_from(&options);
-    }
+    asm.defines = defines_from(options);
     let out = Object::new();
-    match asm.assemble_source(name.as_deref().unwrap_or("main.s"), source) {
+    match asm.assemble_source(&name_from(options, "main.s"), source) {
         Ok(o) => {
             set(&out, "ok", true);
             set(&out, "bytes", Uint8Array::from(&o.bytes[..]));
@@ -149,25 +166,38 @@ pub fn assemble(source: &str, target: &str, files: JsValue, options: JsValue) ->
                 listing.push(&e);
             }
             set(&out, "listing", listing);
-            let warnings = Array::new();
-            for w in &o.warnings {
-                warnings.push(&diag(w, &o.files));
-            }
-            set(&out, "warnings", warnings);
+            set(&out, "warnings", diags(&o.warnings, &o.files));
         }
         Err(f) => {
             set(&out, "ok", false);
-            let diags = Array::new();
-            for d in &f.diagnostics {
-                diags.push(&diag(d, &f.files));
-            }
-            set(&out, "diagnostics", diags);
+            set(&out, "diagnostics", diags(&f.diagnostics, &f.files));
         }
     }
     Ok(out.into())
 }
 
-/// `[{ name, description, isPlatform }]`
+/// Compiles the Ghoul program `source` for `target`. `files` and `options` are as in `assemble`; the
+/// name is `main.ghoul` unless given. Returns `{ ok, asm, warnings }`, `asm` being source for
+/// `assemble`, or `{ ok: false, diagnostics }`.
+#[wasm_bindgen]
+pub fn compile_ghoul(source: &str, target: &str, files: JsValue, options: JsValue) -> JsValue {
+    let (name, defines) = (name_from(&options, "main.ghoul"), defines_from(&options));
+    let out = Object::new();
+    match with_files(files, |fs| ghoul::compile(&name, source, target, &defines, fs)) {
+        Ok(c) => {
+            set(&out, "ok", true);
+            set(&out, "asm", c.asm);
+            set(&out, "warnings", diags(&c.warnings, &c.files));
+        }
+        Err(f) => {
+            set(&out, "ok", false);
+            set(&out, "diagnostics", diags(&f.diagnostics, &f.files));
+        }
+    }
+    out.into()
+}
+
+/// `[{ name, description, isPlatform, ghoul }]`, `ghoul` being whether Ghoul compiles for it.
 #[wasm_bindgen]
 pub fn targets() -> JsValue {
     let arr = Array::new();
@@ -176,6 +206,7 @@ pub fn targets() -> JsValue {
         set(&o, "name", t.name);
         set(&o, "description", t.description);
         set(&o, "isPlatform", t.is_platform);
+        set(&o, "ghoul", ghoul::supports(t.name));
         arr.push(&o);
     }
     arr.into()

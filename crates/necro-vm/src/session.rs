@@ -6,7 +6,8 @@
 use crate::json::{arr, obj, str};
 use crate::timeline::Found;
 use crate::{merge, Debuggable, Lane, Stop, Timeline};
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::hash_map::{Entry, HashMap};
 
 /// The default widest range `events` replays (`Debuggable::EVENTS_MAX`); wider views get nothing
 /// until zoomed in. The PlayStation's pipeline starts a run almost every cycle, so this many cycles
@@ -23,6 +24,8 @@ pub struct Line {
     /// Where the line's bytes are in the assembler's output (a ROM offset on a cartridge).
     pub offset: u32,
     pub length: u32,
+    /// The file and line of the source the assembly was generated from (`.srcline`), if any.
+    pub origin: Option<(String, u32)>,
 }
 
 fn stop_json(cycle: u64, stop: Option<Stop>) -> String {
@@ -38,26 +41,39 @@ pub struct Session<M: Debuggable> {
     pub t: Timeline<M>,
     /// The line key (`Debuggable::listing_key`) of each word of code or data -> (file, line).
     lines: HashMap<u32, (String, u32)>,
+    /// The same keys -> the line's origin, for those that have one.
+    origins: HashMap<u32, (String, u32)>,
 }
 
 impl<M: Debuggable> Session<M> {
     pub fn new(m: M, listing: &[Line]) -> Session<M> {
-        let mut lines = HashMap::new();
+        let (mut lines, mut origins) = (HashMap::new(), HashMap::new());
         for l in listing.iter().filter(|l| l.length > 0) {
             for k in (0..l.length).step_by(M::CODE_STEP as usize) {
-                lines.entry(M::listing_key(l, k)).or_insert_with(|| (l.file.clone(), l.line));
+                let key = M::listing_key(l, k);
+                if let Entry::Vacant(e) = lines.entry(key) {
+                    e.insert((l.file.clone(), l.line));
+                    if let Some(origin) = &l.origin {
+                        origins.insert(key, origin.clone());
+                    }
+                }
             }
         }
         let mut t = Timeline::new(m);
         t.every = M::SNAPSHOT_EVERY;
         t.find_budget = M::FIND_BUDGET;
-        Session { t, lines }
+        Session { t, lines, origins }
     }
 
     /// The source line at `pc`, looked up by `Debuggable::line_key(pc)`; a machine that keys its
     /// listing by something else passes its own keys here (see `Debuggable::listing_key`).
     pub fn line_of(&self, pc: u32) -> Option<(String, u32)> {
         self.lines.get(&M::line_key(pc)).cloned()
+    }
+
+    /// The origin of the source line at `pc` (`Line::origin`), found as `line_of` finds the line.
+    pub fn origin_of(&self, pc: u32) -> Option<&(String, u32)> {
+        self.origins.get(&M::line_key(pc))
     }
 
     pub fn run(&mut self, max: u64) -> String {
@@ -92,6 +108,23 @@ impl<M: Debuggable> Session<M> {
         self.t.cycle()
     }
 
+    /// A step by line of the source the program was generated from: runs until an instruction whose
+    /// origin isn't `file` and `line` finishes, a breakpoint or an error, up to `max` cycles. Code
+    /// without an origin is run through. As `run`'s JSON, and `done`: it got to another line.
+    pub fn step_line(&mut self, file: &str, line: u32, max: u64) -> String {
+        let (mut stop, mut done) = (None, false);
+        for _ in 0..max {
+            stop = self.t.run(1);
+            let at = self.t.m.retired().and_then(|pc| self.origin_of(pc));
+            done = at.is_some_and(|(f, l)| f != file || *l != line);
+            if stop.is_some() || done {
+                break;
+            }
+        }
+        let s = stop_json(self.t.cycle(), stop);
+        format!("{},\"done\":{done}}}", &s[..s.len() - 1])
+    }
+
     pub fn seek(&mut self, cycle: u64) {
         self.t.seek(cycle);
     }
@@ -107,9 +140,35 @@ impl<M: Debuggable> Session<M> {
         self.t.m.set_breakpoints(list)
     }
 
+    /// The machine's state. For a program with origins it ends with `origins`, `[{ file, line,
+    /// originFile, originLine }]`: the origin of each source line the state names.
     pub fn state(&self) -> String {
-        let s = self.t.m.state_json(&|pc| self.line_of(pc));
-        format!("{},\"frontier\":{},\"audiofull\":{}}}", &s[..s.len() - 1], self.t.frontier(), self.t.audio_full)
+        let named: RefCell<Vec<[(String, u32); 2]>> = RefCell::new(vec![]);
+        let s = self.t.m.state_json(&|pc| {
+            let at = self.line_of(pc)?;
+            if let Some(origin) = self.origin_of(pc) {
+                let pair = [at.clone(), origin.clone()];
+                if !named.borrow().contains(&pair) {
+                    named.borrow_mut().push(pair);
+                }
+            }
+            Some(at)
+        });
+        let origins = if self.origins.is_empty() {
+            String::new()
+        } else {
+            let list = arr(named.borrow().iter().map(|[at, origin]| {
+                obj(&[
+                    ("file", str(&at.0)),
+                    ("line", at.1.to_string()),
+                    ("originFile", str(&origin.0)),
+                    ("originLine", origin.1.to_string()),
+                ])
+            }));
+            format!(",\"origins\":{list}")
+        };
+        let (frontier, full) = (self.t.frontier(), self.t.audio_full);
+        format!("{},\"frontier\":{frontier},\"audiofull\":{full}{origins}}}", &s[..s.len() - 1])
     }
 
     /// The audio log's samples made in cycles `from..to`, interleaved left and right.
@@ -357,8 +416,8 @@ mod tests {
     fn a_machine_can_key_its_lines_by_their_offset_in_the_output() {
         // two banks' code at the same address $8000: ROM offsets $8000 and $C000
         let listing = [
-            Line { file: "bank2.s".into(), line: 5, address: 0x8000, offset: 0x8000, length: 2 },
-            Line { file: "bank3.s".into(), line: 9, address: 0x8000, offset: 0xC000, length: 3 },
+            Line { file: "bank2.s".into(), line: 5, address: 0x8000, offset: 0x8000, length: 2, origin: None },
+            Line { file: "bank3.s".into(), line: 9, address: 0x8000, offset: 0xC000, length: 3, origin: None },
         ];
         let s = Session::new(Banked(Counter { cycle: 0, mem: PagedMem::new(16) }), &listing);
         assert_eq!(s.line_of(0x8001), Some(("bank2.s".into(), 5)));
@@ -378,9 +437,10 @@ mod tests {
     fn session() -> Session<Psx> {
         let code = [0x3C08_0001, 0x3508_2345, 0x2529_0001, 0x1000_FFFE, 0];
         let listing = [
-            Line { file: "main.s".into(), line: 3, address: 0x8001_0000, offset: 0, length: 8 },
-            Line { file: "main.s".into(), line: 4, address: 0x8001_0008, offset: 8, length: 4 },
-            Line { file: "main.s".into(), line: 2, address: 0x8001_0000, offset: 0, length: 0 }, // a label
+            Line { file: "main.s".into(), line: 3, address: 0x8001_0000, offset: 0, length: 8, origin: None },
+            Line { file: "main.s".into(), line: 4, address: 0x8001_0008, offset: 8, length: 4, origin: None },
+            // a label
+            Line { file: "main.s".into(), line: 2, address: 0x8001_0000, offset: 0, length: 0, origin: None },
         ];
         Session::new(Psx::new(&exe_bytes(0x8001_0000, 0x8001_0000, &words(&code)), None).unwrap(), &listing)
     }
@@ -435,6 +495,65 @@ mod tests {
         let st = s.state();
         assert!(st.contains("\"file\":\"main.s\",\"line\":4"), "{st}");
         assert!(st.ends_with(",\"frontier\":500,\"audiofull\":false}"), "{st}");
+    }
+
+    /// The same program, generated from `game.ghoul`: line 7 is the li, line 8 the loop's addiu; the
+    /// branch comes from no line.
+    fn generated() -> Session<Psx> {
+        let code = [0x3C08_0001, 0x3508_2345, 0x2529_0001, 0x1000_FFFE, 0];
+        let line = |line, offset, length, origin: Option<u32>| Line {
+            file: "main.s".into(),
+            line,
+            address: 0x8001_0000 + offset,
+            offset,
+            length,
+            origin: origin.map(|l| ("game.ghoul".into(), l)),
+        };
+        let listing = [line(3, 0, 8, Some(7)), line(4, 8, 4, Some(8)), line(5, 12, 4, None), line(6, 16, 4, Some(9))];
+        Session::new(Psx::new(&exe_bytes(0x8001_0000, 0x8001_0000, &words(&code)), None).unwrap(), &listing)
+    }
+
+    #[test]
+    fn the_state_gives_the_origin_of_each_line_it_names() {
+        let mut s = generated();
+        assert_eq!(s.origin_of(0x8001_0004), Some(&("game.ghoul".into(), 7)));
+        assert_eq!(s.origin_of(0x8001_000C), None, "a line without one");
+        let first = s.step_instr(1);
+        let st = s.state();
+        assert!(first > 0 && st.contains("\"file\":\"main.s\",\"line\":3"), "the assembly's line stays: {st}");
+        let pair = r#"{"file":"main.s","line":3,"originFile":"game.ghoul","originLine":7}"#;
+        assert_eq!(st.matches(pair).count(), 1, "{st}");
+        assert!(!st.contains("\"line\":5,\"originFile\""), "{st}");
+        assert!(st.ends_with("]}"), "{st}");
+        assert!(!session().state().contains("origin"), "a program without origins has the state it had");
+    }
+
+    #[test]
+    fn a_step_by_line_runs_until_the_origins_line_changes() {
+        let mut s = generated();
+        let at = |s: &Session<Psx>| s.t.m.retired().and_then(|pc| s.origin_of(pc)).map(|o| o.1);
+        // from before the first instruction: line 7's first; from there past its second
+        assert!(s.step_line("", 0, 10_000).ends_with("\"stop\":null,\"done\":true}"));
+        assert_eq!(at(&s), Some(7));
+        let one = s.t.cycle();
+        s.step_line("game.ghoul", 7, 10_000);
+        assert_eq!(at(&s), Some(8));
+        assert!(s.t.cycle() > one + 1, "over the rest of the line");
+        // the branch has no origin: run through, to its delay slot
+        s.step_line("game.ghoul", 8, 10_000);
+        assert_eq!(at(&s), Some(9));
+        // the same number in another file is another line
+        s.step_line("other.ghoul", 8, 10_000);
+        assert_eq!(at(&s), Some(8));
+        // out of cycles, and a breakpoint on the way
+        let c = s.t.cycle();
+        assert_eq!(s.step_line("game.ghoul", 8, 1), format!("{{\"cycle\":{},\"stop\":null,\"done\":false}}", c + 1));
+        s.set_breakpoints(&["pc:8001000C".into()]).unwrap();
+        s.step_line("game.ghoul", 9, 10_000);
+        let hit = s.step_line("game.ghoul", 8, 10_000);
+        assert!(hit.contains("8001000C") && hit.ends_with("\"done\":false}"), "{hit}");
+        // a program without origins never gets to another line
+        assert!(session().step_line("", 0, 200).ends_with("\"done\":false}"));
     }
 
     #[test]

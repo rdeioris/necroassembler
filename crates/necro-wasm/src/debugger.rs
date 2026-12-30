@@ -10,6 +10,7 @@
 //! d.set_breakpoints(["unmapped", "pc:80010010"]);
 //! JSON.parse(d.run(1_000_000));   // { cycle, stop: null | { kind, text } }
 //! d.step_instr(-1);               // one instruction back
+//! d.step_line("main.ghoul", 12, 500_000); // a generated program: to another line of its source
 //! d.audio(0, 768 * 100);            // an Int16Array: 44.1 kHz stereo, interleaved L,R
 //! d.audio_peaks(0, 768 * 100, 400); // per pixel: minL, maxL, minR, maxR
 //! JSON.parse(d.state());          // registers, the GTE, the 5 stages, bus, timers, DMA...
@@ -127,6 +128,7 @@ trait DebugSession {
     fn run_back(&mut self) -> String;
     fn step_cycle(&mut self, n: i64) -> u64;
     fn step_instr(&mut self, n: i64) -> u64;
+    fn step_line(&mut self, file: &str, line: u32, max: u64) -> String;
     fn seek(&mut self, c: u64);
     fn set_breakpoints(&mut self, list: &[String]) -> Result<(), String>;
     fn state(&self) -> String;
@@ -145,6 +147,7 @@ impl<M: Debuggable> DebugSession for Session<M> {
     fn run_back(&mut self) -> String { Session::run_back(self) }
     fn step_cycle(&mut self, n: i64) -> u64 { Session::step_cycle(self, n) }
     fn step_instr(&mut self, n: i64) -> u64 { Session::step_instr(self, n) }
+    fn step_line(&mut self, f: &str, l: u32, max: u64) -> String { Session::step_line(self, f, l, max) }
     fn seek(&mut self, c: u64) { Session::seek(self, c) }
     fn set_breakpoints(&mut self, l: &[String]) -> Result<(), String> { Session::set_breakpoints(self, l) }
     fn state(&self) -> String { Session::state(self) }
@@ -218,6 +221,10 @@ impl Debugger {
                         address: get(&e, "address").as_f64()? as u32,
                         offset: get(&e, "offset").as_f64().unwrap_or(0.0) as u32,
                         length: get(&e, "length").as_f64()? as u32,
+                        origin: get(&e, "originFile")
+                            .as_string()
+                            .zip(get(&e, "originLine").as_f64())
+                            .map(|(file, line)| (file, line as u32)),
                     })
                 })
                 .collect()
@@ -338,6 +345,14 @@ impl Debugger {
         self.s.step_instr(n as i64) as f64
     }
 
+    /// Steps by line of the source a program was generated from (`originFile` and `originLine` in its
+    /// listing): runs until an instruction of a line other than `line` of `file` finishes, up to
+    /// `max_cycles`; JSON `{ cycle, stop, done }`, `done` being that it got to one. Code of no line is
+    /// run through.
+    pub fn step_line(&mut self, file: &str, line: u32, max_cycles: f64) -> String {
+        self.s.step_line(file, line, max_cycles as u64)
+    }
+
     /// Port 1's pad from the cursor on: its buttons, 1 = pressed, as the machine's `Machine::input`
     /// for port 0 reads them (the PlayStation: bit 0 Select ... 15 Square; the Mega Drive: bit 0
     /// Up ... 7 Start; the Master System: bit 0 Up ... 5 button 2; the NES: bit 0 A ... 7 Right). The press is recorded, so replays see it; whatever was recorded after the
@@ -362,6 +377,8 @@ impl Debugger {
         self.s.set_breakpoints(&list).map_err(|e| JsValue::from_str(&e))
     }
 
+    /// The machine's state. For a program generated from another source it has `origins`, `[{ file,
+    /// line, originFile, originLine }]`: where each line of the listing it names comes from.
     pub fn state(&self) -> String {
         self.s.state()
     }

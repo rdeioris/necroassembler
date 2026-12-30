@@ -172,7 +172,7 @@ mod tests {
 
     #[test]
     fn rom_lines_key_by_offset_and_ram_lines_by_address() {
-        let line = |address, offset| Line { file: "a.s".into(), line: 1, address, offset, length: 3 };
+        let line = |address, offset| Line { file: "a.s".into(), line: 1, address, offset, length: 3, origin: None };
         assert_eq!(Sms::listing_key(&line(0x8000, 0xC000), 2), 0xC002, "bank 3 at slot 2");
         assert_eq!(Sms::listing_key(&line(0x0100, 0x0100), 0), 0x0100);
         assert_eq!(Sms::listing_key(&line(0xC100, 0x2000), 1), RAM_KEY | 0xC101, "code that runs in RAM");
