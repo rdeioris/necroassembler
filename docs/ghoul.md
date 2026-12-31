@@ -96,18 +96,29 @@ use "level.ghoul"
 | `[T; N]` | an array of `N` values |
 | a struct's name | a [struct](#structs-arrays-and-pointers) |
 
-Numbers and addresses are written differently, so that a line shows which one it means. `0x` numbers are data.
-`$` numbers are addresses. One in the place of the other is an error:
+`$3F` and `0x3F` are the same number, as in assembly. The type says what a number is, and `*` where memory is
+read or written:
 
 ```ghoul nes
-const SPEED: u8 = 0x02
-const SCORES: addr = $0700
+const SPEED: u8 = $02                   // a number
+const SCORES: addr = $0700              // an address
 const MASK: u8 = 0b1100_0000            // `_` may separate digits
 const LETTER: u8 = 'A'
 ```
 
+A number becomes an address where a declaration says that it is one, after [`@`](#placing-things-in-memory), and with `as`.
+Anywhere else it is an error:
+
 ```ghoul nes
-const SCORES: addr = 0x0700             // error: expected addr, found a number: addresses are written with '$'
+const PORT: *u8 = $4016                 // the declaration makes it a pointer
+
+fn strobe(port: *u8) { *port = 1 }
+
+fn start() {
+    strobe(PORT)
+    strobe($4016 as *u8)
+    strobe($4016)                       // error: expected *u8, found a number: convert it with 'as *u8'
+}
 ```
 
 A pointer or an `addr` takes 16 bits on the 6502 and 32 on the 68000. Values of several bytes are stored in the
@@ -372,7 +383,7 @@ fn next() -> u8 {
 }
 ```
 
-An `asm` block is necroassembler source, with its own comments and with `$` meaning any hexadecimal number. It uses
+An `asm` block is necroassembler source, with its own comments. It uses
 the program's names directly:
 
 - A constant number is its value, so it takes `#`.

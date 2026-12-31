@@ -44,8 +44,6 @@ enum Bare {
     Number,
     /// A number made with `~`: as `~0x0F` it fits a `u8`, as 0xF0.
     Mask,
-    /// A `$` address, which fits any pointer.
-    Address,
 }
 
 #[derive(Clone, Debug)]
@@ -97,6 +95,8 @@ struct Checker<'a> {
     body: Option<Body>,
     /// Functions named outside functions, by data or an initial value.
     roots: Vec<usize>,
+    /// The next expression is a declaration's value.
+    declared: bool,
     errors: Vec<Diagnostic>,
 }
 
@@ -130,6 +130,7 @@ pub fn check(
         asms: Vec::new(),
         body: None,
         roots: Vec::new(),
+        declared: false,
         errors,
     };
     for (name, value) in defines {
@@ -387,11 +388,12 @@ impl<'a> Checker<'a> {
                 None => return err(name.span, format!("'{}' needs a type for the asm block to fill", name.text)),
             }
         } else {
-            let v = self.value(&item.value, ty.as_ref())?;
             let (e, bare) = match &ty {
-                Some(ty) => (self.fit(v, ty)?, Bare::No),
-                // `$` alone gives an addr
-                None => (v.e, if v.bare == Bare::Address { Bare::No } else { v.bare }),
+                Some(ty) => (self.expect_declared(&item.value, ty)?, Bare::No),
+                None => {
+                    let v = self.value(&item.value, None)?;
+                    (v.e, v.bare)
+                }
             };
             let value = self.constant_value(&e)?;
             if e.ty.is_scalar() {
@@ -422,8 +424,7 @@ impl<'a> Checker<'a> {
 
     fn fixed_address(&mut self, at: &Option<ast::Expr>) -> Result<Option<i64>> {
         let Some(at) = at else { return Ok(None) };
-        let v = self.value(at, None)?;
-        let e = self.fit(v, &Ty::Addr)?;
+        let e = self.expect_declared(at, &Ty::Addr)?;
         match self.constant_value(&e)? {
             Value::Num(n) => Ok(Some(n)),
             _ => err(at.span, "this address is not known until the program is assembled"),
@@ -480,8 +481,7 @@ impl<'a> Checker<'a> {
             }
             let value = match &item.value {
                 Some(e) => {
-                    let v = self.value(e, Some(&ty))?;
-                    let e = self.fit(v, &ty)?;
+                    let e = self.expect_declared(e, &ty)?;
                     Some(self.constant_value(&e)?)
                 }
                 None => None,

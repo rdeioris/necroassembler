@@ -22,7 +22,7 @@ fn run(bin: &[u8], what: &str, until: impl Fn(&Apple2) -> bool) -> Apple2 {
 fn a_program_runs() {
     let source = "let big: [u16; 200]\nlet result: u16 @ $5000\nfn main() { result = 0\nlet s: u16 = 0\n\
                   for i in 0..200 { big[i] = i as u16 * i as u16 }\nfor e in big { s += *e }\n\
-                  if s == 25260 && &big[0] as addr == $6000 { result = 0x600D } else { result = 1 }\nwhile true {} }";
+                  if s == 25260 && &big[0] as addr == $6000 as addr { result = 0x600D } else { result = 1 }\nwhile true {} }";
     let result = |m: &Apple2| u16::from_le_bytes([m.peek(0x5000), m.peek(0x5001)]);
     let m = run(&build(source, "apple2").bytes, source, |m| m.bus.video.frame_count == 30);
     assert_eq!(result(&m), PASS);

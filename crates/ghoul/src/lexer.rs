@@ -20,10 +20,8 @@ pub struct AsmText {
 pub enum Tok {
     /// A name or a keyword.
     Name(String),
-    /// Data: `123`, `0x7F`, `0b1010` or `'A'`.
+    /// `123`, `0x7F`, `$7F`, `0b1010` or `'A'`.
     Num(i64),
-    /// An address: `$C00004`.
-    Addr(i64),
     Str(String),
     Op(&'static str),
     Asm(AsmText),
@@ -156,7 +154,7 @@ impl Lexer<'_> {
                 b'$' => {
                     self.pos += 1;
                     let n = self.digits(16, start)?;
-                    self.push(Tok::Addr(n), start);
+                    self.push(Tok::Num(n), start);
                 }
                 b'\'' => {
                     let s = self.quoted(b'\'')?;
@@ -382,7 +380,7 @@ mod tests {
                 Num(127),
                 Num(10),
                 Num(1000),
-                Addr(0xC00004),
+                Num(0xC00004),
                 Num(65),
                 Num(10),
                 Str("a\"b".into()),

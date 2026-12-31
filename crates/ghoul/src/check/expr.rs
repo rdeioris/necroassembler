@@ -56,14 +56,10 @@ impl Checker<'_> {
     /// Checks an expression. `want` is the type the surroundings ask for, which array values need.
     pub(super) fn value(&mut self, e: &ast::Expr, want: Option<&Ty>) -> Result<Val> {
         let span = e.span;
+        // only an array or struct value passes it on to what it holds
+        let declared = std::mem::take(&mut self.declared);
         Ok(match &e.kind {
             Ast::Num(n) => self.number(*n as i128, false, span)?,
-            Ast::Addr(n) => {
-                if *n > fold::range(self.pointer(), false).1 {
-                    return err(span, format!("${n:X} is past the end of the machine's memory"));
-                }
-                Val { e: num(*n, Ty::Addr, span), bare: Bare::Address }
-            }
             Ast::Bool(b) => typed(num(*b as i64, Ty::Bool, span)),
             Ast::Str(_) => return err(span, "text can only be a file's name or a cartridge field"),
             Ast::Asm(_) => return err(span, "an asm block can only be the whole value of a constant"),
@@ -128,11 +124,12 @@ impl Checker<'_> {
                 }
                 let mut list = Vec::new();
                 for (i, e) in items.iter().enumerate() {
+                    self.declared = declared;
                     list.push((i as u32, self.expect(e, item)?));
                 }
                 typed(Expr { kind: ExprKind::List(list), ty: want.unwrap().clone(), span })
             }
-            Ast::Struct(name, fields) => self.struct_value(name, fields, span)?,
+            Ast::Struct(name, fields) => self.struct_value(name, fields, declared, span)?,
             Ast::SizeOf(ty) => {
                 let ty = self.ty(ty)?;
                 let size = self.size(&ty)?;
@@ -149,8 +146,19 @@ impl Checker<'_> {
 
     /// Checks an expression that must have type `ty`.
     pub(super) fn expect(&mut self, e: &ast::Expr, ty: &Ty) -> Result<Expr> {
+        let declared = self.declared;
         let v = self.value(e, Some(ty))?;
+        if declared && ty.is_address() && v.bare != Bare::No {
+            return self.convert(v, ty.clone(), e.span);
+        }
         self.fit(v, ty)
+    }
+
+    /// Checks the value of a declaration of type `ty`, where a number can be an address: the
+    /// declaration says that it is one.
+    pub(super) fn expect_declared(&mut self, e: &ast::Expr, ty: &Ty) -> Result<Expr> {
+        self.declared = true;
+        self.expect(e, ty)
     }
 
     fn value_of_address(&mut self, i: usize, span: Span) -> Result<Val> {
@@ -161,7 +169,13 @@ impl Checker<'_> {
         Ok(typed(Expr { kind: ExprKind::AddrOf(Box::new(place)), ty, span }))
     }
 
-    fn struct_value(&mut self, name: &ast::Name, fields: &[(ast::Name, ast::Expr)], span: Span) -> Result<Val> {
+    fn struct_value(
+        &mut self,
+        name: &ast::Name,
+        fields: &[(ast::Name, ast::Expr)],
+        declared: bool,
+        span: Span,
+    ) -> Result<Val> {
         let Some((Global::Struct(s), _)) = self.names.get(&name.text).copied() else {
             return err(name.span, format!("unknown struct '{}'", name.text));
         };
@@ -173,6 +187,7 @@ impl Checker<'_> {
                 return err(field.span, format!("'{}' is given twice", field.text));
             }
             let ty = self.structs[s].fields[i].ty.clone();
+            self.declared = declared;
             list.push((i as u32, self.expect(value, &ty)?));
         }
         let missing: Vec<String> = (0..self.structs[s].fields.len())
@@ -200,15 +215,11 @@ impl Checker<'_> {
             (Bare::Number | Bare::Mask, Ty::Addr | Ty::Ptr(_), _) => {
                 return err(
                     e.span,
-                    format!("expected {}, found a number: addresses are written with '$'", self.show(ty)),
+                    format!("expected {0}, found a number: convert it with 'as {0}'", self.show(ty)),
                 );
             }
             (Bare::Number | Bare::Mask, _, _) => {
                 return err(e.span, format!("expected {}, found a number", self.show(ty)));
-            }
-            (Bare::Address, Ty::Addr | Ty::Ptr(_), _) => {}
-            (Bare::Address, Ty::Int { .. }, _) => {
-                return err(e.span, format!("expected {}, found an address: data is written with '0x'", self.show(ty)));
             }
             _ if e.ty == *ty => {}
             (_, Ty::Addr, _) if e.ty.is_address() => {}
@@ -232,10 +243,18 @@ impl Checker<'_> {
             return err(span, "a number becomes a bool by comparing it: '!= 0'");
         }
         if !ty.is_scalar() || !v.e.ty.is_scalar() {
-            let from = if v.bare == Bare::Number { "a number".into() } else { self.show(&v.e.ty) };
+            let from = if v.bare != Bare::No { "a number".into() } else { self.show(&v.e.ty) };
             return err(span, format!("can't convert {from} to {}", self.show(&ty)));
         }
         if let ExprKind::Num(n) = v.e.kind {
+            if v.bare != Bare::No && ty.is_address() {
+                if n < 0 {
+                    return err(v.e.span, "an address can't be negative");
+                }
+                if n > fold::range(self.pointer(), false).1 {
+                    return err(v.e.span, format!("${n:X} is past the end of the machine's memory"));
+                }
+            }
             return Ok(num(fold::wrap_to(n, &ty, self.pointer()), ty, span));
         }
         if v.e.ty == ty || v.e.ty.is_address() && ty.is_address() {
@@ -246,14 +265,13 @@ impl Checker<'_> {
 
     fn unary(&mut self, op: UnOp, inner: &ast::Expr, span: Span) -> Result<Val> {
         let v = self.value(inner, None)?;
-        if op == UnOp::Not && v.bare != Bare::No && v.bare != Bare::Address {
+        if op == UnOp::Not && v.bare != Bare::No {
             return err(span, "'!' needs a bool, not a number");
         }
         let right = if op == UnOp::Not { v.e.ty == Ty::Bool } else { v.e.ty.is_int() };
         if !right {
             let needs = if op == UnOp::Not { "a bool" } else { "a number" };
-            let found = if v.bare == Bare::No { self.show(&v.e.ty) } else { "an address".into() };
-            return err(span, format!("'{}' needs {needs}, not {found}", op.text()));
+            return err(span, format!("'{}' needs {needs}, not {}", op.text(), self.show(&v.e.ty)));
         }
         let ExprKind::Num(n) = v.e.kind else {
             let ty = v.e.ty.clone();
@@ -291,20 +309,22 @@ impl Checker<'_> {
                 matches!(op, BinOp::And | BinOp::Or | BinOp::Xor) && (a.bare == Bare::Mask || b.bare == Bare::Mask);
             return self.number(r, mask, span);
         }
-        // the open side takes the type of the other
-        let (a, b) = match (a.bare != Bare::No, b.bare != Bare::No) {
+        // the open side takes the type of the other, if `op` works on that
+        let (a, b) = match (is_number(&a), is_number(&b)) {
             (true, false) => {
                 let ty = b.e.ty.clone();
+                if ty.is_address() {
+                    self.operands(op, &ty, &b.e, span)?;
+                }
                 (self.fit(a, &ty)?, b.e)
             }
             (false, true) => {
                 let ty = a.e.ty.clone();
+                if ty.is_address() {
+                    self.operands(op, &ty, &b.e, span)?;
+                }
                 let b = self.fit(b, &ty)?;
                 (a.e, b)
-            }
-            // an address and a number
-            (true, true) if is_number(&a) != is_number(&b) => {
-                return err(span, "an address and a number can't be combined: '$' is for addresses, '0x' for data");
             }
             _ => (a.e, b.e),
         };
@@ -524,7 +544,7 @@ impl Checker<'_> {
         };
         let v = self.value(e, None)?;
         if matches!(v.bare, Bare::Number | Bare::Mask) {
-            return err(e.span, "a number is not a pointer: addresses are written with '$'");
+            return err(e.span, "a number is not a pointer: give it a type with 'as', as in '*(0x200 as *u8)'");
         }
         Ok((v.e, register))
     }

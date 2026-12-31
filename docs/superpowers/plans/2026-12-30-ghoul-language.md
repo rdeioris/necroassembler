@@ -483,6 +483,9 @@ What differs from the plan, and why:
     right one, `examples/amiga/copper.s` has no different pixel.
 - Task 26: a test compiles each program in `docs/ghoul.md` for the machine its block names; a line with `// error:`
   must give that error.
+- After Task 26: `$` and `0x` are one number written two ways, where `$` used to be an address and `0x` data. The
+  declaration says what a number is: it becomes an address as the value of a `const` or `let` of a pointer type or
+  `addr`, after `@`, and with `as`. Tasks 1 and 3 to 5 describe the old rule.
 
 ## Appendix: the programs agreed with the user
 
