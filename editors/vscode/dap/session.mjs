@@ -21,16 +21,20 @@ export const spacesOf = (m) => (!m ? [] : Array.isArray(m[0]) ? m : [m]);
 /** The most cycles the entry stop is moved forward to reach the program's first instruction. */
 const ENTRY_LIMIT = 10_000;
 /** The launch's machine options, passed to Debugger.load as they are, with the type each takes:
- *  the Master System's model, video, region and FM unit (one left out is the ROM header's). A
- *  machine without options ignores them; a value the machine can't have is the load's error. */
-const LOAD_OPTIONS = { model: "string", video: "string", region: "string", fm: "boolean" };
+ *  the Master System's model, video, region and FM unit (one left out is the ROM header's), the
+ *  Neo Geo's model, region and DIP switches. A machine without options ignores them; a value the
+ *  machine can't have is the load's error. */
+const LOAD_OPTIONS = { model: "string", video: "string", region: "string", fm: "boolean", dips: "number" };
+const TYPE_NAMES = { boolean: "true or false", string: "a string", number: "a number" };
+/** The most bytes one range of a ROM brings (the VM's own limit for a read). */
+const RANGE_MAX = 1 << 20;
 
 /** Debugger.load's options for a launch: the BIOS, and the machine options the launch gives. */
 export function loadOptions(args, bios) {
   const o = bios ? { bios } : {};
   for (const [k, type] of Object.entries(LOAD_OPTIONS)) {
     if (args[k] === undefined || args[k] === null || args[k] === "") continue;
-    if (typeof args[k] !== type) throw new Error(`launch: "${k}" must be ${type === "boolean" ? "true or false" : "a string"}, not ${JSON.stringify(args[k])}`);
+    if (typeof args[k] !== type) throw new Error(`launch: "${k}" must be ${TYPE_NAMES[type]}, not ${JSON.stringify(args[k])}`);
     o[k] = args[k];
   }
   return o;
@@ -107,7 +111,7 @@ export class Session {
     }
     this.symbols = p.symbols || {};
     for (const e of listing) {
-      if (!e.length) continue;
+      if (!e.length || e.cpu) continue; // the lines of a `.z80` file have the Z80's addresses
       const f = norm(e.file);
       if (!this.code.has(f)) this.code.set(f, new Map());
       const lines = this.code.get(f);
@@ -197,10 +201,12 @@ export class Session {
   /** The VM breakpoint on some code of a line (`{ address, offset }`): `pc:` and its address, or,
    *  when the description says `"lineBreak": "rom"` (banked code: one address, different code per
    *  bank), `rom:` and its offset in the output, in at least 6 hex digits (a 16 MiB cartridge's),
-   *  unless the code runs at or above `lineBreakRomBelow` (the Master System's RAM): `pc:` there. */
+   *  unless the code runs at or above `lineBreakRomBelow` (the Master System's RAM) or in the range
+   *  `lineBreakRam` ([first, end], the Neo Geo's): `pc:` there. */
   _lineBp({ address, offset }) {
-    const { lineBreak, lineBreakRomBelow: below } = this.desc;
-    const rom = lineBreak === "rom" && !(below !== undefined && address >>> 0 >= below);
+    const { lineBreak, lineBreakRomBelow: below, lineBreakRam: ram } = this.desc;
+    const at = address >>> 0;
+    const rom = lineBreak === "rom" && !(below !== undefined && at >= below) && !(ram && at >= ram[0] && at < ram[1]);
     return rom ? "rom:" + hex6(offset) : "pc:" + hex8(address);
   }
 
@@ -278,6 +284,11 @@ export class Session {
     this.d.input(port >>> 0, value >>> 0);
   }
 
+  /** Several inputs at once, `list` of [port, value], as setInput: a memory card's bytes. */
+  setInputs({ list = [] }) {
+    for (const [port, value] of list) this.d.input(port >>> 0, value >>> 0);
+  }
+
   /** Keys typed (the Apple II's, the C64's): `list` is the inputs ([port, value]) a key event
    *  makes, sent one a chunk from the next. Paused (a key let go after a breakpoint), they wait
    *  for the next run, so no key stays held. */
@@ -297,8 +308,10 @@ export class Session {
   /** What a panel draws: the state, the memories of the views asked for (by space), the
    *  disassembly a view asks for (the description's `disassembly`: the state path of the PC to
    *  disassemble around, with the Debugger's z80_dasm, which reads the machine's Z80 space: the
-   *  Mega Drive's z80, the Master System's cpu), and a timeline window. */
-  snapshot({ views = [], timeline = null } = {}) {
+   *  Mega Drive's z80, the Master System's cpu), and a timeline window. `ranges`, [{ space, addr,
+   *  len }], adds the bytes of parts of the description's `fixed` memories (ROMs too large for
+   *  every snapshot); a part out of its memory comes empty. */
+  snapshot({ views = [], timeline = null, ranges = [] } = {}) {
     const state = JSON.parse(this.d.state());
     const memories = {}, disassembly = {};
     for (const v of views) {
@@ -315,7 +328,12 @@ export class Session {
         peaks: this.d.audio_peaks(from, to, Math.max(1, width)),
       };
     }
-    return { state, memories, disassembly, timeline: tl };
+    const parts = ranges.filter((r) => this.desc.fixed?.includes(r.space)).map(({ space, addr, len }) => {
+      let bytes = new Uint8Array(0);
+      if (len > 0 && len <= RANGE_MAX) try { bytes = this.d.memory(addr, len, space); } catch { /* out of it */ }
+      return { space, addr, len, bytes };
+    });
+    return { state, memories, disassembly, timeline: tl, ...(parts.length ? { ranges: parts } : {}) };
   }
 
   /** `count` instructions around `pc`, about `before` of them before it, as web/md-view.js's

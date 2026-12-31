@@ -48,7 +48,7 @@ pub struct Session<M: Debuggable> {
 impl<M: Debuggable> Session<M> {
     pub fn new(m: M, listing: &[Line]) -> Session<M> {
         let (mut lines, mut origins) = (HashMap::new(), HashMap::new());
-        for l in listing.iter().filter(|l| l.length > 0) {
+        for l in listing.iter().filter(|l| l.length > 0 && m.lists(l)) {
             for k in (0..l.length).step_by(M::CODE_STEP as usize) {
                 let key = M::listing_key(l, k);
                 if let Entry::Vacant(e) = lines.entry(key) {
@@ -272,6 +272,7 @@ mod tests {
         }
         check::<Psx>();
         check::<crate::genesis::Genesis>();
+        check::<crate::neogeo::NeoGeo>();
         check::<crate::nes::Nes>();
         check::<crate::atari2600::Atari2600>();
         check::<crate::apple2::Apple2>();

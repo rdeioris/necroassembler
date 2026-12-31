@@ -136,7 +136,7 @@ function platformDoc(name) {
     const d = m.addressDigits || digits;
     out.push(table(["Start", "End", "Size", "Contents"], m.regions.map((r) => {
       const s = parseInt(r.start), e = parseInt(r.end);
-      return [code(hex(s, d)), code(hex(e, d)), sizeText(e - s + 1), r.name + (r.notes ? " — " + r.notes : "")];
+      return [code(hex(s, d)), code(hex(e, d)), sizeText((e - s + 1) * (m.unit || 1)), r.name + (r.notes ? " — " + r.notes : "")];
     })), "");
   }
 

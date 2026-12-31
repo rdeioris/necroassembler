@@ -8,10 +8,11 @@ export const AREAS = ["left", "center", "right", "bottom"];
 /** The area a kind opens in when the current layout doesn't place it. */
 export const HOME = {
   editor: "left", output: "left", assembly: "bottom",
-  "psx-gpu": "center", "md-vdp": "center", "amiga-chipset": "center", "sms-vdp": "center", "nes-ppu": "center", "a26-tia": "center", "apple2-video": "center", "c64-vic": "center",
+  "psx-gpu": "center", "md-vdp": "center", "amiga-chipset": "center", "sms-vdp": "center", "neogeo-lspc": "center", "nes-ppu": "center", "a26-tia": "center", "apple2-video": "center", "c64-vic": "center",
   registers: "right", "psx-gte": "right", "psx-spu": "right", "md-z80": "right", "md-sound": "right",
   "amiga-paula": "right",
   "sms-z80": "right", "sms-sound": "right",
+  "neogeo-z80": "right", "neogeo-sound": "right", "neogeo-system": "right",
   "nes-apu": "right", "a26-audio": "right", "apple2-speaker": "right", keyboard: "right",
   "c64-sid": "right", "c64-cia": "right",
   pad: "right", tool: "right", reference: "right",
@@ -21,7 +22,8 @@ export const HOME = {
 export const CATEGORY = {
   editor: "code", output: "code", assembly: "code",
   "psx-gpu": "machine", "psx-gte": "machine", "psx-spu": "machine", "md-vdp": "machine", "md-z80": "machine",
-  "md-sound": "machine", "amiga-chipset": "machine", "amiga-paula": "machine", "sms-vdp": "machine", "sms-z80": "machine", "sms-sound": "machine", "nes-ppu": "machine", "nes-apu": "machine", "a26-tia": "machine", "a26-audio": "machine",
+  "md-sound": "machine", "amiga-chipset": "machine", "amiga-paula": "machine", "sms-vdp": "machine", "sms-z80": "machine", "sms-sound": "machine",
+  "neogeo-lspc": "machine", "neogeo-z80": "machine", "neogeo-sound": "machine", "neogeo-system": "machine", "nes-ppu": "machine", "nes-apu": "machine", "a26-tia": "machine", "a26-audio": "machine",
   "apple2-video": "machine", "apple2-speaker": "machine", keyboard: "machine", "c64-vic": "machine",
   "c64-sid": "machine", "c64-cia": "machine", pad: "machine",
   registers: "inspect", memory: "inspect", stop: "inspect", find: "inspect", timeline: "inspect",
@@ -38,7 +40,7 @@ export const SPLITTER = 6;
 export const LAYOUT_VERSION = 2;
 
 /** The mode the debugger of each target uses. */
-export const MODE_OF = { psx: "psx", genesis: "md", amiga: "amiga", sms: "sms", nes: "nes", atari2600: "a26", apple2: "apple2", c64: "c64" };
+export const MODE_OF = { psx: "psx", genesis: "md", amiga: "amiga", sms: "sms", neogeo: "neogeo", nes: "nes", atari2600: "a26", apple2: "apple2", c64: "c64" };
 
 const tab = (kind) => ({ kind, state: {}, detached: false });
 const area = (...kinds) => ({ tabs: kinds.map(tab), selected: 0 });
@@ -56,6 +58,8 @@ export const DEFAULTS = {
     area("registers", "amiga-paula", "pad"), area("timeline", "stop", "memory", "find")),
   sms: layout({ left: 0.3, right: 0.26, bottom: 0.28 }, area("editor", "output"), area("sms-vdp"),
     area("registers", "sms-z80", "sms-sound", "pad"), area("timeline", "stop", "memory", "find")),
+  neogeo: layout({ left: 0.3, right: 0.3, bottom: 0.28 }, area("editor", "output"), area("neogeo-lspc"),
+    area("registers", "neogeo-z80", "neogeo-sound", "neogeo-system", "pad"), area("timeline", "stop", "memory", "find")),
   nes: layout({ left: 0.3, right: 0.26, bottom: 0.28 }, area("editor", "output"), area("nes-ppu"),
     area("registers", "nes-apu", "pad"), area("timeline", "stop", "memory", "find")),
   a26: layout({ left: 0.3, right: 0.3, bottom: 0.28 }, area("editor", "output"), area("a26-tia"),

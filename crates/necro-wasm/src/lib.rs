@@ -130,6 +130,9 @@ fn defines_from(options: &JsValue) -> Vec<(String, i64)> {
 /// contents, or is a function that reads them (see above). `options`: `{ name, defines }`.
 /// Returns `{ ok, bytes, symbols, listing, warnings }` or `{ ok: false, diagnostics }`; each listing
 /// entry is `{ file, line, address, offset, length, section }`, `section` being the Amiga hunk the
+/// address is in (0 for single-section targets), and `cpu: "z80"` on the lines of a `.z80` file, whose
+/// `address` is the Z80's. A target whose file holds the program's bytes in another order (a `.neo`)
+/// also gives `image`, the bytes as the program wrote them: the listing's `offset`s are then into it.
 /// address is in (0 for single-section targets). An entry under a `.srcline` also has `originFile` and
 /// `originLine`, the line of the source it was generated from.
 #[wasm_bindgen]
@@ -145,6 +148,9 @@ fn assemble_with(source: &str, target: &str, fs: &dyn FileProvider, options: &Js
         Ok(o) => {
             set(&out, "ok", true);
             set(&out, "bytes", Uint8Array::from(&o.bytes[..]));
+            if let Some(image) = &o.image {
+                set(&out, "image", Uint8Array::from(&image[..]));
+            }
             let syms = Object::new();
             for (k, v) in &o.symbols {
                 set(&syms, k, *v as f64);
@@ -162,6 +168,9 @@ fn assemble_with(source: &str, target: &str, fs: &dyn FileProvider, options: &Js
                 if let Some(origin) = l.origin {
                     set(&e, "originFile", o.files.get(origin.file as usize).cloned().unwrap_or_default());
                     set(&e, "originLine", origin.line);
+                }
+                if let Some(cpu) = l.cpu {
+                    set(&e, "cpu", cpu);
                 }
                 listing.push(&e);
             }

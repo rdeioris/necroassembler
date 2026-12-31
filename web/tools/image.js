@@ -172,6 +172,23 @@ export const COLOR_FORMATS = {
   // GameCube textures and palettes
   rgb565: { bits: 16, encode: ([r, g, b]) => (x5(r) << 11) | (Math.round(g * 63 / 255) << 5) | x5(b), decode: (v) => [e5(v >> 11), e6((v >> 5) & 63), e5(v & 31)] },
   rgb5a3: { bits: 16, encode: ([r, g, b]) => 0x8000 | (x5(r) << 10) | (x5(g) << 5) | x5(b), decode: (v) => [e5((v >> 10) & 31), e5((v >> 5) & 31), e5(v & 31)] },
+  // Neo Geo: a dark bit all three share, then each one's lowest bit (red, green, blue), then 4 bits each. The
+  // dark bit is worth half a step of the 5 bits; 0 is the brighter
+  neogeo16: {
+    bits: 16,
+    encode(c) {
+      const near = (dark) => { // the nearest value with this dark bit
+        const p = c.map((v) => Math.max(0, Math.min(31, Math.round((v * 63 / 255 - (1 - dark)) / 2))));
+        return { p, err: p.reduce((e, v, i) => e + ((v * 2 + 1 - dark) * 255 / 63 - c[i]) ** 2, 0) };
+      };
+      const a = near(0), b = near(1), dark = b.err < a.err ? 1 : 0, [r, g, bl] = (dark ? b : a).p;
+      return ((dark << 15) | ((r & 1) << 14) | ((g & 1) << 13) | ((bl & 1) << 12) | ((r >> 1) << 8) | ((g >> 1) << 4) | (bl >> 1)) >>> 0;
+    },
+    decode(v) {
+      const part = (high, low) => Math.floor(((((v >> high) & 15) << 2) | (((v >> low) & 1) << 1) | (~(v >> 15) & 1)) * 255 / 63);
+      return [part(8, 14), part(4, 13), part(0, 12)];
+    },
+  },
   // 24-bit
   rgb888: { bits: 24, encode: ([r, g, b]) => (r << 16) | (g << 8) | b, decode: (v) => [(v >> 16) & 255, (v >> 8) & 255, v & 255] },
 };

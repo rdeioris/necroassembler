@@ -1,17 +1,22 @@
-//! The YM2612 (OPN2): its registers, the write path, the busy flag, timers A and B, the status
+//! The FM core of Yamaha's OPN family, as the YM2612 (the Mega Drive's OPN2) and the YM2610 (the Neo
+//! Geo's OPNB) have it: its registers, the write path, the busy flag, timers A and B, the status
 //! and channel 3's CSM key-on. Written from Yamaha's OPN/OPN2 application manuals and the sound
-//! chapter of Sega's Genesis Software Manual.
+//! chapter of Sega's Genesis Software Manual. What differs between the chips is in [`Config`]:
+//! the machine's ticks a slot, the busy times, the pans at power-on and the channels fitted. The
+//! YM2610 has four of the six: its channels 1 and 4 (key codes 0 and 4) take their slots but do
+//! nothing. The rest of each chip (the YM2612's DAC, the YM2610's SSG and ADPCM) is its owner's.
+//! The names below are the YM2612's.
 //!
-//! The chip takes the 68000's clock and [`Ym2612::tick`] is called once per 68000 tick. Its
-//! prescaler divides that by [`PRESCALER`]; each prescaled cycle runs one of the [`SLOTS`]
-//! operator slots (6 channels × 4 operators), so a sample takes [`SAMPLE_TICKS`] ticks. As the
-//! pipeline passes each slot ([`Ym2612::slot_order`]) its operator latches its key (a key on or
-//! off is an edge of [`Ym2612::key`] seen there, so a $28 write mid-sample affects only the slots
+//! [`Opn::tick`] is called once per tick of the machine. [`Config::ticks_per_slot`] of them are
+//! one internal cycle, which runs one of the [`SLOTS`]
+//! operator slots (6 channels × 4 operators), so a sample takes 24 times that. As the
+//! pipeline passes each slot ([`Opn::slot_order`]) its operator latches its key (a key on or
+//! off is an edge of [`Opn::key`] seen there, so a $28 write mid-sample affects only the slots
 //! after it, and CSM's one-sample key on is an edge each way), clocks its envelope, computes its
 //! output and steps its phase ([`slot`]). Every register is read as the slot runs, so any write
 //! mid-sample changes only the slots after it. The LFO ([`lfo`]) steps at the end of each sample,
 //! and the envelope generator's global counter once every third sample. The key edges of the
-//! sample in progress are kept ([`Ym2612::key_edges`]) for the lanes.
+//! sample in progress are kept ([`Opn::key_edges`]) for the lanes.
 //!
 //! The pipeline, from Sauraen's reading of the OPN die (SpritesMind, "New Documentation: An
 //! authoritative reference on the YM2612", p=29471, p=29477 and p=29480, April 2016): the slots
@@ -25,8 +30,8 @@
 //! before it, not yet out: "the result of operator 2 which was calculated 5 phases ago"), operator
 //! 3 reads operators 1 and 2 of the previous sample, and operator 1's feedback its own last two.
 //!
-//! A channel's output ([`Ym2612::channel_output`]) is the sum of the carriers its operators
-//! computed in a sample, clamped to 14 bits, made available at the sample's end for the DAC and
+//! A channel's output ([`Opn::channel_output`]) is the sum of the carriers its operators
+//! computed in a sample, clamped to the chip's limit (14 bits on the YM2612), made available at the sample's end for the DAC and
 //! the mixing.
 //! ESTIMATE: the sum is of the carriers begun in the sample, where the chip's accumulator takes
 //! each result as it leaves the pipeline 12 slots later (operator 4's in the next sample). Two
@@ -52,7 +57,7 @@
 //! The chip has two ports, each an address register and a data register: an address write
 //! selects one of the port's 256 registers, a data write sets it. Port 0 holds the global
 //! registers $21-$2B (only there) and channels 1-3, port 1 channels 4-6. A data write makes the
-//! chip busy for [`BUSY_TICKS`] ticks (32 internal cycles); the chip doesn't refuse writes while
+//! chip busy for [`Config::busy_after_data`] ticks (the YM2612's 32 internal cycles); the chip doesn't refuse writes while
 //! busy, they land all the same: programs are expected to poll the busy bit.
 //!
 //! The timers count at the end of each sample, while their load bit in $27 is set:
@@ -76,26 +81,49 @@
 //! this one) and the status read through port 1's addresses (BlastEm 1.0 as here, MAME 0.276
 //! reads 0 there); `timing.rs` has the measurements.
 
-pub mod dac;
 pub mod lfo;
 pub mod slot;
 pub mod tables;
+pub mod text;
 
-use crate::genesis::timing::{YM_BUSY_TICKS, YM_PAN_POWER_ON};
 use crate::{Component, Reader, Writer};
 use lfo::Lfo;
 use slot::{Envelope, Slot, CARRIERS, MODULATORS};
 
-/// 68000 ticks per prescaled cycle: one operator slot.
-pub const PRESCALER: u8 = 6;
+/// What differs between the chips that have this core. It isn't part of a snapshot: the owner makes the
+/// chip with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// The machine's ticks per operator slot.
+    pub ticks_per_slot: u8,
+    /// Ticks an address write keeps the chip busy.
+    pub busy_after_address: u16,
+    /// Ticks a data write keeps the chip busy.
+    pub busy_after_data: u16,
+    /// $B4-$B6 of both ports at power-on.
+    pub pan_power_on: u8,
+    /// The channels fitted, bit n channel n + 1 of the six.
+    pub channels: u8,
+    /// The most a channel's output reaches ([`slot::clamp_channel`]).
+    pub channel_limit: i16,
+}
+
+impl Config {
+    /// The machine's ticks per sample.
+    pub const fn sample_ticks(&self) -> u32 {
+        self.ticks_per_slot as u32 * SLOTS as u32
+    }
+
+    /// Whether channel `ch` (0-5) is fitted.
+    pub const fn fitted(&self, ch: usize) -> bool {
+        self.channels >> ch & 1 != 0
+    }
+}
+
 /// Operator slots per sample.
 pub const SLOTS: u8 = 24;
-/// 68000 ticks per sample.
-pub const SAMPLE_TICKS: u32 = PRESCALER as u32 * SLOTS as u32;
 /// Slots between an operator's computing its output and its result being readable by the others.
 pub const OUTPUT_LATENCY: u8 = 12;
-/// Ticks a data write keeps the chip busy: 32 internal cycles.
-pub const BUSY_TICKS: u16 = YM_BUSY_TICKS;
 /// Samples per count of timer B.
 pub const TIMER_B_DIVIDER: u8 = 16;
 
@@ -118,12 +146,13 @@ pub enum Ch3Mode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Ym2612 {
+pub struct Opn {
+    config: Config,
     /// The register each port selected last.
     pub addr: [u8; 2],
     /// The registers, by port.
     pub regs: [[u8; 256]; 2],
-    /// Ticks into the current prescaled cycle (0-5).
+    /// Ticks into the current slot.
     prescale: u8,
     /// The slot the pipeline is at (0-23); it wraps at the end of a sample.
     pub slot: u8,
@@ -163,15 +192,15 @@ pub struct Ym2612 {
     ch_out: [i16; 6],
 }
 
-impl Default for Ym2612 {
-    /// Power-on: every register 0 but the pans, $B4-$B6 of both ports at $C0 (L+R, as MAME 0.276
-    /// and BlastEm 1.0 play it: `timing::YM_PAN_POWER_ON`).
-    fn default() -> Ym2612 {
+impl Opn {
+    /// Power-on: every register 0 but the pans, $B4-$B6 of both ports.
+    pub fn new(config: Config) -> Opn {
         let mut regs = [[0; 256]; 2];
         for port in regs.iter_mut() {
-            port[0xB4..=0xB6].fill(YM_PAN_POWER_ON);
+            port[0xB4..=0xB6].fill(config.pan_power_on);
         }
-        Ym2612 {
+        Opn {
+            config,
             addr: [0; 2],
             regs,
             prescale: 0,
@@ -196,19 +225,29 @@ impl Default for Ym2612 {
             ch_out: [0; 6],
         }
     }
-}
 
-impl Ym2612 {
+    /// The reset line: as at power-on, but the pipeline keeps its place in the sample, as its clock never
+    /// stops (a machine's samples stay a sample apart).
+    pub fn reset(&mut self) {
+        *self = Opn { prescale: self.prescale, slot: self.slot, ..Opn::new(self.config) };
+    }
+
+    /// The chip's configuration.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
     /// A byte written at address `port` (the low two bits of $4000-$4003): 0 and 2 select port 0's
     /// or port 1's register, 1 and 3 set it.
     pub fn write(&mut self, port: u8, v: u8) {
         let p = (port >> 1 & 1) as usize;
         if port & 1 == 0 {
             self.addr[p] = v;
+            self.busy = self.busy.max(self.config.busy_after_address);
             return;
         }
         let reg = self.addr[p];
-        self.busy = BUSY_TICKS;
+        self.busy = self.config.busy_after_data;
         if p == 0 {
             match reg {
                 0x27 => self.write_timer_control(v),
@@ -219,7 +258,7 @@ impl Ym2612 {
                         c @ 4..=6 => Some(c as usize - 1),
                         _ => None,
                     };
-                    if let Some(ch) = ch {
+                    if let Some(ch) = ch.filter(|&ch| self.config.fitted(ch)) {
                         self.key[ch] = v >> 4;
                     }
                 }
@@ -319,6 +358,9 @@ impl Ym2612 {
         let (fch, fop) = Self::slot_order((slot + SLOTS - OUTPUT_LATENCY) % SLOTS);
         self.slots[fch * 4 + fop].finish();
         let (ch, op) = Self::slot_order(slot);
+        if !self.config.fitted(ch) {
+            return;
+        }
         let env = self.envelope(ch, op);
         let key = self.key(ch) >> op & 1 != 0;
         let i = ch * 4 + op;
@@ -414,12 +456,12 @@ impl Ym2612 {
         self.key[ch] | if ch == 2 && self.csm_key { 0xF } else { 0 }
     }
 
-    /// One 68000 tick; true if it ended a sample (the channel outputs, key edges and overflows
+    /// One tick of the machine; true if it ended a sample (the channel outputs, key edges and overflows
     /// are then that sample's).
     pub fn tick(&mut self) -> bool {
         self.busy = self.busy.saturating_sub(1);
         self.prescale += 1;
-        if self.prescale < PRESCALER {
+        if self.prescale < self.config.ticks_per_slot {
             return false;
         }
         self.prescale = 0;
@@ -449,7 +491,7 @@ impl Ym2612 {
         self.csm_key = false;
         self.overflows = 0;
         for ch in 0..6 {
-            self.ch_out[ch] = slot::clamp_channel(self.ch_acc[ch]);
+            self.ch_out[ch] = slot::clamp_channel(self.ch_acc[ch], self.config.channel_limit);
         }
         self.lfo.sample(self.regs[0][0x22]);
         if self.eg_div == 0 {
@@ -488,7 +530,7 @@ impl Ym2612 {
     }
 }
 
-impl Component for Ym2612 {
+impl Component for Opn {
     fn save(&self, w: &mut Writer) {
         w.bytes(&self.addr);
         for port in &self.regs {
@@ -558,27 +600,105 @@ impl Component for Ym2612 {
 mod tests {
     use super::*;
 
-    fn set(y: &mut Ym2612, port: u8, reg: u8, v: u8) {
+    const PRESCALER: u8 = 6;
+    const SAMPLE_TICKS: u32 = 144;
+    const BUSY_TICKS: u16 = 32 * 6;
+
+    /// The YM2612 as the Mega Drive has it.
+    fn ym2612() -> Opn {
+        Opn::new(Config {
+            ticks_per_slot: PRESCALER,
+            busy_after_address: 0,
+            busy_after_data: BUSY_TICKS,
+            pan_power_on: 0xC0,
+            channels: 0x3F,
+            channel_limit: slot::LIMIT_14,
+        })
+    }
+
+    /// The YM2610 as the Neo Geo has it: 9 ticks a slot, channels 2, 3, 5 and 6.
+    fn ym2610() -> Opn {
+        Opn::new(Config {
+            ticks_per_slot: 9,
+            busy_after_address: 26,
+            busy_after_data: 125,
+            pan_power_on: 0xC0,
+            channels: 0b110110,
+            channel_limit: i16::MAX,
+        })
+    }
+
+    #[test]
+    fn a_ym2610_s_sample_is_216_ticks() {
+        let mut y = ym2610();
+        let ends: Vec<u32> = (1..=432).filter(|_| y.tick()).collect();
+        assert_eq!(ends, [216, 432]);
+    }
+
+    #[test]
+    fn channels_not_fitted_take_no_key_and_give_nothing() {
+        let mut y = ym2610();
+        for port in 0..2 {
+            for c in 0..3 {
+                set(&mut y, port, 0xB0 + c, 7);
+                set(&mut y, port, 0xA4 + c, 4 << 3 | 4);
+                set(&mut y, port, 0xA0 + c, 0x3B);
+                set(&mut y, port, 0x3C + c, 1);
+                set(&mut y, port, 0x5C + c, 0x1F);
+            }
+        }
+        for code in 0..8 {
+            set(&mut y, 0, 0x28, 0xF0 | code);
+        }
+        assert_eq!(y.key, [0, 0xF, 0xF, 0, 0xF, 0xF]);
+        let mut peak = [0; 6];
+        for _ in 0..216 * 200 {
+            if y.tick() {
+                for (ch, p) in peak.iter_mut().enumerate() {
+                    *p = (*p).max(y.channel_output(ch));
+                }
+            }
+        }
+        assert_eq!(peak.map(|p| p > 4000), [false, true, true, false, true, true], "{peak:?}");
+        assert_eq!((peak[0], peak[3]), (0, 0));
+    }
+
+    #[test]
+    fn an_address_write_is_busy_on_the_ym2610_and_never_cuts_a_data_write_s_time() {
+        let mut y = ym2610();
+        y.write(0, 0x30);
+        assert!(y.busy());
+        (0..26).for_each(|_| { y.tick(); });
+        assert!(!y.busy());
+        y.write(1, 0);
+        y.write(0, 0x31);
+        (0..124).for_each(|_| { y.tick(); });
+        assert!(y.busy());
+        y.tick();
+        assert!(!y.busy());
+    }
+
+    fn set(y: &mut Opn, port: u8, reg: u8, v: u8) {
         y.write(port * 2, reg);
         y.write(port * 2 + 1, v);
     }
 
-    fn samples(y: &mut Ym2612, n: u32) {
+    fn samples(y: &mut Opn, n: u32) {
         for _ in 0..n * SAMPLE_TICKS {
             y.tick();
         }
     }
 
     /// Ticks until `status & bit` is set, up to `max`.
-    fn ticks_until(y: &mut Ym2612, bit: u8, max: u32) -> Option<u32> {
+    fn ticks_until(y: &mut Opn, bit: u8, max: u32) -> Option<u32> {
         (1..=max).find(|_| {
             y.tick();
             y.status() & bit != 0
         })
     }
 
-    fn timer_a(period: u16, control: u8) -> Ym2612 {
-        let mut y = Ym2612::default();
+    fn timer_a(period: u16, control: u8) -> Opn {
+        let mut y = ym2612();
         set(&mut y, 0, 0x24, (period >> 2) as u8);
         set(&mut y, 0, 0x25, (period & 3) as u8);
         set(&mut y, 0, 0x27, control);
@@ -588,7 +708,7 @@ mod tests {
     #[test]
     fn a_sample_is_24_slots_of_6_ticks() {
         assert_eq!(SAMPLE_TICKS, 144);
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         for _ in 0..6 * 5 + 2 {
             y.tick();
         }
@@ -651,16 +771,16 @@ mod tests {
 
     #[test]
     fn timer_b_counts_once_every_16_samples() {
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         set(&mut y, 0, 0x26, 0xFF);
         set(&mut y, 0, 0x27, 0x0A);
         assert_eq!(ticks_until(&mut y, STATUS_TIMER_B, 100 * SAMPLE_TICKS), Some(16 * SAMPLE_TICKS));
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         set(&mut y, 0, 0x26, 0xFD); // three counts
         set(&mut y, 0, 0x27, 0x0A);
         assert_eq!(ticks_until(&mut y, STATUS_TIMER_B, 100 * SAMPLE_TICKS), Some(3 * 16 * SAMPLE_TICKS));
         assert_eq!(y.status() & STATUS_TIMER_A, 0);
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         set(&mut y, 0, 0x27, 0x0A); // 0: 256 counts
         assert_eq!(ticks_until(&mut y, STATUS_TIMER_B, 5000 * SAMPLE_TICKS), Some(256 * 16 * SAMPLE_TICKS));
     }
@@ -669,7 +789,7 @@ mod tests {
     fn timer_bs_divider_runs_freely_and_a_load_does_not_restart_it() {
         // MAME 0.276 and BlastEm 1.0 (tests/vm/genesis/ym_timers.s): loaded 5 samples into the
         // divider's 16, timer B's first count comes 11 samples later, not 16
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         set(&mut y, 0, 0x26, 0xFF);
         samples(&mut y, 5);
         set(&mut y, 0, 0x27, 0x0A);
@@ -685,7 +805,7 @@ mod tests {
 
     #[test]
     fn the_reset_bits_clear_only_their_own_flag() {
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         set(&mut y, 0, 0x26, 0xFF);
         set(&mut y, 0, 0x24, 0xFF);
         set(&mut y, 0, 0x25, 0x03);
@@ -705,7 +825,7 @@ mod tests {
     #[test]
     fn a_data_write_is_busy_for_32_internal_cycles_and_still_lands() {
         assert_eq!(BUSY_TICKS, 32 * 6);
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         y.write(0, 0x30);
         assert_eq!(y.status(), 0, "an address write isn't busy");
         y.write(1, 0x71);
@@ -737,7 +857,7 @@ mod tests {
 
     #[test]
     fn port_1_has_no_global_registers() {
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         set(&mut y, 0, 0x24, 0xFF);
         set(&mut y, 0, 0x25, 0x03);
         set(&mut y, 1, 0x27, 0x05);
@@ -748,7 +868,7 @@ mod tests {
 
     #[test]
     fn key_on_sets_the_operators_of_the_channel() {
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         set(&mut y, 0, 0x28, 0xF0);
         set(&mut y, 0, 0x28, 0x35); // ch5 ops 1 2
         set(&mut y, 0, 0x28, 0xF3); // not a channel
@@ -789,7 +909,7 @@ mod tests {
 
     #[test]
     fn save_and_restore_mid_sample_replay_identically() {
-        let mut a = Ym2612::default();
+        let mut a = ym2612();
         set(&mut a, 0, 0x26, 0xFE);
         set(&mut a, 0, 0x24, 250); // timer A 1000
         set(&mut a, 0, 0x27, 0x8F);
@@ -801,7 +921,7 @@ mod tests {
         a.tick();
         let mut w = Writer::new();
         a.save(&mut w);
-        let mut b = Ym2612::default();
+        let mut b = ym2612();
         let mut r = Reader::new(&w.buf);
         b.restore(&mut r);
         assert!(r.done());
@@ -816,7 +936,7 @@ mod tests {
     }
 
     /// Channel `ch` (0-5) at block and F-number, high byte first.
-    fn freq(y: &mut Ym2612, ch: u8, block: u8, fnum: u16) {
+    fn freq(y: &mut Opn, ch: u8, block: u8, fnum: u16) {
         let (p, c) = (ch / 3, ch % 3);
         set(y, p, 0xA4 + c, block << 3 | (fnum >> 8) as u8);
         set(y, p, 0xA0 + c, fnum as u8);
@@ -824,7 +944,7 @@ mod tests {
 
     #[test]
     fn the_high_fnum_byte_waits_for_the_low_one() {
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         freq(&mut y, 4, 4, 1081);
         assert_eq!(y.op_freq(4, 0), 4 << 11 | 1081);
         set(&mut y, 1, 0xA5, 0x3F); // latched only
@@ -836,7 +956,7 @@ mod tests {
 
     #[test]
     fn each_slot_advances_its_phase_once_a_sample() {
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         freq(&mut y, 0, 4, 1081);
         freq(&mut y, 5, 4, 1081);
         set(&mut y, 0, 0x30, 0x01); // ch1 op1: MUL 1
@@ -848,7 +968,7 @@ mod tests {
         assert_eq!(y.slots[5 * 4 + 3].phase, 3 * 4324);
         assert_eq!(y.slots[4].phase, 0, "channel 2 has no frequency");
         // a slot steps when the pipeline passes it: ch1 op1 is slot 0, within the first 6 ticks
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         freq(&mut y, 0, 4, 1081);
         set(&mut y, 0, 0x30, 0x01);
         for _ in 0..PRESCALER - 1 {
@@ -861,7 +981,7 @@ mod tests {
 
     #[test]
     fn channel_3_special_and_csm_modes_give_operators_1_to_3_their_own_frequencies() {
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         freq(&mut y, 2, 4, 1081); // $A2: operator 4's in special mode
         for (lo, hi, f) in [(0xA9, 0xAD, 0x100), (0xAA, 0xAE, 0x200), (0xA8, 0xAC, 0x300)] {
             set(&mut y, 0, hi, 1 << 3 | (f >> 8) as u8);
@@ -892,7 +1012,7 @@ mod tests {
 
     #[test]
     fn pm_reaches_the_phase_through_the_channels_fms() {
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         freq(&mut y, 0, 0, 0x7FF);
         set(&mut y, 0, 0x30, 0x01);
         set(&mut y, 0, 0xB4, 0x07);
@@ -906,7 +1026,7 @@ mod tests {
 
     #[test]
     fn the_lfo_steps_at_the_end_of_each_sample() {
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         set(&mut y, 0, 0x22, 0x08 | 7); // 5 samples a step
         samples(&mut y, 5 * 3);
         assert_eq!(y.lfo.counter, 3);
@@ -921,7 +1041,7 @@ mod tests {
 
     #[test]
     fn save_and_restore_mid_sample_replay_the_phases_and_lfo() {
-        let mut a = Ym2612::default();
+        let mut a = ym2612();
         set(&mut a, 0, 0x22, 0x08 | 6);
         set(&mut a, 0, 0x27, 0x40);
         for ch in 0..6 {
@@ -951,7 +1071,7 @@ mod tests {
         }
         let mut w = Writer::new();
         a.save(&mut w);
-        let mut b = Ym2612::default();
+        let mut b = ym2612();
         let mut r = Reader::new(&w.buf);
         b.restore(&mut r);
         assert!(r.done());
@@ -983,7 +1103,7 @@ mod tests {
 
     #[test]
     fn the_eg_counter_counts_once_every_third_sample() {
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         assert_eq!(y.eg_counter, 1);
         samples(&mut y, 1);
         assert_eq!(y.eg_counter, 2, "the first sample is an EG clock");
@@ -1002,7 +1122,7 @@ mod tests {
 
     #[test]
     fn a_key_write_mid_sample_keys_on_only_the_later_slots() {
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         for op in 0..4 {
             set(&mut y, 0, 0x50 + OP_OFFSET[op], 0x1F); // AR 31: at 0 on key on
         }
@@ -1065,7 +1185,7 @@ mod tests {
 
     #[test]
     fn the_attenuation_combines_the_envelope_tl_and_am() {
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         set(&mut y, 0, 0x22, 0x08);
         set(&mut y, 1, 0xB5, 0x30); // channel 5: AMS 3
         set(&mut y, 1, 0x51, 0x1F); // op 1: AR 31
@@ -1088,7 +1208,7 @@ mod tests {
 
     #[test]
     fn key_scaling_takes_channel_3s_operator_frequencies() {
-        let mut y = Ym2612::default();
+        let mut y = ym2612();
         freq(&mut y, 2, 0, 0);
         set(&mut y, 0, 0xAD, 7 << 3 | 7); // operator 1's frequency in special mode: key code 31
         set(&mut y, 0, 0xA9, 0xFF);
@@ -1102,8 +1222,8 @@ mod tests {
     /// Channel 1 with algorithm and feedback `b0`, its operators keyed on at once (AR 31, no decay)
     /// at TLs `tl`, no frequency, and then held at phases `phase` (top 10 bits): a sample after the
     /// key on, at a sample's start.
-    fn held(b0: u8, tl: [u8; 4], phase: [u32; 4]) -> Ym2612 {
-        let mut y = Ym2612::default();
+    fn held(b0: u8, tl: [u8; 4], phase: [u32; 4]) -> Opn {
+        let mut y = ym2612();
         set(&mut y, 0, 0xB0, b0);
         for op in 0..4 {
             set(&mut y, 0, 0x50 + OP_OFFSET[op], 0x1F);
@@ -1118,7 +1238,7 @@ mod tests {
         y
     }
 
-    fn outputs(y: &Ym2612) -> [i16; 4] {
+    fn outputs(y: &Opn) -> [i16; 4] {
         [0, 1, 2, 3].map(|op| y.operator_output(0, op))
     }
 
@@ -1190,7 +1310,7 @@ mod tests {
     #[test]
     fn feedback_7_bends_operator_1s_sine_and_0_leaves_it() {
         for fb in [0, 7] {
-            let mut y = Ym2612::default();
+            let mut y = ym2612();
             freq(&mut y, 0, 4, 1081);
             set(&mut y, 0, 0x30, 0x01);
             set(&mut y, 0, 0xB0, fb << 3 | 7);

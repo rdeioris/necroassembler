@@ -38,9 +38,13 @@ import { C64 } from "./c64-view.js";
 import smsVdp from "./panels/sms-vdp.js";
 import smsSound from "./panels/sms-sound.js";
 import { SMS } from "./sms-view.js";
+import neogeoLspc from "./panels/neogeo-lspc.js";
+import neogeoSound from "./panels/neogeo-sound.js";
+import neogeoSystem from "./panels/neogeo-system.js";
+import { NEOGEO } from "./neogeo-view.js";
 import { PADS, padHtml, drawPad, padInput, heldNames, bit, portsOf, heldOf } from "./pad.js";
 import { LANE_H, LABEL_W, RULER_H, laneH, drawTimeline, cycleAt } from "./timeline-view.js";
-import { wantFor, zoomView, followCursor, memoryProxy, fetched, viewSession, mountWebPanel, padMessage, ALWAYS_SHOWN } from "./protocol.js";
+import { wantFor, zoomView, followCursor, memoryProxy, fetched, viewSession, mountWebPanel, padMessage, FixedRanges, ALWAYS_SHOWN } from "./protocol.js";
 
 /** The playground's windows a view shows (each in the page's section of the same id); their tabs
  *  are named as the playground's windows are (their `title`), the others' by the view's own name,
@@ -55,17 +59,20 @@ const WEB_PANELS = {
 /** The playground's own descriptions of the machines (web/debugger.js's `desc`), for what the VM's
  *  leaves to the views: where port 1's pad is in a state (padOf), the console switches
  *  (switchesOf), the inputs a typed key makes (keyOf) and the Keyboard window's lines. */
-const MACHINES = { nes: NES, atari2600: A26, apple2: APPLE2, c64: C64 };
+const MACHINES = { nes: NES, atari2600: A26, apple2: APPLE2, c64: C64, neogeo: NEOGEO };
 /** A target's own windows where they differ from the others' of the same view: the Master
- *  System's VDP, Z80 and Sound. */
+ *  System's VDP, Z80 and Sound, the Neo Geo's Video, Z80, Sound and System. */
 const TARGET_PANELS = {
   sms: { vdp: smsVdp, z80: z80Window({ ...SMS.z80View, breakMenu: SMS.breakMenu }), sound: smsSound },
+  neogeo: {
+    lspc: neogeoLspc, z80: z80Window({ ...NEOGEO.z80View, breakMenu: NEOGEO.breakMenu }), sound: neogeoSound, system: neogeoSystem,
+  },
 };
 /** The playground's windows `t`'s views show. */
 const panelsOf = (t) => ({ ...WEB_PANELS, ...(TARGET_PANELS[t] ?? {}) });
 /** web/pad.js's table for the machine in a state, where the target's own won't do (the Game
- *  Gear's pad, on the target sms). */
-const PAD_KIND = { sms: SMS.padKind };
+ *  Gear's pad, on the target sms; the MVS's, with the cabinet's coins). */
+const PAD_KIND = { sms: SMS.padKind, neogeo: NEOGEO.padKind };
 
 const vscode = acquireVsCodeApi();
 const $ = (id) => document.getElementById(id);
@@ -84,6 +91,8 @@ let gpuView = null, spuView = null, mounted = null;
 let played = null;
 // the playground's windows mounted (by view), and the session they see: the panel's snapshots
 let webPanels = {}, playLoop = false;
+// the parts of the ROMs the windows read: one not here yet is asked for with the next "want"
+let fixed = new FixedRanges();
 const webSession = viewSession({
   snapshot: () => snap,
   description: () => description,
@@ -94,6 +103,11 @@ const webSession = viewSession({
   stop: () => stopPlaying(),
   playing: () => !!(playing || audioCtx),
   desc: () => machine,
+  fixed: () => fixed,
+  note: (text) => {
+    note = text;
+    draw();
+  },
 });
 /** Port 1's buttons in a state: its `pad`, or where the machine's description says they are. */
 /** Pad 1's (or pad 2's) buttons in a state: where the description says they are, or its `pad`. */
@@ -111,7 +125,7 @@ function want() {
   if (!description || wantTimer) return;
   wantTimer = setTimeout(() => {
     wantTimer = null;
-    post(wantFor({ description, lanes, tab, view, width: eventsWidth() }));
+    post(wantFor({ description, lanes, tab, view, width: eventsWidth(), ranges: fixed.take() }));
   }, 16);
 }
 
@@ -119,11 +133,13 @@ function init(msg) {
   gpuView?.clear();
   for (const p of Object.values(webPanels)) p.unmount();
   webPanels = {};
+  webSession.reset();
   mounted?.abort();
   mounted = new AbortController();
   const signal = mounted.signal;
   description = msg.description;
   target = msg.target || description?.machine || "psx";
+  fixed = new FixedRanges(description?.fixed, want);
   machine = MACHINES[target] ?? null;
   padKind = target;
   pad = padInput(padKind);
@@ -154,7 +170,7 @@ function init(msg) {
   gpuView = has("gpu") ? mountGpuView($, signal) : null;
   spuView = has("spu") ? mountSpuView($, signal, { onBreakpoints() {}, onPlay: (which) => play(which), onStop: stopPlaying, onMemory() {} }) : null;
   $("dbggpumode").addEventListener("change", draw, { signal });
-  for (const v of tabs) if (windows[v]) webPanels[v] = mountWebPanel(windows[v], $(v), { session: webSession, signal });
+  for (const v of tabs) if (windows[v]) webPanels[v] = mountWebPanel(windows[v], $(v), { session: webSession, signal, toast });
   buildPad();
   $("timelinebox").hidden = !has("timeline");
   showTab();
@@ -175,6 +191,12 @@ function buildPad() {
   $("dbgswitches").innerHTML = switches ? switches.list.map(([l, b, momentary]) => `<button type="button" data-switch="${b}" data-momentary="${momentary ? 1 : ""}"`
     + ` title="${l}: ${momentary ? "pressed while held (running) or flipped (paused)" : "flipped by a click"}">${l}</button>`).join("") : "";
   $("dbgswitches").hidden = $("dbgswitches").previousElementSibling.hidden = !switches;
+}
+
+/** A window's message, on the status line. */
+function toast(text) {
+  note = text;
+  status();
 }
 
 function select(v) {
@@ -205,6 +227,7 @@ function onSnapshot(msg) {
   // the state before the cursor last moved: the windows light what changed since
   if (msg.snapshot.state.cycle !== before) prevState = snap?.state ?? null;
   snap = msg.snapshot;
+  fixed.add(snap.ranges);
   running = !!msg.running;
   // the machine loaded may want another pad than its target's (the Game Gear's)
   const kind = PAD_KIND[target]?.(snap.state) ?? target;
@@ -245,7 +268,7 @@ function onSnapshot(msg) {
 
 function draw() {
   if (!snap) return;
-  const s = snap.state, dbg = memoryProxy(snap);
+  const s = snap.state, dbg = memoryProxy(snap, fixed);
   // a view draws once the snapshot carries the memories the description gives it
   const ready = (v) => !!description.memories?.[v] && fetched(snap, description, v);
   status();

@@ -1,4 +1,4 @@
-import { test, check, assertEqual, assert, contains } from "../harness.mjs";
+import { test, check, assertEqual, assert, contains, inOrder } from "../harness.mjs";
 import { syntax, TARGETS, packWords } from "../../../web/tools/core.js";
 import { TILE_FORMATS, cutTiles, joinTiles, dedupe, flipH } from "../../../web/tools/tiles.js";
 import { COLOR_FORMATS, medianCut, remap, quantize } from "../../../web/tools/image.js";
@@ -11,7 +11,7 @@ test("data tables assemble on every target, in the right byte order", () => {
     const r = check(t, src);
     // an even number of bytes: the 68000 puts word data at an even address
     const want = [1, 2, 0xFF, 4, ...packWords([0x1234], 2, s.bigEndian), ...packWords([0x12345678], 4, s.bigEndian)];
-    assert(contains(r.bytes, want), `${t}: table bytes not found`);
+    assert(contains(inOrder(t, r.bytes), want), `${t}: table bytes not found`);
   }
 });
 

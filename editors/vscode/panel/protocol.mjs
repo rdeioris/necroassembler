@@ -8,12 +8,14 @@
 // Messages, extension -> panel: { type: "init", description, target, lanes }, { type: "snapshot",
 // snapshot, running }, { type: "audio", samples }, { type: "ended" }.
 // Messages, panel -> extension: { type: "ready" } once its script listens (and "init" can come),
-// { type: "want", views, timeline: { from, to, width, lanes } },
+// { type: "want", views, timeline: { from, to, width, lanes }, ranges? } (`ranges`: [{ space, addr, len }]
+// of the description's `fixed` memories, ROMs a window reads a part of at a time: FixedRanges),
 // { type: "seek", cycle }, { type: "buttons", buttons, ports? } (pad 1's mask and, for a machine
 // whose pads reach it on several input ports, [[port, value]] for each: padMessage),
 // { type: "play", from, to },
 // { type: "breakpoints", owner, list } (a view's breakpoints, replacing those it set before),
 // { type: "input", port, value } (an input port from the cursor on: the 2600's console switches),
+// { type: "inputs", list } (several at once, [port, value] each: a memory card's bytes),
 // { type: "keys", list } (the inputs, [port, value] each, a key typed while running makes).
 
 /** The views that are tabs of their own: the pad and the timeline are always shown. */
@@ -21,9 +23,9 @@ export const ALWAYS_SHOWN = ["pad", "timeline"];
 
 /** The `want` message: the memory of the active tab (the pad and the timeline have none) and the
  *  timeline's window, `width` pixels of events and audio peaks over `view`. */
-export function wantFor({ description, lanes, tab, view, width }) {
+export function wantFor({ description, lanes, tab, view, width, ranges = [] }) {
   const views = tab && !ALWAYS_SHOWN.includes(tab) && (!description?.views || description.views.includes(tab)) ? [tab] : [];
-  return { type: "want", views, timeline: { from: view[0], to: view[1], width, lanes } };
+  return { type: "want", views, timeline: { from: view[0], to: view[1], width, lanes }, ...(ranges.length ? { ranges } : {}) };
 }
 
 /** The cycle range [a, b] zoomed by `factor` around cycle `at`, within [0, max]: the playground's
@@ -55,13 +57,14 @@ export const fetched = (snapshot, description, view) =>
 
 /** Something with `memory(addr, len, space)` that reads the snapshot's memories, for the views'
  *  `draw(state, dbg)`: the snapshot carries, by space, the memories of the views asked for (the
- *  description's `memories`). A memory the snapshot lacks reads as zeros. */
-export function memoryProxy(snapshot) {
+ *  description's `memories`). A memory the snapshot lacks is `fixed`'s (a FixedRanges) or reads
+ *  as zeros. */
+export function memoryProxy(snapshot, fixed = null) {
   const memories = snapshot?.memories ?? {};
   return {
     memory(addr, len, space) {
       const m = memories[space];
-      if (!m) return new Uint8Array(len);
+      if (!m) return fixed?.read(addr, len, space) ?? new Uint8Array(len);
       const out = m.subarray(addr, addr + len);
       if (out.length === len) return out;
       const padded = new Uint8Array(len);
@@ -69,6 +72,66 @@ export function memoryProxy(snapshot) {
       return padded;
     },
   };
+}
+
+/** The most ranges asked for at once and the most kept: a window's few reads, a page of tiles each. */
+const RANGES_ASKED = 16, RANGES_KEPT = 64;
+
+/** The parts read so far of the memories that never change (the description's `fixed`, by space: the
+ *  Neo Geo's sprite tiles, samples and shrink table), too large for every snapshot. A part not here
+ *  reads as zeros and is asked for with the next "want"; the snapshot that answers brings it. */
+export class FixedRanges {
+  constructor(spaces = [], onMiss = () => {}) {
+    this.spaces = new Set(spaces);
+    this.onMiss = onMiss;
+    this.kept = new Map(); // key -> bytes, the least recently read first
+    this.missing = new Map(); // key -> { space, addr, len }
+    this.waiting = new Map(); // key -> [resolve]
+  }
+
+  static key({ space, addr, len }) { return `${space}:${addr}:${len}`; }
+
+  /** The bytes, zeros until they come, or null for a memory that isn't fixed. */
+  read(addr, len, space) {
+    if (!this.spaces.has(space)) return null;
+    const range = { space, addr, len }, key = FixedRanges.key(range), bytes = this.kept.get(key);
+    if (!bytes) {
+      this.missing.set(key, range);
+      this.onMiss();
+      return new Uint8Array(len);
+    }
+    this.kept.delete(key);
+    this.kept.set(key, bytes);
+    return bytes;
+  }
+
+  /** A promise of the bytes, for a click that needs them whole. */
+  fetch(addr, len, space) {
+    const bytes = this.read(addr, len, space), key = FixedRanges.key({ space, addr, len });
+    if (this.kept.has(key) || !this.spaces.has(space)) return Promise.resolve(bytes);
+    return new Promise((resolve) => this.waiting.set(key, [...(this.waiting.get(key) ?? []), resolve]));
+  }
+
+  /** The ranges to ask for now. */
+  take() {
+    const list = [...this.missing.values()].slice(0, RANGES_ASKED);
+    for (const r of list) this.missing.delete(FixedRanges.key(r));
+    return list;
+  }
+
+  /** A snapshot's `ranges`: true when there was any, so the windows must draw again. */
+  add(ranges = []) {
+    for (const r of ranges) {
+      const key = FixedRanges.key(r), bytes = new Uint8Array(r.len);
+      bytes.set(r.bytes);
+      this.kept.set(key, bytes);
+      this.missing.delete(key);
+      for (const resolve of this.waiting.get(key) ?? []) resolve(bytes);
+      this.waiting.delete(key);
+    }
+    while (this.kept.size > RANGES_KEPT) this.kept.delete(this.kept.keys().next().value);
+    return ranges.length > 0;
+  }
 }
 
 /** `dasm(addr, n)` over the one block of instructions the snapshot carries for a view
@@ -86,24 +149,48 @@ export function blockDasm(lines) {
  *  snapshots: `h` gives { snapshot(), description(), audio() (the run's audio log, web/audio.js's
  *  audioOf), running(), post(message), play(which, loop) (true when it asked), stop(), playing() }
  *  and, optionally, desc() (the playground's own description of the machine, web/nes-view.js's NES
- *  and the others: the Keyboard window's lines). The memories are the snapshot's, the Z80's
+ *  and the others: the Keyboard window's lines), fixed() (the FixedRanges) and note(text) (what an
+ *  input just set, paused, said under the tabs; the panel draws again). The memories are the snapshot's, the Z80's
  *  disassembly its block, a view's breakpoints a "breakpoints" message, and the sound plays
  *  through the panel. There is no running from here (Step Z80): VS Code runs the program. */
 export function viewSession(h) {
   let token = null;
+  // what setInput sent paused, by port, shown until the cursor moves (web/debugger.js's)
+  const inputAt = new Map();
+  const sent = (list, text) => {
+    const cycle = h.snapshot()?.state.cycle;
+    if (h.running() || cycle === undefined) return;
+    for (const [port, value] of list) inputAt.set(port, { cycle, value });
+    h.note?.(`From cycle ${cycle.toLocaleString()} on: ${text}. What was recorded after it is gone.`);
+  };
   return {
+    /** Another session starts: what the last one's inputs set is gone. */
+    reset() { inputAt.clear(); },
     get desc() { return h.desc?.() ?? null; },
     get dbg() {
       const snap = h.snapshot();
       if (!snap) return null;
-      const { memory } = memoryProxy(snap);
+      const fixed = h.fixed?.() ?? null, { memory } = memoryProxy(snap, fixed);
       const z80 = blockDasm(snap.disassembly?.z80);
-      return { memory, z80_dasm: (addr, n) => JSON.stringify(z80(addr, n)) };
+      return {
+        memory, z80_dasm: (addr, n) => JSON.stringify(z80(addr, n)),
+        /** The bytes once they are here, for a click that needs them (a sample to play). */
+        fetch: (addr, len, space) => (fixed?.spaces.has(space) ? fixed.fetch(addr, len, space) : Promise.resolve(memory(addr, len, space))),
+      };
     },
     get state() { return h.snapshot()?.state ?? null; },
     get running() { return h.running(); },
     get sampling() { return h.audio(); },
     setExtraBreakpoints(list, owner = "") { h.post({ type: "breakpoints", owner, list: [...list] }); },
+    setInput(port, value, text) {
+      h.post({ type: "input", port, value });
+      sent([[port, value]], text);
+    },
+    setInputs(list, text) {
+      h.post({ type: "inputs", list });
+      sent(list.slice(-1), text);
+    },
+    inputShown: (port, s, value) => (inputAt.get(port)?.cycle === s.cycle ? inputAt.get(port).value : value),
     run() {},
     audioRange(which) { return h.snapshot() && h.audio() ? which : null; },
     play(which, _out, { loop = false } = {}) {
@@ -122,10 +209,10 @@ export function viewSession(h) {
 /** Mounts a playground window (`panel`: web/panels/'s `{ mount(root, ctx) }`) in `root` on
  *  `session` (a viewSession): `emit("refresh", { s, prev, light })` and `emit("running", on)`
  *  reach it as the playground's events do; opening another window does nothing here. */
-export function mountWebPanel(panel, root, { session, signal, state = {} }) {
+export function mountWebPanel(panel, root, { session, signal, state = {}, toast = () => {} }) {
   const handlers = new Map();
   const ctx = {
-    state, signal, session: () => session, app: { toast() {} }, open() {}, setTitle() {},
+    state, signal, session: () => session, app: { toast }, open() {}, setTitle() {},
     on: (event, fn) => { if (!handlers.has(event)) handlers.set(event, []); handlers.get(event).push(fn); },
   };
   const m = panel.mount(root, ctx) || {};

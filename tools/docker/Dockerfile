@@ -88,6 +88,24 @@ RUN cd /src/mesen \
     && USE_GCC=true make ui PUBLISHFLAGS="-r linux-x64 --self-contained true -p:PublishSingleFile=true" \
     && mkdir -p /opt/mesen && cp bin/linux-x64/Release/linux-x64/publish/Mesen LICENSE /opt/mesen/
 
+# Geolith 0.5.1 (November 2026; BSD-3-Clause, its LICENSE and LICENSES are next to the binary), the Neo Geo's
+# second reference: its core, unchanged, with geolith_run.c in place of a frontend. The archive is checked against
+# its SHA-256.
+FROM debian:trixie-slim AS geolith
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates curl gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY geolith_run.c /src/geolith_run.c
+RUN cd /src \
+    && curl -fsSL -o geolith.tar.gz https://gitlab.com/jgemu/geolith/-/archive/0.5.1/geolith-0.5.1.tar.gz \
+    && echo "f061db309bfba42a28d4a18951f345acb7034f5b8dea75b1f3cfe8a2d1b30fcc  geolith.tar.gz" | sha256sum -c \
+    && tar xzf geolith.tar.gz && cd geolith-0.5.1 && mkdir -p /opt/geolith \
+    && gcc -std=gnu11 -O2 -w -DOUTSIDE_SPEEX -DRANDOM_PREFIX=geo -DFLOATING_POINT \
+         -Isrc -Ideps -Ideps/dr -Ideps/miniz -o /opt/geolith/geolith_run /src/geolith_run.c \
+         src/m68k/m68kcpu.c src/m68k/m68kops.c src/ymfm/*.c src/z80/z80.c $(ls src/geo*.c | grep -v chd) \
+         deps/miniz/miniz.c deps/speex/resample.c -lm \
+    && cp LICENSE LICENSES /opt/geolith/
+
 FROM debian:trixie-slim
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       cc65 binutils-z80 binutils-m68k-linux-gnu binutils-mips-linux-gnu g++-mipsel-linux-gnu make git \
@@ -106,5 +124,6 @@ COPY --from=fsuae /opt/fs-uae /opt/fs-uae
 COPY --from=mesen /opt/mesen /opt/mesen
 COPY mesen /usr/local/bin/mesen
 RUN sed -i 's/\r$//' /usr/local/bin/mesen && chmod 755 /usr/local/bin/mesen
-ENV PATH="/opt/blastem:/opt/vamiga:/opt/fs-uae:/usr/games:${PATH}"
+COPY --from=geolith /opt/geolith /opt/geolith
+ENV PATH="/opt/geolith:/opt/blastem:/opt/vamiga:/opt/fs-uae:/usr/games:${PATH}"
 WORKDIR /work

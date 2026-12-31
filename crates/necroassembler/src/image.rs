@@ -155,6 +155,55 @@ pub fn tiles(img: &IndexedImage, bpp: u32, layout: TileLayout) -> Result<Vec<u8>
     Ok(out)
 }
 
+fn check_tiles(img: &IndexedImage, size: usize) -> Result<(), String> {
+    if !img.width.is_multiple_of(size) || !img.height.is_multiple_of(size) {
+        return Err(format!("image size must be a multiple of {} (got {}x{})", size, img.width, img.height));
+    }
+    match img.pixels.iter().find(|p| **p > 15) {
+        Some(p) => Err(format!("palette index {} in a tile of 16 colours", p)),
+        None => Ok(()),
+    }
+}
+
+/// The Neo Geo's 8x8 fix tiles: columns of two pixels, from top to bottom, the left pixel in the low
+/// half; the right half's columns come first.
+pub fn fix_tiles(img: &IndexedImage) -> Result<Vec<u8>, String> {
+    check_tiles(img, 8)?;
+    let mut out = Vec::with_capacity(img.pixels.len() / 2);
+    for ty in (0..img.height).step_by(8) {
+        for tx in (0..img.width).step_by(8) {
+            for x in [4, 6, 0, 2] {
+                for y in 0..8 {
+                    let at = (ty + y) * img.width + tx + x;
+                    out.push(img.pixels[at] | img.pixels[at + 1] << 4);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The Neo Geo's 16x16 sprite tiles: 8x8 blocks in the order top right, bottom right, top left, bottom
+/// left, each row's leftmost pixel in bit 0. A row is planes 0 and 1 in the C1 ROM and 2 and 3 in C2, whose
+/// bytes alternate here: planes 0, 2, 1, 3.
+pub fn sprite_tiles(img: &IndexedImage) -> Result<Vec<u8>, String> {
+    check_tiles(img, 16)?;
+    let mut out = Vec::with_capacity(img.pixels.len() / 2);
+    for ty in (0..img.height).step_by(16) {
+        for tx in (0..img.width).step_by(16) {
+            for (bx, by) in [(8, 0), (8, 8), (0, 0), (0, 8)] {
+                for y in 0..8 {
+                    let at = (ty + by + y) * img.width + tx + bx;
+                    for plane in [0, 2, 1, 3] {
+                        out.push((0..8).fold(0, |b, x| b | (img.pixels[at + x] >> plane & 1) << x));
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Shared implementation of tile directives: `.tiles "file"`.
 pub fn tile_directive(
     ctx: &mut crate::asm::Ctx,

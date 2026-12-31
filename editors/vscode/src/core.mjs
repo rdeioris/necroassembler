@@ -33,7 +33,7 @@ export const assemblyLanguage = (target) => Object.keys(languages).find((id) => 
 export const assemblyName = (fileName) => `${fileName}.s`;
 
 /** The extension of each target's output; a plain binary for the rest. */
-export const OUTPUT_EXTENSIONS = { gameboy: "gb", nes: "nes", atari2600: "a26", apple2: "bin", c64: "prg", sms: "sms", genesis: "md", amiga: "exe", gba: "gba", psx: "exe", gamecube: "dol", dos: "com", snes: "sfc", saturn: "bin" };
+export const OUTPUT_EXTENSIONS = { gameboy: "gb", nes: "nes", atari2600: "a26", apple2: "bin", c64: "prg", sms: "sms", genesis: "md", neogeo: "neo", amiga: "exe", gba: "gba", psx: "exe", gamecube: "dol", dos: "com", snes: "sfc", saturn: "bin" };
 
 /** The target a file is assembled for: the setting, the file name (`game.nes.s`), the language. */
 export function targetFor(fileName, languageId, setting = "") {
@@ -131,8 +131,8 @@ export function lineInfo(r, target, fileName, text) {
   for (const e of r.listing) {
     if (!e.length || (ghoul ? e.originFile !== fileName : e.file !== fileName)) continue;
     const line = ghoul ? e.originLine : e.line;
-    const bytes = r.bytes.subarray(e.offset, e.offset + e.length);
-    const lineCpu = states[e.line - 1];
+    const bytes = (r.image || r.bytes).subarray(e.offset, e.offset + e.length);
+    const lineCpu = e.cpu || states[e.line - 1];
     const table = lineCpu && cycleTable.cpus[lineCpu];
     let cycles = "";
     const w = table ? mnemonicOf(lines[e.line - 1] ?? "", comment) : null;

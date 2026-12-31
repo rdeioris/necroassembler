@@ -5,7 +5,7 @@
 //
 // An example's title and description are its first comment lines: the first is the title, the
 // ones after it, up to an empty comment line or the first code, the description. Files it reads
-// (`.incbin "x"`, `.tiles "x"`...) are copied along, and the playground loads them with it.
+// (`.incbin "x"`, `.tiles "x"`, `.z80 "x"`...) are copied along, and the playground loads them with it.
 
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -20,6 +20,7 @@ export const TARGET_OF = { wii: "gamecube" };
 
 /** The order of the features in the menu; other examples follow, by name. */
 export const FEATURES = ["video", "sprites", "scroll", "input", "audio", "interrupts", "dma"];
+const SAME_AS = { hello: "video", sprite: "sprites", raster: "interrupts" };
 
 const COMMENT = /^\s*(?:;|\*|#|@|\/\/)\s?(.*)$/;
 
@@ -52,7 +53,7 @@ export function targetOf(platform, file) {
 /** The files a source reads, as written: `.incbin "x"`, `.tiles "x"`, `incbin "x"`, `use "x"`... */
 export function filesRead(text) {
   const out = [];
-  for (const m of text.matchAll(/^(?!\s*\/\/)[^;*#\n]*?\.?\b(?:incbin|include|tiles|binary|use)\s+"([^"]+)"/gim)) out.push(m[1]);
+  for (const m of text.matchAll(/^(?!\s*\/\/)[^;*#\n]*?\.?\b(?:incbin|include|tiles|binary|use|z80|adpcm_a|adpcm_b)\s+"([^"]+)"/gim)) out.push(m[1]);
   return [...new Set(out)];
 }
 
@@ -64,19 +65,26 @@ export function examples() {
     const dir = join(src, platform);
     let files;
     try { files = readdirSync(dir).filter((f) => /\.(s|asm|ghoul)$/i.test(f)); } catch { continue; }
-    for (const file of files) {
+    // a source another example brings in with .z80 is a part of it, not an example
+    const parts = new Set(files.flatMap((f) => [...readFileSync(join(dir, f), "utf8").matchAll(/^[^;*#\n]*?\.z80\s+"([^"]+)"/gim)].map((m) => m[1])));
+    for (const file of files.filter((f) => !parts.has(f))) {
       const name = file.replace(/\.[^.]*$/, "");
       const text = readFileSync(join(dir, file), "utf8");
       const { title, description } = describe(text);
       const files = {};
-      for (const f of filesRead(text)) {
-        if (existsSync(join(dir, f))) files[f] = { from: join(dir, f), path: `${platform}/files/${basename(f)}` };
-      }
+      const add = (source) => {
+        for (const f of filesRead(source)) {
+          if (files[f] || !existsSync(join(dir, f))) continue;
+          files[f] = { from: join(dir, f), path: `${platform}/files/${basename(f)}` };
+          if (/\.(s|asm|inc)$/i.test(f)) add(readFileSync(join(dir, f), "utf8")); // what that source reads too
+        }
+      };
+      add(text);
       const language = /\.ghoul$/i.test(file) ? "ghoul" : "asm";
       list.push({ platform, target: targetOf(platform, file), language, name, title: title || name, description, path: `${platform}/${file}`, files });
     }
   }
-  const rank = (e) => { const i = FEATURES.indexOf(e.name); return i < 0 ? FEATURES.length : i; };
+  const rank = (e) => { const i = FEATURES.indexOf(SAME_AS[e.name] || e.name); return i < 0 ? FEATURES.length : i; };
   return list.sort((a, b) => a.platform.localeCompare(b.platform) || rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 

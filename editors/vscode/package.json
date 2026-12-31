@@ -350,6 +350,9 @@
           "*.genesis.s",
           "*.genesis.asm",
           "*.genesis.inc",
+          "*.neogeo.s",
+          "*.neogeo.asm",
+          "*.neogeo.inc",
           "*.amiga.s",
           "*.amiga.asm",
           "*.amiga.inc"
@@ -556,21 +559,25 @@
               },
               "target": {
                 "type": "string",
-                "description": "The target: psx, genesis, sms, nes, atari2600, apple2 or c64. Empty: from the file name or the language, as for a build."
+                "description": "The target: psx, genesis, sms, neogeo, nes, atari2600, apple2 or c64. Empty: from the file name or the language, as for a build."
               },
               "model": {
                 "type": "string",
                 "enum": [
                   "sms1",
                   "sms2",
-                  "gg"
+                  "gg",
+                  "aes",
+                  "mvs"
                 ],
                 "enumDescriptions": [
                   "The Master System (VDP 315-5124), as the Mark III and the Japanese Master System",
                   "The Master System II (VDP 315-5246)",
-                  "The Game Gear (VDP 315-5378): NTSC timing only, no FM unit"
+                  "The Game Gear (VDP 315-5378): NTSC timing only, no FM unit",
+                  "The Neo Geo AES, the home console",
+                  "The Neo Geo MVS, the arcade board"
                 ],
-                "description": "sms: the console. Left out: from the ROM header's region code (.cartridge_region): 3 is sms1, 4 sms2, 5 to 7 gg; sms2 without a header. Each option left out is the header's, whatever the others, except that gg takes ntsc and no FM unit."
+                "description": "sms: the console. Left out: from the ROM header's region code (.cartridge_region): 3 is sms1, 4 sms2, 5 to 7 gg; sms2 without a header. Each option left out is the header's, whatever the others, except that gg takes ntsc and no FM unit. neogeo: aes (left out) or mvs."
               },
               "video": {
                 "type": "string",
@@ -584,9 +591,11 @@
                 "type": "string",
                 "enum": [
                   "export",
-                  "japan"
+                  "japan",
+                  "us",
+                  "europe"
                 ],
-                "description": "sms: the console's region, as the I/O port's nationalisation bits and the Game Gear's region bit give it. Left out: from the ROM header (codes 3 and 5 are japan), else export."
+                "description": "sms: the console's region, as the I/O port's nationalisation bits and the Game Gear's region bit give it. Left out: from the ROM header (codes 3 and 5 are japan), else export. neogeo: japan, us or europe, as the system ROM tells it to the program. Left out: us."
               },
               "fm": {
                 "type": "boolean",
@@ -615,6 +624,28 @@
               "chargen": {
                 "type": "string",
                 "description": "Commodore 64: the path of the 4 KB character ROM, instead of the font8x8 characters."
+              },
+              "dips": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255,
+                "description": "neogeo, on the MVS: the DIP switches that are on, bit 0 being switch 1. Left out: none."
+              },
+              "system": {
+                "type": "string",
+                "description": "Neo Geo: the path of the system ROM (128 KB) of the model chosen, instead of necroassembler's own."
+              },
+              "sm1": {
+                "type": "string",
+                "description": "Neo Geo MVS: the path of the board's sound program, instead of the built-in one."
+              },
+              "sfix": {
+                "type": "string",
+                "description": "Neo Geo MVS: the path of the board's fix tiles, instead of the built-in font."
+              },
+              "lo": {
+                "type": "string",
+                "description": "Neo Geo: the path of the vertical shrink table (000-lo.lo), instead of the built-in one."
               },
               "stopOnEntry": {
                 "type": "boolean",

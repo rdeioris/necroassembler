@@ -189,11 +189,10 @@ impl<M: Machine> Timeline<M> {
     /// One cycle, applying the inputs logged for it and taking a snapshot when one is due.
     fn step_with(&mut self, trace: &mut Trace) -> Option<Stop> {
         let c = self.m.cycle();
-        for k in 0..self.inputs.len() {
-            let (ic, port, v) = self.inputs[k];
-            if ic == c {
-                self.m.input(port, v);
-            }
+        // sorted by cycle: a program can have thousands (a memory card's bytes)
+        let from = self.inputs.partition_point(|i| i.0 < c);
+        for &(_, port, v) in self.inputs[from..].iter().take_while(|i| i.0 == c) {
+            self.m.input(port, v);
         }
         self.m.tick(trace);
         let stop = self.m.take_stop();

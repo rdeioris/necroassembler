@@ -53,7 +53,7 @@ use super::mapper::{Mapper, Source, CART_RAM_SIZE};
 use super::options::{Model, Options, Region};
 use super::sound::Sound;
 use super::vdp::Vdp;
-use crate::z80::{Access, Program, Table, Z80Bus};
+use crate::z80::{fetches, Access, Program, Z80Bus};
 use crate::{Component, Lane, PagedMem, Reader, Trace, Writer};
 
 /// Size of the RAM.
@@ -389,18 +389,6 @@ impl Component for System {
     }
 }
 
-/// A read in this program is an M1 opcode fetch: the next instruction's, HALT's or an NMI's idle
-/// M1, or the second M1 after a CB, DD, ED or FD prefix (DD CB and FD CB read their displacement
-/// and opcode as plain reads).
-pub fn fetches(p: Program) -> bool {
-    match p {
-        Program::Next | Program::Halted | Program::Nmi => true,
-        Program::Instr(Table::Main, op) => matches!(op, 0xCB | 0xDD | 0xED | 0xFD),
-        Program::Instr(Table::Dd | Table::Fd, op) => matches!(op, 0xDD | 0xED | 0xFD),
-        _ => false,
-    }
-}
-
 /// The system for one T-state of the Z80.
 pub struct Side<'a> {
     pub sys: &'a mut System,
@@ -550,6 +538,7 @@ impl Z80Bus for Side<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::z80::Table;
     use crate::sms::options::{Region, Video};
 
     fn opts(model: Model, fm: bool) -> Options {

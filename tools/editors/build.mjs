@@ -257,12 +257,13 @@ if (check) {
   // (machine.html stays in panel/: debug.js fills it in, with lib/views/ as its <base href>)
   mkdirSync(join(lib, "views"), { recursive: true });
   const views = ["gpu-view.js", "spu-view.js", "md-view.js", "sms-view.js", "audio.js", "pad.js", "timeline-view.js",
-    "nes-view.js", "a26-view.js", "apple2-view.js", "c64-view.js", "font8x8.js", "sound-controls.js"];
+    "nes-view.js", "a26-view.js", "apple2-view.js", "c64-view.js", "font8x8.js", "sound-controls.js",
+    "neogeo-view.js", "m68k-view.js"];
   for (const f of views) copyFileSync(join(root, "web", f), join(lib, "views", f));
   mkdirSync(join(lib, "views", "panels"), { recursive: true });
   const panels = ["psx-gpu.js", "psx-spu.js", "md-vdp.js", "z80.js", "md-sound.js", "sms-vdp.js", "sms-sound.js",
     "nes-ppu.js", "nes-apu.js", "a26-tia.js", "a26-audio.js", "apple2-video.js", "apple2-speaker.js", "keyboard.js",
-    "c64-vic.js", "c64-sid.js", "c64-cia.js"];
+    "c64-vic.js", "c64-sid.js", "c64-cia.js", "neogeo-lspc.js", "neogeo-sound.js", "neogeo-system.js"];
   for (const f of panels) copyFileSync(join(root, "web", "panels", f), join(lib, "views", "panels", f));
   // protocol.mjs (.mjs for the Node tests) is served as protocol.js: a webview's loader may not
   // give .mjs a JavaScript MIME type, which module scripts require

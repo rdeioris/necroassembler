@@ -7,7 +7,7 @@ export default {
   kind: "stop",
   title: "Status",
   multi: false,
-  modes: ["psx", "md", "amiga", "sms", "nes", "a26", "apple2", "c64"],
+  modes: ["psx", "md", "amiga", "sms", "neogeo", "nes", "a26", "apple2", "c64"],
   mount(root, ctx) {
     root.classList.add("dbg-panel");
     root.innerHTML = `<div class="dbg-stop"></div><h3>This cycle</h3><ul class="dbg-list dbg-events"></ul>`

@@ -425,7 +425,16 @@ pub struct Preprocessor<'a> {
     aliases: HashMap<String, Vec<Token>>,
     /// The `.srcline` marks of each file.
     marks: HashMap<u32, Vec<Mark>>,
+    /// The Z80's dialect and mnemonics, where the platform has `.z80 "file"`.
+    pub z80: Option<(Dialect, std::collections::HashSet<String>)>,
+    /// Inside a `.z80` file.
+    in_z80: bool,
 }
+
+/// The statements around a `.z80` file's: no source can write these names (they hold a space). The
+/// first has the `.z80` line's address argument, if any.
+pub const Z80_BEGIN: &str = "z80 begin";
+pub const Z80_END: &str = "z80 end";
 
 struct ConstLookup<'a>(&'a HashMap<String, i64>);
 
@@ -456,6 +465,8 @@ impl<'a> Preprocessor<'a> {
             incdirs: Vec::new(),
             aliases: HashMap::new(),
             marks: HashMap::new(),
+            z80: None,
+            in_z80: false,
         }
     }
 
@@ -617,6 +628,38 @@ impl<'a> Preprocessor<'a> {
         None
     }
 
+    /// `.z80 "path"`: the file's statements, read with the Z80's syntax, between the two that switch
+    /// the CPU. An `end` in the file ends the file only.
+    fn z80_file(&mut self, path: &str, address: Vec<Operand>, span: Span, from: &[Span], depth: usize, out: &mut Vec<Stmt>) {
+        let from_file = self.origin_file(span);
+        let path = self.resolve_incdir(path, from_file.as_deref());
+        let (name, data) = match self.fs.read(&path, from_file.as_deref()) {
+            Ok(f) => f,
+            Err(msg) => return self.push_error(span, from, msg),
+        };
+        let id = self.add_file(&name);
+        let (dialect, mnemonics) = self.z80.clone().expect("checked by the caller");
+        let toks = match tokenize(&String::from_utf8_lossy(&data), id, &dialect) {
+            Ok(t) => t,
+            Err(e) => return self.push_diag(e, from),
+        };
+        let main = (
+            std::mem::replace(&mut self.dialect, dialect),
+            std::mem::replace(&mut self.mnemonics, mnemonics),
+            std::mem::take(&mut self.aliases),
+        );
+        self.in_z80 = true;
+        let mk = |name: &str, args| Stmt { kind: StmtKind::Directive(name.into(), args), span, expanded_from: from.to_vec(), origin: None };
+        out.push(mk(Z80_BEGIN, address));
+        let mut inner_from = vec![span];
+        inner_from.extend_from_slice(from);
+        self.lines(&split_lines(toks), &inner_from, depth + 1, out);
+        out.push(mk(Z80_END, vec![]));
+        (self.dialect, self.mnemonics, self.aliases) = main;
+        self.in_z80 = false;
+        self.ended = false;
+    }
+
     fn lines(&mut self, lines: &[Vec<Token>], from: &[Span], depth: usize, out: &mut Vec<Stmt>) {
         let normalized: Vec<Vec<Token>>;
         let lines = if self.dialect.motorola {
@@ -771,6 +814,27 @@ impl<'a> Preprocessor<'a> {
                             Some(s) => self.incdirs.push(String::from_utf8_lossy(s).into_owned()),
                             None => self.push_error(a.span, from, "'incdir' takes directory names in quotes"),
                         }
+                    }
+                    i += 1;
+                    continue;
+                }
+                Some("z80") if self.z80.is_some() => {
+                    let mut at = 0; // past the labels, which are the code's address in the main CPU's ROM
+                    while raw.get(at + 1).is_some_and(|t| t.is_punct(":")) {
+                        at += 2;
+                    }
+                    if let Err(e) = parse_line(&raw[..at], from, self.dialect.nasm, out) {
+                        self.push_diag(e, from);
+                    }
+                    let line = self.substitute_defines(&raw[at..]);
+                    let args = split_directive_args(&line[1..]);
+                    if self.in_z80 {
+                        self.push_error(span, from, "'.z80' inside Z80 code");
+                    } else if let (1..=2, Some(path)) = (args.len(), args.first().and_then(|a| a.string())) {
+                        let path = String::from_utf8_lossy(path).into_owned();
+                        self.z80_file(&path, args[1..].to_vec(), span, from, depth, out);
+                    } else {
+                        self.push_error(span, from, "'.z80' needs one file name in quotes");
                     }
                     i += 1;
                     continue;

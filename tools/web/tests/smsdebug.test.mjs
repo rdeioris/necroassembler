@@ -71,7 +71,7 @@ test("sms wasm: lanes, spaces, the description, the Z80's disassembly from cpu",
   d.free();
   let err = "";
   try { D.describe("snes"); } catch (e) { err = String(e); }
-  assert(err.includes("psx, genesis, sms, nes"), err);
+  assert(err.includes("psx, genesis, neogeo, sms, nes"), err);
 });
 
 // ---- the pads ----

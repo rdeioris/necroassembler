@@ -14,7 +14,7 @@ impl Debuggable for Genesis {
     const EVENTS_MAX: u64 = 500_000;
     const FIND_BUDGET: u64 = crate::timeline::FIND_BUDGET;
     /// The YM2612's sample: 144 68000 clocks, about 53,267 Hz.
-    const SAMPLE_CYCLES: u64 = super::sound::ym::SAMPLE_TICKS as u64;
+    const SAMPLE_CYCLES: u64 = super::sound::SAMPLE_TICKS as u64;
     /// As the PlayStation's (see there), for a 68000 that returns through the stack. `frames`: the
     /// state paths of the instruction that retired (where a breakpoint or a step stops, as the
     /// PlayStation's WB stage), the one running and the one prefetched, top first. `scopes` keys

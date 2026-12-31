@@ -1,4 +1,4 @@
-import { test, check, assemble, assertEqual, assert, contains } from "../harness.mjs";
+import { test, check, assemble, assertEqual, assert, contains, inOrder } from "../harness.mjs";
 import { TARGETS, syntax, packWords, allTools } from "../../../web/tools/core.js";
 import { compile, evaluate } from "../../../web/tools/common/expr.js";
 import { tableValues, tableSource, TABLE_PRESETS, NOTE_FORMULAS, rangeOf } from "../../../web/tools/common/tables.js";
@@ -57,7 +57,7 @@ test("common: tables assemble on every target with the right bytes", () => {
       const src = tableSource(target, { label: "sine_tab", values, size, title: "sine" }) + "\n";
       const r = check(target, src);
       const want = size === 1 ? values.map((v) => v & 255) : Array.from(packWords(values.map((v) => v >>> 0), size, syntax(target).bigEndian));
-      assert(contains(r.bytes, want), `${target} size ${size}: table bytes`);
+      assert(contains(inOrder(target, r.bytes), want), `${target} size ${size}: table bytes`);
       assertEqual(r.symbols.SINE_TAB_LEN, 32, `${target}: length constant`);
     }
   }
@@ -67,7 +67,7 @@ test("common: decimal tables (negative values) assemble", () => {
   for (const target of Object.keys(TARGETS)) {
     const values = [-5, 3, -128, 127];
     const r = check(target, tableSource(target, { label: "d", values, size: 1, hex: false }) + "\n");
-    assert(contains(r.bytes, values.map((v) => v & 255)), `${target}: decimal bytes`);
+    assert(contains(inOrder(target, r.bytes), values.map((v) => v & 255)), `${target}: decimal bytes`);
   }
 });
 
@@ -272,7 +272,7 @@ test("common: font source assembles on every target, bytes intact", () => {
     const src = fontSource(target, glyphs, { label: "font", first: 32, mode: "rows" }) + "\n";
     const r = check(target, src);
     const A = glyphRows(glyphs[65 - 32]);
-    assert(contains(r.bytes, Array.from(A)), `${target}: 'A' rows`);
+    assert(contains(inOrder(target, r.bytes), Array.from(A)), `${target}: 'A' rows`);
     assertEqual(r.bytes.length >= 95 * 8, true, `${target}: size`);
     assertEqual(r.symbols.FONT_COUNT, 95, `${target}: count constant`);
   }

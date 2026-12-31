@@ -15,6 +15,7 @@ One document per target: the hardware, its memory maps, the register names the a
 | `gamecube` | [Nintendo GameCube / Wii](gamecube.md) | IBM PowerPC 750CL (Gekko / Broadway) |
 | `gba` | [Nintendo Game Boy Advance](gba.md) | ARM7TDMI — ARM state, ARM7TDMI — Thumb state |
 | `genesis` | [Sega Mega Drive / Genesis](genesis.md) | Motorola 68000, Zilog Z80 |
+| `neogeo` | [SNK Neo Geo (AES and MVS)](neogeo.md) | Motorola 68000, Zilog Z80 |
 | `nes` | [Nintendo Entertainment System / Famicom](nes.md) | MOS 6502 |
 | `psx` | [Sony PlayStation](psx.md) | MIPS R3000A |
 | `saturn` | [Sega Saturn](saturn.md) | Hitachi SH-2, Motorola 68000 |

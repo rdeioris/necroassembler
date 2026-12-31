@@ -13,6 +13,7 @@ pub mod json;
 pub mod m68k;
 pub mod mem;
 pub mod mos6502;
+pub mod neogeo;
 pub mod nes;
 pub mod psx;
 pub mod session;
@@ -107,6 +108,11 @@ pub trait Debuggable: Machine + Sized {
     /// `line_key` must leave them unchanged (the identity on every key it makes).
     fn listing_key(l: &session::Line, k: u32) -> u32 {
         Self::line_key(l.address.wrapping_add(k))
+    }
+    /// Whether listing line `l` is code the CPU can run, or data it can see: the line table has only
+    /// those (a Neo Geo cartridge's tiles and samples are tens of megabytes at addresses of their own).
+    fn lists(&self, _l: &session::Line) -> bool {
+        true
     }
     /// The memory spaces `memory` knows, the first being the CPU's.
     fn spaces() -> &'static [&'static str];

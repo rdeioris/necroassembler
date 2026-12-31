@@ -108,7 +108,7 @@
   .ref .hidden { display:none; }
   /* the debugger: its controls in the menu bar, its windows (web/panels/) */
   #dbgbar { display:inline-flex; flex-wrap:wrap; gap:4px; align-items:center; padding-left:8px; border-left:1px solid var(--line); }
-  #dbgbar[hidden], #dbgbioslabel[hidden], #dbgromslabel[hidden], #dbgsmsopts[hidden] { display:none; }
+  #dbgbar[hidden], #dbgbioslabel[hidden], #dbgromslabel[hidden], #dbgsmsopts[hidden], #dbgneoopts[hidden], #dbgneodips[hidden] { display:none; }
   #dbgbar button { padding:2px 8px; }
   .dbg-panel { padding:4px 10px 10px; font-size:12px; }
   .dbg-panel h3 { font-size:12px; color:var(--glow); margin:8px 0 4px; font-weight:600; }
@@ -186,6 +186,17 @@
   #dbgsound .ym-alg rect { stroke:var(--glow); stroke-width:1; fill:none; }
   #dbgsound .ym-alg rect.car { fill:#7dff4f40; }
   #dbgsound .ym-alg text { font-size:6px; fill:currentColor; text-anchor:middle; }
+  /* the Neo Geo's windows (web/panels/neogeo-lspc.js, neogeo-sound.js, neogeo-system.js) */
+  .neo-view canvas { width:100%; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
+  .neo-view [hidden] { display:none; }
+  .neo-controls { font-size:11px; } .neo-controls input[type=text] { width:5em; font:inherit; }
+  .neo-info { min-height:1.4em; }
+  .neo-sprites { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:14em; overflow:auto; font-size:11px; }
+  .neo-sprites li { cursor:pointer; } .neo-sprites li.on { color:var(--glow); } .neo-sprites li.off { color:var(--dim); }
+  .neo-lines, .neo-state { margin:4px 0 0; white-space:pre-wrap; font-size:11px; }
+  .neo-break, .neo-break select { font-size:11px; }
+  .neo-vars { border-collapse:collapse; font-size:11px; } .neo-vars td { padding:0 10px 0 0; white-space:pre; } .neo-vars .chg { color:var(--glow); }
+  .neo-sample { font-size:9px; padding:0 4px; }
   /* the NES's PPU and APU (web/panels/nes-ppu.js, nes-apu.js) */
   .nes-view canvas { width:100%; object-fit:contain; image-rendering:pixelated; background:#000; display:block; }
   .nes-oam { margin:4px 0 0; padding:0; list-style:none; white-space:pre; max-height:8em; overflow:auto; }
@@ -308,7 +319,7 @@
   <select id="language" aria-label="Language" title="Write the program in assembly or in Ghoul, a small language that compiles to it" hidden><option value="asm">Assembly</option><option value="ghoul">Ghoul</option></select>
   <select id="example" aria-label="Examples" title="Load an example program: one for each feature of every platform"><option value="">Examples…</option></select>
   <button id="run" class="primary" disabled>Assemble</button>
-  <button id="debug" disabled title="Run the program in the cycle-level debugger (PlayStation, Mega Drive, Amiga, Master System, Game Gear, NES, Atari 2600, Apple II and C64)">Debug</button>
+  <button id="debug" disabled title="Run the program in the cycle-level debugger (PlayStation, Mega Drive, Amiga, Master System, Game Gear, Neo Geo, NES, Atari 2600, Apple II and C64)">Debug</button>
   <button id="download" disabled>Download</button>
   <button id="tools" disabled>Tools ▾</button>
   <button id="reference" title="Instructions, cycle counts, memory maps and registers of the current target. In the editor, Ctrl+click a word or press F1 to look it up.">Reference</button>
@@ -325,6 +336,11 @@
       <select id="dbgvideo" aria-label="Video"><option value="ntsc">NTSC</option><option value="pal">PAL</option></select>
       <select id="dbgregion" aria-label="Region"><option value="export">export</option><option value="japan">Japan</option></select>
       <label class="t-check" title="The YM2413 FM sound unit (built into the Japanese Master System)"><input type="checkbox" id="dbgfm"> FM</label>
+    </span>
+    <span id="dbgneoopts" hidden title="The machine the program runs on; a change restarts it">
+      <select id="dbgneomodel" aria-label="Model"><option value="aes">AES (home)</option><option value="mvs">MVS (arcade)</option></select>
+      <select id="dbgneoregion" aria-label="Region"><option value="us">US</option><option value="japan">Japan</option><option value="europe">Europe</option></select>
+      <span id="dbgneodips" hidden aria-label="DIP switches"></span>
     </span>
     <span id="dbgpos" class="t-dim"></span>
     <button id="dbgclose" title="Stop debugging">Close</button>

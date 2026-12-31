@@ -82,12 +82,27 @@ export function parseHunks(bytes) {
   } catch { return null; }
 }
 
+/** A .neo file's header, and its ROMs in the file's order. */
+const NEO_HEADER = 4096, NEO_ROMS = ["P ROM", "S ROM", "M ROM", "V ROM", "V2 ROM", "C ROM"];
+
+/** The ROMs of a Neo Geo .neo file: [{ name, from, to }], file offsets. */
+export function neoRoms(bytes) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let from = NEO_HEADER;
+  return NEO_ROMS.map((name, i) => {
+    const to = from + dv.getUint32(4 + i * 4, true), rom = { name, from, to };
+    from = to;
+    return rom;
+  });
+}
+
 const SECTION_RE = /^\s*(?:[A-Za-z_.@][\w.@]*:?\s+)?(?:\.?section\s+([^,\s]+)|(code|data|bss)(?:_[cf])?)\b/i;
 
 /**
  * Builds the map.
  *   result: an ok assembler result; sources: { "main.s": text, ...included text files }
- *   target: the target name (the amiga target's hunks have their own offsets and addresses)
+ *   target: the target name (the amiga target's hunks and the neogeo target's ROMs have their own
+ *   offsets and addresses)
  * Returns { size, entries, segments, gaps, padding, labels, totals, spaces }.
  */
 export function memoryMap(result, sources = {}, target = "") {
@@ -118,6 +133,16 @@ export function memoryMap(result, sources = {}, target = "") {
       e.foff = hunks[e.space]?.data >= 0 ? e.offset : -1;
     }
     spaces = hunks.map((h, i) => ({ name: `hunk ${i} (${h.type}${names[i] ? ", " + names[i] : ""})`, type: h.type }));
+  }
+
+  // a Neo Geo cartridge: each ROM has its own addresses; the listing's offsets count from the P ROM's start
+  if (target === "neogeo") {
+    const roms = neoRoms(result.bytes);
+    for (const e of all) {
+      e.foff = e.offset + NEO_HEADER;
+      e.space = Math.max(0, roms.findIndex((r) => e.foff >= r.from && e.foff < r.to));
+    }
+    spaces = roms.map(({ name }) => ({ name, type: "rom" }));
   }
 
   // entries that emitted bytes, with what kind they are
@@ -189,14 +214,18 @@ export function memoryMap(result, sources = {}, target = "") {
   // labels: symbols that are not constants and lie inside a segment
   const constants = constantNames(Object.values(sources).filter((t) => typeof t === "string"));
   const spaceOfLabel = (name) => {
-    if (!hunks) return 0;
-    const lines = linesOf["main.s"] || [];
+    if (!spaces) return 0;
     const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const re = new RegExp(`^(${esc}\\b:?|\\s+${esc}:)`);
-    const at = lines.findIndex((l) => re.test(l));
-    if (at < 0) return 0;
-    const e = all.find((x) => x.file === "main.s" && x.line >= at + 1);
-    return e ? e.space : all.length ? all[all.length - 1].space : 0;
+    // the main source's first, then the files it reads: a Neo Geo's Z80 program is in one of its own
+    for (const file of ["main.s", ...Object.keys(linesOf).filter((f) => f !== "main.s")]) {
+      const at = (linesOf[file] || []).findIndex((l) => re.test(l));
+      if (at < 0) continue;
+      const e = all.find((x) => x.file === file && x.line >= at + 1) ?? all.findLast((x) => x.file === file);
+      if (e) return e.space;
+      if (file === "main.s") return all.length ? all[all.length - 1].space : 0;
+    }
+    return 0;
   };
   const labels = [];
   for (const [name, address] of Object.entries(result.symbols)) {

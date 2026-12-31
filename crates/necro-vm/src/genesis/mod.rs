@@ -141,7 +141,7 @@ impl Machine for Genesis {
     /// A sample ends every 144 ticks from power-on: the YM2612's prescaler and slot are never
     /// reset.
     fn samples_before(&self, cycle: u64) -> usize {
-        (cycle / sound::ym::SAMPLE_TICKS as u64) as usize
+        (cycle / sound::SAMPLE_TICKS as u64) as usize
     }
 
     fn halted(&self) -> Option<String> {

@@ -6,6 +6,7 @@
 //! assert_eq!(out.bytes, [0xA9, 0x11, 0x8D, 0x11, 0x11]);
 //! ```
 
+pub mod adpcm;
 pub mod asm;
 pub mod cpu;
 pub mod diag;

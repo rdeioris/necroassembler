@@ -16,7 +16,7 @@ export const CPUS = {
   spc700: { title: "SPC700", targets: ["spc700"], comment: ";", dollarHex: true, percentBin: true, atOctal: true, atWord: true, registers: "a|x|y|ya|sp|psw|c" },
   z80: { title: "Z80", targets: ["z80", "sms"], comment: ";", dollarHex: true, percentBin: true, suffixes: true, quoteSuffix: true, registers: "af'|af|bc|de|hl|sp|ixh|ixl|iyh|iyl|ix|iy|a|b|c|d|e|h|l|i|r" },
   lr35902: { title: "Game Boy (LR35902)", targets: ["lr35902", "gameboy"], comment: ";", dollarHex: true, percentBin: true, suffixes: true, registers: "af|bc|de|hl|sp|a|b|c|d|e|h|l" },
-  "68000": { title: "68000", targets: ["68000", "genesis", "amiga"], comment: ";", dollarHex: true, percentBin: true, motorola: true, registers: "(?:d[0-7]|a[0-7]|sp)(?:\\.[wl])?|pc|sr|ccr|usp" },
+  "68000": { title: "68000", targets: ["68000", "genesis", "neogeo", "amiga"], comment: ";", dollarHex: true, percentBin: true, motorola: true, registers: "(?:d[0-7]|a[0-7]|sp)(?:\\.[wl])?|pc|sr|ccr|usp" },
   arm: { title: "ARM / Thumb", targets: ["arm", "thumb", "gba"], comment: "@", dollarHex: true, percentBin: true, numericLabels: true, registers: "r1[0-5]|r[0-9]|sp|lr|pc|ip|fp|sb|sl|cpsr(?:_[a-z]+)?|spsr(?:_[a-z]+)?" },
   mips: { title: "MIPS", targets: ["mips", "psx"], comment: "#", dollarHex: true, percentBin: true, gnuSeparator: true, numericLabels: true, registers: "\\$(?:zero|at|v[01]|a[0-3]|t[0-9]|s[0-8]|k[01]|gp|sp|fp|ra|f[0-9]{1,2}|[0-9]{1,2})" },
   ppc: { title: "PowerPC", targets: ["ppc", "gamecube"], comment: "#", dollarHex: true, percentBin: true, gnuSeparator: true, numericLabels: true, registers: "r3[01]|r[12]?[0-9]|f3[01]|f[12]?[0-9]|cr[0-7]|gqr[0-7]|lr|ctr|xer|msr|rtoc" },
