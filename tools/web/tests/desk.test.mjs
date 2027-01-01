@@ -733,7 +733,7 @@ test("desk: on a small screen every tab is in one strip and one panel fills the 
   assertEqual(d.dump().compact, "timeline", "it is the compact one");
   dragTab(t, strip.strip.children[3], 300, d.area("left").strip);
   assertEqual(kindsIn(d).bottom, ["timeline", "memory"], "no dragging");
-  button(strip.strip.children[3], "tab-detach").fire("click");
+  button(strip.strip.children[3], "tab-detach").fire("click", { clientX: 340 });
   assertEqual(t.popups.length, 0, "nothing detaches");
   assert(t.toasts.some((x) => /small screens/.test(x)), "a toast says so");
   d.open("reference");
@@ -1262,14 +1262,41 @@ test("desk: double-clicking a tab floats it; its buttons and slow clicks don't",
   tabEl(d, "center", "output").fire("click", { timeStamp: 2600 });
   assertEqual(d.dump().floating, ["memory"], "too slow: two selections");
   tabEl(d, "center", "reference").fire("click", { timeStamp: 3000 });
-  button(tabEl(d, "center", "reference"), "tab-detach").fire("click", { timeStamp: 3100 });
-  button(tabEl(d, "center", "reference"), "tab-detach").fire("click", { timeStamp: 3200 });
+  button(tabEl(d, "center", "reference"), "tab-detach").fire("click", { timeStamp: 3100, clientX: 40 });
+  button(tabEl(d, "center", "reference"), "tab-detach").fire("click", { timeStamp: 3200, clientX: 40 });
   assertEqual(d.dump().floating, ["memory"], "a double-click on a button floats nothing");
   tabEl(d, "center", "reference").fire("click", { timeStamp: 3300 });
   assertEqual(d.dump().floating, ["memory"], "nor does a click on the tab after one on its button");
   tabEl(d, "center", "output").fire("click", { timeStamp: 4000 });
   tabEl(d, "center", "reference").fire("click", { timeStamp: 4100 });
   assertEqual(d.dump().floating, ["memory"], "nor clicks on two tabs");
+});
+
+test("desk: the second click of a double-click floats the tab when a button has moved under the pointer", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory", "reference"] }));
+  const d = started(t), before = t.popups.length, at = { clientX: 300, clientY: 10 };
+  for (const [kind, cls] of [["memory", "tab-detach"], ["reference", "tab-close"]]) {
+    tabEl(d, "center", kind).fire("click", { timeStamp: (clock += 10000), ...at });
+    button(tabEl(d, "center", kind), cls).fire("click", { timeStamp: (clock += 150), ...at, clientX: 301 });
+  }
+  assertEqual(d.dump().floating, ["memory", "reference"], "both float: neither is detached nor closed");
+  tabEl(d, "center", "output").fire("click", { timeStamp: (clock += 10000), ...at, detail: 1 });
+  button(tabEl(d, "center", "output"), "tab-detach").fire("click", { timeStamp: (clock += 480), ...at, detail: 2 });
+  assertEqual(d.dump().floating, ["memory", "reference", "output"], "a slower one floats too, when the system counts it as a double-click");
+  assertEqual(t.popups.length, before, "no browser window opens");
+});
+
+test("desk: a button reached by moving the pointer, or later, does its own job right after a click on the tab", () => {
+  const t = fakePage();
+  store(t, "edit", layoutOf({ left: ["editor"], center: ["output", "memory", "reference"] }));
+  const d = started(t);
+  tabEl(d, "center", "memory").fire("click", { timeStamp: (clock += 10000), clientX: 300, clientY: 10 });
+  button(tabEl(d, "center", "memory"), "tab-close").fire("click", { timeStamp: (clock += 150), clientX: 340, clientY: 10 });
+  tabEl(d, "center", "reference").fire("click", { timeStamp: (clock += 10000), clientX: 300, clientY: 10 });
+  button(tabEl(d, "center", "reference"), "tab-close").fire("click", { timeStamp: (clock += 600), clientX: 300, clientY: 10 });
+  assertEqual(d.dump().floating, [], "nothing floats");
+  assertEqual(kindsIn(d).center, ["output"], "both are closed");
 });
 
 test("desk: a tab dropped over an area's body floats with its title bar under the pointer, clamped", () => {

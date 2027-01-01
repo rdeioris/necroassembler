@@ -35,7 +35,12 @@ export function createArea(doc, name, cb) {
   let draggable = true;
   // the last click on a tab: a second one on the same tab soon after floats it. Every redraw
   // replaces the tab elements (the first click redraws the strip), so this is kept by tab id
-  let lastClick = null;
+  let lastClick = null; // { id, at, x, y, pending }
+
+  const timeOf = (e) => (typeof e.timeStamp === "number" ? e.timeStamp : Date.now());
+  /** Whether a click is the second of a double-click on the tab: the browser counts it as one (at
+   *  the system's double-click speed), or it comes soon enough. */
+  const second = (e, id) => lastClick?.id === id && (e.detail >= 2 || timeOf(e) - lastClick.at < DOUBLE_CLICK);
 
   function tabElement(t) {
     const tab = doc.createElement("div");
@@ -52,24 +57,23 @@ export function createArea(doc, name, cb) {
     title.textContent = (t.detached || t.pending ? "⧉ " : "") + t.title;
     tab.append(title);
     if (t.selected) {
-      if (draggable) tab.append(button("tab-float", "⇱", "Float it over the desktop (or double-click the tab)", () => cb.float(t.id)));
+      if (draggable) tab.append(button(t.id, "tab-float", "⇱", "Float it over the desktop (or double-click the tab)", () => cb.float(t.id)));
       if (!t.detached) {
-        const detach = button("tab-detach", "⧉", "Detach into its own browser window", () => cb.detach(t.id));
+        const detach = button(t.id, "tab-detach", "⧉", "Detach into its own browser window", () => cb.detach(t.id));
         tab.append(detach);
       }
-      if (t.closable) tab.append(button("tab-close", "×", "Close", () => cb.close(t.id)));
+      if (t.closable) tab.append(button(t.id, "tab-close", "×", "Close", () => cb.close(t.id)));
     }
     tab.addEventListener("click", (e) => {
       if (suppressClick) { suppressClick = false; return; }
       if (e.button !== 0 && e.button !== undefined) return;
-      const now = typeof e.timeStamp === "number" ? e.timeStamp : Date.now();
-      if (lastClick?.id === t.id && now - lastClick.at < DOUBLE_CLICK) {
+      // a click on a dashed tab detaches it: it isn't the first half of a double-click
+      if (second(e, t.id) && !lastClick.pending) {
         lastClick = null;
         cb.float(t.id);
         return;
       }
-      // a click on a dashed tab detaches it: it isn't the first half of a double-click
-      lastClick = t.pending ? null : { id: t.id, at: now };
+      lastClick = { id: t.id, at: timeOf(e), x: e.clientX, y: e.clientY, pending: !!t.pending };
       cb.select(t.id);
     });
     // a middle-click closes a tab that can be closed (and doesn't start the browser's autoscroll)
@@ -82,14 +86,22 @@ export function createArea(doc, name, cb) {
     return tab;
   }
 
-  function button(cls, text, title, fn) {
+  function button(id, cls, text, title, fn) {
     const b = doc.createElement("button");
     b.className = "tab-btn " + cls;
     b.textContent = text;
     b.title = title;
     b.addEventListener("pointerdown", (e) => e.stopPropagation());
-    // a button's click is no tab click: it doesn't make a double-click with one
-    b.addEventListener("click", (e) => { e.stopPropagation(); lastClick = null; fn(); });
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      // selecting a tab shows its buttons and takes the old one's away, which can put a button under
+      // a pointer that hasn't moved: that click is the tab's double-click. Any other click on a
+      // button is its own, and doesn't make a double-click with one on the tab
+      const first = second(e, id) && Math.hypot(e.clientX - lastClick.x, e.clientY - lastClick.y) <= DRAG_START ? lastClick : null;
+      lastClick = null;
+      if (!first) fn();
+      else if (!first.pending) cb.float(id);
+    });
     return b;
   }
 
