@@ -1,7 +1,6 @@
 # Ghoul on the PlayStation and the Super Nintendo — design
 
-Date: 2026-12-31. Status: draft. The [questions](#questions) at the end are open; the text follows the
-recommended answer to each.
+Date: 2026-12-31. Status: approved by the user on 2027-01-01, with the [decisions](#decisions) at the end.
 
 This adds two targets to Ghoul: `psx` (MIPS R3000A) and `snes` (65816). The language stays as
 [its spec](2026-12-30-ghoul-language-design.md) describes, with `$` and `0x` as two spellings of one number. This
@@ -489,19 +488,14 @@ The PlayStation's also stops at a breakpoint. The SNES's checks that errors and 
 
 Each step ends with its tests passing. The PlayStation is finished before the SNES starts.
 
-## Questions
+## Decisions
 
-1. **How is SNES output tested?** Nothing in the repository runs a 65816.
-   - *a (recommended)*: add only the CPU to `necro-vm`, for tests, and use MAME for whole programs.
-   - *b*: MAME only. Nothing is added to `necro-vm`, but the thorough tests then need Docker and don't run in `cargo test`.
-   - *c*: a whole emulated Super Nintendo with its debugger. That is a project of its own, like the Mega Drive's.
-2. **How wide is a pointer on the SNES?**
-   - *a (recommended)*: 16 bits, with `*far T` for what is outside bank 0. The source shows where the slower, larger pointers are.
-   - *b*: 24 bits everywhere. One kind of pointer and no new word, but every pointer costs more, even to a variable next door.
-   - *c*: 16 bits only. Nothing new, but data in other banks can only be named or sent by DMA, never passed to a function.
-3. **Who installs the PlayStation's handler?**
-   - *a (recommended)*: the program writes the jump at `$80000080`, as in `hook`. It is the rule for vectors in RAM on the C64 and Amiga.
-   - *b*: the compiler does it before `main`. The source is shorter, but the compiler takes the machine from the BIOS unasked.
-4. **Are these additions by the compiler all right?** The spec lists what the compiler adds, and these are new:
+1. **Testing SNES output**: only the 65816 CPU is added to `necro-vm`, for tests, and whole programs run in MAME. A whole
+   emulated Super Nintendo with its debugger would be a project of its own, like the Mega Drive's.
+2. **Pointers on the SNES**: 16 bits, with `*far T` for what is outside bank 0. The source shows where the slower, larger pointers
+   are.
+3. **The PlayStation's handler**: the program writes the jump at `$80000080`, as in `hook`. It is the rule for vectors in RAM on the
+   C64 and Amiga, and the compiler never takes the machine from the BIOS unasked.
+4. **What the compiler adds**, besides what the language's spec lists:
    - PlayStation: `$gp` set through the EXE's header; every handler steps over an interrupted GTE command.
    - SNES: `CLC`, `XCE`, `REP #$38` at the start; every handler sets the widths, and saves the data bank and sets it to 0.
