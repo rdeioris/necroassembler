@@ -139,7 +139,7 @@ fn types() {
         ("if s == s { }", "4: '==' does not work on P"),
         ("let b = g as bool", "9: a number becomes a bool by comparing it: '!= 0'"),
         ("g = s as u8", "5: can't convert P to u8"),
-        ("g = \"a\"", "5: text can only be a file's name or a cartridge field"),
+        ("g = \"a\"", "5: text goes in an array of u8, as in [\"HELLO\", 0], in a file's name or in a cartridge field"),
         ("g = asm { }", "5: an asm block can only be the whole value of a constant"),
     ]);
 }
@@ -192,6 +192,13 @@ fn arrays_and_structs() {
         ("l = [1, 2, 3, 256]", "15: 256 does not fit in u8, which holds 0 to 255"),
         ("let z = [1, 2]", "9: an array value needs a type to be known from where it goes"),
         ("g = [1]", "5: expected u8, found an array"),
+        ("l = [\"GO!\"]", "5: [u8; 4] needs 4 values, not 3"),
+        ("l = [\"GO\u{e8}!\"]", "6: '\u{e8}' is not an ASCII character"),
+        ("let z: [u16; 1] = [\"A\"]", "20: text goes in an array of u8, as in [\"HELLO\", 0], in a file's name or in a cartridge field"),
+        ("let z: [u8; ]", "8: an array's length is only counted in a value between '[' and ']'"),
+        ("let z: [u8; ] = l", "8: an array's length is only counted in a value between '[' and ']'"),
+        ("let z: [u8; ] = []", "8: an array has at least one value"),
+        ("let z: [[u8; ]; 1] = [[1]]", "9: this array needs its length: only the value of a declaration can give it"),
         ("s = P { x: 1 }", "5: this P has no value for 'y'"),
         ("s = P { x: 1, x: 2, y: 1 }", "15: 'x' is given twice"),
         ("s = P { x: 1, y: 2, z: 3 }", "21: P has no field 'z'"),
@@ -202,6 +209,12 @@ fn arrays_and_structs() {
         ("struct A { a: u8, a: u8 }", "1:19: struct 'A' has two fields named 'a'"),
         ("struct A { }", "1:8: struct 'A' has no fields"),
         ("let a: [u8; 0]", "1:13: an array's length is a number from 1 up"),
+        ("let a: [u8; ]", "1:8: an array's length is only counted in a value between '[' and ']'"),
+        (
+            "const A: [u8; ] = asm { .db 1 }",
+            "1:10: only the assembler knows how long an asm block is: give the array's length",
+        ),
+        ("struct S { x: [u8; ] }", "1:15: this array needs its length: only the value of a declaration can give it"),
         ("struct S { x: u8 }\nfn f(s: S) { }", "2:9: a parameter can't be S: pass a pointer, '*S'"),
         ("fn f() -> [u8; 2] { while true { } }", "1:11: a function can't return [u8; 2]: pass it a pointer to fill"),
     ]);
@@ -218,6 +231,23 @@ fn layouts() {
     // on the 68000: a, pad, b.l, c, d[3], e.l
     assert_eq!(numbers(&ok("genesis", source)), [14, 30, 2, 10, 2]);
     assert_eq!(numbers(&ok("nes", source)), [11, 23, 2, 9, 1]);
+}
+
+#[test]
+fn text_and_counted_lengths() {
+    let p = ok(
+        "genesis",
+        "const GO: [u8; ] = [\"GO!\", 0]\nconst W: [u16; ] = [1, 2, 3]\nconst N: [u8; ] = [3, \"A\\n\", sizeof(GO), sizeof(W), sizeof(v)]\n\
+         let v: [u8; ] = [\"HI\"]\nconst R: [[u8; 3]; ] = [[\"ONE\"], [\"TWO\"]]",
+    );
+    let list = |v: &[i64]| Value::List(v.iter().map(|n| Value::Num(*n)).collect());
+    assert_eq!(p.data[0].value, list(&[71, 79, 33, 0]));
+    assert_eq!(p.data[1].value, list(&[1, 2, 3]));
+    assert_eq!(p.data[2].value, list(&[3, 65, 10, 4, 6, 2]));
+    assert_eq!(p.vars[0].value, Some(list(&[72, 73])));
+    assert_eq!(p.data[3].value, Value::List(vec![list(&[79, 78, 69]), list(&[84, 87, 79])]));
+    // in a function too
+    ok("nes", "fn start() { let t: [u8; ] = [\"AB\", 0]\n let n: u8 = sizeof(t)\n t[0] = n\n while true { } }");
 }
 
 #[test]

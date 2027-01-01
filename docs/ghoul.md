@@ -98,7 +98,7 @@ use "level.ghoul"
 | `*T` | a pointer to a `T` |
 | `*far T` | one that reaches every bank of the [Super Nintendo](#super-nintendo) |
 | `addr` | an address, with no type behind it |
-| `[T; N]` | an array of `N` values |
+| `[T; N]` | an array of `N` values: `[T; ]` [counts them](#text-and-tables) |
 | a struct's name | a [struct](#structs-arrays-and-pointers) |
 
 `$3F` and `0x3F` are the same number, as in assembly. The type says what a number is, and `*` where memory is
@@ -127,7 +127,8 @@ fn start() {
 ```
 
 A pointer or an `addr` takes 16 bits on the 6502 and the 65816, and 32 on the others. Values of several bytes are stored in the
-CPU's own order. `sizeof(T)` and `offsetof(T, field)` are worked out by the compiler.
+CPU's own order. `sizeof(T)` and `offsetof(T, field)` are worked out by the compiler, and `sizeof`
+takes the name of an array or a variable too.
 
 A statement ends at the end of its line, unless a bracket is open or the line ends in an operator. Comments are
 `//` and `/* */`.
@@ -159,6 +160,24 @@ where it is used.
 
 Initial values and constants are numbers, addresses such as `&ball`, other constants, operators, and array and
 struct values, or an [`asm` block](#data-from-files). A call runs on the machine, so it can't be one.
+
+### Text and tables
+
+Text between quotes goes in an array of `u8`, where it stands for its characters, one ASCII byte each. Numbers can
+come before and after it:
+
+```ghoul nes
+const TITLE: [u8; ] = ["PRESS START", 0]
+const LINES: [u8; ] = [
+    3, "GAME OVER", 0,
+    5, "TRY AGAIN", 0
+]
+const SPEEDS: [i8; ] = [1, 2, 4]
+```
+
+Nothing is added to the text: a zero at its end is there because the program writes it. With `[T; ]` the array is as
+long as its value, which has to be written there between `[` and `]`. `sizeof(TITLE)` is then its size in bytes, 12
+here.
 
 ## Expressions
 
@@ -431,9 +450,7 @@ const tiles: [u8; 8192] in chr = asm { .tiles "font.png" }
 const level: [u8; 960] = asm { .incbin "level.bin" }
 ```
 
-```ghoul apple2
-const title: [u8; 6] = asm { .db "GHOUL", 0 }
-```
+Their length can't be left out, as only the assembler knows it. [Text](#text-and-tables) needs no block.
 
 ## Interrupts
 

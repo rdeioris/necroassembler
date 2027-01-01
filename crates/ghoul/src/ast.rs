@@ -111,7 +111,8 @@ pub enum TypeKind {
     Ptr(Box<Type>),
     /// `*far T`.
     Far(Box<Type>),
-    Array(Box<Type>, Box<Expr>),
+    /// `[T; n]`, or `[T; ]`, whose length is its value's.
+    Array(Box<Type>, Option<Box<Expr>>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

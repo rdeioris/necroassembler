@@ -34,24 +34,24 @@ const MATCH_SONG: u8 = 0x11
 const QUIET: u8 = 0x12
 const FASTER: u8 = 0x13
 
-const START_TEXT: [u8; 12] = asm { dc.b "PRESS START",0 }
-const COIN_TEXT: [u8; 12] = asm { dc.b "INSERT COIN",0 }
-const CREDIT_TEXT: [u8; 8] = asm { dc.b "CREDIT ",0 }
-const ROUND_TEXT: [u8; 7] = asm { dc.b "ROUND ",0 }
-const GO_TEXT: [u8; 4] = asm { dc.b "GO!",0 }
-const HURRY_TEXT: [u8; 7] = asm { dc.b "HURRY!",0 }
-const DRAW_TEXT: [u8; 6] = asm { dc.b "DRAW!",0 }
-const DEMO_TEXT: [u8; 5] = asm { dc.b "DEMO",0 }
-const OVER_TEXT: [u8; 10] = asm { dc.b "GAME OVER",0 }
-const NEXT_TEXT: [u8; 11] = asm { dc.b "NEXT MATCH",0 }
-const BLANK_TEXT: [u8; 15] = asm { dc.b "              ",0 }
+const START_TEXT: [u8; ] = ["PRESS START", 0]
+const COIN_TEXT: [u8; ] = ["INSERT COIN", 0]
+const CREDIT_TEXT: [u8; ] = ["CREDIT ", 0]
+const ROUND_TEXT: [u8; ] = ["ROUND ", 0]
+const GO_TEXT: [u8; ] = ["GO!", 0]
+const HURRY_TEXT: [u8; ] = ["HURRY!", 0]
+const DRAW_TEXT: [u8; ] = ["DRAW!", 0]
+const DEMO_TEXT: [u8; ] = ["DEMO", 0]
+const OVER_TEXT: [u8; ] = ["GAME OVER", 0]
+const NEXT_TEXT: [u8; ] = ["NEXT MATCH", 0]
+const BLANK_TEXT: [u8; ] = ["              ", 0]
 // Who won, 16 bytes each
-const win_texts: [u8; 64] = asm {
-    dc.b "PLAYER WINS!",0,0,0,0
-    dc.b "VIPER WINS!",0,0,0,0,0
-    dc.b "TANK WINS!",0,0,0,0,0,0
-    dc.b "NOVA WINS!",0,0,0,0,0,0
-}
+const win_texts: [u8; ] = [
+    "PLAYER WINS!", 0, 0, 0, 0,
+    "VIPER WINS!", 0, 0, 0, 0, 0,
+    "TANK WINS!", 0, 0, 0, 0, 0, 0,
+    "NOVA WINS!", 0, 0, 0, 0, 0, 0,
+]
 
 let frames: u16
 let pressed: [u8; 2]                    // the buttons pressed since the game last looked

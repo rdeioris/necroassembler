@@ -204,6 +204,14 @@ pub fn check(
     Err((c.errors, c.files))
 }
 
+/// How many of an array's items a value between its brackets gives: text has one for each character.
+fn items_in(value: &ast::Expr, item: &Ty) -> usize {
+    match &value.kind {
+        ast::ExprKind::Str(s) if *item == Ty::U8 => s.chars().count(),
+        _ => 1,
+    }
+}
+
 impl<'a> Checker<'a> {
     fn report(&mut self, e: Diagnostic) {
         if !e.message.is_empty() {
@@ -239,6 +247,25 @@ impl<'a> Checker<'a> {
 
     // --- types ----------------------------------------------------------------------------------
 
+    /// The type of a declaration, which may leave an array's length to be counted in its value.
+    fn declared_type(&mut self, t: &ast::Type, value: Option<&ast::Expr>) -> Result<Ty> {
+        let ast::TypeKind::Array(item, None) = &t.kind else { return self.ty(t) };
+        let item = self.ty(item)?;
+        let Some(ast::Expr { kind: ast::ExprKind::Array(values), .. }) = value else {
+            return match value {
+                Some(ast::Expr { kind: ast::ExprKind::Asm(_), .. }) => {
+                    err(t.span, "only the assembler knows how long an asm block is: give the array's length")
+                }
+                _ => err(t.span, "an array's length is only counted in a value between '[' and ']'"),
+            };
+        };
+        let count: usize = values.iter().map(|v| items_in(v, &item)).sum();
+        if count == 0 {
+            return err(t.span, "an array has at least one value");
+        }
+        Ok(Ty::Array(Box::new(item), count as u32))
+    }
+
     fn ty(&mut self, t: &ast::Type) -> Result<Ty> {
         Ok(match &t.kind {
             ast::TypeKind::Ptr(to) => Ty::Ptr(Box::new(self.ty(to)?)),
@@ -250,6 +277,9 @@ impl<'a> Checker<'a> {
             }
             ast::TypeKind::Array(item, n) => {
                 let item = self.ty(item)?;
+                let Some(n) = n else {
+                    return err(t.span, "this array needs its length: only the value of a declaration can give it");
+                };
                 let v = self.value(n, None)?;
                 let Value::Num(count) = self.constant_value(&v.e)? else {
                     return err(n.span, "an array's length is a number");
@@ -386,7 +416,7 @@ impl<'a> Checker<'a> {
 
     fn work_out(&mut self, item: &ast::Const) -> Result<Constant> {
         let name = &item.name;
-        let ty = item.ty.as_ref().map(|t| self.ty(t)).transpose()?;
+        let ty = item.ty.as_ref().map(|t| self.declared_type(t, Some(&item.value))).transpose()?;
         let (value, ty) = if let ast::ExprKind::Asm(text) = &item.value.kind {
             match ty {
                 Some(ty) if !ty.is_scalar() => (Value::Asm(self.asm_block(text)?), ty),
@@ -520,7 +550,7 @@ impl<'a> Checker<'a> {
         }
         let body = self.body.take();
         let ty = match (&item.ty, &item.value) {
-            (Some(ty), _) => self.ty(ty),
+            (Some(ty), value) => self.declared_type(ty, value.as_ref()),
             (None, Some(value)) => self.value(value, None).and_then(|v| self.settled(v, &item.name)).map(|e| e.ty),
             (None, None) => Err(silent()),
         };

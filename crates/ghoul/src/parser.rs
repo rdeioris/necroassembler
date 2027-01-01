@@ -395,9 +395,9 @@ impl Parser {
             if !self.eat(";") {
                 return self.expected("';' and the array's length");
             }
-            let len = self.expr()?;
+            let len = if self.is("]") { None } else { Some(Box::new(self.expr()?)) };
             self.need("]")?;
-            TypeKind::Array(Box::new(item), Box::new(len))
+            TypeKind::Array(Box::new(item), len)
         } else {
             TypeKind::Name(self.name("a type")?.text)
         };
@@ -749,7 +749,7 @@ mod tests {
             TypeKind::Name(n) => n.clone(),
             TypeKind::Ptr(t) => format!("*{}", ty(t)),
             TypeKind::Far(t) => format!("*far {}", ty(t)),
-            TypeKind::Array(t, n) => format!("[{}; {}]", ty(t), dump(n)),
+            TypeKind::Array(t, n) => format!("[{}; {}]", ty(t), n.as_ref().map_or(String::new(), |n| dump(n))),
         }
     }
 

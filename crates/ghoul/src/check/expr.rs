@@ -48,6 +48,12 @@ impl Checker<'_> {
         }
     }
 
+    /// True for a variable or a constant, which `sizeof` takes as it does a type.
+    fn names_a_value(&self, name: &str) -> bool {
+        self.body.as_ref().is_some_and(|b| b.scope.iter().any(|(n, _)| n == name))
+            || matches!(self.names.get(name), Some((Global::Var(_) | Global::Const(_), _)))
+    }
+
     /// A bare number that must stay within what the arithmetic on them can hold.
     fn number(&self, n: i128, mask: bool, span: Span) -> Result<Val> {
         match i64::try_from(n) {
@@ -64,7 +70,7 @@ impl Checker<'_> {
         Ok(match &e.kind {
             Ast::Num(n) => self.number(*n as i128, false, span)?,
             Ast::Bool(b) => typed(num(*b as i64, Ty::Bool, span)),
-            Ast::Str(_) => return err(span, "text can only be a file's name or a cartridge field"),
+            Ast::Str(_) => return err(span, "text goes in an array of u8, as in [\"HELLO\", 0], in a file's name or in a cartridge field"),
             Ast::Asm(_) => return err(span, "an asm block can only be the whole value of a constant"),
             Ast::Name(n) => match self.lookup(n, span)? {
                 Named::Register(_, r) => {
@@ -123,19 +129,34 @@ impl Checker<'_> {
                         None => err(span, "an array value needs a type to be known from where it goes"),
                     };
                 };
-                if items.len() != *n as usize {
-                    return err(span, format!("{} needs {n} values, not {}", self.show(want.unwrap()), items.len()));
+                let count: usize = items.iter().map(|e| super::items_in(e, item)).sum();
+                if count != *n as usize {
+                    return err(span, format!("{} needs {n} values, not {count}", self.show(want.unwrap())));
                 }
                 let mut list = Vec::new();
-                for (i, e) in items.iter().enumerate() {
+                for e in items {
+                    if let (Ast::Str(text), true) = (&e.kind, **item == Ty::U8) {
+                        if let Some(c) = text.chars().find(|c| !c.is_ascii()) {
+                            return err(e.span, format!("'{c}' is not an ASCII character"));
+                        }
+                        for c in text.bytes() {
+                            list.push((list.len() as u32, num(c as i64, Ty::U8, e.span)));
+                        }
+                        continue;
+                    }
                     self.declared = declared;
-                    list.push((i as u32, self.expect(e, item)?));
+                    list.push((list.len() as u32, self.expect(e, item)?));
                 }
                 typed(Expr { kind: ExprKind::List(list), ty: want.unwrap().clone(), span })
             }
             Ast::Struct(name, fields) => self.struct_value(name, fields, declared, span)?,
             Ast::SizeOf(ty) => {
-                let ty = self.ty(ty)?;
+                let ty = match &ty.kind {
+                    ast::TypeKind::Name(n) if self.names_a_value(n) => {
+                        self.place_of(&ast::Expr { kind: Ast::Name(n.clone()), span: ty.span })?.ty
+                    }
+                    _ => self.ty(ty)?,
+                };
                 let size = self.size(&ty)?;
                 self.number(size as i128, false, span)?
             }

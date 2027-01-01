@@ -100,7 +100,8 @@ fn main() {
 - Values of more than one byte are stored in the CPU's own byte order.
 - Struct fields stay in the order written. On the 68000, fields wider than a byte (and structs that
   hold one) start at even addresses, with padding where needed. On the 6502 there is no padding.
-- `sizeof(T)` and `offsetof(T, field)` are compile-time values.
+- `sizeof(T)` and `offsetof(T, field)` are compile-time values. `sizeof` also takes the name of an array or a
+  variable.
 
 ### Variables and constants
 
@@ -115,6 +116,10 @@ fn main() {
   program itself on machines that load into RAM).
 - `[1, 2, 3]` is an array value and `Ball { x: 100, y: 60, dx: 2, dy: 1 }` a struct value. Each must give
   every element or field, and a comma may follow the last. They can nest.
+- Text in an array of `u8` stands for its characters, one ASCII byte each: `["PRESS START", 0]`. Nothing is
+  added at its end, and other characters are errors. Text can't be a value anywhere else.
+- `[T; ]` in the declaration of a constant or a variable takes the length of the value, which must be an array
+  value. Anywhere else, and with an `asm` block, the length has to be there.
 - Initial values and constants use numbers, other constants, operators, and array and struct values, or an
   `asm` block. A function call always runs on the machine, so it can't be one.
 - Struct and array assignment copies. Parameters and results are numbers, `bool`, pointers and `addr`; larger

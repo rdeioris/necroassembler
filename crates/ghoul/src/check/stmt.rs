@@ -174,7 +174,7 @@ impl<'a> Checker<'a> {
                 Ok((i, e)) => StmtKind::Let(i, e),
                 Err(e) => {
                     // with its type known, the rest of the function can still be checked
-                    let ty = l.ty.as_ref().and_then(|t| self.ty(t).ok());
+                    let ty = l.ty.as_ref().and_then(|t| self.declared_type(t, l.value.as_ref()).ok());
                     self.add_local(&l.name, ty.map(|ty| local(&l.name, ty, None)), true, false);
                     return Err(e);
                 }
@@ -343,7 +343,7 @@ impl<'a> Checker<'a> {
     }
 
     fn let_local(&mut self, l: &ast::Let) -> Result<(usize, Option<Expr>)> {
-        let ty = l.ty.as_ref().map(|t| self.ty(t)).transpose()?;
+        let ty = l.ty.as_ref().map(|t| self.declared_type(t, l.value.as_ref())).transpose()?;
         if let Some(at) = &l.at {
             return err(at.span, "only a top-level variable can be placed with '@'");
         }
