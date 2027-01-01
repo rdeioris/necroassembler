@@ -16,6 +16,9 @@ The first version generates code for the 68000 and the 6502, on the six machines
 them. The language itself names no CPU or machine, so each later CPU is one more backend.
 The PlayStation and the Super Nintendo came next, with `far` pointers for the latter: what they add is in
 [their own design](2026-12-31-ghoul-psx-snes-design.md).
+The Neo Geo (`neogeo`, 2027-01-01) is the 68000's backend again. It adds `in srom`, `in mrom`, `in vrom` and `in crom`, for
+data in the ROMs that the CPU can't read and of which it can only use the address; and cartridge fields that name the
+functions the system ROM calls (`player_start`, `demo_end`, `coin_sound`).
 
 ## Scope
 
@@ -208,6 +211,7 @@ interrupt tick @ $FFFA { frames += 1 }
 | `nes` | `$FFFA` NMI, `$FFFE` IRQ | ROM |
 | `c64` | `$0314` (`CINV`) IRQ and `$0318` (`NMINV`) NMI through the KERNAL; `$FFFE` and `$FFFA` with the KERNAL switched out | RAM |
 | `atari2600`, `apple2` | none: nothing on these machines raises an interrupt | |
+| `neogeo` | `$64`, `$68`, `$6C`: vblank, timer, reset | ROM |
 | `psx` | `$80000080`, for every interrupt | RAM, as code: a jump to the handler |
 | `snes` | `$FFEA` NMI, `$FFEE` IRQ | ROM |
 
@@ -257,6 +261,7 @@ The examples show each of these to copy.
 | Machine | Program | Variables | Zero page |
 |---|---|---|---|
 | `genesis` | from `$000200` | from `$FF0000`; the stack comes down from the top | |
+| `neogeo` | `$000192`-`$0FFFFF` | `$100000`-`$10F2FF`, with the stack at the end | |
 | `amiga` | chip RAM, relocated | a separate chip RAM hunk, with the stack | |
 | `nes` | `$C000`, or `$8000` with `prg_roms: 2` | `$0200`-`$07FF` | `$00`-`$FF` |
 | `c64` | from `$0801`, with a BASIC `SYS` line | after the program, up to `$9FFF` | `$02`-`$8F`, BASIC's own, as the program never returns to it |

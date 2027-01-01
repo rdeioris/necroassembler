@@ -161,8 +161,12 @@ pub struct Target {
     pub zero_page: Option<Region>,
     /// Where `in far` puts constants and variables.
     pub far: Option<(Region, Region)>,
+    /// ROMs out of the CPU's reach, for constants declared `in` them.
+    pub roms: &'static [&'static str],
     /// The fields `cartridge { ... }` accepts; none where there is no header.
     pub cartridge: &'static [&'static str],
+    /// Those that are functions, for the machine's own ROM to call.
+    pub entries: &'static [&'static str],
     describe: Describe,
 }
 
@@ -196,6 +200,7 @@ pub static TARGETS: &[Target] = &[
         variables: region(0xFF_0000, 0x100_0000),
         zero_page: None,
         far: None,
+        roms: &[],
         cartridge: &[
             "title",
             "system",
@@ -209,6 +214,7 @@ pub static TARGETS: &[Target] = &[
             "notes",
             "region",
         ],
+        entries: &[],
         describe: genesis,
     },
     Target {
@@ -219,7 +225,9 @@ pub static TARGETS: &[Target] = &[
         variables: region(0, 0x20_0000),
         zero_page: None,
         far: None,
+        roms: &[],
         cartridge: &[],
+        entries: &[],
         describe: amiga,
     },
     Target {
@@ -230,7 +238,9 @@ pub static TARGETS: &[Target] = &[
         variables: region(0x200, 0x800),
         zero_page: Some(region(0, 0x100)),
         far: None,
+        roms: &["chr"],
         cartridge: &["prg_roms", "chr_roms", "mapper", "mirroring", "battery"],
+        entries: &[],
         describe: nes,
     },
     Target {
@@ -246,7 +256,9 @@ pub static TARGETS: &[Target] = &[
         variables: region(0, 0xA000),
         zero_page: Some(region(0x02, 0x90)),
         far: None,
+        roms: &[],
         cartridge: &[],
+        entries: &[],
         describe: c64,
     },
     Target {
@@ -257,7 +269,9 @@ pub static TARGETS: &[Target] = &[
         variables: region(0x80, 0x100),
         zero_page: Some(region(0x80, 0x100)),
         far: None,
+        roms: &[],
         cartridge: &[],
+        entries: &[],
         describe: atari2600,
     },
     Target {
@@ -268,7 +282,9 @@ pub static TARGETS: &[Target] = &[
         variables: region(0, 0x801F_FFF0),
         zero_page: None,
         far: None,
+        roms: &[],
         cartridge: &[],
+        entries: &[],
         describe: psx,
     },
     Target {
@@ -279,7 +295,9 @@ pub static TARGETS: &[Target] = &[
         variables: region(0x6000, 0x9600),
         zero_page: Some(region(0, 0x100)),
         far: None,
+        roms: &[],
         cartridge: &[],
+        entries: &[],
         describe: apple2,
     },
     Target {
@@ -290,10 +308,28 @@ pub static TARGETS: &[Target] = &[
         variables: region(0x100, 0x2000),
         zero_page: Some(region(0, 0x100)),
         far: Some((region(0x01_8000, 0x70_0000), region(0x7E_2000, 0x80_0000))),
+        roms: &[],
         cartridge: &["title", "region", "version", "sram"],
+        entries: &[],
         describe: snes,
     },
+    Target {
+        name: "neogeo",
+        cpu: Cpu::M68000,
+        vectors: &NEOGEO_VECTORS,
+        program: region(0x192, 0x10_0000),
+        variables: region(0x10_0000, 0x10_F300),
+        zero_page: None,
+        far: None,
+        roms: &["srom", "mrom", "vrom", "crom"],
+        cartridge: &["name", "maker", "year", "genre", "screenshot", "ngh", "eyecatcher"],
+        entries: &["player_start", "demo_end", "coin_sound"],
+        describe: neogeo,
+    },
 ];
+
+/// The Neo Geo's vertical blank, its timer, and the interrupt after a reset.
+const NEOGEO_VECTORS: [Vector; 3] = [vector(0x64, true, 1), vector(0x68, true, 2), vector(0x6C, true, 3)];
 
 pub fn by_name(name: &str) -> Option<&'static Target> {
     TARGETS.iter().find(|t| t.name == name)
@@ -416,6 +452,28 @@ fn snes(name: &str, at: i64) -> Option<(i64, Holds, Access)> {
     Some((at, U8, access))
 }
 
+fn neogeo(name: &str, at: i64) -> Option<(i64, Holds, Access)> {
+    let holds = match name {
+        // whole areas, and the routines of the system ROM
+        "RAMSTART" | "SYSROM" => return None,
+        _ if (0xC0_0000..0xD0_0000).contains(&at) => return None,
+        // addresses in video memory and numbers of bits
+        _ if at < 0x10_0000 => return None,
+        "BIOS_MESS_POINT" | "BIOS_CARD_START" => Addr,
+        "BIOS_FRAME_COUNTER" => U32,
+        "BIOS_CARD_SIZE" | "BIOS_CARD_FCB" | "MEMCARD" | "PALETTES" | "BACKDROP" => U16,
+        _ if (0x3C_0000..0x3D_0000).contains(&at) => U16,
+        _ => U8,
+    };
+    let access = match name {
+        "REG_P1CNT" | "REG_P2CNT" | "REG_SYSTYPE" | "REG_STATUS_A" | "REG_STATUS_B" => Read,
+        "REG_TIMERHIGH" | "REG_TIMERLOW" | "REG_IRQACK" | "REG_TIMERSTOP" => Write,
+        _ if (0x38_0000..0x3B_0000).contains(&at) => Write,
+        _ => Both,
+    };
+    Some((at, holds, access))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,6 +503,12 @@ mod tests {
         assert!(by_name("sms").is_none());
     }
 
+    fn is_call(name: &str) -> bool {
+        let symbols = platform::by_name("neogeo").unwrap().symbols();
+        name.strip_prefix("neogeo ")
+            .is_some_and(|n| symbols.iter().any(|s| s.0 == n && (0xC0_0001..0xD0_0000).contains(&s.1)))
+    }
+
     #[test]
     fn names_that_are_not_registers() {
         let left: Vec<String> = TARGETS
@@ -453,8 +517,17 @@ mod tests {
             .filter(|n| !n.contains("_LVO"))
             .collect();
         let amiga = ["amiga CUSTOM", "amiga CIAA", "amiga CIAB", "amiga BLTDDAT", "amiga DSKDATR"];
+        // the routines of the system ROM have names of their own
+        let left: Vec<String> = left.into_iter().filter(|n| !is_call(n)).collect();
+        let neogeo = ["RAMSTART", "SYSROM", "SCB1", "FIXMAP", "SCB2", "SCB3", "SCB4", "CNT_UP", "CNT_DOWN", "CNT_LEFT"]
+            .into_iter()
+            .chain(["CNT_RIGHT", "CNT_A", "CNT_B", "CNT_C", "CNT_D"])
+            .chain(["CNT_START1", "CNT_SELECT1", "CNT_START2", "CNT_SELECT2"])
+            .map(|n| format!("neogeo {n}"))
+            .collect::<Vec<_>>();
+        let neogeo: Vec<&str> = neogeo.iter().map(String::as_str).collect();
         let psx = ["psx RAM", "psx RAM_UNCACHED", "psx SCRATCHPAD", "psx IO", "psx BIOS"];
-        assert_eq!(left, [&["genesis RAM"], &amiga[..], &psx, &["snes WRAM"]].concat());
+        assert_eq!(left, [&["genesis RAM"], &amiga[..], &psx, &["snes WRAM"], &neogeo].concat());
     }
 
     #[test]
@@ -494,6 +567,11 @@ mod tests {
             "MPYL MPYM MPYH SLHV RDOAM RDVRAML RDVRAMH RDCGRAM OPHCT OPVCT STAT77 STAT78 RDNMI TIMEUP HVBJOY RDIO \
              RDDIVL RDDIVH RDMPYL RDMPYH JOY1L JOY1H JOY2L JOY2H"
         );
+        assert_eq!(
+            with("neogeo", Read),
+            "REG_P1CNT REG_SYSTYPE REG_STATUS_A REG_P2CNT REG_STATUS_B"
+        );
+        assert!(with("neogeo", Both).starts_with("REG_DIPSW REG_SOUND REG_VRAMADDR REG_VRAMRW REG_VRAMMOD REG_LSPCMODE PALETTES"));
         assert!(with("snes", Both).starts_with("APUIO0 APUIO1 APUIO2 APUIO3 WMDATA JOYSER0 JOYSER1 DMAP0"));
     }
 
@@ -517,6 +595,13 @@ mod tests {
             "JOY_MODE JOY_CTRL JOY_BAUD T0_COUNT T0_MODE T0_TARGET T1_COUNT T1_MODE T1_TARGET T2_COUNT T2_MODE \
              T2_TARGET SPU SPU_MAIN_VOL_L SPU_MAIN_VOL_R SPU_KEY_ON SPU_KEY_OFF SPU_CNT SPU_STAT"
         );
+        assert_eq!(
+            holding("neogeo", U16),
+            "REG_VRAMADDR REG_VRAMRW REG_VRAMMOD REG_LSPCMODE REG_TIMERHIGH REG_TIMERLOW REG_IRQACK REG_TIMERSTOP \
+             PALETTES BACKDROP MEMCARD BIOS_CARD_SIZE BIOS_CARD_FCB"
+        );
+        assert_eq!(holding("neogeo", U32), "BIOS_FRAME_COUNTER");
+        assert_eq!(holding("neogeo", Addr), "BIOS_MESS_POINT BIOS_CARD_START");
         assert_eq!(holding("psx", Addr), "D0_MADR D1_MADR D2_MADR D3_MADR D4_MADR D6_MADR");
     }
 
@@ -524,8 +609,13 @@ mod tests {
     fn the_assembler_knows_every_cartridge_field() {
         for t in TARGETS {
             for field in t.cartridge {
-                let start = if t.name == "genesis" { ".goto $100\n.cartridge" } else { ".cartridge" };
-                let value = if t.name == "genesis" || *field == "title" { "\"U\"" } else { "1" };
+                let start = match t.name {
+                    "genesis" => ".goto $100\n.cartridge",
+                    "neogeo" => ".goto $100\n.cartridge 0",
+                    _ => ".cartridge",
+                };
+                let text = t.name == "genesis" || matches!(*field, "title" | "name" | "maker");
+                let value = if text { "\"U\"" } else { "1" };
                 let source = format!("{start}\n.cartridge_{field} {value}\n");
                 let r = necroassembler::assemble_str(&source, t.name, &necroassembler::source::NoFs);
                 assert!(r.is_ok(), "{} {field}: {:?}", t.name, r.err().map(|e| e.diagnostics));
@@ -542,6 +632,7 @@ mod tests {
         assert_eq!(at("c64"), [(0x314, 1), (0x318, 7), (0xFFFA, 7), (0xFFFE, 1)]);
         assert_eq!(at("psx"), [(0x8000_0080, 1)]);
         assert_eq!(at("snes"), [(0xFFEA, 7), (0xFFEE, 1)]);
+        assert_eq!(at("neogeo"), [(0x64, 1), (0x68, 2), (0x6C, 3)]);
         assert!(at("atari2600").is_empty() && at("apple2").is_empty());
     }
 }

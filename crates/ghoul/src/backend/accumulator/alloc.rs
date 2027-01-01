@@ -313,7 +313,7 @@ pub fn allocate<I: Step>(input: &Input<I>) -> Result<Layout, Vec<Diagnostic>> {
     let fixed: Vec<(u32, u32)> = {
         let range = |at: i64, size: u32| (at as u32, at as u32 + size);
         let vars = p.vars.iter().filter_map(|v| v.at.map(|at| range(at, p.size(&v.ty))));
-        let data = p.data.iter().filter(|d| !d.chr).filter_map(|d| d.at.map(|at| range(at, p.size(&d.ty))));
+        let data = p.data.iter().filter(|d| d.rom.is_none()).filter_map(|d| d.at.map(|at| range(at, p.size(&d.ty))));
         vars.chain(data).collect()
     };
     let mut placed = Placed(fixed.iter().map(|(a, b)| (*a, *b, None)).collect());

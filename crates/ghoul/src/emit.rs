@@ -429,10 +429,16 @@ impl<'a> Emitter<'a> {
 
     /// The `cartridge` block's directives.
     pub fn cartridge(&mut self) {
-        let p = self.p;
         self.ins(".cartridge", "");
+        self.cartridge_fields();
+    }
+
+    /// The header's fields that are directives of their own.
+    pub fn cartridge_fields(&mut self) {
+        let p = self.p;
         for (name, setting) in &p.cartridge {
             let value = match setting {
+                Setting::Func(_) => continue,
                 Setting::Num(n) => n.to_string(),
                 Setting::Text(t) => format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\"")),
             };

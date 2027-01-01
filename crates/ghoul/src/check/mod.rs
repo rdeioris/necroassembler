@@ -418,10 +418,15 @@ impl<'a> Checker<'a> {
         };
         self.size(&ty)?;
         let at = self.fixed_address(&item.at)?;
-        let (mut chr, mut far) = (false, at.is_some_and(|at| at > 0xFFFF) && self.target.cpu.has_far());
+        let (mut rom, mut far) = (None, at.is_some_and(|at| at > 0xFFFF) && self.target.cpu.has_far());
         match &item.place {
             None => {}
-            Some(p) if p.text == "chr" && self.target.name == "nes" => chr = true,
+            Some(p) if self.target.roms.contains(&p.text.as_str()) => {
+                if let Some(at) = &item.at {
+                    return err(at.span, format!("what is in '{}' goes one after the other: '@' can't place it", p.text));
+                }
+                rom = self.target.roms.iter().find(|r| **r == p.text).copied();
+            }
             Some(p) if p.text == "chr" => return err(p.span, "only the NES has a tile ROM for 'chr' to name"),
             Some(p) if p.text == "far" => far = self.in_far(p)?,
             Some(p) => return err(p.span, format!("data can't be placed in '{}'", p.text)),
@@ -429,7 +434,7 @@ impl<'a> Checker<'a> {
         if far {
             self.one_bank(name, &ty, at, 0x8000)?;
         }
-        self.data.push(Data { name: name.text.clone(), span: name.span, ty, at, chr, far, value });
+        self.data.push(Data { name: name.text.clone(), span: name.span, ty, at, rom, far, value });
         Ok(Constant::Data(self.data.len() - 1))
     }
 
@@ -602,6 +607,22 @@ impl<'a> Checker<'a> {
         Ok(pin.text.clone())
     }
 
+    /// The function a field of the cartridge names, for the machine's own ROM to call.
+    fn entry(&mut self, value: &ast::Expr) -> Result<usize> {
+        if let ast::ExprKind::Name(n) = &value.kind {
+            if let Some((Global::Func(i), _)) = self.names.get(n).copied() {
+                match self.callables[i] {
+                    Callable::Fn(f) if n != "main" && f.params.is_empty() && f.ret.is_none() => {
+                        self.roots.push(i);
+                        return Ok(i);
+                    }
+                    _ => return err(value.span, format!("'{n}' has to be a function that takes and returns nothing")),
+                }
+            }
+        }
+        err(value.span, "this field is a function's name")
+    }
+
     fn cartridge(&mut self, blocks: &[(&Vec<(ast::Name, ast::Expr)>, Span)]) -> Vec<(String, Setting)> {
         let mut out: Vec<(String, Setting)> = Vec::new();
         for (i, (fields, span)) in blocks.iter().enumerate() {
@@ -614,13 +635,21 @@ impl<'a> Checker<'a> {
                 continue;
             }
             for (name, value) in fields.iter() {
-                if !self.target.cartridge.contains(&name.text.as_str()) {
-                    let known = self.target.cartridge.join(", ");
+                let entry = self.target.entries.contains(&name.text.as_str());
+                if !entry && !self.target.cartridge.contains(&name.text.as_str()) {
+                    let known = [self.target.cartridge, self.target.entries].concat().join(", ");
                     self.error(name.span, format!("unknown cartridge field '{}': they are {known}", name.text));
                     continue;
                 }
                 if out.iter().any(|f| f.0 == name.text) {
                     self.error(name.span, format!("'{}' is given twice", name.text));
+                    continue;
+                }
+                if entry {
+                    match self.entry(value) {
+                        Ok(f) => out.push((name.text.clone(), Setting::Func(f))),
+                        Err(e) => self.report(e),
+                    }
                     continue;
                 }
                 if let ast::ExprKind::Str(s) = &value.kind {

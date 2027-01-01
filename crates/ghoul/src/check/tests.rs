@@ -409,6 +409,22 @@ fn places_and_pins() {
             ("const F: [u8; 1] in chr = [1]", "1:21: only the NES has a tile ROM for 'chr' to name"),
         ],
     );
+    each_fails_on(
+        "neogeo",
+        &[
+            ("const F: [u8; 1] in chr = [1]", "1:21: only the NES has a tile ROM for 'chr' to name"),
+            (
+                "const F: [u8; 1] @ $1000 in crom = [1]",
+                "1:20: what is in 'crom' goes one after the other: '@' can't place it",
+            ),
+            (
+                "const F: [u8; 1] in vrom = [1]\nfn t() { let a = F[0] }",
+                "2:18: 'F' is in vrom, which the CPU can't reach: it can only use its address, '&F'",
+            ),
+        ],
+    );
+    let p = ok("neogeo", "const F: [u8; 2] in crom = [1, 2]\nfn t() -> u16 { return (&F as u32 >> 7) as u16 }");
+    assert_eq!(p.data[0].rom, Some("crom"));
     let p = ok("nes", "let a: u8 in zp\nlet o: [u8; 256] @ $0200\nfn t(c: u8 in a, d: u8 in x) -> u8 in a { let e: *u8 in zp = $10\nreturn c }");
     assert!(p.vars[0].zero_page && p.vars[1].at == Some(0x200));
     assert_eq!((p.funcs[0].ret_pin.as_deref(), p.funcs[0].locals[1].pin.as_deref()), (Some("a"), Some("x")));
@@ -495,6 +511,17 @@ fn cartridges() {
             ),
         ],
     );
+    let wrong = "has to be a function that takes and returns nothing";
+    each_fails_on(
+        "neogeo",
+        &[
+            ("cartridge { player_start: 1 }", "1:27: this field is a function's name"),
+            ("cartridge { player_start: go }", "1:27: this field is a function's name"),
+            ("cartridge { player_start: go }\nfn go(a: u8) { }", &format!("1:27: 'go' {wrong}")),
+            ("cartridge { demo_end: go }\nfn go() -> u8 { return 1 }", &format!("1:23: 'go' {wrong}")),
+        ],
+    );
+    ok("neogeo", "cartridge { name: \"A\", ngh: 0x1234, player_start: go, coin_sound: go }\nfn go() { }");
 }
 
 #[test]

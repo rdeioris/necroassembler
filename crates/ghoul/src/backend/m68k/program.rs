@@ -74,10 +74,10 @@ pub fn program(p: &Program, code: &[Option<Function>], e: &mut Emitter) -> Resul
         e.label(&unused);
         e.ins("bra", &unused);
     }
-    if !p.data.is_empty() || !images.is_empty() {
+    if p.data.iter().any(|d| d.rom.is_none()) || !images.is_empty() {
         e.section("data");
     }
-    for (i, d) in p.data.iter().enumerate().filter(|(_, d)| d.at.is_none()) {
+    for (i, d) in p.data.iter().enumerate().filter(|(_, d)| d.at.is_none() && d.rom.is_none()) {
         let name = e.symbol(Symbol::Data(i), 0);
         e.data(d, &name);
     }
@@ -110,21 +110,39 @@ pub fn program(p: &Program, code: &[Option<Function>], e: &mut Emitter) -> Resul
     } else {
         let end = p.target.program.end;
         // an error about the largest data, or about `main`
-        let largest = p.data.iter().max_by_key(|d| p.size(&d.ty)).map_or(p.funcs[p.main].span, |d| d.span);
+        let largest = p.data.iter().filter(|d| d.rom.is_none()).max_by_key(|d| p.size(&d.ty)).map_or(p.funcs[p.main].span, |d| d.span);
         e.ins("even", "");
         e.at(largest);
         let message = format!("the program does not fit in the {} KB of a cartridge", end >> 10);
         // no spaces: an operand of Motorola syntax ends at the first
         e.ins(".assert", &format!("*<=${end:X},\"{message}\""));
         e.own();
+        roms(p, e);
     }
     Ok(())
+}
+
+/// The data of the other chips' ROMs.
+fn roms(p: &Program, e: &mut Emitter) {
+    for rom in p.target.roms {
+        let list: Vec<usize> = (0..p.data.len()).filter(|i| p.data[*i].rom == Some(*rom)).collect();
+        if list.is_empty() {
+            continue;
+        }
+        e.section(&format!("what goes in {rom}"));
+        e.ins(&format!(".{rom}"), "");
+        for i in list {
+            let name = e.symbol(Symbol::Data(i), 0);
+            e.data(&p.data[i], &name);
+        }
+        e.own();
+    }
 }
 
 /// The constant data alone may not fit; code that takes the last of the room is left to an `.assert`.
 fn room_for_data(p: &Program) -> Result<()> {
     let region = p.target.program;
-    let own = |d: &&Data| d.at.is_none();
+    let own = |d: &&Data| d.at.is_none() && d.rom.is_none();
     let taken = p.data.iter().filter(own).fold(0u32, |n, d| n.saturating_add(p.size(&d.ty)));
     let room = region.end - region.start;
     let Some(first) = p.data.iter().filter(own).max_by_key(|d| p.size(&d.ty)).filter(|_| taken > room) else {
@@ -134,7 +152,7 @@ fn room_for_data(p: &Program) -> Result<()> {
         "the constant data takes {taken} bytes, {} more than there are on {}: the largest are {}",
         taken - room,
         p.target.name,
-        largest(p.data.iter().map(|d| (format!("'{}'", d.name), p.size(&d.ty))).collect())
+        largest(p.data.iter().filter(own).map(|d| (format!("'{}'", d.name), p.size(&d.ty))).collect())
     );
     Err(vec![Diagnostic::error(first.span, message)])
 }
@@ -207,7 +225,13 @@ fn placed(p: &Program, places: &[u32], e: &mut Emitter, only: bool) {
 
 fn vectors(p: &Program, e: &mut Emitter, start: &str, unused: &str) {
     e.section("the stack, the start and the other vectors");
-    e.ins("dc.l", &format!("$01000000,{start}"));
+    let neogeo = p.target.name == "neogeo";
+    if neogeo {
+        // the system ROM starts first, and has the RAM above the stack
+        e.ins("dc.l", &format!("${:X},$C00402", p.target.variables.end));
+    } else {
+        e.ins("dc.l", &format!("$01000000,{start}"));
+    }
     let handler = |n: i64| {
         let i = p.funcs.iter().position(|f| f.vector.is_some_and(|v| v.address == 4 * n));
         i.map(Symbol::Func)
@@ -224,7 +248,23 @@ fn vectors(p: &Program, e: &mut Emitter, start: &str, unused: &str) {
         n += same;
     }
     e.line("");
-    e.cartridge();
+    if !neogeo {
+        return e.cartridge();
+    }
+    // what the system ROM calls, in the header's order, up to the last one the program has
+    let entry = |n: &str| {
+        p.cartridge.iter().find_map(|(name, s)| match s {
+            Setting::Func(f) if name == n => Some(*f),
+            _ => None,
+        })
+    };
+    let last = p.target.entries.iter().rposition(|n| entry(n).is_some()).map_or(0, |i| i + 1);
+    // the header has an `rts` at $140, for those a program doesn't have
+    let others = p.target.entries[..last].iter();
+    let others = others.map(|n| entry(n).map_or("$140".to_string(), |f| e.symbol(Symbol::Func(f), 0)));
+    let list: Vec<String> = std::iter::once(start.to_string()).chain(others).collect();
+    e.ins(".cartridge", &list.join(","));
+    e.cartridge_fields();
 }
 
 /// Clears the variables and stores their initial values. Gives those that are copied from an image, with

@@ -1,0 +1,61 @@
+// Neo Geo: a sprite that the stick moves.
+//
+//   necro -t neogeo -o sprite.neo sprite.neogeo.ghoul
+
+cartridge { name: "MOVING SPRITE", ngh: 0x1234 }
+
+// Places in video memory, which the CPU only reaches through REG_VRAMADDR and REG_VRAMRW
+const SCB1: u16 = 0x0000                // each sprite's tiles
+const SCB2: u16 = 0x8000                // its size
+const SCB3: u16 = 0x8200                // its line and its height
+const SCB4: u16 = 0x8400                // its column
+const BALL: u16 = 1                     // the sprite
+
+const colours: [u16; 4] = [0x8000, 0x7FFF, 0x0F40, 0x0820]
+
+const ball: [u8; 128] in crom = [       // in the video chip's ROM, which the CPU can't read
+    0x03, 0x00, 0x03, 0x00, 0x0E, 0x00, 0x0F, 0x00, 0x30, 0x00, 0x3F, 0x00, 0x20, 0x00, 0x3F, 0x00,
+    0x40, 0x00, 0x7F, 0x00, 0x40, 0x00, 0x7F, 0x00, 0xC0, 0x00, 0xFF, 0x00, 0xC0, 0x00, 0xFF, 0x00,
+    0xC0, 0x00, 0xFF, 0x00, 0xC0, 0x00, 0xFF, 0x00, 0x60, 0x00, 0x7F, 0x00, 0x70, 0x00, 0x7F, 0x00,
+    0x38, 0x00, 0x3F, 0x00, 0x3C, 0x00, 0x3F, 0x00, 0x0F, 0x00, 0x0F, 0x00, 0x03, 0x00, 0x03, 0x00,
+    0xC0, 0x00, 0xC0, 0x00, 0x70, 0x00, 0xF0, 0x00, 0x0C, 0x00, 0xFC, 0x00, 0x74, 0x00, 0x8C, 0x00,
+    0xFA, 0x00, 0x06, 0x00, 0xFA, 0x00, 0x06, 0x00, 0xFB, 0x00, 0x07, 0x00, 0x71, 0x00, 0x8F, 0x00,
+    0x01, 0x00, 0xFF, 0x00, 0x03, 0x00, 0xFF, 0x00, 0x02, 0x00, 0xFE, 0x00, 0x02, 0x00, 0xFE, 0x00,
+    0x04, 0x00, 0xFC, 0x00, 0x0C, 0x00, 0xFC, 0x00, 0xF0, 0x00, 0xF0, 0x00, 0xC0, 0x00, 0xC0, 0x00,
+]
+
+let x: i16 = 152
+let y: i16 = 104
+let frames: u16
+
+interrupt vblank @ $64 {
+    *REG_IRQACK = 4                     // acknowledges it
+    *REG_DIPSW = 0                      // a machine that misses this for eight frames resets
+    frames += 1
+}
+
+fn video(at: u16, value: u16) {
+    *REG_VRAMADDR = at
+    *REG_VRAMRW = value
+}
+
+fn main() {
+    for i in 0..4 as u16 { PALETTES[16 + i] = colours[i] }
+    *BACKDROP = 0x0135
+    *REG_VRAMMOD = 1
+    video(SCB1 + BALL * 64, (&ball as u32 >> 7) as u16)     // the tile's number: 128 bytes each
+    video(SCB1 + BALL * 64 + 1, 0x0100)                     // palette 1
+    video(SCB2 + BALL, 0x0FFF)                              // full size
+    asm { andi.w #$F8FF,sr }            // the CPU takes interrupts from here
+    while true {
+        let now = frames
+        while frames == now {}
+        video(SCB3 + BALL, (496 - y) as u16 << 7 | 1)       // one tile high
+        video(SCB4 + BALL, x as u16 << 7)
+        let pad = ~*REG_P1CNT           // a 1 for what is held: up, down, left, right
+        if pad & 1 != 0 && y > 0 { y -= 2 }
+        if pad & 2 != 0 && y < 208 { y += 2 }
+        if pad & 4 != 0 && x > 0 { x -= 2 }
+        if pad & 8 != 0 && x < 304 { x += 2 }
+    }
+}

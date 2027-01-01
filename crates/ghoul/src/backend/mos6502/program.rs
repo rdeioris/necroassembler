@@ -56,7 +56,7 @@ pub fn program(p: &Program, code: &[Option<Function>], e: &mut Emitter) -> Resul
         e.label(&unused);
         e.ins("JMP", &unused);
     }
-    let own = |d: &Data| d.at.is_none() && !d.chr;
+    let own = |d: &Data| d.at.is_none() && d.rom.is_none();
     if p.data.iter().any(own) || !images.is_empty() {
         e.section("data");
     }
@@ -93,7 +93,7 @@ pub fn program(p: &Program, code: &[Option<Function>], e: &mut Emitter) -> Resul
     if tile_roms > 0 {
         e.section("the tiles");
         e.ins(".org", "$0000 $1FFF");
-        for (i, d) in p.data.iter().enumerate().filter(|(_, d)| d.chr) {
+        for (i, d) in p.data.iter().enumerate().filter(|(_, d)| d.rom.is_some()) {
             let name = e.symbol(Symbol::Data(i), 0);
             e.data(d, &name);
         }
@@ -112,8 +112,8 @@ fn setting(p: &Program, name: &str) -> Option<i64> {
 fn region(p: &Program) -> Result<Region> {
     let error = |message: String| Err(vec![Diagnostic::error(p.funcs[p.main].span, message)]);
     let region = p.target.program;
-    if p.data.iter().any(|d| d.chr) && setting(p, "chr_roms").is_none_or(|n| n == 0) {
-        let d = p.data.iter().find(|d| d.chr).unwrap();
+    if p.data.iter().any(|d| d.rom.is_some()) && setting(p, "chr_roms").is_none_or(|n| n == 0) {
+        let d = p.data.iter().find(|d| d.rom.is_some()).unwrap();
         let message = "data in chr needs a tile ROM: add 'chr_roms: 1' to the cartridge block";
         return Err(vec![Diagnostic::error(d.span, message)]);
     }
@@ -128,7 +128,7 @@ fn region(p: &Program) -> Result<Region> {
 /// `.assert`.
 fn check_data(p: &Program, region: Region) -> Result<()> {
     let mut errors = Vec::new();
-    for d in p.data.iter().filter(|d| !d.chr) {
+    for d in p.data.iter().filter(|d| d.rom.is_none()) {
         let Some(at) = d.at else { continue };
         if at < region.start as i64 || at + p.size(&d.ty) as i64 > region.end as i64 {
             let message = format!(
@@ -142,7 +142,7 @@ fn check_data(p: &Program, region: Region) -> Result<()> {
         }
     }
     for (chr, room) in [(false, region.end - region.start), (true, 0x2000)] {
-        let list: Vec<&Data> = p.data.iter().filter(|d| d.chr == chr).collect();
+        let list: Vec<&Data> = p.data.iter().filter(|d| d.rom.is_some() == chr).collect();
         let taken = list.iter().fold(0u32, |n, d| n.saturating_add(p.size(&d.ty)));
         if taken > room {
             let first = list.iter().max_by_key(|d| p.size(&d.ty)).unwrap();
@@ -240,10 +240,10 @@ impl Built<'_> {
             e.own();
             return;
         }
-        let largest_data = p.data.iter().filter(|d| !d.chr).max_by_key(|d| p.size(&d.ty));
+        let largest_data = p.data.iter().filter(|d| d.rom.is_none()).max_by_key(|d| p.size(&d.ty));
         e.at(largest_data.map_or(p.funcs[p.main].span, |d| d.span));
         let list =
-            largest(p.data.iter().filter(|d| !d.chr).map(|d| (format!("'{}'", d.name), p.size(&d.ty))).collect());
+            largest(p.data.iter().filter(|d| d.rom.is_none()).map(|d| (format!("'{}'", d.name), p.size(&d.ty))).collect());
         let list = if list.is_empty() { String::new() } else { format!(": its largest data are {list}") };
         let message = format!("the program goes past ${:04X}{list}", region.end - 1);
         e.ins(".assert", &format!("*<=${:04X},\"{message}\"", region.end));

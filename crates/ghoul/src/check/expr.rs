@@ -96,7 +96,8 @@ impl Checker<'_> {
             },
             Ast::Deref(_) | Ast::Field(..) | Ast::Arrow(..) | Ast::Index(..) => self.load(e)?,
             Ast::AddrOf(inner) => {
-                let place = self.place(inner)?;
+                let place = self.place_of(inner)?;
+                self.in_reach(&place, true)?;
                 self.take_address(&place)?;
                 let ty = self.pointer_to(&place, place.ty.clone())?;
                 match place.kind {
@@ -463,7 +464,29 @@ impl Checker<'_> {
         }
     }
 
+    /// A place to read or write.
     pub(super) fn place(&mut self, e: &ast::Expr) -> Result<Place> {
+        let place = self.place_of(e)?;
+        self.in_reach(&place, false)?;
+        Ok(place)
+    }
+
+    /// Refuses what is in a ROM that the CPU doesn't see. Only its address may be of use, to a chip that does.
+    fn in_reach(&self, place: &Place, address: bool) -> Result<()> {
+        match &place.kind {
+            PlaceKind::Index(inner, _) | PlaceKind::Field(inner, _) => self.in_reach(inner, address),
+            PlaceKind::Data(d) => match (self.data[*d].rom, &self.data[*d].name) {
+                (Some("chr"), n) => err(place.span, format!("'{n}' is in the tile ROM, which the CPU can't reach")),
+                (Some(rom), n) if !address => {
+                    err(place.span, format!("'{n}' is in {rom}, which the CPU can't reach: it can only use its address, '&{n}'"))
+                }
+                _ => Ok(()),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    fn place_of(&mut self, e: &ast::Expr) -> Result<Place> {
         let span = e.span;
         let (kind, ty) = match &e.kind {
             Ast::Name(n) => match self.lookup(n, span)? {
@@ -471,9 +494,6 @@ impl Checker<'_> {
                 Named::Global(Global::Var(i)) => (PlaceKind::Var(i), self.var_type(i)?),
                 Named::Global(Global::Const(i)) => match self.constant(i)? {
                     Constant::Data(d) => {
-                        if self.data[d].chr {
-                            return err(span, format!("'{n}' is in the tile ROM, which the CPU can't reach"));
-                        }
                         (PlaceKind::Data(d), self.data[d].ty.clone())
                     }
                     _ => return err(span, format!("'{n}' is a constant, not a variable")),
@@ -497,7 +517,7 @@ impl Checker<'_> {
                 }
             }
             Ast::Field(inner, name) => {
-                let inner = self.place(inner)?;
+                let inner = self.place_of(inner)?;
                 if matches!(inner.ty.target(), Some(Ty::Struct(_))) {
                     return err(name.span, format!("this is a pointer: its field is '->{}'", name.text));
                 }
@@ -525,7 +545,7 @@ impl Checker<'_> {
                         self.constant(i)?;
                     }
                 }
-                let place = if self.is_place(inner) { Some(self.place(inner)?) } else { None };
+                let place = if self.is_place(inner) { Some(self.place_of(inner)?) } else { None };
                 match place {
                     Some(place) if matches!(place.ty, Ty::Array(..)) => {
                         let Ty::Array(item, n) = place.ty.clone() else { return Err(silent()) };

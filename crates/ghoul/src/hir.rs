@@ -108,8 +108,8 @@ pub struct Data {
     pub span: Span,
     pub ty: Ty,
     pub at: Option<i64>,
-    /// In the NES's tile ROM, out of the CPU's reach.
-    pub chr: bool,
+    /// The ROM it is in, where that is one out of the CPU's reach.
+    pub rom: Option<&'static str>,
     /// Out of reach of a `*T`.
     pub far: bool,
     pub value: Value,
@@ -182,6 +182,8 @@ pub struct Program {
 pub enum Setting {
     Num(i64),
     Text(String),
+    /// A function, by its number.
+    Func(usize),
 }
 
 #[derive(Clone, Debug)]

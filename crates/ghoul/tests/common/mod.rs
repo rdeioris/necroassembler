@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-use necroassembler::source::NoFs;
+use necroassembler::source::{FileProvider, NoFs, StdFs};
 use necroassembler::Output;
 use std::path::{Path, PathBuf};
 
@@ -14,10 +14,20 @@ pub fn repo(path: &str) -> PathBuf {
 
 /// Compiles and assembles a program.
 pub fn build(source: &str, target: &str) -> Output {
-    let c = ghoul::compile("test.ghoul", source, target, &[], &NoFs).unwrap_or_else(|f| {
+    build_as("test.ghoul", source, target, &NoFs)
+}
+
+/// The same for a program in a file, which can use others beside it. None of it has a warning.
+pub fn build_file(path: &Path, target: &str) -> Output {
+    build_as(&path.to_string_lossy(), &std::fs::read_to_string(path).unwrap(), target, &StdFs::default())
+}
+
+fn build_as(name: &str, source: &str, target: &str, fs: &dyn FileProvider) -> Output {
+    let c = ghoul::compile(name, source, target, &[], fs).unwrap_or_else(|f| {
         panic!("{}", f.diagnostics.iter().map(|d| d.render(&f.files)).collect::<Vec<_>>().join("\n"))
     });
-    necroassembler::assemble_str(&c.asm, target, &NoFs).unwrap_or_else(|f| panic!("{}\n{}", f.render(), c.asm))
+    assert!(name == "test.ghoul" || c.warnings.is_empty(), "{name}: {} warnings", c.warnings.len());
+    necroassembler::assemble_str(&c.asm, target, fs).unwrap_or_else(|f| panic!("{}\n{}", f.render(), c.asm))
 }
 
 /// Compiles and assembles one of `tests/programs`.
