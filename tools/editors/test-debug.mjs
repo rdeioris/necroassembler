@@ -1378,7 +1378,7 @@ async function ghoul(target) {
   const to = async (marker, f = file) => { e.s.setBreakpoints({ file: f, lines: [line(marker)] }); await e.s.continue(); e.s.setBreakpoints({ file: f, lines: [] }); };
   return { ...e, file, lib, line, place, to };
 }
-const TARGETS = ["nes", "genesis"];
+const TARGETS = ["nes", "genesis", "psx"];
 
 test("ghoul: the entry stop is the program's first line, and stepping back shows the assembly before it", async () => {
   for (const target of TARGETS) {

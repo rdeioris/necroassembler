@@ -77,7 +77,7 @@ Every CPU of the legacy Python version is now ported (x86 as the 16-bit 8086 onl
 * **The debuggers' machines** (PlayStation, Mega Drive, Neo Geo, Master System and Game Gear): unit tests
   per component, test programs, and an instruction-by-instruction comparison with MAME, and BlastEm
   for the Sega machines (tools/vm/compare.py)
-* **Ghoul**: random programs are compiled for the 68000 and the 6502 and compared with an evaluator of the source,
+* **Ghoul**: random programs are compiled for the 68000, the 6502 and the R3000 and compared with an evaluator of the source,
   every program of its guide is compiled, and its examples' pictures are pinned. The Mega Drive, Amiga, NES and Atari
   2600 ones were compared with MAME, BlastEm, vAmiga and FS-UAE (`tools/vm/compare.py` takes `.ghoul` files).
 
@@ -101,7 +101,7 @@ necro --targets
 [Ghoul](docs/ghoul.md) is a small structured language that compiles to necroassembler source: typed variables,
 structs, functions, loops, interrupt handlers and direct access to the hardware's registers, with `asm` blocks
 where they are needed. It has no hidden machinery: what the compiler adds by itself is a short list. It builds for the
-Mega Drive, the Amiga, the NES, the Commodore 64, the Atari 2600 and the Apple II+.
+Mega Drive, the Amiga, the PlayStation, the NES, the Commodore 64, the Atari 2600 and the Apple II+.
 
 ```
 struct Ball { x: i16, y: i16, dx: i16, dy: i16 }

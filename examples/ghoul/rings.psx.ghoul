@@ -1,0 +1,318 @@
+// Rings: fly the ship through the rings that come at it.
+// The d-pad steers. A missed ring costs one of three lives, and Start begins again. The rings and the
+// stars are points in space: dividing by how far they are puts them on the screen. The picture is
+// drawn in one half of the video memory while the other half is shown.
+//
+//   necro -t psx -o rings.exe examples/ghoul/rings.psx.ghoul
+
+const VECTOR: *u32 = $A0000080          // the exception vector, past the cache
+
+const LENS: i32 = 256                   // at this distance a unit is a pixel
+const SHIP_Z: i32 = 160                 // how far the ship is
+const APART: i32 = 360                  // between a ring and the next
+const LAST: u32 = 3                     // a ring's number, as `&` takes it
+const STARS: u32 = 48
+
+const UP: u32 = 0x0010                  // the pad's buttons
+const RIGHT: u32 = 0x0020
+const DOWN: u32 = 0x0040
+const LEFT: u32 = 0x0080
+const START: u32 = 0x0008
+
+struct Point { x: i32, y: i32, z: i32 }
+
+// The corners of a ring of radius 64, and how much light each side takes.
+const corners: [i32; 11] = [59, 25, -25, -59, -59, -25, 25, 59, 59, 25, -25]
+const light: [u32; 8] = [14, 11, 8, 11, 14, 17, 20, 17]
+
+// The digits, 3 by 5 dots, from the bottom right one up.
+const digits: [u16; 10] = [0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7249, 0x7BEF, 0x7BCF]
+
+let rings: [Point; 4]
+let stars: [Point; 48]
+let first: u32                          // the nearest ring
+let ship_x: i32
+let ship_y: i32
+let bank: i32                           // how far the ship leans
+let score: u32
+let lives: u32
+let flash: u32                          // frames left of red, after a miss
+let frames: u32
+let seed: u32 = 1
+
+interrupt exception @ $80000080 {
+    let why = *I_STAT & *I_MASK
+    *I_STAT = ~why                      // a 0 acknowledges
+    if why & 1 != 0 { frames += 1 }     // the vertical blank
+}
+
+// Puts a jump to the handler where the CPU goes at an interrupt.
+fn hook() {
+    asm { mtc0 $zero,$12 }              // the CPU takes no interrupts
+    *I_MASK = 0
+    *I_STAT = 0
+    VECTOR[0] = 0x08000000 | ((exception as u32 >> 2) & 0x03FFFFFF)     // j exception
+    VECTOR[1] = 0                                                       // nop
+    asm {                               // the cache may hold the old vector: run something else
+        li   $t0,0xA000F080             // that uses the same place in it
+        li   $t1,0x03E00008             // jr $ra
+        sw   $t1,0($t0)
+        sw   $zero,4($t0)
+        li   $t0,0x8000F080
+        jalr $t0
+        nop
+    }
+}
+
+fn random() -> u32 {
+    seed = seed * 1103515245 + 12345
+    return seed >> 16                   // the low bits repeat too soon
+}
+
+// ------------------------------------------------------------------------------------- the pad
+
+// Sends a byte to the pad, and gives the one that comes back at the same time.
+fn exchange(send: u8) -> u32 {
+    while *JOY_STAT & 1 == 0 {}         // ready to send
+    *JOY_DATA = send
+    for i in 0..1000 {
+        if *JOY_STAT & 2 != 0 { break } // a byte is here, or there is no pad
+    }
+    let answer = *JOY_DATA as u32
+    *JOY_CTRL |= 0x10                   // acknowledges it
+    for i in 0..150 {}                  // the pad takes a moment too
+    return answer
+}
+
+// The buttons of the first pad, 1 when pressed.
+fn read_pad() -> u32 {
+    *JOY_CTRL = 0x1003                  // selects it
+    for i in 0..600 {}
+    exchange(0x01)
+    let kind = exchange(0x42)
+    exchange(0)
+    let low = exchange(0)
+    let buttons = (exchange(0) << 8 | low) ^ 0xFFFF
+    *JOY_CTRL = 0
+    if kind != 0x41 { return 0 }        // not a digital pad
+    return buttons
+}
+
+// ------------------------------------------------------------------------------------- drawing
+
+fn gpu_ready() {
+    while *GPUSTAT & 0x04000000 == 0 {}
+}
+
+// Starts a command: its other words go to GP0 after it.
+fn command(word: u32) {
+    gpu_ready()
+    *GP0 = word
+}
+
+fn at(x: i32, y: i32) -> u32 {
+    return (y as u32 << 16) | (x as u32 & 0xFFFF)
+}
+
+fn setup_video() {
+    *GP1 = 0                            // reset
+    *GP1 = 0x06C60260                   // where the picture is on the screen
+    *GP1 = 0x07040010
+    *GP1 = 0x08000001                   // 320x240
+    command(0xE1000400)
+}
+
+// Draws in the half of the memory that starts at line `top`, from a night sky.
+fn start_picture(top: u32) {
+    command(0xE3000000 | top << 10)
+    *GP0 = 0xE4000000 | (top + 239) << 10 | 319
+    *GP0 = 0xE5000000 | top << 11
+    let sky: u32 = 0x00401020
+    if flash > 0 { sky = 0x00202080 }
+    command(0x38100000)                 // four corners, each with its colour
+    *GP0 = at(0, 0)
+    *GP0 = 0x00100000
+    *GP0 = at(320, 0)
+    *GP0 = sky
+    *GP0 = at(0, 240)
+    *GP0 = sky
+    *GP0 = at(320, 240)
+}
+
+fn draw_star(s: *Point) {
+    let bright = (1100 - s->z) as u32 >> 2
+    if bright > 255 { bright = 255 }
+    command(0x68000000 | bright << 16 | bright << 8 | bright)
+    *GP0 = at(160 + s->x * LENS / s->z, 120 + s->y * LENS / s->z)
+}
+
+// Eight sides of four corners each, lighter when they are near.
+fn draw_ring(r: *Point) {
+    let x = 160 + r->x * LENS / r->z
+    let y = 120 + r->y * LENS / r->z
+    let outer = 64 * LENS / r->z
+    let inner = outer * 13 / 16
+    let near = (1700 - r->z) as u32 >> 3
+    for i in 0..8 {
+        let shade = near * light[i] >> 4
+        let dx = corners[i + 2]         // a quarter of a turn on: the sine and the cosine
+        let dy = corners[i]
+        let next_dx = corners[i + 3]
+        let next_dy = corners[i + 1]
+        command(0x28000000 | (shade >> 2) << 16 | (shade * 3 >> 2) << 8 | shade)
+        *GP0 = at(x + (dx * outer >> 6), y + (dy * outer >> 6))
+        *GP0 = at(x + (next_dx * outer >> 6), y + (next_dy * outer >> 6))
+        *GP0 = at(x + (dx * inner >> 6), y + (dy * inner >> 6))
+        *GP0 = at(x + (next_dx * inner >> 6), y + (next_dy * inner >> 6))
+    }
+}
+
+fn triangle(colour: u32, a: u32, b: u32, c: u32) {
+    command(0x20000000 | colour)
+    *GP0 = a
+    *GP0 = b
+    *GP0 = c
+}
+
+fn draw_ship() {
+    let x = 160 + ship_x * LENS / SHIP_Z
+    let y = 120 + ship_y * LENS / SHIP_Z
+    triangle(0xB0A090, at(x, y - 4), at(x - 22, y + 8 - bank), at(x, y + 6))
+    triangle(0x807060, at(x, y - 4), at(x + 22, y + 8 + bank), at(x, y + 6))
+    triangle(0xF0E8E0, at(x, y - 10), at(x - 6, y + 8), at(x + 6, y + 8))
+    triangle(0x20A0FF, at(x - 3, y + 8), at(x + 3, y + 8), at(x, y + 11 + (frames & 3) as i32 * 2))
+}
+
+fn draw_digit(n: u32, x: i32) {
+    let dots = digits[n] as u32
+    for row in 0..5 as i32 {
+        for column in 0..3 as i32 {
+            if dots & 1 != 0 {
+                command(0x60FFFFFF)     // a rectangle
+                *GP0 = at(x + 8 - column * 4, 32 - row * 4)
+                *GP0 = at(4, 4)
+            }
+            dots >>= 1
+        }
+    }
+}
+
+fn draw() {
+    for s in stars { draw_star(s) }
+    for i in 0..4 as u32 { draw_ring(&rings[(first + LAST - i) & LAST]) } // the nearest over the others
+    if lives > 0 || frames & 16 != 0 { draw_ship() }
+    let rest = score
+    for i in 0..3 as i32 {
+        draw_digit(rest % 10, 48 - i * 16)
+        rest /= 10
+    }
+    for i in 0..lives {
+        command(0x60F0E8E0)
+        *GP0 = at(296 - i as i32 * 12, 16)
+        *GP0 = at(8, 8)
+    }
+}
+
+// ------------------------------------------------------------------------------------- the game
+
+fn place_star(s: *Point) {
+    s->x = (random() & 511) as i32 - 256
+    s->y = (random() & 255) as i32 - 128
+}
+
+fn place_ring(r: *Point) {
+    r->x = (random() & 127) as i32 - 64
+    r->y = (random() & 63) as i32 - 32
+}
+
+fn start_game() {
+    let z = SHIP_Z + APART
+    for r in rings {
+        place_ring(r)
+        r->z = z
+        z += APART
+    }
+    first = 0
+    ship_x = 0
+    ship_y = 0
+    score = 0
+    lives = 3
+}
+
+fn inside(distance: i32) -> bool { return distance > -46 && distance < 46 }
+
+fn move_rings(speed: i32) {
+    for r in rings { r->z -= speed }
+    let r = &rings[first]
+    if r->z < SHIP_Z {                  // it is at the ship: through it, or not
+        if inside(r->x - ship_x) && inside(r->y - ship_y) {
+            score += 1
+        } else {
+            lives -= 1
+            flash = 10
+        }
+        place_ring(r)
+        r->z += 4 * APART
+        first = (first + 1) & LAST
+    }
+}
+
+fn steer(pad: u32) {
+    bank = 0
+    if pad & LEFT != 0 {
+        bank = -6
+        if ship_x > -90 { ship_x -= 2 }
+    }
+    if pad & RIGHT != 0 {
+        bank = 6
+        if ship_x < 90 { ship_x += 2 }
+    }
+    if pad & UP != 0 && ship_y > -60 { ship_y -= 2 }
+    if pad & DOWN != 0 && ship_y < 60 { ship_y += 2 }
+}
+
+fn main() {
+    hook()
+    setup_video()
+    *JOY_CTRL = 0x40                    // the pad's port: reset, 8 bits, 250 kHz
+    *JOY_MODE = 0x000D
+    *JOY_BAUD = 0x0088
+    for s in stars {
+        place_star(s)
+        s->z = (random() & 1023) as i32 + 64
+    }
+    start_game()
+    *I_MASK = 1                         // the vertical blank
+    asm {
+        li   $t0,0x0401
+        mtc0 $t0,$12                    // the CPU takes interrupts from here
+    }
+    let top: u32 = 240                  // the half being drawn: from line 0 or 240
+    while true {
+        let pad = read_pad()
+        let speed: i32 = 2
+        if lives > 0 {
+            speed = 6 + (score >> 2) as i32
+            if speed > 16 { speed = 16 }
+            steer(pad)
+            move_rings(speed)
+        } else if pad & START != 0 { start_game() }
+        for s in stars {
+            s->z -= speed
+            if s->z < 64 {
+                place_star(s)
+                s->z += 1024
+            }
+        }
+        if flash > 0 { flash -= 1 }
+
+        start_picture(top)
+        draw()
+        gpu_ready()                     // all of it is drawn
+        let now = frames
+        while frames == now {}
+        *GP1 = 0x03000000               // the display on, showing it
+        *GP1 = 0x05000000 | top << 10
+        top = 240 - top
+    }
+}

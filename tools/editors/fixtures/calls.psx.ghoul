@@ -1,0 +1,36 @@
+// Calls, recursion, a loop that waits and a handler, for the debugger tests.
+use "calls_lib.ghoul"
+
+const VECTOR: *u32 = $A0000080
+let frames: u32
+let total: u32
+
+interrupt vblank @ $80000080 {          // @handler
+    frames += 1
+    *I_STAT = 0
+}
+
+fn sum(n: u32) -> u32 {
+    if n == 0 { return 0 }              // @sum
+    let below = sum(n - 1)              // @again
+    return n + below                    // @added
+}
+
+fn main() {
+    asm { mtc0 $zero,$12 }              // @first
+    *I_STAT = 0
+    VECTOR[0] = 0x08000000 | ((vblank as u32 >> 2) & 0x03FFFFFF)
+    VECTOR[1] = 0
+    total = sum(4)                      // @call
+    total += scale(3) as u32            // @after
+    *I_MASK = 1
+    asm {
+        li   $t0,0x0401                 // @asm
+        mtc0 $t0,$12
+    }
+    while true {
+        let now = frames                // @loop
+        while frames == now {}          // @wait
+        total += 1                      // @next
+    }
+}

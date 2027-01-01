@@ -11,6 +11,7 @@ adds by itself is [listed below](#what-the-compiler-adds).
 |---|---|---|
 | `genesis` | Mega Drive / Genesis | 68000 |
 | `amiga` | Amiga 500 | 68000 |
+| `psx` | PlayStation | R3000 (MIPS) |
 | `nes` | NES | 6502 |
 | `c64` | Commodore 64 | 6502 |
 | `atari2600` | Atari 2600 | 6502 |
@@ -72,7 +73,7 @@ necro -t genesis --asm game.s -D LEVELS=3 --symbols game.sym --listing game.lst 
 `--asm` also writes the assembly, with each source line as a comment above its code. `-D` defines a constant. The
 listing shows both the assembly's line and the program's.
 
-The [playground](https://rdeioris.github.io/necroassembler/) builds, runs and debugs Ghoul for these six
+The [playground](https://rdeioris.github.io/necroassembler/) builds, runs and debugs Ghoul for these
 machines: choose Ghoul beside the target. In VS Code, the extension takes the target from the file's name,
 such as `game.nes.ghoul`. It debugs programs by their Ghoul lines on every machine but the Amiga, where it
 only builds them.
@@ -121,7 +122,7 @@ fn start() {
 }
 ```
 
-A pointer or an `addr` takes 16 bits on the 6502 and 32 on the 68000. Values of several bytes are stored in the
+A pointer or an `addr` takes 16 bits on the 6502 and 32 on the others. Values of several bytes are stored in the
 CPU's own order. `sizeof(T)` and `offsetof(T, field)` are worked out by the compiler.
 
 A statement ends at the end of its line, unless a bracket is open or the line ends in an operator. Comments are
@@ -284,7 +285,8 @@ An array or struct value gives every element or field. In the header of an `if`,
 parentheses around it.
 
 Fields stay in the order written. On the 68000, fields wider than a byte start at even addresses, with padding where
-needed. On the 6502 there is no padding.
+needed. On the R3000 a `u16` starts at a multiple of 2, and a `u32`, a pointer or an `addr` at a multiple of 4. On the
+6502 there is no padding.
 
 ## Hardware registers
 
@@ -388,14 +390,19 @@ the program's names directly:
 
 - A constant number is its value, so it takes `#`.
 - A top-level variable, constant data, a function or a handler is its address.
-- A local is a memory address on the 6502 and a register on the 68000: `addq.w #1,speed` works.
+- A local is a memory address on the 6502 and a register on the others: `addq.w #1,speed` works, and so does
+  `addiu speed,speed,1`.
 
 A block follows the rule of a function call. It may change A, X, Y and the flags on the 6502, and `d0`, `d1`, `a0`,
-`a1` and the flags on the 68000. It must leave the other registers as they were: saving them is up to it, and a
+`a1` and the flags on the 68000. On the R3000 those are `$v0`, `$v1`, `$a0` to `$a3`, `$t0` to `$t9`, `$at`, `$ra`, `HI`
+and `LO`. It must leave the other registers as they were: saving them is up to it, and a
 write to one that the compiler recognises, with no save, is an error.
 
 Labels are local, with a colon (`.loop:`). Registers and mnemonics win over the program's names, so a variable called
-`x` can't be used in a 6502 block.
+`x` can't be used in a 6502 block, nor one called `b` in a PlayStation one.
+
+On the R3000 the program minds its own delay slots inside a block: the compiler keeps its code away from the block's
+first and last instructions, but a block can't end in a branch or a jump.
 
 ### Data from files
 
@@ -426,15 +433,15 @@ fn wait_frame() {
 ```
 
 The compiler saves and restores the registers that the handler and what it calls use, and returns from it with
-`RTE` or `RTI`. The program does the rest: it turns the source on in the video chip, lets the CPU take interrupts,
+`RTE`, `RTI` or `RFE`. The program does the rest: it turns the source on in the video chip, lets the CPU take interrupts,
 acknowledges each one where the machine asks for it, and tells sources apart when they share a vector.
 
 On the cartridge machines the vectors are in ROM, and the compiler writes the handler's address there. On the C64
 and the Amiga they are in RAM, and the program stores it when it is ready, with `*CINV = raster`: a handler's
-name is its address. [Each machine](#the-machines) lists its vectors. Any other address is an error that lists them.
+name is its address. On the PlayStation what goes there is code: [a jump to the handler](#playstation). [Each machine](#the-machines) lists its vectors. Any other address is an error that lists them.
 
 On the 6502, a function can't be used both by a handler and by the code it interrupts, as its locals have fixed
-addresses. That is an error that names both. On the 68000 it is allowed.
+addresses. That is an error that names both. On the other CPUs it is allowed.
 
 ### Values that change in several steps
 
@@ -459,7 +466,8 @@ interrupt timer @ $0314 {
 }
 ```
 
-On the 68000 that is `asm { ori.w #$0700,sr }` and `asm { andi.w #$F8FF,sr }`.
+On the 68000 that is `asm { ori.w #$0700,sr }` and `asm { andi.w #$F8FF,sr }`, and on the PlayStation
+`asm { mtc0 $zero,$12 }` and the two lines that turned interrupts on.
 
 An NMI, on the NES, can't be kept out this way. There, write the value first and then a one-byte flag that says it is
 whole. The handler looks at the flag:
@@ -513,6 +521,13 @@ On the 6502:
 - Pointers are the slowest way to reach a variable. Pass a small number instead where you can.
 - The CPU has no multiplication or division. By a power of two they become shifts; otherwise a routine runs.
 
+On the R3000:
+
+- `u32` and `i32` are the cheapest. Narrower values need an instruction more where they may have grown past their width.
+- The first 64 KB of variables are reached with one instruction, and the others with two. The largest go last.
+- The scratchpad, `$1F800000` to `$1F8003FF`, answers sooner than RAM: `let matrix: [i16; 9] @ $1F800000`.
+- A multiplication takes some 6 to 13 cycles and a division 36. By constants that are powers of two they become shifts.
+
 The listing shows what each line became. The playground and VS Code show its cycles.
 
 ## What the compiler adds
@@ -521,6 +536,8 @@ The listing shows what each line became. The playground and VS Code show its cyc
   initial values. In ROM it also writes the reset vector and the others. Those without a handler point at an endless
   loop.
 - In handlers: saving, restoring and returning, as described above.
+- On the PlayStation: `$gp`, through the program's header; an instruction moved within its line, or a `nop`, where the
+  CPU needs one after a load, a branch or a product; and in handlers, a step over an interrupted GTE command.
 - Routines to multiply, divide and shift, where the CPU has no instruction for it and the program needs one.
 
 That is all. Everything else a machine needs is written in the program, usually at the top of `main`.
@@ -611,6 +628,103 @@ fn main() {
     while true {}
 }
 ```
+
+### PlayStation
+
+| | |
+|---|---|
+| Program | from `$80010000`, a PS-X EXE |
+| Variables | after the program; the stack comes down from `$801FFFF0`, and 4 KB are kept for it |
+| Scratchpad | `$1F800000` to `$1F8003FF`, with `@` |
+| Vector, in RAM | `$80000080`, for every interrupt |
+
+One handler takes them all, and tells them apart with `I_STAT`. What the vector holds is code, so the program writes
+a jump there, past the cache, which may still have what was there before. The BIOS starts the program with its own
+interrupts on. After `hook` they are off, and the BIOS no longer sees any.
+
+```ghoul psx
+const VECTOR: *u32 = $A0000080          // the exception vector, past the cache
+
+struct Square { x: i16, y: i16, dx: i16, dy: i16 }
+
+let square: Square = Square { x: 40, y: 30, dx: 2, dy: 1 }
+let frames: u32
+
+interrupt exception @ $80000080 {
+    let why = *I_STAT & *I_MASK
+    *I_STAT = ~why                      // a 0 acknowledges
+    if why & 1 != 0 { frames += 1 }     // the vertical blank
+}
+
+fn hook() {
+    asm { mtc0 $zero,$12 }              // the CPU takes no interrupts
+    *I_MASK = 0
+    *I_STAT = 0
+    VECTOR[0] = 0x08000000 | ((exception as u32 >> 2) & 0x03FFFFFF)     // j exception
+    VECTOR[1] = 0                                                       // nop
+    asm {                               // the cache may hold the old vector: run something else
+        li   $t0,0xA000F080             // that uses the same place in it
+        li   $t1,0x03E00008             // jr $ra
+        sw   $t1,0($t0)
+        sw   $zero,4($t0)
+        li   $t0,0x8000F080
+        jalr $t0
+        nop
+    }
+}
+
+fn command(word: u32) {
+    while *GPUSTAT & 0x04000000 == 0 {} // the GPU takes a new command
+    *GP0 = word
+}
+
+fn move(s: *Square) {
+    s->x += s->dx
+    s->y += s->dy
+    if s->x <= 0 || s->x >= 304 { s->dx = -s->dx }
+    if s->y <= 0 || s->y >= 224 { s->dy = -s->dy }
+}
+
+fn main() {
+    hook()
+    *GP1 = 0                            // reset
+    *GP1 = 0x06C60260                   // where the picture is on the screen
+    *GP1 = 0x07040010
+    *GP1 = 0x08000001                   // 320x240
+    command(0xE1000400)
+    *I_MASK = 1                         // the vertical blank
+    asm {
+        li   $t0,0x0401
+        mtc0 $t0,$12                    // the CPU takes interrupts from here
+    }
+    let top: u32 = 240                  // the buffer being drawn: line 0 or 240
+    while true {
+        command(0xE3000000 | top << 10)
+        *GP0 = 0xE4000000 | (top + 239) << 10 | 319
+        *GP0 = 0xE5000000 | top << 11
+        command(0x02402010)             // clear it
+        *GP0 = top << 16
+        *GP0 = 0x00F00140
+        move(&square)
+        command(0x604080FF)             // the square
+        *GP0 = (square.y as u32) << 16 | square.x as u32
+        *GP0 = 0x00100010
+        let now = frames
+        while frames == now {}
+        *GP1 = 0x03000000               // the display on, showing it
+        *GP1 = 0x05000000 | top << 10
+        top = 240 - top
+    }
+}
+```
+
+- **Registers.** The first four arguments are in `$a0` to `$a3`, and the others on the stack. The result is in `$v0`. A
+  function leaves `$s0` to `$s7` and `$fp` as they were. `$k0` and `$k1` are the handlers'.
+- **Widths.** A value narrower than 32 bits fills its register when it is passed, returned or used in `asm`, extended as
+  its type says.
+- **The GTE** is used in `asm`, and is turned on with bit 30 of the status register: `li $t0,0x40000401`. An interrupt
+  that arrives at a GTE command returns past it, as the command has already run.
+- **BIOS calls** work in `asm`. They expect 16 bytes free on the stack for their first four arguments.
 
 ### NES
 

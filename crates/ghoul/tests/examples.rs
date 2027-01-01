@@ -7,7 +7,9 @@
 //! - hurdles.c64: the yellow runner on green ground in front of a hurdle, SCORE 000 above;
 //! - rocks.atari2600: the grey rock at the left above the yellow ship, on 192 blue lines;
 //! - snake.apple2: the white snake with its inverse O for a head, a star, SCORE 0000 at the bottom;
-//! - lander.amiga: the white ship on a sky from black to blue, over brown land with its pad.
+//! - lander.amiga: the white ship on a sky from black to blue, over brown land with its pad;
+//! - rings.psx (2027-01-01): gold rings of eight sides, each lighter than the one behind it, over a sky from
+//!   dark blue to purple with stars, the white ship in the middle, 000 and three white squares above.
 
 #[path = "../../necro-vm/tests/common/amiga.rs"]
 mod boot;
@@ -22,11 +24,12 @@ use necro_vm::c64::timing::{VISIBLE_HEIGHT, VISIBLE_WIDTH};
 use necro_vm::c64::{Roms, C64};
 use necro_vm::genesis::Genesis;
 use necro_vm::nes::Nes;
+use necro_vm::psx::Psx;
 use necro_vm::{fnv64, Machine, Trace, FNV_START};
 use necroassembler::Output;
 
-const GAMES: [&str; 6] =
-    ["bricks.nes", "hurdles.c64", "lander.amiga", "rocks.atari2600", "snake.apple2", "stars.genesis"];
+const GAMES: [&str; 7] =
+    ["bricks.nes", "hurdles.c64", "lander.amiga", "rings.psx", "rocks.atari2600", "snake.apple2", "stars.genesis"];
 
 /// Builds an example for the machine its name ends in; none has a warning.
 fn game(name: &str) -> Output {
@@ -211,4 +214,46 @@ fn lander() {
     // a short fall, then the engine every third frame: that keeps the speed
     let gently: Vec<(u32, u64)> = [(0, 14)].into_iter().chain([(0, 2), (1, 1)].repeat(78)).collect();
     assert_eq!(land(&play(&gently)), 0x4C4, "down on the pad");
+}
+
+/// Steering towards the nearest ring scores, and steering away loses a life.
+#[test]
+fn rings() {
+    let o = game("rings.psx");
+    let at = |name: &str| o.symbols.iter().find(|s| s.0 == name).unwrap().1 as usize & 0x1F_FFFF;
+    let word = |m: &Psx, name: &str| m.sys.ram.read32(at(name));
+    let to = |m: &mut Psx, frames: u32| {
+        let mut t = Trace::default();
+        while m.cycle() < 1000 || word(m, "frames") < frames {
+            m.tick(&mut t);
+            assert!(m.take_stop().is_none() && m.halted().is_none(), "{:?}", m.halted());
+        }
+    };
+    let mut m = Psx::new(&o.bytes, None).unwrap();
+    to(&mut m, 40);
+    let rgb = psx_picture(&m);
+    dump("rings", 320, 240, &rgb);
+    assert_eq!(fnv64(FNV_START, &rgb), 13366394792416492409);
+    // the nearest ring's place less the ship's
+    let off = |m: &Psx, n: usize, ship: &str| {
+        m.sys.ram.read32(at("rings") + word(m, "first") as usize * 12 + n * 4) as i32 - word(m, ship) as i32
+    };
+    for frame in 41..130 {
+        let (x, y) = (off(&m, 0, "ship_x"), off(&m, 1, "ship_y"));
+        let held = |on: bool, button: u32| if on { button } else { 0 };
+        m.input(0, held(x > 2, 0x20) | held(x < -2, 0x80) | held(y > 2, 0x40) | held(y < -2, 0x10));
+        to(&mut m, frame);
+    }
+    assert_eq!((word(&m, "score"), word(&m, "lives")), (2, 3));
+    m.sys.ram.write32(at("lives"), 1);
+    let mut frame = 130;
+    while word(&m, "lives") > 0 {
+        m.input(0, if off(&m, 0, "ship_x") > 0 { 0x80 } else { 0x20 }); // away from it
+        to(&mut m, frame);
+        frame += 1;
+        assert!(frame < 250, "it scores anyway");
+    }
+    m.input(0, 8); // Start
+    to(&mut m, frame + 4);
+    assert_eq!(word(&m, "lives"), 3);
 }

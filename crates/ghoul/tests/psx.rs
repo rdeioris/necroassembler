@@ -91,15 +91,6 @@ fn a_data_file_and_a_placed_variable() {
     );
 }
 
-/// The picture on the screen: 320x240 from where the display starts.
-fn picture(p: &Psx) -> Vec<u8> {
-    let d = p.sys.gpu.display();
-    assert!(d.on && (d.width, d.height) == (320, 240), "{d:?}");
-    let places = (0..240).flat_map(|y| (0..320).map(move |x| ((d.start.1 + y) * 1024 + d.start.0 + x) as usize * 2));
-    let level = |w: u16, n: u32| ((w >> n & 31) * 255 / 31) as u8;
-    places.map(|at| p.sys.gpu.vram.read16(at)).flat_map(|w| [level(w, 0), level(w, 5), level(w, 10)]).collect()
-}
-
 /// The moving square, with the program started by itself and by OpenBIOS if it is built.
 #[test]
 fn moving_square() {
@@ -112,7 +103,7 @@ fn moving_square() {
         // what is drawn is shown once the next frame starts
         let p = run(p, "square.ghoul", 40 + bios_frames, |p| p.cycle() > 10_000 && shown(p));
         let until = p.cycle() + 20_000;
-        picture(&run(p, "square.ghoul", 41 + bios_frames, |p| p.cycle() >= until))
+        psx_picture(&run(p, "square.ghoul", 41 + bios_frames, |p| p.cycle() >= until))
     };
     let rgb = show(None);
     dump("square", 320, 240, &rgb);

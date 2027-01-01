@@ -118,9 +118,11 @@ test("vscode: Ghoul's errors are at their lines, those of an asm block and of a 
   const lib = join("w", "lib.ghoul");
   const used = problem('use "lib.ghoul"\nfn main() { while true {} }\n', { read: core.reader({ open: (p) => (p === lib ? "fn f() {\n    bad()\n}\n" : null) }) });
   assertEqual([used.file, used.line, used.message], [lib, 2, "unknown name 'bad'"]);
-  const psx = core.assemble("fn main() { while true {} }\n", "psx", main);
-  assertEqual(psx.ok, false);
-  assert(psx.problems[0].message.includes("psx"), psx.problems[0].message);
+  const sms = core.assemble("fn main() { while true {} }\n", "sms", main);
+  assertEqual(sms.ok, false);
+  assert(sms.problems[0].message.includes("sms"), sms.problems[0].message);
+  const psx = core.assemble("fn main() {\n    asm {\n        li $s0,1\n    }\n    while true {}\n}\n", "psx", main);
+  assertEqual([psx.ok, psx.problems[0].line], [false, 3]);
 });
 
 test("vscode: necro.defines are a Ghoul program's constants", () => {

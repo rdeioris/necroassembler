@@ -50,8 +50,8 @@ in your settings, and set the target:
 ## Ghoul
 
 [Ghoul](https://github.com/rdeioris/necroassembler/blob/master/docs/ghoul.md) is a small structured language for the
-Mega Drive, the Amiga, the NES, the Commodore 64, the Atari 2600 and the Apple II+. Name the file after its target,
-`game.nes.ghoul` (`genesis`, `amiga`, `c64`, `atari2600`, `apple2`), or set `necro.target`: a program without one has a
+Mega Drive, the Amiga, the PlayStation, the NES, the Commodore 64, the Atari 2600 and the Apple II+. Name the file after its target,
+`game.nes.ghoul` (`genesis`, `amiga`, `psx`, `c64`, `atari2600`, `apple2`), or set `necro.target`: a program without one has a
 warning and isn't checked. Everything above works on it: building, errors as you type, and each line's address, bytes
 and cycles, which are those of all the instructions it became.
 

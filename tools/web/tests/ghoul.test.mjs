@@ -13,8 +13,9 @@ import { NES } from "../../../web/nes-view.js";
 import { A26 } from "../../../web/a26-view.js";
 import { APPLE2 } from "../../../web/apple2-view.js";
 import { C64 } from "../../../web/c64-view.js";
+import { PSX } from "../../../web/psx-view.js";
 
-const VIEWS = { genesis: MD, amiga: AMIGA, nes: NES, atari2600: A26, apple2: APPLE2, c64: C64 };
+const VIEWS = { genesis: MD, amiga: AMIGA, nes: NES, atari2600: A26, apple2: APPLE2, c64: C64, psx: PSX };
 
 const build = (target, source, files = {}) => {
   const r = buildGhoul(necro, source, target, files);
@@ -42,7 +43,7 @@ const lineOf = (source, text) => source.split("\n").findIndex((l) => l.includes(
 
 test("ghoul: the targets that have it are the ones with a starter, and every starter builds without a warning", () => {
   const targets = necro.targets().filter((t) => t.ghoul).map((t) => t.name).sort();
-  assertEqual(targets, ["amiga", "apple2", "atari2600", "c64", "genesis", "nes"], "targets");
+  assertEqual(targets, ["amiga", "apple2", "atari2600", "c64", "genesis", "nes", "psx"], "targets");
   assertEqual(Object.keys(STARTERS).sort(), targets, "starters");
   for (const t of targets) {
     assertEqual(build(t, STARTERS[t]).warnings.map((w) => w.text), [], t);
@@ -58,8 +59,8 @@ test("ghoul: errors are at their Ghoul line, the compiler's, the assembler's and
   const other = errors('use "lib.ghoul"\nfn main() { while true {} }\n', { "lib.ghoul": "const A: u8 = 1\nconst B: u8 = 999\n" });
   assertEqual(other.map((e) => e.slice(1, 3)), [["lib.ghoul", 2]], "in a file of the project");
   assertEqual(errors('use "none.ghoul"\nfn main() { while true {} }\n').map((e) => e.slice(1, 3)), [[GHOUL_MAIN, 1]], "a file that isn't there");
-  const psx = buildGhoul(necro, "fn main() { while true {} }", "psx", {});
-  assert(!psx.ok && psx.diagnostics[0].message.startsWith("Ghoul does not compile for 'psx'"), "another target");
+  const sms = buildGhoul(necro, "fn main() { while true {} }", "sms", {});
+  assert(!sms.ok && sms.diagnostics[0].message.startsWith("Ghoul does not compile for 'sms'"), "another target");
 });
 
 const LOOP = `let total: u8

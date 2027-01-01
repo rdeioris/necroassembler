@@ -36,3 +36,12 @@ pub fn dump(name: &str, width: usize, height: usize, rgb: &[u8]) {
     let head = format!("P6\n{width} {height}\n255\n").into_bytes();
     std::fs::write(dir.join(format!("{name}.ppm")), [&head, rgb].concat()).unwrap();
 }
+
+/// The picture on the screen: 320x240 from where the display starts.
+pub fn psx_picture(p: &necro_vm::psx::Psx) -> Vec<u8> {
+    let d = p.sys.gpu.display();
+    assert!(d.on && (d.width, d.height) == (320, 240), "{d:?}");
+    let places = (0..240).flat_map(|y| (0..320).map(move |x| ((d.start.1 + y) * 1024 + d.start.0 + x) as usize * 2));
+    let level = |w: u16, n: u32| ((w >> n & 31) * 255 / 31) as u8;
+    places.map(|at| p.sys.gpu.vram.read16(at)).flat_map(|w| [level(w, 0), level(w, 5), level(w, 10)]).collect()
+}
