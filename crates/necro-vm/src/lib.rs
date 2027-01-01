@@ -20,6 +20,7 @@ pub mod session;
 pub mod sms;
 pub mod timeline;
 pub mod trace;
+pub mod w65816;
 pub mod z80;
 
 pub use component::{Component, Reader, Writer};
