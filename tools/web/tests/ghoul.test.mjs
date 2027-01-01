@@ -6,7 +6,7 @@ import { createSession, originRuns, originLines } from "../../../web/debugger.js
 import { GHOUL, ghoulLanguage, language, cpuFor, tokenize, highlight } from "../../../web/tools/highlight.js";
 import { PANELS } from "../../../web/panels/index.js";
 import { MODE_OF } from "../../../web/desk/docks.js";
-import { describe, filesRead, targetOf } from "../examples.mjs";
+import { describe, examples, filesRead, targetOf } from "../examples.mjs";
 import { MD } from "../../../web/md-view.js";
 import { AMIGA } from "../../../web/amiga-view.js";
 import { NES } from "../../../web/nes-view.js";
@@ -14,8 +14,9 @@ import { A26 } from "../../../web/a26-view.js";
 import { APPLE2 } from "../../../web/apple2-view.js";
 import { C64 } from "../../../web/c64-view.js";
 import { PSX } from "../../../web/psx-view.js";
+import { NEOGEO } from "../../../web/neogeo-view.js";
 
-const VIEWS = { genesis: MD, amiga: AMIGA, nes: NES, atari2600: A26, apple2: APPLE2, c64: C64, psx: PSX };
+const VIEWS = { genesis: MD, amiga: AMIGA, nes: NES, atari2600: A26, apple2: APPLE2, c64: C64, psx: PSX, neogeo: NEOGEO };
 
 const build = (target, source, files = {}) => {
   const r = buildGhoul(necro, source, target, files);
@@ -43,7 +44,7 @@ const lineOf = (source, text) => source.split("\n").findIndex((l) => l.includes(
 
 test("ghoul: the targets that have it are the ones with a starter, and every starter builds without a warning", () => {
   const targets = necro.targets().filter((t) => t.ghoul).map((t) => t.name).sort();
-  assertEqual(targets, ["amiga", "apple2", "atari2600", "c64", "genesis", "nes", "psx", "snes"], "targets");
+  assertEqual(targets, ["amiga", "apple2", "atari2600", "c64", "genesis", "neogeo", "nes", "psx", "snes"], "targets");
   assertEqual(Object.keys(STARTERS).sort(), targets, "starters");
   for (const t of targets) {
     assertEqual(build(t, STARTERS[t]).warnings.map((w) => w.text), [], t);
@@ -246,4 +247,11 @@ test("ghoul: an example's target is in its name, and its title in its comment", 
   assertEqual([targetOf("wii", "a.s"), targetOf("nes", "a.s")], ["gamecube", "nes"], "the others' is their folder's");
   assertEqual(describe("// Four balls.\n// They bounce.\ncartridge {}\n"), { title: "Four balls.", description: "They bounce." });
   assertEqual(filesRead('use "lib.ghoul"\nasm { .incbin "a.bin" }\n// use "no.ghoul"\n'), ["lib.ghoul", "a.bin"]);
+  const data = 'const a: [u8; 4] in crom = asm { .tiles "a.png" } // .tiles "no.png"\n';
+  assertEqual(filesRead(data, true), ["a.png"], "after a semicolon");
+});
+
+test("ghoul: an example's files come along, those of its used files by their path from the program", () => {
+  const files = Object.keys(examples().find((e) => e.name === "bomberpunk.neogeo").files);
+  for (const f of ["art.ghoul", "bots.ghoul", "sound.s", "samples.inc", "p1.png", "boom.wav"]) assert(files.includes("bomberpunk/" + f), f);
 });

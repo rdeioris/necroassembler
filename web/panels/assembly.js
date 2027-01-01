@@ -9,7 +9,7 @@ export default {
   // only with a Ghoul program, and beside the output while editing but under the machine while debugging
   ghoul: true,
   perMode: true,
-  modes: ["edit", "psx", "md", "amiga", "nes", "a26", "apple2", "c64"],
+  modes: ["edit", "psx", "md", "neogeo", "amiga", "nes", "a26", "apple2", "c64"],
   mount(root, ctx) {
     root.innerHTML = `<div class="asm-note" hidden></div><div class="asm-view"></div>`;
     const note = root.querySelector(".asm-note"), view = root.querySelector(".asm-view");

@@ -426,8 +426,8 @@ async function loadExample() {
     for (const [name, path] of Object.entries(e.files || {})) {
       const f = await fetch(`examples/${path}`);
       if (!f.ok) throw new Error(`${path}: ${f.status} ${f.statusText}`);
-      // a source it brings in (.include, .z80) stays text
-      files.set(name, /\.(s|asm|inc)$/i.test(name) ? await f.text() : new Uint8Array(await f.arrayBuffer()));
+      // a source it brings in (.include, .z80, use) stays text
+      files.set(name, /\.(s|asm|inc|ghoul)$/i.test(name) ? await f.text() : new Uint8Array(await f.arrayBuffer()));
     }
     showFiles();
     if ([...$("target").options].some((o) => o.value === e.target)) $("target").value = e.target;

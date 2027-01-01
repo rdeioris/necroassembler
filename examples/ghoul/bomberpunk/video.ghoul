@@ -1,0 +1,343 @@
+// Bomberpunk's video: everything is sprites, of 16 pixels across and some tiles down, under a layer of text.
+// The arena is 20 sprites. Then, for each row of cells from the back, come two sprites for each cell and two for
+// each player, so that whoever stands in front of a block covers it and is covered by the one below.
+
+// Places in video memory, which the CPU only reaches through REG_VRAMADDR and REG_VRAMRW
+const SCB1: u16 = 0x0000                // each sprite's tiles: 64 words, two a tile
+const TEXT: u16 = 0x7000                // the text, down and then right
+const SCB2: u16 = 0x8000                // the sizes
+const SCB3: u16 = 0x8200                // the lines and the heights
+const SCB4: u16 = 0x8400                // the columns
+const CHAINED: u16 = 0x40               // in SCB3: at the right of the sprite before
+
+const PAL_PLAYERS: u16 = 16
+const PAL_FX: u16 = 20
+const PAL_POWER: u16 = 24
+const PAL_BLOCKS: u16 = 25
+const PAL_ARENA: u16 = 32
+const PAL_LOGO: u16 = 124
+const PAL_PEOPLE: u16 = 148
+
+const ARENA: u16 = 1                    // the first sprite of the arena
+const ROWS_FIRST: u16 = 21              // of the first row
+const PER_ROW: u16 = 34                 // 13 cells and 4 players, two sprites each
+const FALLING: u16 = 259                // the block that falls
+const SPRITES: u16 = 261
+const LOGO: u16 = 21                    // the title's own
+const PEOPLE: u16 = 39
+
+const BIG_FONT: u16 = 512               // its first tile
+const HEAD_GLYPH: u16 = 47              // the heads come after the letters
+
+const hud_places: [u16; 4] = [1, 8, 28, 35]
+
+let arena: u16                          // 0 the rooftop, 1 the alley
+let left_edge: i16                      // where the grid is on the screen
+let block_tile: u16
+let arena_tile: u16
+let arena_palettes: *u8
+let shown: [u32; 144]                   // what each cell's sprites show
+let player_row: [u16; 4]                // the row each player's sprites are in, 0 for none
+let player_picture: [u16; 4]
+
+// The number of a tile from its place in the ROM
+fn tile(at: addr) -> u16 { return (at as u32 >> 7) as u16 }
+
+fn video(at: u16, value: u16) {
+    *REG_VRAMADDR = at
+    *REG_VRAMRW = value
+}
+
+fn colours(palette: u16, from: *u16, count: u16) {
+    let to = &PALETTES[palette * 16]
+    for i in 0..count * 16 { to[i] = from[i] }
+}
+
+fn hide(first: u16, last: u16) {
+    *REG_VRAMADDR = SCB3 + first
+    for s in first..last { *REG_VRAMRW = 0 }
+}
+
+fn clear_text() {
+    *REG_VRAMADDR = TEXT
+    for i in 0..40 * 32 { *REG_VRAMRW = ' ' }
+}
+
+fn start_video() {
+    *REG_VRAMMOD = 1                    // a word on after each write
+    hide(0, 381)
+    *REG_VRAMADDR = SCB2
+    for s in 0..381 { *REG_VRAMRW = 0x0FFF }                // full size
+    clear_text()
+    colours(0, &text_colours[0], 11)
+    *PALETTES = 0x8000                  // the black that the others are measured from
+    *BACKDROP = 0x8000
+    colours(PAL_PLAYERS, &player_colours[0], 4)
+    colours(PAL_FX, &fx_colours[0], 4)
+    colours(PAL_POWER, &powerup_colours[0], 1)
+    colours(PAL_LOGO, &logo_colours[0], LOGO_COLOURS)
+    colours(PAL_PEOPLE, &people_colours[0], PEOPLE_COLOURS * 8)
+}
+
+fn place_sprite(s: u16, x: i16, y: i16, height: u16) {
+    video(SCB3 + s, (496 - y) as u16 << 7 | height)
+    video(SCB4 + s, x as u16 << 7)
+}
+
+// A picture of `wide` by `high` tiles, which are row by row in the ROM, each with its own palette
+fn picture(s: u16, first: u16, palettes: *u8, palette: u16, wide: u16, high: u16, x: i16, y: i16) {
+    for c in 0..wide {
+        *REG_VRAMADDR = SCB1 + (s + c) * 64
+        let n = c
+        for r in 0..high {
+            *REG_VRAMRW = first + n
+            *REG_VRAMRW = (palette + palettes[n] as u16) << 8
+            n += wide
+        }
+        place_sprite(s + c, x + c as i16 * 16, y, high)
+    }
+}
+
+// Two sprites with a picture of 32x32
+fn show_pair(s: u16, first: u16, palette: u16) {
+    let colour = palette << 8
+    *REG_VRAMADDR = SCB1 + s * 64
+    *REG_VRAMRW = first
+    *REG_VRAMRW = colour
+    *REG_VRAMRW = first + 2
+    *REG_VRAMRW = colour
+    *REG_VRAMADDR = SCB1 + s * 64 + 64
+    *REG_VRAMRW = first + 1
+    *REG_VRAMRW = colour
+    *REG_VRAMRW = first + 3
+    *REG_VRAMRW = colour
+}
+
+fn load_arena(which: u16) {
+    hide(0, 381)
+    arena = which
+    if which == 0 {
+        columns = 13
+        left_edge = 30
+        block_tile = tile(&rooftop_block_tiles)
+        arena_tile = tile(&rooftop_tiles)
+        arena_palettes = &rooftop_palettes[0]
+        colours(PAL_ARENA, &rooftop_colours[0], ROOFTOP_COLOURS)
+        colours(PAL_BLOCKS, &rooftop_block_colours[0], 6)
+    } else {
+        columns = 9
+        left_edge = 70
+        block_tile = tile(&alley_block_tiles)
+        arena_tile = tile(&alley_tiles)
+        arena_palettes = &alley_palettes[0]
+        colours(PAL_ARENA, &alley_colours[0], ALLEY_COLOURS)
+        colours(PAL_BLOCKS, &alley_block_colours[0], 6)
+    }
+}
+
+// The arena alone, and the sprites of the cells ready for what will be in them
+fn show_arena() {
+    hide(ROWS_FIRST, 381)
+    picture(ARENA, arena_tile, arena_palettes, PAL_ARENA, 20, 14, 0, 0)
+    for s in ROWS_FIRST..SPRITES {
+        if s & 1 == 0 { video(SCB3 + s, CHAINED) }          // the right half of each pair
+    }
+    for row in 1..ROWS + 1 as u16 {
+        for column in 1..columns + 1 {
+            let x = left_edge + column as i16 * CELL - CELL - 6
+            video(SCB4 + cell_sprite(row * 16 + column), x as u16 << 7)
+        }
+    }
+    for s in shown { *s = 0 }
+    for p in 0..4 as u16 {
+        player_row[p] = 0
+        player_picture[p] = 0xFFFF
+    }
+}
+
+fn cell_sprite(cell: u16) -> u16 {
+    return ROWS_FIRST + ((cell >> 4) - 1) * PER_ROW + ((cell & 15) - 1) * 2
+}
+
+// What a cell shows, as its tile and its palette: the two words of SCB1
+fn look(cell: u16) -> u32 {
+    let first: u16 = 0
+    let palette: u16 = 0
+    let what = board[cell]
+    if what >= SOLID && what <= BLOCK {
+        let n = (what - SOLID) as u16
+        first = block_tile + n * 4
+        palette = PAL_BLOCKS + n
+    } else if what == BREAKING {        // cracked, bursting, debris
+        let n: u16 = 6
+        if timer[cell] < 24 { n = 7 }
+        if timer[cell] < 12 { n = 8 }
+        first = block_tile + n * 4
+        palette = PAL_BLOCKS + 5
+    } else if burn[cell] > 0 {
+        let moment = fire_moments[burn[cell] >> 2] as u16
+        let owner = (fire[cell] >> 4) as u16
+        first = tile(&fx1_tiles) + owner * 128 + (4 + (fire[cell] & 15) as u16 * 4 + moment) * 4
+        palette = PAL_FX + owner
+    } else if what == BOMB {
+        let b = &bombs[slot[cell]]
+        let owner = b->owner as u16
+        first = tile(&fx1_tiles) + owner * 128 + (b->fuse >> 3 & 3) * 4
+        palette = PAL_FX + owner
+    } else if what >= POWER {
+        first = tile(&powerups_tiles) + (what - POWER) as u16 * 4
+        palette = PAL_POWER
+    }
+    return first as u32 << 16 | (palette << 8) as u32
+}
+
+// Changes the sprites of the cells that no longer look the same
+fn draw_board() {
+    for row in 1..ROWS + 1 as u16 {
+        let cell = row * 16 + 1
+        for column in 0..columns {
+            let new = look(cell)
+            if new != shown[cell] {
+                shown[cell] = new
+                let s = cell_sprite(cell)
+                if new == 0 { video(SCB3 + s, 0) }
+                else {
+                    show_pair(s, (new >> 16) as u16, new as u16 >> 8)
+                    // blocks stand on their cell's bottom, and the fire fills it
+                    let y = TOP_EDGE + row as i16 * CELL - CELL - 11
+                    if burn[cell] > 0 && board[cell] != BREAKING { y += 5 }
+                    video(SCB3 + s, (496 - y) as u16 << 7 | 2)
+                }
+            }
+            cell += 1
+        }
+    }
+    if falling > 0 {
+        let to = fall_order[fallen]
+        let x = left_edge + (to & 15) as i16 * CELL - CELL - 6
+        let y = TOP_EDGE + (to >> 4) as i16 * CELL - CELL - 11 - falling as i16 * 8
+        if y > -32 {
+            show_pair(FALLING, block_tile + (to % 5) as u16 * 4, PAL_BLOCKS + (to % 5) as u16)
+            video(SCB3 + FALLING + 1, CHAINED)
+            place_sprite(FALLING, x, y, 2)
+        }
+    } else { video(SCB3 + FALLING, 0) }
+}
+
+fn draw_players() {
+    for p in 0..4 as u16 {
+        let who = &players[p]
+        let row = who->y / UNIT
+        if !who->alive && (who->gone > 90 || who->gone > 50 && who->gone & 4 != 0) { row = 0 }
+        let place = ROWS_FIRST + 26 - PER_ROW + p * 2       // in the row before the first
+        if row != player_row[p] {
+            if player_row[p] != 0 { video(SCB3 + place + player_row[p] * PER_ROW, 0) }
+            player_row[p] = row
+            player_picture[p] = 0xFFFF
+        }
+        if row != 0 {
+            let s = place + row * PER_ROW
+            let n = player_look(who)
+            if n != player_picture[p] {
+                player_picture[p] = n
+                show_pair(s, tile(&p1_tiles) + p * 272 + n * 4, PAL_PLAYERS + p)
+            }
+            let x = left_edge + (who->x >> 4) as i16 - CELL - 16
+            let y = TOP_EDGE + (who->y >> 4) as i16 - CELL - 23
+            place_sprite(s, x, y, 2)
+        }
+    }
+}
+
+// The number of a player's picture: twelve steps each way, four poses, then four of standing each way
+fn player_look(who: *Player) -> u16 {
+    if !who->alive { return 51 }
+    if who->cheers { return 50 }
+    if who->dropping > 0 { return 48 }
+    if who->moving { return who->facing as u16 * 12 + who->walked / 27 % 12 }
+    return 52 + who->facing as u16 * 4 + (frames >> 4 & 3)
+}
+
+// --- the title and the end -----------------------------------------------------------------------
+
+fn show_person(n: u16, x: i16, y: i16) {
+    let s = PEOPLE + (n >> 1) * 5
+    picture(s, tile(&big1_tiles) + n * 35, &people_palettes[n * 35], PAL_PEOPLE + n * PEOPLE_COLOURS, 5, 7, x, y)
+}
+
+fn show_title() {
+    clear_text()
+    hide(ROWS_FIRST, 381)
+    picture(LOGO, tile(&logo_tiles), &logo_palettes[0], PAL_LOGO, 18, 4, 16, 12)
+    for p in 0..4 as u16 { show_person(p * 2, p as i16 * 80, 69) }
+}
+
+// Eight bursts at a time, each somewhere else when it ends
+let burst_x: [i16; 8]
+let burst_y: [i16; 8]
+
+fn fireworks(who: u16, time: u16) {
+    for i in 0..8 as u16 {
+        let s: u16 = 61 + i * 2
+        let age = (time + i * 5) % 40
+        if age == 0 {
+            burst_x[i] = (random() % 288) as i16
+            burst_y[i] = (random() % 120) as i16 + 20
+            video(SCB3 + s + 1, CHAINED)
+            place_sprite(s, burst_x[i], burst_y[i], 2)
+        }
+        if age & 7 == 0 {
+            let moment = fire_moments[7 - (age >> 3)] as u16
+            show_pair(s, tile(&fx1_tiles) + who * 128 + (4 + moment) * 4, PAL_FX + who)
+        }
+        if age == 32 { video(SCB3 + s, 0) }
+    }
+}
+
+// --- text ------------------------------------------------------------------------------------------
+
+fn text_tile(x: u16, y: u16, colour: u8, n: u16) {
+    video(TEXT + x * 32 + y, (colour as u16) << 12 | n)
+}
+
+fn small_text(x: u16, y: u16, colour: u8, text: *u8) {
+    while *text != 0 {
+        text_tile(x, y, colour, *text as u16)
+        text = &text[1]
+        x += 1
+    }
+}
+
+fn small_digit(x: u16, y: u16, colour: u8, digit: u8) { text_tile(x, y, colour, digit as u16 + '0') }
+
+// Four tiles for a letter of 16x16
+fn glyph(x: u16, y: u16, colour: u8, n: u16) {
+    let first = BIG_FONT + (n >> 4) * 64 + (n & 15) * 2
+    text_tile(x, y, colour, first)
+    text_tile(x + 1, y, colour, first + 1)
+    text_tile(x, y + 1, colour, first + 32)
+    text_tile(x + 1, y + 1, colour, first + 33)
+}
+
+fn big_char(x: u16, y: u16, colour: u8, c: u8) {
+    let n: u16 = 46                     // an empty one
+    if c >= 'A' && c <= 'Z' { n = (c - 'A') as u16 }
+    else if c >= '0' && c <= '9' { n = (c - '0') as u16 + 26 }
+    else if c == '!' { n = 36 }
+    else if c == ':' { n = 40 }
+    glyph(x, y, colour, n)
+}
+
+fn big_text(x: u16, y: u16, colour: u8, text: *u8) {
+    while *text != 0 {
+        big_char(x, y, colour, *text)
+        text = &text[1]
+        x += 2
+    }
+}
+
+fn show_head(x: u16, y: u16, who: u16, alive: bool) {
+    let colour: u8 = 10
+    if alive { colour = 6 + who as u8 }
+    glyph(x, y, colour, HEAD_GLYPH + who)
+}

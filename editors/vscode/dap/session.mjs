@@ -20,6 +20,7 @@ const at = (o, path) => String(path).split(".").reduce((v, k) => (v === null || 
 export const spacesOf = (m) => (!m ? [] : Array.isArray(m[0]) ? m : [m]);
 /** The most cycles the entry stop is moved forward to reach the program's first instruction. */
 const ENTRY_LIMIT = 10_000;
+const FIRST_LINE_TURNS = 200;
 /** The launch's machine options, passed to Debugger.load as they are, with the type each takes:
  *  the Master System's model, video, region and FM unit (one left out is the ROM header's), the
  *  Neo Geo's model, region and DIP switches. A machine without options ignores them; a value the
@@ -137,7 +138,7 @@ export class Session {
       if (stop.kind === "breakpoint") entry();
       else this._reportStop(stop);
     } else if (args.stopOnEntry !== false) {
-      if (this.generated) this.d.step_line("", 0, this.desc.chunk); // to the program's own first line
+      if (this.generated) this._toFirstLine();
       else if (Array.isArray(this.desc.frames)) this._toFirstFrame();
       entry();
     } else {
@@ -170,6 +171,12 @@ export class Session {
   /** The generated assembly, for the lines that come from none of the program's. */
   assembly() {
     return this.generated && { name: this.generated.name, text: this.generated.asm };
+  }
+
+  /** To the first line of a Ghoul program. What comes before it takes more than one turn on the Neo Geo, whose system
+   *  ROM runs for some frames before it starts a cartridge. */
+  _toFirstLine() {
+    for (let n = 0; n < FIRST_LINE_TURNS && !JSON.parse(this.d.step_line("", 0, this.desc.chunk)).done; n++);
   }
 
   /** A machine whose frames are state paths (the Mega Drive, the 6502 machines) has no

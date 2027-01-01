@@ -101,7 +101,7 @@ necro --targets
 [Ghoul](docs/ghoul.md) is a small structured language that compiles to necroassembler source: typed variables,
 structs, functions, loops, interrupt handlers and direct access to the hardware's registers, with `asm` blocks
 where they are needed. It has no hidden machinery: what the compiler adds by itself is a short list. It builds for the
-Mega Drive, the Amiga, the PlayStation, the Super Nintendo, the NES, the Commodore 64, the Atari 2600 and the Apple II+.
+Mega Drive, the Neo Geo, the Amiga, the PlayStation, the Super Nintendo, the NES, the Commodore 64, the Atari 2600 and the Apple II+.
 
 ```
 struct Ball { x: i16, y: i16, dx: i16, dy: i16 }
@@ -124,7 +124,8 @@ necro -t nes -o bricks.nes examples/ghoul/bricks.nes.ghoul
 necro -t nes --asm bricks.s -o bricks.nes examples/ghoul/bricks.nes.ghoul
 ```
 
-[docs/ghoul.md](docs/ghoul.md) is its guide, and [examples/ghoul](examples/ghoul) has a small game for each machine.
+[docs/ghoul.md](docs/ghoul.md) is its guide, and [examples/ghoul](examples/ghoul) has a small game for each machine, and a
+bigger one for the Neo Geo: [Bomberpunk](examples/ghoul/bomberpunk.neogeo.ghoul), for one or two players against bots.
 The playground and the VS Code extension build Ghoul too, and debug it by its own lines, with the assembly beside it.
 For the Super Nintendo both only build it, as VS Code does for the Amiga.
 

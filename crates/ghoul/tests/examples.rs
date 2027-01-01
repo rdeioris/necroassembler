@@ -10,6 +10,9 @@
 //! - lander.amiga: the white ship on a sky from black to blue, over brown land with its pad;
 //! - rings.psx (2027-01-01): gold rings of eight sides, each lighter than the one behind it, over a sky from
 //!   dark blue to purple with stars, the white ship in the middle, 000 and three white squares above;
+//! - bomberpunk.neogeo (2027-01-01; MAME's picture, VRAM and instructions agree, in the title and in a round): the
+//!   logo from cyan to magenta and the four characters in the alley; then the blocks of the rooftop, with a
+//!   character in each corner, their heads and wins above with 2:00 between them, and GO!;
 //! - caves.snes (2027-01-01, in MAME, as necro-vm has only its CPU): the blue ship in a brown cave with lighter
 //!   edges, grey stars on dark blue behind it, 0000 at the top right. What it puts in video memory is pinned.
 
@@ -27,12 +30,14 @@ use necro_vm::atari2600::{timing::LINES_NTSC, Atari2600};
 use necro_vm::c64::timing::{VISIBLE_HEIGHT, VISIBLE_WIDTH};
 use necro_vm::c64::{Roms, C64};
 use necro_vm::genesis::Genesis;
+use necro_vm::neogeo::{lspc::render, timing, NeoGeo, Options, Roms as NeoRoms};
 use necro_vm::nes::Nes;
 use necro_vm::psx::Psx;
 use necro_vm::{fnv64, Machine, Trace, FNV_START};
 use necroassembler::Output;
 
-const GAMES: [&str; 8] = [
+const GAMES: [&str; 9] = [
+    "bomberpunk.neogeo",
     "bricks.nes",
     "caves.snes",
     "hurdles.c64",
@@ -45,11 +50,7 @@ const GAMES: [&str; 8] = [
 
 /// Builds an example for the machine its name ends in; none has a warning.
 fn game(name: &str) -> Output {
-    let source = std::fs::read_to_string(repo("examples/ghoul").join(format!("{name}.ghoul"))).unwrap();
-    let target = name.rsplit('.').next().unwrap();
-    let c = ghoul::compile(name, &source, target, &[], &necroassembler::source::NoFs).ok().unwrap();
-    assert!(c.warnings.is_empty(), "{name}: {} warnings", c.warnings.len());
-    build(&source, target)
+    build_file(&repo("examples/ghoul").join(format!("{name}.ghoul")), name.rsplit('.').next().unwrap())
 }
 
 /// Runs a machine until it has shown `frames` frames.
@@ -306,4 +307,49 @@ fn caves() {
     m.board.pad = 0x1000; // Start
     m.run(1530);
     assert_eq!(m.word(at("score")), 0, "a new one, which waits for B");
+}
+
+/// The title, a start, and a first bomb: it breaks the blocks in its way and none behind them, and burns who
+/// dropped it if they stay.
+#[test]
+fn bomberpunk() {
+    let o = game("bomberpunk.neogeo");
+    let at = |name: &str| o.symbols.iter().find(|s| s.0 == name).unwrap().1 as usize & 0xFFFF;
+    let (board, players) = (at("board"), at("players"));
+    let mut m = NeoGeo::new(&o.bytes, Options::default(), NeoRoms::default()).unwrap();
+    let frame = |m: &NeoGeo| m.cycle() / timing::TICKS_PER_FRAME;
+    let shows = |m: &NeoGeo, name: &str| {
+        let rgb = render::picture(m.sys.lspc.frame_buffer.bytes());
+        dump(name, 320, 224, &rgb);
+        fnv64(FNV_START, &rgb)
+    };
+    run(&mut m, 30, frame);
+    let title = shows(&m, "bomberpunk-title");
+    m.input(0, 0x100); // Start
+    run(&mut m, 34, frame);
+    m.input(0, 0);
+    while m.sys.ram.read16(at("clock")).swap_bytes() != 7199 {
+        let n = frame(&m);
+        assert!(n < 160, "no round begins");
+        run(&mut m, n + 1, frame);
+    }
+    let round = shows(&m, "bomberpunk-round");
+    assert_eq!((title, round), (4204448205514454494, 1968326213295285423));
+    // the corner's three cells are free, and this block is behind another
+    let cell = |m: &NeoGeo, row: usize, column: usize| m.sys.ram.read8(board + row * 16 + column);
+    assert_eq!([(1, 1), (1, 2), (2, 1), (2, 2)].map(|(r, c)| cell(&m, r, c) >= 2), [false, false, false, true]);
+    for (column, what) in [(1, 7), (2, 7)] {
+        m.sys.ram.write8(board + 3 * 16 + column, what);
+    }
+    m.sys.ram.write8(board + 4 * 16 + 1, 7);
+    let n = frame(&m);
+    m.input(0, 0x10); // A
+    run(&mut m, n + 3, frame);
+    m.input(0, 0);
+    assert_eq!(cell(&m, 1, 1), 9, "a bomb");
+    m.sys.ram.write16(at("bombs"), 2_u16.swap_bytes()); // its fuse
+    run(&mut m, n + 8, frame);
+    assert_eq!((cell(&m, 1, 1), cell(&m, 3, 1), cell(&m, 4, 1)), (0, 8, 7), "the first block breaks");
+    assert_eq!(m.sys.ram.read8(players + 12), 0, "the player has burnt");
+    assert_eq!(m.sys.ram.read8(players + 20 + 12), 1, "the others haven't");
 }

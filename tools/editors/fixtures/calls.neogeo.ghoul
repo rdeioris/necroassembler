@@ -1,0 +1,30 @@
+// Calls, recursion, a loop that waits and a handler, for the debugger tests.
+use "calls_lib.ghoul"
+cartridge { name: "CALLS" }
+
+let frames: u16
+let total: u16
+
+interrupt vblank @ $64 {
+    frames += 1                         // @handler
+    *REG_IRQACK = 4
+    *REG_DIPSW = 0
+}
+
+fn sum(n: u16) -> u16 {
+    if n == 0 { return 0 }              // @sum
+    let below = sum(n - 1)              // @again
+    return n + below                    // @added
+}
+
+fn main() {
+    *REG_IRQACK = 7                     // @first
+    total = sum(4)                      // @call
+    total += scale(3) as u16            // @after
+    asm { andi.w #$F8FF,sr }            // @asm
+    while true {
+        let now = frames                // @loop
+        while frames == now {}          // @wait
+        total += 1                      // @next
+    }
+}

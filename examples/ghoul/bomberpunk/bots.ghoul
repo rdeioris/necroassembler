@@ -1,0 +1,181 @@
+// Bomberpunk's bots. Each thinks seven times a second, in two frames of its own: in the first it works out when every
+// cell will burn, and walks in its mind to all that it can reach without being there at that time; in the second it
+// chooses the one worth most.
+// It only drops a bomb if it then still has somewhere to run.
+
+const SAFE: u16 = 0xFFFF
+const UNSEEN: u8 = 0xFF
+
+let level: u8                           // how good they are: matches won by the players
+let turn: u16                           // eight frames: two for each bot
+let stands: [u16; 4]                    // the cell each player is in, 0 if it isn't alive
+let goals: [u16; 4]                     // the cell each is going to, 0 for none
+let danger: [u16; 144]                  // frames until each cell burns
+let queue: [u8; 128]                    // the cells a search reached, the nearest first
+let reached: u16
+let steps: [u8; 144]                    // cells walked to get there
+let first_way: [u8; 144]                // and the first step of the way
+
+fn warn(cell: u16, time: u16) { if time < danger[cell] { danger[cell] = time } }
+
+// A bomb there would burn these at that time
+fn foresee(from: u16, range: u8, time: u16) {
+    warn(from, time)
+    for way in 0..4 as u8 {
+        let cell = from
+        for k in 0..range {
+            cell = next_cell(cell, way)
+            let what = board[cell]
+            if what >= WALL && what <= BREAKING { break }
+            warn(cell, time)
+            if what != FLOOR { break }
+        }
+    }
+}
+
+fn look_ahead() {
+    for cell in 17..128 as u16 {
+        danger[cell] = SAFE
+        if burn[cell] > 0 { danger[cell] = 0 }
+    }
+    for b in bombs { if b->fuse > 0 { foresee(b->cell, b->range, b->fuse) } }
+    // those that another will set off sooner
+    for b in bombs { if b->fuse > danger[b->cell] { foresee(b->cell, b->range, danger[b->cell]) } }
+    if clock < SUDDEN_DEATH + 120 {
+        let time: u16 = 0
+        if clock > SUDDEN_DEATH { time = clock - SUDDEN_DEATH }
+        for n in fallen..fallen + 10 {
+            if n >= 91 || fall_order[n] == 0 { break }
+            time += FALL
+            warn(fall_order[n] as u16, time)
+        }
+    }
+}
+
+// Reaches every cell it can, each at a time when it doesn't burn
+fn search(i: u16, from: u16) {
+    for s in steps { *s = UNSEEN }
+    let pace = UNIT / players[i].speed + 1                  // frames for a cell
+    queue[0] = from as u8
+    reached = 1
+    steps[from] = 0
+    first_way[from] = NOWHERE
+    let n: u16 = 0
+    while n < reached {
+        let cell = queue[n] as u16
+        n += 1
+        let taken = steps[cell] + 1
+        let arrives = (taken as u16 - 1) * pace
+        for way in 0..4 as u8 {
+            let to = next_cell(cell, way)
+            if steps[to] != UNSEEN || !can_enter(to, i) { continue }
+            let burns = danger[to]
+            if burns != SAFE && arrives + pace * 2 + 4 > burns && arrives < burns + 36 { continue }
+            steps[to] = taken
+            first_way[to] = way
+            if cell != from { first_way[to] = first_way[cell] }
+            queue[reached] = to as u8
+            reached += 1
+        }
+    }
+}
+
+// What a bomb would do there: blocks broken, and others in its way
+fn bomb_value(i: u16, from: u16) -> i16 {
+    let value: i16 = 0
+    for way in 0..4 as u8 {
+        let cell = from
+        for k in 0..players[i].range {
+            cell = next_cell(cell, way)
+            let what = board[cell]
+            if what == BLOCK { value += 12 }
+            if what != FLOOR { break }
+            for p in 0..4 as u16 { if stands[p] == cell && p != i { value += 26 } }
+        }
+    }
+    return value
+}
+
+// How far the nearest other player is, in cells
+fn nearest(i: u16, cell: u16) -> i16 {
+    let least: i16 = 30
+    for p in 0..4 as u16 {
+        let at = stands[p]
+        if p == i || at == 0 { continue }
+        let x = (at & 15) as i16 - (cell & 15) as i16
+        let y = (at >> 4) as i16 - (cell >> 4) as i16
+        if x < 0 { x = -x }
+        if y < 0 { y = -y }
+        if x + y < least { least = x + y }
+    }
+    return least
+}
+
+fn think(i: u16) {
+    let who = &players[i]
+    who->drop = false
+    if !who->alive || left_standing() < 2 {
+        who->want = NOWHERE
+        return
+    }
+    if turn >> 1 != i { return }
+    if turn & 1 == 0 {
+        for p in 0..4 as u16 {
+            stands[p] = 0
+            if players[p].alive { stands[p] = cell_of(&players[p]) }
+        }
+        look_ahead()
+        search(i, stands[i])
+        return
+    }
+    let here = queue[0] as u16          // where the search began
+    let best = here
+    if danger[here] != SAFE {
+        // to the nearest cell that won't burn, or to the one that burns last
+        let n: u16 = 0
+        while n < reached {
+            if danger[queue[n]] > danger[best] { best = queue[n] as u16 }
+            if danger[queue[n]] == SAFE {
+                best = queue[n] as u16
+                break
+            }
+            n += 1
+        }
+        goals[i] = 0
+        who->want = first_way[best]
+        return
+    }
+    // a slip, which the better ones don't make
+    if level < 3 && random() & 15 < (3 - level) as u16 {
+        who->want = NOWHERE
+        return
+    }
+    let most: i16 = -1000
+    for n in 0..reached {
+        let cell = queue[n] as u16
+        if danger[cell] != SAFE { continue }
+        let value: i16 = -2 * nearest(i, cell)
+        if board[cell] >= POWER { value += 50 }
+        else if n < 14 && who->placed < who->bombs { value += bomb_value(i, cell) }
+        value -= steps[cell] as i16 * 4
+        if cell == goals[i] { value += 9 }                  // it doesn't change its mind for little
+        if value > most {
+            most = value
+            best = cell
+        }
+    }
+    goals[i] = best
+    who->want = first_way[best]
+    if best != here || board[here] != FLOOR || who->placed >= who->bombs || bomb_value(i, here) < 12 { return }
+    // a bomb here, if there is a way out of it
+    foresee(here, who->range, FUSE)
+    search(i, here)
+    for n in 1..reached {
+        if danger[queue[n]] == SAFE {
+            who->drop = true
+            who->want = first_way[queue[n]]
+            goals[i] = 0
+            return
+        }
+    }
+}

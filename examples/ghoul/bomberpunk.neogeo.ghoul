@@ -1,0 +1,332 @@
+// Bomberpunk: drop bombs, break the blocks and be the last one standing.
+// One or two players against the machine's bots, over two arenas, on the home console and the arcade board. The
+// stick walks, A drops a bomb, and a start button joins. First to two rounds wins the match. Broken blocks may leave
+// a bomb more, a longer fire or speed. In a round's last seconds blocks fall from the edges inwards.
+// The art is the one of Bomberpunk, the demo of Battleroom; tools/bomberpunk_assets.py made these tiles of it.
+//
+//   necro -t neogeo -o bomberpunk.neo examples/ghoul/bomberpunk.neogeo.ghoul
+
+use "bomberpunk/art.ghoul"
+use "bomberpunk/video.ghoul"
+use "bomberpunk/rules.ghoul"
+use "bomberpunk/bots.ghoul"
+
+cartridge {
+    name: "BOMBERPUNK",
+    maker: "NECROASSEMBLER",
+    year: 2027,
+    ngh: 0x2027,
+    eyecatcher: 2,
+    player_start: player_start
+}
+
+const driver: [u8; 0x2000] in mrom = asm {
+    .z80 "bomberpunk/sound.s"
+    .goto $2000
+}
+
+// What the system ROM and the cartridge tell each other
+const PLAYER_MOD: *u8 = $10FDB6         // a byte for each player: 1 in the game
+const CREDITS: *u8 = $D00034            // the arcade board's, two decimal digits
+
+const TITLE_SONG: u8 = 0x10             // the sound program's commands
+const MATCH_SONG: u8 = 0x11
+const QUIET: u8 = 0x12
+const FASTER: u8 = 0x13
+
+const START_TEXT: [u8; 12] = asm { dc.b "PRESS START",0 }
+const COIN_TEXT: [u8; 12] = asm { dc.b "INSERT COIN",0 }
+const CREDIT_TEXT: [u8; 8] = asm { dc.b "CREDIT ",0 }
+const ROUND_TEXT: [u8; 7] = asm { dc.b "ROUND ",0 }
+const GO_TEXT: [u8; 4] = asm { dc.b "GO!",0 }
+const HURRY_TEXT: [u8; 7] = asm { dc.b "HURRY!",0 }
+const DRAW_TEXT: [u8; 6] = asm { dc.b "DRAW!",0 }
+const DEMO_TEXT: [u8; 5] = asm { dc.b "DEMO",0 }
+const OVER_TEXT: [u8; 10] = asm { dc.b "GAME OVER",0 }
+const NEXT_TEXT: [u8; 11] = asm { dc.b "NEXT MATCH",0 }
+const BLANK_TEXT: [u8; 15] = asm { dc.b "              ",0 }
+// Who won, 16 bytes each
+const win_texts: [u8; 64] = asm {
+    dc.b "PLAYER WINS!",0,0,0,0
+    dc.b "VIPER WINS!",0,0,0,0,0
+    dc.b "TANK WINS!",0,0,0,0,0,0
+    dc.b "NOVA WINS!",0,0,0,0,0,0
+}
+
+let frames: u16
+let pressed: [u8; 2]                    // the buttons pressed since the game last looked
+let joined: [bool; 2]                   // who has pressed start
+let playing: bool                       // a game, not the demo
+
+// Sounds wait here, as the sound program takes one command a frame
+let sounds: [u8; 8]
+let sounds_in: u8
+let sounds_out: u8
+
+interrupt vblank @ $64 {
+    if *BIOS_SYSTEM_MODE & 0x80 == 0 {  // the system ROM's turn: its handler ends with an RTE, to here
+        asm {
+            pea .back
+            move.w sr,-(sp)
+            jmp BIOS_SYSTEM_INT1
+        .back:
+        }
+    } else {
+        *REG_IRQACK = 4                 // acknowledges it
+        *REG_DIPSW = 0                  // a machine that misses this for eight frames resets
+        frames += 1
+        if sounds_out != sounds_in {
+            *REG_SOUND = sounds[sounds_out & 7]
+            sounds_out += 1
+        }
+        asm {                           // reads the pads, the coins and the starts
+            movem.l d2-d7/a2-a6,-(sp)
+            jsr BIOS_SYSTEM_IO
+            movem.l (sp)+,d2-d7/a2-a6
+        }
+        pressed[0] |= *BIOS_P1CHANGE
+        pressed[1] |= *BIOS_P2CHANGE
+    }
+}
+
+// The system ROM calls this when somebody who can play presses start. It takes a credit for each bit left
+fn player_start() {
+    let asked = *BIOS_START_FLAG & 3
+    let given: u8 = 0
+    for p in 0..2 {
+        if asked & (1 << p) != 0 && !joined[p] {
+            joined[p] = true
+            PLAYER_MOD[p] = 1
+            given |= 1 << p
+        }
+    }
+    if given != 0 { *BIOS_USER_MODE = 2 }
+    *BIOS_START_FLAG = given
+}
+
+fn sound(command: u8) {
+    sounds[sounds_in & 7] = command
+    sounds_in += 1
+}
+
+fn wait_frame() {
+    let now = frames
+    while frames == now {}
+}
+
+fn someone_joined() -> bool { return joined[0] || joined[1] }
+
+// --- the screens ---------------------------------------------------------------------------------
+
+// The title, until somebody joins or, in the demo, its time is over
+fn title() {
+    load_arena(1)
+    show_arena()
+    show_title()
+    sound(TITLE_SONG)
+    let left: u16 = 900
+    while left > 0 && !someone_joined() {
+        wait_frame()
+        if *BIOS_USER_REQUEST != 3 { left -= 1 }        // with a credit in, the system counts down
+        if frames & 32 != 0 {
+            if *BIOS_MVS_FLAG != 0 && *CREDITS == 0 { big_text(9, 25, 0, &COIN_TEXT[0]) }
+            else { big_text(9, 25, 0, &START_TEXT[0]) }
+        } else { big_text(9, 25, 0, &BLANK_TEXT[0]) }
+        if *BIOS_MVS_FLAG != 0 {
+            small_text(15, 28, 1, &CREDIT_TEXT[0])
+            small_digit(22, 28, 1, *CREDITS >> 4)
+            small_digit(23, 28, 1, *CREDITS & 15)
+        }
+    }
+}
+
+fn show_hud() {
+    for p in 0..4 as u16 {
+        let at = hud_places[p]
+        show_head(at, 2, p, players[p].alive)
+        big_char(at + 2, 2, p as u8 + 1, '0' + players[p].wins)
+    }
+}
+
+let shown_second: u16
+
+fn show_clock() {
+    let second = clock / 60
+    if second == shown_second { return }
+    shown_second = second
+    let colour: u8 = 0
+    if clock < SUDDEN_DEATH { colour = 3 }
+    big_char(16, 2, colour, '0' + (second / 60) as u8)
+    big_char(18, 2, colour, ':')
+    big_char(20, 2, colour, '0' + (second % 60 / 10) as u8)
+    big_char(22, 2, colour, '0' + (second % 10) as u8)
+}
+
+// What a player asks for: the pad's byte, its new buttons apart
+fn steer(p: u16) {
+    let held = *BIOS_P1CURRENT
+    if p == 1 { held = *BIOS_P2CURRENT }
+    let who = &players[p]
+    who->want = NOWHERE
+    if held & 1 != 0 { who->want = UP }
+    if held & 2 != 0 { who->want = DOWN }
+    if held & 4 != 0 { who->want = LEFT }
+    if held & 8 != 0 { who->want = RIGHT }
+    who->drop = pressed[p] & 0x10 != 0
+}
+
+// Plays a round and gives its winner, or NOBODY
+fn play_round(round: u8) -> u8 {
+    start_round()
+    clear_text()
+    show_arena()
+    shown_second = 0xFFFF
+    show_hud()
+    show_clock()
+    if playing {
+        big_text(13, 13, 0, &ROUND_TEXT[0])
+        big_char(25, 13, 3, '0' + round)
+    }
+    let over: u16 = 0                   // frames since the round was decided
+    let winner: u8 = NOBODY
+    let time: u16 = 0
+    while over < 150 {
+        wait_frame()
+        draw_board()
+        draw_players()
+        show_clock()
+        if hud_changed {
+            hud_changed = false
+            show_hud()
+        }
+        if !playing {
+            if someone_joined() || *BIOS_USER_REQUEST == 3 || time > 1500 { return NOBODY }
+            if time & 63 == 0 { big_text(16, 26, 5, &DEMO_TEXT[0]) }
+            if time & 63 == 40 { big_text(16, 26, 5, &BLANK_TEXT[10]) }
+        }
+        time += 1
+        if playing && time < 90 {       // everyone waits for the start
+            if time == 60 {
+                big_text(13, 13, 0, &BLANK_TEXT[0])
+                big_text(17, 13, 4, &GO_TEXT[0])
+            }
+            pressed[0] = 0
+            pressed[1] = 0
+            continue
+        }
+        if playing && time == 110 { big_text(17, 13, 0, &BLANK_TEXT[11]) }
+        if clock == SUDDEN_DEATH && over == 0 {
+            sound(FASTER)
+            big_text(14, 13, 3, &HURRY_TEXT[0])
+        }
+        if clock == SUDDEN_DEATH - 90 && over == 0 { big_text(14, 13, 0, &BLANK_TEXT[8]) }
+        turn = turn + 1 & 7
+        for p in 0..4 as u16 {
+            if playing && p < 2 && human[p] { steer(p) }
+            else { think(p) }
+        }
+        pressed[0] = 0
+        pressed[1] = 0
+        step()
+        if over == 0 {
+            if left_standing() <= 1 || clock == 0 {
+                over = 1
+                if left_standing() == 1 {
+                    winner = last_one()
+                    players[winner].wins += 1
+                }
+                hud_changed = true
+            }
+        } else {
+            over += 1
+            if over == 50 {
+                sound(QUIET)
+                big_text(6, 13, 0, &BLANK_TEXT[0])      // HURRY! may be there
+                if winner == NOBODY { big_text(15, 13, 0, &DRAW_TEXT[0]) }
+                else {
+                    players[winner].cheers = true
+                    big_text(8, 13, winner + 1, &win_texts[winner as u16 * 16])
+                    sound(SOUND_PICKUP)
+                }
+            }
+        }
+    }
+    return winner
+}
+
+// The winner over the city, with fireworks in their colour
+fn victory(winner: u8) {
+    show_arena()
+    hide(ROWS_FIRST, SPRITES)           // the cells' pairs, which would join the picture
+    clear_text()
+    show_person(winner as u16 * 2 + 1, 120, 88)
+    big_text(8, 5, winner + 1, &win_texts[winner as u16 * 16])
+    let on = winner < 2 && human[winner]
+    sound(TITLE_SONG)
+    for i in 0..420 as u16 {
+        wait_frame()
+        fireworks(winner as u16, i)
+        if i & 63 == 1 && i < 300 { sound(SOUND_BOOM) }
+        if i == 90 {
+            if on { big_text(10, 9, 0, &NEXT_TEXT[0]) }
+            else { big_text(11, 9, 0, &OVER_TEXT[0]) }
+        }
+    }
+}
+
+fn match_winner() -> u8 {
+    for p in 0..4 as u8 {
+        if players[p].wins == WINS { return p }
+    }
+    return NOBODY
+}
+
+// Matches against better and better bots, for as long as a player wins them
+fn play() {
+    playing = true
+    level = 0
+    seed += frames                      // when start was pressed: no two games are the same
+    let place: u16 = 0
+    while true {
+        for p in players { p->wins = 0 }
+        load_arena(place)
+        sound(MATCH_SONG)
+        let round: u8 = 1
+        while match_winner() == NOBODY {
+            human[0] = joined[0]        // who pressed start since is in from here
+            human[1] = joined[1]
+            let winner = play_round(round)
+            if round < 9 { round += 1 }
+            sound(MATCH_SONG)
+        }
+        let winner = match_winner()
+        victory(winner)
+        if winner >= 2 || !human[winner] { return }
+        level += 1
+        place ^= 1
+    }
+}
+
+fn main() {
+    // the system ROM starts the program again for each thing it wants: 0 is to set itself up, which this needs not
+    if *BIOS_USER_REQUEST >= 2 {
+        *BIOS_USER_MODE = 1                 // the demo or the title
+        start_video()
+        asm { andi.w #$F8FF,sr }            // the CPU takes interrupts from here
+        seed = *BIOS_FRAME_COUNTER as u16 | 1
+        title()
+        if !someone_joined() {
+            load_arena(0)
+            sound(MATCH_SONG)
+            let winner = play_round(1)
+        }
+        if someone_joined() { play() }
+        sound(QUIET)
+        for i in 0..8 { wait_frame() }
+        PLAYER_MOD[0] = 0
+        PLAYER_MOD[1] = 0
+        *BIOS_USER_MODE = 0
+    }
+    asm { jmp BIOS_SYSTEM_RETURN }
+    while true {}
+}

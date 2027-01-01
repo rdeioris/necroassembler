@@ -10,6 +10,7 @@ adds by itself is [listed below](#what-the-compiler-adds).
 | `-t` | Machine | CPU |
 |---|---|---|
 | `genesis` | Mega Drive / Genesis | 68000 |
+| `neogeo` | Neo Geo, at home and in the arcade | 68000 |
 | `amiga` | Amiga 500 | 68000 |
 | `psx` | PlayStation | R3000 (MIPS) |
 | `snes` | Super Nintendo | 65816 |
@@ -347,6 +348,17 @@ const tiles: [u8; 16] in chr = asm {    // in the NES's tile ROM, which the CPU 
 }
 ```
 
+The Neo Geo has four ROMs that only its other chips read: `in srom`, `mrom`, `vrom` and `crom`. What goes in one of them
+follows what was declared there before it, and its address is its place in that ROM. That is all the program can use of it:
+
+```ghoul neogeo
+const empty: [u8; 128] in crom = asm { .fill 128 }
+const block: [u8; 128] in crom = asm { .fill 128,$FF }
+
+fn block_tile() -> u16 { return (&block as u32 >> 7) as u16 }    // 1: a tile is 128 bytes
+fn first() -> u8 { return block[0] }    // error: 'block' is in crom, which the CPU can't reach: it can only use its address, '&block'
+```
+
 An `@` variable can be hardware, so each access to it is made whole. Without `@`, a 16-bit variable on the 6502 may
 be changed a byte at a time, and the 65816 may read the byte after an 8-bit one along with it.
 
@@ -547,7 +559,7 @@ The listing shows what each line became. The playground and VS Code show its cyc
 
 - Before `main`: it sets the stack, turns off the 6502's decimal mode, takes the 65816 out of its 6502 mode, clears the top-level variables and stores their
   initial values. In ROM it also writes the reset vector and the others. Those without a handler point at an endless
-  loop.
+  loop. On the Neo Geo the first two are the system ROM's, which starts the program later.
 - In handlers: saving, restoring and returning, as described above.
 - On the PlayStation: `$gp`, through the program's header; an instruction moved within its line, or a `nop`, where the
   CPU needs one after a load, a branch or a product; and in handlers, a step over an interrupted GTE command.
@@ -596,6 +608,89 @@ fn main() {
     }
 }
 ```
+
+### Neo Geo
+
+| | |
+|---|---|
+| Program and constants | `$000192` to `$0FFFFF` |
+| Variables | `$100000` to `$10F2FF`, with the stack at their end; the system ROM has the rest |
+| Vectors, in ROM | `$64` the vblank, `$68` the timer and `$6C` the reset's own |
+| `in srom`, `mrom`, `vrom`, `crom` | the fix layer's tiles, the Z80's program, the samples and the sprites' tiles |
+
+The cartridge takes `name`, `maker`, `year`, `genre`, `screenshot`, `ngh` and `eyecatcher`. Three more fields name functions
+that the system ROM calls: `player_start`, `demo_end` and `coin_sound`. Each takes and returns nothing. The machine has
+no reset of its own for a program: the system ROM starts `main` each time it wants something, which
+`BIOS_USER_REQUEST` says, and the variables are cleared at each start. What has to last is kept by the system ROM.
+
+A watchdog resets the machine if nothing writes to `REG_DIPSW` for eight frames. Video memory is reached through
+registers, and the chip needs 12 cycles between two writes. Copying an array in a loop takes longer than that.
+
+This program shows a square that the stick moves:
+
+```ghoul neogeo
+cartridge { name: "MOVING SQUARE", ngh: 0x1234 }
+
+const SCB1: u16 = 0x0000                // places in video memory: each sprite's tiles
+const SCB2: u16 = 0x8000                // its size
+const SCB3: u16 = 0x8200                // its line and its height
+const SCB4: u16 = 0x8400                // its column
+
+const empty: [u8; 128] in crom = asm { .fill 128 }          // tile 0
+const square: [u8; 128] in crom = asm { .fill 128,$FF }     // 16x16 pixels of colour 15
+
+let x: i16 = 152
+let y: i16 = 104
+let frames: u16
+
+interrupt vblank @ $64 {
+    *REG_IRQACK = 4                     // acknowledges it
+    *REG_DIPSW = 0                      // the watchdog
+    frames += 1
+}
+
+fn video(at: u16, value: u16) {
+    *REG_VRAMADDR = at
+    *REG_VRAMRW = value
+}
+
+fn main() {
+    PALETTES[16 + 15] = 0x0FA0          // palette 1, colour 15
+    *BACKDROP = 0x0135
+    *REG_VRAMMOD = 1                    // a word on after each write
+    video(SCB1 + 64, (&square as u32 >> 7) as u16)          // sprite 1's tile
+    video(SCB1 + 65, 0x0100)            // and its palette
+    video(SCB2 + 1, 0x0FFF)             // full size
+    asm { andi.w #$F8FF,sr }            // the CPU takes interrupts from here
+    while true {
+        let now = frames
+        while frames == now {}
+        video(SCB3 + 1, (496 - y) as u16 << 7 | 1)          // one tile high
+        video(SCB4 + 1, x as u16 << 7)
+        let pad = ~*REG_P1CNT           // a 1 for what is held
+        if pad & 1 != 0 { y -= 2 }
+        if pad & 2 != 0 { y += 2 }
+        if pad & 4 != 0 { x -= 2 }
+        if pad & 8 != 0 { x += 2 }
+    }
+}
+```
+
+The Z80's program is necroassembler source, in a file of its own, and `REG_SOUND` sends it commands:
+
+```
+const driver: [u8; 0x2000] in mrom = asm {
+    .z80 "sound.s"
+    .goto $2000                         // fills it up to its size
+}
+const boom: [u8; 9472] in vrom = asm { .adpcm_a "boom.wav" }
+```
+
+It can use the program's names, such as `boom`. A program without `srom` data gets the assembler's own font there, with each
+character at its ASCII code.
+
+[Bomberpunk](../examples/ghoul/bomberpunk.neogeo.ghoul) does what a whole game needs: the title and the demo, credits and
+`player_start`, two players, sound, and sprites in the order of their rows.
 
 ### Amiga
 

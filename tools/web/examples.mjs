@@ -9,7 +9,7 @@
 
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, join, basename } from "node:path";
+import { dirname, join, posix } from "node:path";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const src = join(root, "examples");
@@ -50,15 +50,19 @@ export function targetOf(platform, file) {
   return TARGET_OF[platform] || platform;
 }
 
-/** The files a source reads, as written: `.incbin "x"`, `.tiles "x"`, `incbin "x"`, `use "x"`... */
-export function filesRead(text) {
+/** The files a source reads, as written: `.incbin "x"`, `.tiles "x"`, `incbin "x"`, `use "x"`... In Ghoul a `;` or a
+ *  `*` begins no comment. */
+export function filesRead(text, ghoul = false) {
   const out = [];
-  for (const m of text.matchAll(/^(?!\s*\/\/)[^;*#\n]*?\.?\b(?:incbin|include|tiles|binary|use|z80|adpcm_a|adpcm_b)\s+"([^"]+)"/gim)) out.push(m[1]);
+  const reads = ghoul
+    ? /^(?:(?!\/\/).)*?\b(?:incbin|include|tiles|binary|use|z80|adpcm_a|adpcm_b)\s+"([^"]+)"/gim
+    : /^(?!\s*\/\/)[^;*#\n]*?\.?\b(?:incbin|include|tiles|binary|use|z80|adpcm_a|adpcm_b)\s+"([^"]+)"/gim;
+  for (const m of text.matchAll(reads)) out.push(m[1]);
   return [...new Set(out)];
 }
 
 /** Every example: [{ platform, target, name, title, description, path, files }], in menu
- *  order; `files` maps each file the source reads, as written, to its copy under web/examples. */
+ *  order; `files` maps each file the source reads, by its path from the source, to its copy under web/examples. */
 export function examples() {
   const list = [];
   for (const platform of readdirSync(src).sort()) {
@@ -72,15 +76,17 @@ export function examples() {
       const text = readFileSync(join(dir, file), "utf8");
       const { title, description } = describe(text);
       const files = {};
-      const add = (source) => {
-        for (const f of filesRead(source)) {
+      const isGhoul = (f) => /\.ghoul$/i.test(f);
+      const add = (source, name) => {
+        for (const written of filesRead(source, isGhoul(name))) {
+          const f = posix.join(posix.dirname(name), written); // from the folder of the file that reads it
           if (files[f] || !existsSync(join(dir, f))) continue;
-          files[f] = { from: join(dir, f), path: `${platform}/files/${basename(f)}` };
-          if (/\.(s|asm|inc)$/i.test(f)) add(readFileSync(join(dir, f), "utf8")); // what that source reads too
+          files[f] = { from: join(dir, f), path: `${platform}/files/${f.replace(/^(\.\.\/)+/, "")}` };
+          if (/\.(s|asm|inc|ghoul)$/i.test(f)) add(readFileSync(join(dir, f), "utf8"), f); // what that source reads too
         }
       };
-      add(text);
-      const language = /\.ghoul$/i.test(file) ? "ghoul" : "asm";
+      add(text, file);
+      const language = isGhoul(file) ? "ghoul" : "asm";
       list.push({ platform, target: targetOf(platform, file), language, name, title: title || name, description, path: `${platform}/${file}`, files });
     }
   }
