@@ -57,7 +57,7 @@ pub fn lower(p: &Program, func: usize) -> Function {
         } else {
             let (width, address) = (Width::of(p.size(&l.ty)), l.ty.is_address());
             let kept = l.pin.is_some() || l.in_asm;
-            out.temps.push(TempInfo { width, address, local: Some(i), kept });
+            out.temps.push(TempInfo { width, address, local: Some(i), kept, counts: None });
             homes.push(Home::Temp(Temp(out.temps.len() as u32 - 1)));
         }
     }
@@ -343,6 +343,7 @@ impl Lower<'_> {
         let (n, shown) = self.counter(i);
         // a counter that the loop doesn't look at counts down, which is cheaper to test
         let down = shown.is_none() && !self.out.temps[n.0 as usize].kept && !mentions(self.p, body, i);
+        self.out.temps[n.0 as usize].counts = known.map(|(a, b)| if down { (b - a, 0) } else { (a, b) });
         if down {
             let turns = match known {
                 Some((a, b)) => ir::Value::Const(b - a),
@@ -561,7 +562,8 @@ impl Lower<'_> {
                 Home::Slot(s) => ir::Place::slot(s),
             },
             PlaceKind::Var(i) => match self.p.vars[*i].at {
-                Some(at) if self.p.target.cpu == Cpu::Mos6502 => ir::Place::at(ir::Value::Const(at)),
+                // the 68000 reaches it by name as well
+                Some(at) if self.p.target.cpu != Cpu::M68000 => ir::Place::at(ir::Value::Const(at)),
                 _ => ir::Place::at(ir::Value::Addr(Symbol::Var(*i), 0)),
             },
             PlaceKind::Data(i) => ir::Place::at(ir::Value::Addr(Symbol::Data(*i), 0)),

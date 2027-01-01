@@ -206,6 +206,7 @@ fn both(top: &str, body: &str) {
     assert!(compare("genesis", &source) && compare("nes", &source));
     crate::backend::m68k::tests::same(&source);
     crate::backend::mos6502::tests::same(&source);
+    crate::backend::mips::tests::same(&source);
 }
 
 /// The optimised code of `f`.

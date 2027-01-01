@@ -76,7 +76,7 @@ pub fn compile(
     let done = match p.target.cpu {
         target::Cpu::M68000 => backend::m68k::program(&p, &code.collect::<Vec<_>>(), &mut e),
         target::Cpu::Mos6502 => backend::mos6502::program(&p, &code.collect::<Vec<_>>(), &mut e),
-        target::Cpu::Mips => unreachable!(),
+        target::Cpu::Mips => backend::mips::program(&p, &code.collect::<Vec<_>>(), &mut e),
     };
     match done {
         Ok(()) => Ok(Compiled { asm: e.finish(), warnings: p.warnings.clone(), files: p.files.clone() }),

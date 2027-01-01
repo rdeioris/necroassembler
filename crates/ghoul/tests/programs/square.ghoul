@@ -1,0 +1,73 @@
+const VECTOR: *u32 = $A0000080          // the exception vector, past the cache
+
+struct Square { x: i16, y: i16, dx: i16, dy: i16 }
+
+let square: Square = Square { x: 40, y: 30, dx: 2, dy: 1 }
+let frames: u32
+
+interrupt exception @ $80000080 {
+    let why = *I_STAT & *I_MASK
+    *I_STAT = ~why                      // a 0 acknowledges
+    if why & 1 != 0 { frames += 1 }     // the vertical blank
+}
+
+fn hook() {
+    asm { mtc0 $zero,$12 }              // the CPU takes no interrupts
+    *I_MASK = 0
+    *I_STAT = 0
+    VECTOR[0] = 0x08000000 | ((exception as u32 >> 2) & 0x03FFFFFF)     // j exception
+    VECTOR[1] = 0                                                       // nop
+    asm {                               // the cache may hold the old vector: run something else
+        li   $t0,0xA000F080             // that uses the same place in it
+        li   $t1,0x03E00008             // jr $ra
+        sw   $t1,0($t0)
+        sw   $zero,4($t0)
+        li   $t0,0x8000F080
+        jalr $t0
+        nop
+    }
+}
+
+fn command(word: u32) {
+    while *GPUSTAT & 0x04000000 == 0 {} // the GPU takes a new command
+    *GP0 = word
+}
+
+fn move(s: *Square) {
+    s->x += s->dx
+    s->y += s->dy
+    if s->x <= 0 || s->x >= 304 { s->dx = -s->dx }
+    if s->y <= 0 || s->y >= 224 { s->dy = -s->dy }
+}
+
+fn main() {
+    hook()
+    *GP1 = 0                            // reset
+    *GP1 = 0x06C60260                   // where the picture is on the screen
+    *GP1 = 0x07040010
+    *GP1 = 0x08000001                   // 320x240
+    command(0xE1000400)
+    *I_MASK = 1                         // the vertical blank
+    asm {
+        li   $t0,0x0401
+        mtc0 $t0,$12                    // the CPU takes interrupts from here
+    }
+    let top: u32 = 240                  // the buffer being drawn: line 0 or 240
+    while true {
+        command(0xE3000000 | top << 10)
+        *GP0 = 0xE4000000 | (top + 239) << 10 | 319
+        *GP0 = 0xE5000000 | top << 11
+        command(0x02402010)             // clear it
+        *GP0 = top << 16
+        *GP0 = 0x00F00140
+        move(&square)
+        command(0x604080FF)             // the square
+        *GP0 = (square.y as u32) << 16 | square.x as u32
+        *GP0 = 0x00100010
+        let now = frames
+        while frames == now {}
+        *GP1 = 0x03000000               // the display on, showing it
+        *GP1 = 0x05000000 | top << 10
+        top = 240 - top
+    }
+}

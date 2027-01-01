@@ -1,8 +1,9 @@
 //! Gives values registers by colouring the graph of those needed at the same time. A backend describes
 //! its function as a `Shape`, and puts in memory the values this asks for.
 
+use crate::hir::Program;
 use crate::opt::Set;
-use necroassembler::Span;
+use necroassembler::{Diagnostic, Span};
 
 /// One instruction: the values it reads and gives, by number.
 #[derive(Clone, Debug, Default)]
@@ -54,8 +55,8 @@ pub enum Fail {
     Spill(Vec<u32>),
     /// Two locals, or a local and something else, that must have the same register at the same time.
     Clash { span: Span, holds: usize, other: Option<usize>, reg: u32 },
-    /// What must be in registers doesn't fit.
-    TooMany,
+    /// What must be in registers doesn't fit: these locals.
+    TooMany(Vec<usize>),
 }
 
 /// What is needed after each block.
@@ -85,7 +86,9 @@ pub fn needed_after(s: &Shape) -> Vec<Set> {
 pub fn allocate(s: &Shape) -> Result<Vec<u32>, Fail> {
     let (graph, same) = join(s, Graph::new(s)?);
     match color(s, &graph, &same) {
-        Err(spilled) if spilled.is_empty() => Err(Fail::TooMany),
+        Err(spilled) if spilled.is_empty() => {
+            Err(Fail::TooMany(s.nodes.iter().filter(|n| n.kept).filter_map(|n| n.local).collect()))
+        }
         done => done.map_err(Fail::Spill),
     }
 }
@@ -261,4 +264,38 @@ fn color(s: &Shape, g: &Graph, same: &[u32]) -> Result<Vec<u32>, Vec<u32>> {
         return Err((first as u32..len as u32).filter(|r| spilled.contains(&root(same, *r))).collect());
     }
     Ok((0..len as u32).map(|r| colored[root(same, r)].unwrap_or(0)).collect())
+}
+
+/// The error for a function whose locals can't all have their registers.
+pub fn explain(p: &Program, func: usize, fail: Fail, register: &dyn Fn(u32) -> String) -> Diagnostic {
+    let locals = &p.funcs[func].locals;
+    let place = |l: usize| format!("{}:{}", p.files[locals[l].span.file as usize], locals[l].span.line);
+    match fail {
+        Fail::Clash { span, holds, other: Some(other), reg } => {
+            let reg = register(reg);
+            let (a, b) = (&locals[holds].name, &locals[other].name);
+            let message = format!(
+                "'{b}' (declared at {}) and '{a}' (declared at {}) are both in {reg}, and needed at the same time here",
+                place(other),
+                place(holds)
+            );
+            Diagnostic::error(span, message)
+        }
+        Fail::Clash { span, holds, other: None, reg } => {
+            let reg = register(reg);
+            let message =
+                format!("this needs {reg}, which holds '{}' (declared at {})", locals[holds].name, place(holds));
+            Diagnostic::error(span, message)
+        }
+        Fail::TooMany(list) => {
+            let names: Vec<String> = list.iter().map(|l| format!("'{}'", locals[*l].name)).collect();
+            let span = list.first().map_or(p.funcs[func].span, |l| locals[*l].span);
+            let message = format!(
+                "there are not enough registers for what must be in one here: {}",
+                if names.is_empty() { "the pinned variables leave none to work with".into() } else { names.join(", ") }
+            );
+            Diagnostic::error(span, message)
+        }
+        Fail::Spill(_) => unreachable!("the backend puts these in memory"),
+    }
 }

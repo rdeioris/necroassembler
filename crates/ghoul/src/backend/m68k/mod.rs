@@ -11,8 +11,8 @@ pub mod tests;
 
 pub use program::program;
 
-use self::alloc::Problem;
 use self::ins::*;
+use super::color;
 use crate::check::fold;
 use crate::emit::Emitter;
 use crate::hir::Program;
@@ -83,7 +83,8 @@ struct Frame {
 fn function(p: &Program, f: &Function, e: &mut Emitter, used: &mut BTreeSet<Runtime>) -> Result<(), Diagnostic> {
     let func = &p.funcs[f.func];
     let mut code = select::select(p, f);
-    alloc::allocate(&mut code, &|problem| explain(p, f.func, problem))?;
+    let register = |r| Reg(r).to_string();
+    alloc::allocate(&mut code).map_err(|fail| color::explain(p, f.func, fail, &register))?;
     let runs =
         |code: &Code| code.blocks.iter().flat_map(|b| &b.ins).any(|i| matches!(i.kind, Kind::Call(_) | Kind::Asm(..)));
     let mut changed: BTreeSet<Reg> = BTreeSet::new();
@@ -125,36 +126,6 @@ fn function(p: &Program, f: &Function, e: &mut Emitter, used: &mut BTreeSet<Runt
     w.enter();
     w.blocks();
     Ok(())
-}
-
-fn explain(p: &Program, func: usize, problem: Problem) -> Diagnostic {
-    let locals = &p.funcs[func].locals;
-    let place = |l: usize| format!("{}:{}", p.files[locals[l].span.file as usize], locals[l].span.line);
-    match problem {
-        Problem::Clash { span, holds, other: Some(other), reg } => {
-            let (a, b) = (&locals[holds].name, &locals[other].name);
-            let message = format!(
-                "'{b}' (declared at {}) and '{a}' (declared at {}) are both in {reg}, and needed at the same time here",
-                place(other),
-                place(holds)
-            );
-            Diagnostic::error(span, message)
-        }
-        Problem::Clash { span, holds, other: None, reg } => {
-            let message =
-                format!("this needs {reg}, which holds '{}' (declared at {})", locals[holds].name, place(holds));
-            Diagnostic::error(span, message)
-        }
-        Problem::TooMany { locals: list } => {
-            let names: Vec<String> = list.iter().map(|l| format!("'{}'", locals[*l].name)).collect();
-            let span = list.first().map_or(p.funcs[func].span, |l| locals[*l].span);
-            let message = format!(
-                "there are not enough registers for what must be in one here: {}",
-                if names.is_empty() { "the pinned variables leave none to work with".into() } else { names.join(", ") }
-            );
-            Diagnostic::error(span, message)
-        }
-    }
 }
 
 // --- text ------------------------------------------------------------------------------------------

@@ -79,7 +79,20 @@ fn wrong_uses() {
     std::fs::write(dir.join("game.ghoul"), "fn main() {\n    while true {}\n}\n").unwrap();
     std::fs::write(dir.join("game.s"), " nop\n").unwrap();
     let e = errors(&necro(&dir, &["-t", "z80", "game.ghoul"]));
-    assert_eq!(e, "necro: Ghoul does not compile for 'z80': it does for genesis, amiga, nes, c64, atari2600, apple2\n");
+    assert_eq!(
+        e,
+        "necro: Ghoul does not compile for 'z80': it does for genesis, amiga, nes, c64, atari2600, psx, apple2\n"
+    );
     let e = errors(&necro(&dir, &["-t", "genesis", "--asm", "x.s", "game.s"]));
     assert!(e.contains("--asm is for .ghoul programs"), "{e}");
+}
+
+#[test]
+fn a_program_for_the_playstation() {
+    let dir = folder("psx");
+    std::fs::write(dir.join("game.ghoul"), "let n: u16\nfn main() {\n    n = 3\n    while true {}\n}\n").unwrap();
+    let o = necro(&dir, &["--target", "psx", "--asm", "game.s", "-o", "game.exe", "game.ghoul"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(std::fs::read(dir.join("game.exe")).unwrap().starts_with(b"PS-X EXE"));
+    assert!(std::fs::read_to_string(dir.join("game.s")).unwrap().contains("n-gp($gp)"));
 }

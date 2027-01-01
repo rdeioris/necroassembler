@@ -226,6 +226,9 @@ pub struct TempInfo {
     pub local: Option<usize>,
     /// A pinned local, or one that `asm` names: it keeps a register of its own.
     pub kept: bool,
+    /// It counts the turns of a `for` loop by ones, from the first number until it is the second. That can
+    /// be one more than its width holds.
+    pub counts: Option<(i64, i64)>,
 }
 
 /// A local in memory.
@@ -250,7 +253,7 @@ pub struct Function {
 
 impl Function {
     pub fn new_temp(&mut self, width: Width, address: bool) -> Temp {
-        self.temps.push(TempInfo { width, address, local: None, kept: false });
+        self.temps.push(TempInfo { width, address, local: None, kept: false, counts: None });
         Temp(self.temps.len() as u32 - 1)
     }
 

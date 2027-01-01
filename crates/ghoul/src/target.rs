@@ -246,6 +246,16 @@ pub static TARGETS: &[Target] = &[
         describe: atari2600,
     },
     Target {
+        name: "psx",
+        cpu: Cpu::Mips,
+        vectors: &[vector(0x8000_0080, false, 1)],
+        program: region(0x8001_0000, 0x801F_FFF0),
+        variables: region(0, 0x801F_FFF0),
+        zero_page: None,
+        cartridge: &[],
+        describe: psx,
+    },
+    Target {
         name: "apple2",
         cpu: Cpu::Mos6502,
         vectors: &[],
@@ -346,6 +356,22 @@ fn atari2600(name: &str, at: i64) -> Option<(i64, Holds, Access)> {
     Some((at, U8, access))
 }
 
+fn psx(name: &str, at: i64) -> Option<(i64, Holds, Access)> {
+    let (holds, access) = match name {
+        // whole areas
+        "RAM" | "RAM_UNCACHED" | "SCRATCHPAD" | "IO" | "BIOS" => return None,
+        "GPUREAD" | "GPUSTAT" => (U32, Read),
+        "GP0" | "GP1" => (U32, Write),
+        "JOY_DATA" | "CDROM" => (U8, Both),
+        "JOY_STAT" => (U32, Read),
+        "SPU_STAT" => (U16, Read),
+        _ if name.ends_with("_MADR") => (Addr, Both),
+        _ if name.starts_with("JOY_") || name.starts_with("SPU") || name.starts_with("T") => (U16, Both),
+        _ => (U32, Both),
+    };
+    Some((at, holds, access))
+}
+
 fn apple2(name: &str, at: i64) -> Option<(i64, Holds, Access)> {
     let read = name == "KBD" || (0xC060..0xC070).contains(&at);
     Some((at, U8, if read { Read } else { Both }))
@@ -377,7 +403,7 @@ mod tests {
             let p = platform::by_name(t.name).unwrap();
             assert_eq!(p.cpu().big_endian(), t.cpu.big_endian(), "{}", t.name);
         }
-        assert!(by_name("psx").is_none());
+        assert!(by_name("sms").is_none());
     }
 
     #[test]
@@ -387,7 +413,9 @@ mod tests {
             .flat_map(|t| all(t.name).into_iter().filter(|r| r.1.is_none()).map(move |r| format!("{} {}", t.name, r.0)))
             .filter(|n| !n.contains("_LVO"))
             .collect();
-        assert_eq!(left, ["genesis RAM", "amiga CUSTOM", "amiga CIAA", "amiga CIAB", "amiga BLTDDAT", "amiga DSKDATR"]);
+        let amiga = ["amiga CUSTOM", "amiga CIAA", "amiga CIAB", "amiga BLTDDAT", "amiga DSKDATR"];
+        let psx = ["psx RAM", "psx RAM_UNCACHED", "psx SCRATCHPAD", "psx IO", "psx BIOS"];
+        assert_eq!(left, [&["genesis RAM"], &amiga[..], &psx].concat());
     }
 
     #[test]
@@ -420,6 +448,8 @@ mod tests {
              INTENAR INTREQR DENISEID HHPOSR"
         );
         assert_eq!(with("amiga", Both), "CIAAPRA CIABPRA");
+        assert_eq!(with("psx", Read), "JOY_STAT GPUREAD GPUSTAT SPU_STAT");
+        assert_eq!(with("psx", Write), "GP0 GP1");
     }
 
     #[test]
@@ -436,6 +466,13 @@ mod tests {
              SPR0PT SPR1PT SPR2PT SPR3PT SPR4PT SPR5PT SPR6PT SPR7PT"
         );
         assert_eq!(holding("c64", Addr), "CINV CBINV NMINV");
+        assert_eq!(holding("psx", U8), "JOY_DATA CDROM");
+        assert_eq!(
+            holding("psx", U16),
+            "JOY_MODE JOY_CTRL JOY_BAUD T0_COUNT T0_MODE T0_TARGET T1_COUNT T1_MODE T1_TARGET T2_COUNT T2_MODE \
+             T2_TARGET SPU SPU_MAIN_VOL_L SPU_MAIN_VOL_R SPU_KEY_ON SPU_KEY_OFF SPU_CNT SPU_STAT"
+        );
+        assert_eq!(holding("psx", Addr), "D0_MADR D1_MADR D2_MADR D3_MADR D4_MADR D6_MADR");
     }
 
     #[test]
@@ -458,6 +495,7 @@ mod tests {
         assert_eq!(at("amiga"), at("genesis"));
         assert_eq!(at("nes"), [(0xFFFA, 7), (0xFFFE, 1)]);
         assert_eq!(at("c64"), [(0x314, 1), (0x318, 7), (0xFFFA, 7), (0xFFFE, 1)]);
+        assert_eq!(at("psx"), [(0x8000_0080, 1)]);
         assert!(at("atari2600").is_empty() && at("apple2").is_empty());
     }
 }

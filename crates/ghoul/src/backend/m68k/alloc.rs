@@ -3,11 +3,10 @@
 use super::ins::*;
 use crate::backend::color::{self, Fail, Node, Shape, Step};
 use crate::ir::Width;
-use necroassembler::{Diagnostic, Span};
 use std::collections::HashMap;
 
-/// Replaces the numbers of the values with registers. The error is about a local, by number.
-pub fn allocate(code: &mut Code, error: &dyn Fn(Problem) -> Diagnostic) -> Result<(), Diagnostic> {
+/// Replaces the numbers of the values with registers.
+pub fn allocate(code: &mut Code) -> Result<(), Fail> {
     loop {
         remove_unused(code);
         match color::allocate(&shape(code)) {
@@ -19,30 +18,10 @@ pub fn allocate(code: &mut Code, error: &dyn Fn(Problem) -> Diagnostic) -> Resul
                 }
                 return Ok(());
             }
-            Err(Fail::Clash { span, holds, other, reg }) => {
-                return Err(error(Problem::Clash { span, holds, other, reg: Reg(reg) }));
-            }
-            Err(Fail::TooMany) => {
-                let kept = code.regs.iter().filter(|v| v.kept && v.local.is_some());
-                let locals: Vec<usize> = kept.filter_map(|v| v.local).collect();
-                return Err(error(Problem::TooMany { locals }));
-            }
             Err(Fail::Spill(spilled)) => spill(code, &spilled.into_iter().map(Reg).collect::<Vec<_>>()),
+            Err(fail) => return Err(fail),
         }
     }
-}
-
-pub enum Problem {
-    Clash {
-        span: Span,
-        holds: usize,
-        other: Option<usize>,
-        reg: Reg,
-    },
-    /// The locals that must be in registers.
-    TooMany {
-        locals: Vec<usize>,
-    },
 }
 
 /// Data registers are one class and address registers, but for the stack's, the other.

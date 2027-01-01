@@ -10,7 +10,6 @@ const PLAIN: &[&str] = &["dc", "ds", "dcb", "even", "cnop", "incbin", "rept", "e
 /// 68000 instructions whose last operand is not written.
 const READ_ONLY: &[&str] = &["cmp", "cmpa", "cmpi", "cmpm", "tst", "btst", "jmp", "jsr", "pea", "chk", "trap", "stop"];
 
-
 /// The number of a data (0 to 7) or address (8 to 15) register.
 fn register_number(t: &Token) -> Option<usize> {
     match t.ident()?.to_ascii_lowercase().as_bytes() {
@@ -18,6 +17,29 @@ fn register_number(t: &Token) -> Option<usize> {
         [b'a', n @ b'0'..=b'7'] => Some((n - b'0') as usize + 8),
         _ => None,
     }
+}
+
+/// The R3000's registers that the code around a block relies on, by number: `s0` to `s7`, `k0`, `k1`, `gp`,
+/// `sp` and `fp`.
+const KEPT: std::ops::RangeInclusive<usize> = 16..=30;
+
+/// The number of an R3000 register, and its usual name.
+fn mips_register(t: &Token) -> Option<(usize, String)> {
+    const NAMES: [&str; 32] = [
+        "zero", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "s0", "s1",
+        "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp", "fp", "ra",
+    ];
+    let name = t.ident()?.strip_prefix('$')?.to_ascii_lowercase();
+    let n = match name.as_str() {
+        "s8" => 30,
+        name => NAMES.iter().position(|n| *n == name).or_else(|| name.parse().ok().filter(|n| *n < 32))?,
+    };
+    Some((n, format!("${}", NAMES[n])))
+}
+
+/// True for an R3000 instruction that another one always runs after.
+fn is_jump(word: &str) -> bool {
+    word.starts_with('b') && word != "break" || matches!(word, "j" | "jal" | "jr" | "jalr")
 }
 
 impl Checker<'_> {
@@ -35,7 +57,9 @@ impl Checker<'_> {
         }
         let mut names = Vec::new();
         let mut macros: Vec<String> = Vec::new();
-        let mut saved = [false; 16];
+        let mut saved = [false; 32];
+        // the last instruction
+        let mut last: Option<(String, Span)> = None;
         for line in tokens.split(|t| t.tok == necroassembler::lexer::Tok::Newline) {
             let mut line = line;
             while let [label, colon, rest @ ..] = line {
@@ -78,9 +102,19 @@ impl Checker<'_> {
                     }
                 }
             }
-            if self.target.cpu == Cpu::M68000 && self.body.is_some() {
-                check_registers(&base, operands, &mut saved)?;
+            let Some(body) = &self.body else { continue };
+            match self.target.cpu {
+                Cpu::M68000 => check_registers(&base, operands, &mut saved)?,
+                Cpu::Mips if !word.starts_with('.') => {
+                    let handler = self.funcs[body.index].vector.is_some();
+                    check_mips_registers(&base, operands, handler, &mut saved)?;
+                    last = Some((base, first.span));
+                }
+                _ => {}
             }
+        }
+        if let Some((word, span)) = last.filter(|l| is_jump(&l.0)) {
+            return err(span, format!("the CPU also runs the instruction after '{word}': write it too, or a 'nop'"));
         }
         self.asms.push(Asm { text: text.clone(), names });
         Ok(self.asms.len() - 1)
@@ -144,7 +178,7 @@ impl Checker<'_> {
 
 /// Finds writes to 68000 registers that the code around the block relies on, d2-d7 and a2-a6. One that
 /// the block stored in memory before may be written.
-fn check_registers(base: &str, operands: &[Token], saved: &mut [bool; 16]) -> Result<()> {
+fn check_registers(base: &str, operands: &[Token], saved: &mut [bool; 32]) -> Result<()> {
     let mut parts: Vec<&[Token]> = Vec::new();
     let (mut depth, mut from) = (0, 0);
     for (i, t) in operands.iter().enumerate() {
@@ -197,6 +231,49 @@ fn check_registers(base: &str, operands: &[Token], saved: &mut [bool; 16]) -> Re
         }
     }
     Ok(())
+}
+
+/// The same for the R3000. `$sp` can move by a number, to make room and give it back.
+fn check_mips_registers(base: &str, operands: &[Token], handler: bool, saved: &mut [bool; 32]) -> Result<()> {
+    let parts: Vec<&[Token]> = operands.split(|t| t.is_punct(",")).collect();
+    let register = |i: usize| match parts.get(i) {
+        Some([t]) => mips_register(t).map(|(n, name)| (n, name, t.span)),
+        _ => None,
+    };
+    let stores = matches!(base, "sb" | "sh" | "sw" | "swl" | "swr" | "usw");
+    if let (true, Some((n, ..))) = (stores, register(0)) {
+        saved[n] = true;
+    }
+    if let ("move", Some((n, ..))) = (base, register(1)) {
+        saved[n] = true;
+    }
+    let reads = stores
+        || is_jump(base) && !(base == "jalr" && parts.len() == 2)
+        || base.starts_with("mtc")
+        || base.starts_with("ctc")
+        || matches!(base, "swc2" | "mult" | "multu" | "mthi" | "mtlo")
+        || matches!(base, "div" | "divu") && parts.len() == 2;
+    let Some((n, name, span)) = register(0).filter(|r| !reads && KEPT.contains(&r.0) && !saved[r.0]) else {
+        return Ok(());
+    };
+    match n {
+        24 | 25 => Ok(()),
+        26 | 27 if handler => Ok(()),
+        26 | 27 => err(span, format!("{name} belongs to the interrupt handlers, which can change it at any time")),
+        28 => err(span, "$gp is how the program reaches its variables: save it first, or use another"),
+        29 if matches!(base, "addiu" | "addi" | "subu" | "sub")
+            && (parts.len() == 2 || register(1).is_some_and(|r| r.0 == 29)) =>
+        {
+            Ok(())
+        }
+        29 => err(span, "$sp can only move by a number here, and has to come back"),
+        _ => err(
+            span,
+            format!(
+                "{name} may be in use around this asm block: save it first, or use $v0, $v1, $a0 to $a3 or $t0 to $t9"
+            ),
+        ),
+    }
 }
 
 /// The registers of a list such as `d2-d4/a2`.

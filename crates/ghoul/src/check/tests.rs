@@ -280,7 +280,13 @@ fn t() {{ let p: *u8 = {d}0500\n*p = {d}10 + COLOUR\n*PORT = 1\n*({d}0600 as *u8
     let one = ok("nes", &source("$"));
     let other = ok("nes", &source("0x"));
     assert_eq!(one.vars[1].at, Some(0x400));
-    let shape = |p: &Program| format!("{:?} {:?}", p.vars.iter().map(|v| (v.at, &v.value)).collect::<Vec<_>>(), p.data.iter().map(|d| &d.value).collect::<Vec<_>>());
+    let shape = |p: &Program| {
+        format!(
+            "{:?} {:?}",
+            p.vars.iter().map(|v| (v.at, &v.value)).collect::<Vec<_>>(),
+            p.data.iter().map(|d| &d.value).collect::<Vec<_>>()
+        )
+    };
     assert_eq!(shape(&one), shape(&other));
     each_fails_on(
         "nes",
@@ -536,6 +542,44 @@ fn asm_names() {
             ("let OAMDMA: u8\nfn t() { asm { LDA OAMDMA } }", "2:20: in asm 'OAMDMA' is the assembler's own name for a register, so the program's 'OAMDMA' needs another name"),
             ("fn t() { asm { JSR main } }\nfn main() { while true { } }", "1:20: 'main' can't be called"),
             ("fn t() { asm {\n  LDA #12z4 } }", "2:8: invalid number '12z4'"),
+        ],
+    );
+}
+
+#[test]
+fn asm_on_the_r3000() {
+    let fine = |body: &str| {
+        ok("psx", &format!("let v: [u16; 4]\nfn t(n: u16) {{ asm {{\n{body}\n}} }}"));
+    };
+    fine("addiu $t0,n,1 # v; n\nsh $t0,v+2\nlw $ra,0($sp)");
+    fine("addiu $sp,$sp,-8\nsw $s0,0($sp)\nli $s0,5\nmove $t0,$s0; lw $s0,0($sp); nop\naddiu $sp,8");
+    fine("mtc0 $t0,$12\nmtc2 $s0,$9\nmult $s0,$s1\nbne $s0,$zero,.a\nnop\n.a: nop");
+    fine("move $t0,$gp\nli $gp,0\nmove $gp,$t0");
+    let e = |r: &str| {
+        format!("{r} may be in use around this asm block: save it first, or use $v0, $v1, $a0 to $a3 or $t0 to $t9")
+    };
+    let slot = |w: &str| format!("the CPU also runs the instruction after '{w}': write it too, or a 'nop'");
+    each_fails_on(
+        "psx",
+        &[
+            ("fn t() { asm {\n  li $s3,1\n} }", &*format!("2:6: {}", e("$s3"))),
+            ("fn t() { asm {\n  lw $30,0($t0)\n} }", &*format!("2:6: {}", e("$fp"))),
+            ("fn t() { asm { nop; mflo $s0 } }", &*format!("1:26: {}", e("$s0"))),
+            (
+                "fn t() { asm { li $k0,1 } }",
+                "1:19: $k0 belongs to the interrupt handlers, which can change it at any time",
+            ),
+            (
+                "fn t() { asm { la $gp,0 } }",
+                "1:19: $gp is how the program reaches its variables: save it first, or use another",
+            ),
+            ("fn t() { asm { move $sp,$t0 } }", "1:21: $sp can only move by a number here, and has to come back"),
+            ("fn t() { asm {\n  .a: beq $t0,$zero,.a\n} }", &*format!("2:7: {}", slot("beq"))),
+            ("fn g() { }\nfn t() { asm { jal g } }", &*format!("2:16: {}", slot("jal"))),
+            (
+                "fn t() { let b: u8 = 1\nasm { lbu $t0,b } }",
+                "2:15: in asm 'b' is an instruction, so the program's 'b' needs another name",
+            ),
         ],
     );
 }

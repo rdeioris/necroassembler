@@ -86,6 +86,11 @@ type Out<T> = Result<T, Stop>;
 
 /// Runs `main` up to its last loop, for at most `steps` statements and loop turns.
 pub fn run(p: &Program, steps: u64) -> Out<Run> {
+    run_with(p, steps, None)
+}
+
+/// The same with each variable at the address given, where a compiled program has it.
+pub fn run_with(p: &Program, steps: u64, places: Option<&[u32]>) -> Out<Run> {
     let wide = p.target.cpu.pointer_size() == 4;
     let align = p.target.cpu.align();
     let mut m = Machine {
@@ -109,6 +114,9 @@ pub fn run(p: &Program, steps: u64) -> Out<Run> {
             next = after(next, p.size(&v.ty), align);
         }
         m.vars.push(address);
+    }
+    if let Some(places) = places {
+        m.vars = places.to_vec();
     }
     let mut next = if wide { 0x1000 } else { 0xC000 };
     for d in &p.data {
