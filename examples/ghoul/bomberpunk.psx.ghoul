@@ -1,0 +1,351 @@
+// Bomberpunk for the PlayStation: drop bombs, break the blocks and be the last one standing.
+// One or two players against the machine's bots, over two arenas. The pad walks, Cross drops a bomb (or any of the other
+// three), and Start joins, in a match from its next round. First to two rounds wins the match. Broken blocks may leave
+// a bomb more, a longer fire or speed. In a round's last seconds blocks fall from the edges inwards.
+// The rules and the bots are the same files as the Neo Geo's version and the Super Nintendo's. The art is the one of
+// Bomberpunk, the demo of Battleroom; tools/bomberpunk_psx_assets.py made these pictures of it.
+//
+//   necro -t psx -o bomberpunk.exe examples/ghoul/bomberpunk.psx.ghoul
+
+use "bomberpunk/psx/art.ghoul"
+use "bomberpunk/psx/video.ghoul"
+use "bomberpunk/psx/sound.ghoul"
+use "bomberpunk/rules.ghoul"
+use "bomberpunk/bots.ghoul"
+
+const VECTOR: *u32 = $A0000080          // the exception vector, past the cache
+
+const PAD_UP: u32 = 0x0010              // the pad's buttons
+const PAD_RIGHT: u32 = 0x0020
+const PAD_DOWN: u32 = 0x0040
+const PAD_LEFT: u32 = 0x0080
+const START: u32 = 0x0008
+const BOMB_BUTTONS: u32 = 0xF000
+
+const VBLANK: u32 = 0x01                // the interrupts that the program takes
+const TIMER2: u32 = 0x40
+
+const START_TEXT: [u8; ] = ["PRESS START", 0]
+const GO_TEXT: [u8; ] = ["GO!", 0]
+const HURRY_TEXT: [u8; ] = ["HURRY!", 0]
+const DRAW_TEXT: [u8; ] = ["DRAW!", 0]
+const DEMO_TEXT: [u8; ] = ["DEMO", 0]
+const OVER_TEXT: [u8; ] = ["GAME OVER", 0]
+const NEXT_TEXT: [u8; ] = ["NEXT MATCH", 0]
+// Who won, 16 bytes each
+const win_texts: [u8; ] = [
+    "PLAYER WINS!", 0, 0, 0, 0,
+    "VIPER WINS!", 0, 0, 0, 0, 0,
+    "TANK WINS!", 0, 0, 0, 0, 0, 0,
+    "NOVA WINS!", 0, 0, 0, 0, 0, 0,
+]
+
+let round_text: [u8; 8] = ["ROUND 1", 0]
+let frames: u32
+let held: [u32; 2]                      // the buttons of each pad,
+let pressed: [u32; 2]                   // and those pressed since the game last looked
+let joined: [bool; 2]                   // who has pressed start
+let playing: bool                       // a game, not the demo
+
+// --- interrupts ------------------------------------------------------------------------------------
+
+interrupt exception @ $80000080 {
+    let why = *I_STAT & *I_MASK
+    *I_STAT = ~why                      // a 0 acknowledges
+    if why & VBLANK != 0 { frames += 1 }
+    if why & TIMER2 != 0 { play_sounds() }
+}
+
+// Puts a jump to the handler where the CPU goes at an interrupt
+fn hook() {
+    asm { mtc0 $zero,$12 }              // the CPU takes no interrupts
+    *I_MASK = 0
+    *I_STAT = 0
+    VECTOR[0] = 0x08000000 | ((exception as u32 >> 2) & 0x03FFFFFF)     // j exception
+    VECTOR[1] = 0                                                       // nop
+    asm {                               // the cache may hold the old vector: run something else
+        li   $t0,0xA000F080             // that uses the same place in it
+        li   $t1,0x03E00008             // jr $ra
+        sw   $t1,0($t0)
+        sw   $zero,4($t0)
+        li   $t0,0x8000F080
+        jalr $t0
+        nop
+    }
+}
+
+// --- the pads ----------------------------------------------------------------------------------------
+
+// Sends a byte to the pad, and gives the one that comes back at the same time
+fn exchange(send: u8) -> u32 {
+    while *JOY_STAT & 1 == 0 {}         // ready to send
+    *JOY_DATA = send
+    for i in 0..1000 {
+        if *JOY_STAT & 2 != 0 { break } // a byte is here, or there is no pad
+    }
+    let answer = *JOY_DATA as u32
+    *JOY_CTRL |= 0x10                   // acknowledges it
+    for i in 0..150 {}                  // the pad takes a moment too
+    return answer
+}
+
+// The buttons of a pad, 1 when pressed
+fn read_pad(port: u32) -> u32 {
+    *JOY_CTRL = (0x1003 | port << 13) as u16                // selects it
+    for i in 0..600 {}
+    exchange(0x01)
+    let kind = exchange(0x42)
+    let buttons: u32 = 0
+    if kind == 0x41 || kind == 0x73 {   // a digital one, or one with sticks
+        exchange(0)
+        let low = exchange(0)
+        buttons = (exchange(0) << 8 | low) ^ 0xFFFF
+    }
+    *JOY_CTRL = 0
+    for i in 0..100 {}
+    return buttons
+}
+
+fn read_pads() {
+    for p in 0..2 as u32 {
+        let pad = read_pad(p)
+        pressed[p] |= pad & ~held[p]
+        held[p] = pad
+        if pressed[p] & START != 0 { joined[p] = true }
+    }
+}
+
+// --- frames --------------------------------------------------------------------------------------------
+
+// Shows what is drawn, at the next vertical blank. The bots think until then, if they are to
+fn show(bots: bool) {
+    if fade > 0 {
+        box(0, 0, 320, 240, 0x40, fade << 16 | fade << 8 | fade)
+        fade -= 0x0C
+    }
+    let now = frames
+    while frames == now { if bots { think_some() } }
+    gpu_ready()                         // it has all been drawn
+    *GP1 = 0x03000000                   // the display on
+    *GP1 = 0x05000000 | half << 10
+    half = 240 - half
+    read_pads()
+}
+
+fn someone_joined() -> bool { return joined[0] || joined[1] }
+
+// A text in the middle of the screen, until another one or `hush`
+let message: *u8
+let message_tint: u32
+let message_age: i32
+let message_on: bool
+
+fn say(text: *u8, tint: u32) {
+    message = text
+    message_tint = tint
+    message_age = 0
+    message_on = true
+}
+
+fn hush() { message_on = false }
+
+fn draw_message(y: i32) {
+    if !message_on { return }
+    middle_text(y, message_tint, message, message_age)
+    message_age += 1
+}
+
+// --- the screens ---------------------------------------------------------------------------------------
+
+// The title, until somebody joins or its time is over
+fn title() {
+    load_arena(1)
+    sound(TITLE_SONG)
+    for i in 0..900 as i32 {
+        start_picture()
+        draw_arena(0x505050)
+        for p in 0..4 as u32 {
+            // they come in from the sides, and breathe
+            let x = -4 + p as i32 * 80
+            let away = 40 - i
+            if away > 0 {
+                if p < 2 { x -= away * away / 5 }
+                else { x += away * away / 5 }
+            }
+            let up = (i + p as i32 * 11) / 16 & 3
+            if up == 3 { up = 1 }
+            draw_standing(p, x, 86 - up)
+        }
+        let y: i32 = 14
+        if i < 24 { y -= (24 - i) * 3 }
+        draw_logo(y)
+        if i > 40 && i & 63 < 44 { middle_text(216, white, &START_TEXT[0], 99) }
+        show(false)
+        if someone_joined() { return }
+    }
+}
+
+fn is_bot(p: u16) -> bool { return !playing || p > 1 || !human[p] }
+
+// What a player asks for
+fn steer(p: u16) {
+    let pad = held[p]
+    let who = &players[p]
+    who->want = NOWHERE
+    if pad & PAD_UP != 0 { who->want = UP }
+    if pad & PAD_DOWN != 0 { who->want = DOWN }
+    if pad & PAD_LEFT != 0 { who->want = LEFT }
+    if pad & PAD_RIGHT != 0 { who->want = RIGHT }
+    who->drop = pressed[p] & BOMB_BUTTONS != 0
+}
+
+// Plays a round and gives its winner, or NOBODY
+fn play_round(round: u8) -> u8 {
+    start_round()
+    hush()
+    if playing {
+        round_text[6] = '0' + round
+        say(&round_text[0], white)
+    }
+    let over: u32 = 0                   // frames since the round was decided
+    let winner: u8 = NOBODY
+    let time: u32 = 0
+    while over < 150 {
+        draw_game()
+        draw_hud()
+        draw_message(124)
+        if !playing && time & 63 < 40 { middle_text(218, tints[5], &DEMO_TEXT[0], 99) }
+        show(true)
+        if !playing && (someone_joined() || time > 1500) { return NOBODY }
+        time += 1
+        if playing && time < 90 {       // everyone waits for the start, and may still join
+            human[0] = joined[0]
+            human[1] = joined[1]
+            if time == 60 { say(&GO_TEXT[0], tints[4]) }
+            pressed[0] = 0
+            pressed[1] = 0
+            continue
+        }
+        if playing && time == 110 { hush() }
+        if clock == SUDDEN_DEATH && over == 0 {
+            sound(FASTER)
+            say(&HURRY_TEXT[0], tints[3])
+        }
+        if clock == SUDDEN_DEATH - 90 && over == 0 { hush() }
+        for p in 0..4 as u16 {
+            if is_bot(p) { follow(p) }
+            else { steer(p) }
+        }
+        pressed[0] = 0
+        pressed[1] = 0
+        step()
+        if over == 0 {
+            if left_standing() <= 1 || clock == 0 {
+                over = 1
+                if left_standing() == 1 {
+                    winner = last_one()
+                    players[winner].wins += 1
+                }
+            }
+        } else {
+            over += 1
+            if over == 50 {
+                sound(QUIET)
+                if winner == NOBODY { say(&DRAW_TEXT[0], white) }
+                else {
+                    players[winner].cheers = true
+                    say(&win_texts[winner as u32 * 16], tints[winner + 1])
+                    sound(SOUND_PICKUP)
+                }
+            }
+        }
+    }
+    return winner
+}
+
+// The winner over the arena, with fireworks in their colour
+fn victory(winner: u32) {
+    let on = winner < 2 && human[winner]
+    let second = &OVER_TEXT[0]
+    if on { second = &NEXT_TEXT[0] }
+    clear_fireworks()
+    sound(TITLE_SONG)
+    fade = 0xF0
+    for i in 0..420 as i32 {
+        start_picture()
+        draw_arena(0x585858)
+        fireworks(winner, i as u32)
+        light(160, 130, 100, dim(tints[winner + 1]))
+        let up = i / 8 & 3
+        if up == 3 { up = 1 }
+        draw_cheering(winner, 100, 76 - up)
+        middle_text(20, tints[winner + 1], &win_texts[winner * 16], i - 10)
+        middle_text(44, white, second, i - 90)
+        show(false)
+        if i & 63 == 1 && i < 300 { sound(SOUND_BOOM) }
+    }
+}
+
+fn match_winner() -> u8 {
+    for p in 0..4 as u8 {
+        if players[p].wins == WINS { return p }
+    }
+    return NOBODY
+}
+
+// Matches against better and better bots, for as long as a player wins them
+fn play() {
+    playing = true
+    level = 0
+    seed += frames as u16               // when start was pressed: no two games are the same
+    let place: u32 = 0
+    while true {
+        for p in players { p->wins = 0 }
+        load_arena(place)
+        sound(MATCH_SONG)
+        let round: u8 = 1
+        while match_winner() == NOBODY {
+            let winner = play_round(round)
+            if round < 9 { round += 1 }
+            sound(MATCH_SONG)
+        }
+        let winner = match_winner()
+        victory(winner as u32)
+        if winner >= 2 || !human[winner] { return }
+        level += 1
+        place ^= 1
+    }
+}
+
+fn main() {
+    hook()
+    start_video()
+    start_sound()
+    *JOY_CTRL = 0x40                    // the pads' port: reset, 8 bits, 250 kHz
+    *JOY_MODE = 0x000D
+    *JOY_BAUD = 0x0088
+    *T2_MODE = 0
+    *T2_TARGET = 63504                  // 15 ms, in eights of the CPU's cycles
+    *T2_MODE = 0x0258                   // an interrupt there, each time, and from 0 again
+    *I_MASK = VBLANK | TIMER2
+    asm {
+        li   $t0,0x0401
+        mtc0 $t0,$12                    // the CPU takes interrupts from here
+    }
+    seed = 1
+    while true {
+        playing = false
+        joined[0] = false
+        joined[1] = false
+        pressed[0] = 0
+        pressed[1] = 0
+        title()
+        if !someone_joined() {
+            for p in players { p->wins = 0 }
+            load_arena(0)
+            sound(MATCH_SONG)
+            let winner = play_round(1)
+        }
+        if someone_joined() { play() }
+    }
+}

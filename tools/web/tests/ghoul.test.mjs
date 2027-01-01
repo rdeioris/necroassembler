@@ -256,4 +256,6 @@ test("ghoul: an example's files come along, those of its used files by their pat
   for (const f of ["art.ghoul", "bots.ghoul", "sound.s", "samples.inc", "p1.png", "boom.wav"]) assert(files.includes("bomberpunk/" + f), f);
   const snes = Object.keys(examples().find((e) => e.name === "bomberpunk.snes").files);
   for (const f of ["bots.ghoul", "snes/art.ghoul", "snes/sound.s", "snes/samples.inc", "snes/samples.brr", "snes/p1.bin"]) assert(snes.includes("bomberpunk/" + f), f);
+  const psx = Object.keys(examples().find((e) => e.name === "bomberpunk.psx").files);
+  for (const f of ["bots.ghoul", "psx/art.ghoul", "psx/sound.ghoul", "psx/samples.bin", "psx/players1.bin"]) assert(psx.includes("bomberpunk/" + f), f);
 });

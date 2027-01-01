@@ -13,6 +13,9 @@
 //! - bomberpunk.neogeo (2027-01-01; MAME's picture, VRAM and instructions agree, in the title and in a round): the
 //!   logo from cyan to magenta and the four characters in the alley; then the blocks of the rooftop, with a
 //!   character in each corner, their heads and wins above with 2:00 between them, and GO!;
+//! - bomberpunk.psx (2027-01-01; the same in MAME, where rounds, both arenas and a won match were looked at too): the
+//!   title with the four characters standing in the darkened alley; then the rooftop with the same things as the Neo
+//!   Geo's, in cells of 22 pixels;
 //! - bomberpunk.snes (2027-01-01, in MAME: the title, rounds of one and two players and of bots, the falling
 //!   blocks, both arenas and a won match): the same, in cells of 16 pixels. What it puts in video memory is pinned;
 //! - caves.snes (2027-01-01, in MAME, as necro-vm has only its CPU): the blue ship in a brown cave with lighter
@@ -38,8 +41,9 @@ use necro_vm::psx::Psx;
 use necro_vm::{fnv64, Machine, Trace, FNV_START};
 use necroassembler::Output;
 
-const GAMES: [&str; 10] = [
+const GAMES: [&str; 11] = [
     "bomberpunk.neogeo",
+    "bomberpunk.psx",
     "bomberpunk.snes",
     "bricks.nes",
     "caves.snes",
@@ -354,6 +358,66 @@ fn bomberpunk() {
     run(&mut m, n + 8, frame);
     assert_eq!((cell(&m, 1, 1), cell(&m, 3, 1), cell(&m, 4, 1)), (0, 8, 7), "the first block breaks");
     assert_eq!(m.sys.ram.read8(players + 12), 0, "the player has burnt");
+    assert_eq!(m.sys.ram.read8(players + 20 + 12), 1, "the others haven't");
+}
+
+/// The same on the PlayStation, and its songs are heard.
+#[test]
+fn bomberpunk_psx() {
+    let o = game("bomberpunk.psx");
+    let at = |name: &str| o.symbols.iter().find(|s| s.0 == name).unwrap().1 as usize & 0x1F_FFFF;
+    let (board, players, clock) = (at("board"), at("players"), at("clock"));
+    let (frames, half) = (at("frames"), at("half"));
+    let mut m = Psx::new(&o.bytes, None).unwrap();
+    let mut loudest = 0;
+    // until something is so, at a moment when a frame has just been shown
+    let mut until = |m: &mut Psx, what: &str, ready: &dyn Fn(&Psx) -> bool| {
+        let end = m.sys.ram.read32(frames) + 200;
+        let mut t = Trace::default();
+        let mut shown = m.sys.ram.read32(half);
+        loop {
+            let next = m.cycle() + 1000;
+            while m.cycle() < next && m.halted().is_none() {
+                m.tick(&mut t);
+                if let Some((left, _)) = m.take_sample() {
+                    loudest = loudest.max(left);
+                }
+            }
+            assert!(m.take_stop().is_none() && m.halted().is_none(), "{:?}", m.halted());
+            let now = m.sys.ram.read32(half);
+            if now != shown && ready(m) {
+                return std::mem::take(&mut loudest);
+            }
+            shown = now;
+            assert!(m.sys.ram.read32(frames) < end, "no {what}");
+        }
+    };
+    let shows = |m: &Psx, name: &str| {
+        let rgb = psx_picture(m);
+        dump(name, 320, 240, &rgb);
+        fnv64(FNV_START, &rgb)
+    };
+    until(&mut m, "title", &|m| m.sys.ram.read32(frames) >= 42);
+    let title = shows(&m, "bomberpunk-psx-title");
+    m.input(0, 8); // Start
+    until(&mut m, "start", &|m| m.sys.ram.read8(at("joined")) == 1);
+    m.input(0, 0);
+    let song = until(&mut m, "round", &|m| m.sys.ram.read16(clock) == 7199);
+    assert!(song > 2000, "{song}");
+    let round = shows(&m, "bomberpunk-psx-round");
+    assert_eq!((title, round), (6793690273839885550, 15386021168904694185));
+    let cell = |m: &Psx, row: usize, column: usize| m.sys.ram.read8(board + row * 16 + column);
+    assert_eq!([(1, 1), (1, 2), (2, 1), (2, 2)].map(|(r, c)| cell(&m, r, c) >= 2), [false, false, false, true]);
+    for (row, column) in [(3, 1), (3, 2), (4, 1)] {
+        m.sys.ram.write8(board + row * 16 + column, 7);
+    }
+    m.input(0, 0x4000); // Cross
+    until(&mut m, "bomb", &|m| m.sys.ram.read8(board + 17) == 9);
+    m.input(0, 0);
+    m.sys.ram.write16(at("bombs"), 2); // its fuse
+    until(&mut m, "fire", &|m| m.sys.ram.read8(board + 17) == 0);
+    assert_eq!((cell(&m, 3, 1), cell(&m, 4, 1)), (8, 7), "the first block breaks");
+    until(&mut m, "end", &|m| m.sys.ram.read8(players + 12) == 0); // the player has burnt
     assert_eq!(m.sys.ram.read8(players + 20 + 12), 1, "the others haven't");
 }
 

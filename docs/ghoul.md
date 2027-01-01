@@ -852,6 +852,10 @@ fn main() {
   that arrives at a GTE command returns past it, as the command has already run.
 - **BIOS calls** work in `asm`. They expect 16 bytes free on the stack for their first four arguments.
 
+[Bomberpunk](../examples/ghoul/bomberpunk.psx.ghoul) has the same rules and bots as on the Neo Geo, and its own video
+and sound. It draws all of each frame again, with fire and lights added to what is behind them. Its pictures are packed,
+and it sends them to video memory by DMA. A timer's interrupt plays its songs on the sound chip.
+
 ### Super Nintendo
 
 | | |

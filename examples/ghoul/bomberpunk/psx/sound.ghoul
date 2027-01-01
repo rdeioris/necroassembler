@@ -1,0 +1,288 @@
+// Bomberpunk's sound on the PlayStation: the two songs of the other consoles' versions, on nine of the chip's 24
+// voices, with its reverb, and the effects on four others. The console has no other CPU for it, so the handler of a
+// timer plays them, every 15 ms.
+
+const VOICES: *u16 = $1F801C00          // each of 8: left and right, pitch, sample, envelope, -, and where it goes round
+const PITCH: u32 = 2
+const SAMPLE: u32 = 3
+const ENVELOPE: u32 = 4
+const LOOP: u32 = 7
+const SPU_REVERB_VOL: *u16 = $1F801D84
+const SPU_MODULATION: *u32 = $1F801D90
+const SPU_NOISE: *u32 = $1F801D94
+const SPU_REVERB_ON: *u32 = $1F801D98
+const SPU_REVERB_AT: *u16 = $1F801DA2
+const SPU_TO: *u16 = $1F801DA6          // where in the chip's memory, in eights
+const SPU_DATA: *u16 = $1F801DA8
+const SPU_HOW: *u16 = $1F801DAC
+const SPU_REVERB: *u16 = $1F801DC0
+const KEY_ON: *u32 = $1F801D88
+const KEY_OFF: *u32 = $1F801D8C
+
+const SAMPLES_AT: u32 = 0x1000          // in the chip's memory
+const REVERB_AT: u32 = 0x7D800          // to its end
+
+const TITLE_SONG: u8 = 0x10             // the commands; those of the effects are in rules.ghoul
+const MATCH_SONG: u8 = 0x11
+const QUIET: u8 = 0x12
+const FASTER: u8 = 0x13
+
+const WAVES: u32 = 4                    // of the samples, before the drums and the effects
+const OWN_PITCH: u16 = 1720             // that of a sample of 18519 a second
+
+// A room's reverb
+const room: [u16; 32] = [
+    0x007D, 0x005B, 0x6D80, 0x54B8, 0xBED0, 0, 0, 0xBA80, 0x5800, 0x5300, 0x04D6, 0x0333, 0x03F0, 0x0227, 0x0374, 0x01EF,
+    0x0334, 0x01B5, 0, 0, 0, 0, 0, 0, 0, 0, 0x01B4, 0x0136, 0x00B8, 0x005C, 0x8000, 0x8000,
+]
+
+// The voices of the songs: left, right, which wave, and the envelope. The lead has two, a little out of tune
+struct Voice { left: u16, right: u16, wave: u16, attack: u16, release: u16 }
+const song_voices: [Voice; 6] = [
+    Voice { left: 0x0E00, right: 0x0E00, wave: 0, attack: 0x14B9, release: 0xCF29 },
+    Voice { left: 0x0680, right: 0x0380, wave: 1, attack: 0x34FF, release: 0xD22C },
+    Voice { left: 0x0380, right: 0x0680, wave: 1, attack: 0x34FF, release: 0xD22C },
+    Voice { left: 0x0600, right: 0x0300, wave: 2, attack: 0x10DD, release: 0xD02B },
+    Voice { left: 0x0300, right: 0x0600, wave: 2, attack: 0x10DD, release: 0xD02B },
+    Voice { left: 0x0400, right: 0x0580, wave: 3, attack: 0x00C2, release: 0xCC29 },
+]
+const LEAD: u32 = 3
+const ARP: u32 = 5
+const DRUMS: u32 = 6                    // the voices of the kick, the snare and the hat
+const EFFECTS: u32 = 9                  // and the four of the effects
+
+// How loud the drums and the effects are
+const loudness: [u16; 8] = [0x1300, 0x0D00, 0x0500, 0x1800, 0x1200, 0x0E00, 0x1400, 0x1600]
+
+// Octave 5 on a wave of 112 samples: frequency * 112 * 4096 / 44100
+const pitches: [u16; 12] = [5443, 5767, 6110, 6473, 6858, 7266, 7698, 8155, 8640, 9154, 9698, 10275]
+
+// --- the songs, both in E minor ----------------------------------------------------------------------
+// A track is pairs of bytes: a note, 0x10 * octave + 0 (C) to 11 (B) or 0 to rest, and how many steps it lasts. At the
+// 0xFF it starts again. The drums' notes are all 1.
+
+const battle_bass: [u8; ] = [
+    0x24, 2, 0x24, 1, 0x34, 1, 0x24, 2, 0x24, 1, 0x34, 1, 0x24, 2, 0x34, 2, 0x24, 2, 0x34, 2,
+    0x24, 2, 0x24, 1, 0x34, 1, 0x24, 2, 0x24, 1, 0x34, 1, 0x24, 2, 0x34, 2, 0x24, 2, 0x34, 2,
+    0x20, 2, 0x20, 1, 0x30, 1, 0x20, 2, 0x20, 1, 0x30, 1, 0x20, 2, 0x30, 2, 0x20, 2, 0x30, 2,
+    0x22, 2, 0x22, 1, 0x32, 1, 0x22, 2, 0x22, 1, 0x32, 1, 0x22, 2, 0x32, 2, 0x22, 2, 0x32, 2,
+    0x24, 2, 0x24, 1, 0x34, 1, 0x24, 2, 0x24, 1, 0x34, 1, 0x24, 2, 0x34, 2, 0x24, 2, 0x34, 2,
+    0x27, 2, 0x27, 1, 0x37, 1, 0x27, 2, 0x27, 1, 0x37, 1, 0x27, 2, 0x37, 2, 0x27, 2, 0x37, 2,
+    0x20, 2, 0x20, 1, 0x30, 1, 0x20, 2, 0x20, 1, 0x30, 1, 0x20, 2, 0x30, 2, 0x20, 2, 0x30, 2,
+    0x1B, 2, 0x1B, 1, 0x2B, 1, 0x1B, 2, 0x1B, 1, 0x2B, 1, 0x2B, 2, 0x2B, 2, 0x27, 1, 0x26, 1, 0x24, 1, 0x22, 1,
+    0xFF,
+]
+const title_bass: [u8; ] = [
+    0x24, 16, 0x24, 16, 0x20, 16, 0x22, 16, 0x24, 16, 0x27, 16, 0x20, 16, 0x1B, 16, 0xFF,
+]
+const battle_low: [u8; ] = [
+    0x37, 16, 0x37, 16, 0x37, 16, 0x39, 16, 0x37, 16, 0x37, 16, 0x37, 16, 0x36, 16, 0xFF,
+]
+const battle_high: [u8; ] = [
+    0x3B, 16, 0x3B, 16, 0x40, 16, 0x42, 16, 0x3B, 16, 0x42, 16, 0x40, 16, 0x3B, 16, 0xFF,
+]
+const battle_lead: [u8; ] = [
+    0x54, 3, 0x52, 1, 0x4B, 2, 0x54, 2, 0x57, 4, 0x56, 2, 0x52, 2,
+    0x54, 6, 0x4B, 2, 0x49, 2, 0x4B, 2, 0x52, 4,
+    0x54, 3, 0x52, 1, 0x4B, 2, 0x54, 2, 0x57, 4, 0x59, 2, 0x57, 2,
+    0x56, 6, 0x52, 2, 0x4B, 2, 0x52, 2, 0x56, 4,
+    0x5B, 3, 0x59, 1, 0x57, 2, 0x54, 2, 0x57, 4, 0x54, 2, 0x52, 2,
+    0x57, 3, 0x56, 1, 0x52, 2, 0x4B, 2, 0x52, 8,
+    0x54, 2, 0x57, 2, 0x54, 2, 0x50, 2, 0x4B, 2, 0x50, 2, 0x54, 4,
+    0x53, 4, 0x56, 4, 0x5B, 6, 0, 2,
+    0xFF,
+]
+const title_lead: [u8; ] = [
+    0, 16, 0x4B, 4, 0x52, 4, 0x54, 8, 0x57, 8, 0x54, 8, 0x56, 12, 0x52, 4,
+    0x54, 16, 0x52, 8, 0x4B, 8, 0x50, 8, 0x54, 8, 0x53, 8, 0, 8, 0xFF,
+]
+const battle_arp: [u8; ] = [
+    0x44, 1, 0x47, 1, 0x4B, 1, 0x54, 1, 0x44, 1, 0x47, 1, 0x4B, 1, 0x54, 1, 0x44, 1, 0x47, 1, 0x4B, 1, 0x54, 1, 0x44, 1, 0x47, 1, 0x4B, 1, 0x54, 1,
+    0x44, 1, 0x47, 1, 0x4B, 1, 0x54, 1, 0x44, 1, 0x47, 1, 0x4B, 1, 0x54, 1, 0x44, 1, 0x47, 1, 0x4B, 1, 0x54, 1, 0x44, 1, 0x47, 1, 0x4B, 1, 0x54, 1,
+    0x40, 1, 0x44, 1, 0x47, 1, 0x50, 1, 0x40, 1, 0x44, 1, 0x47, 1, 0x50, 1, 0x40, 1, 0x44, 1, 0x47, 1, 0x50, 1, 0x40, 1, 0x44, 1, 0x47, 1, 0x50, 1,
+    0x42, 1, 0x46, 1, 0x49, 1, 0x52, 1, 0x42, 1, 0x46, 1, 0x49, 1, 0x52, 1, 0x42, 1, 0x46, 1, 0x49, 1, 0x52, 1, 0x42, 1, 0x46, 1, 0x49, 1, 0x52, 1,
+    0x44, 1, 0x47, 1, 0x4B, 1, 0x54, 1, 0x44, 1, 0x47, 1, 0x4B, 1, 0x54, 1, 0x44, 1, 0x47, 1, 0x4B, 1, 0x54, 1, 0x44, 1, 0x47, 1, 0x4B, 1, 0x54, 1,
+    0x47, 1, 0x4B, 1, 0x52, 1, 0x57, 1, 0x47, 1, 0x4B, 1, 0x52, 1, 0x57, 1, 0x47, 1, 0x4B, 1, 0x52, 1, 0x57, 1, 0x47, 1, 0x4B, 1, 0x52, 1, 0x57, 1,
+    0x40, 1, 0x44, 1, 0x47, 1, 0x50, 1, 0x40, 1, 0x44, 1, 0x47, 1, 0x50, 1, 0x40, 1, 0x44, 1, 0x47, 1, 0x50, 1, 0x40, 1, 0x44, 1, 0x47, 1, 0x50, 1,
+    0x3B, 1, 0x43, 1, 0x46, 1, 0x4B, 1, 0x3B, 1, 0x43, 1, 0x46, 1, 0x4B, 1, 0x3B, 1, 0x43, 1, 0x46, 1, 0x4B, 1, 0x3B, 1, 0x43, 1, 0x46, 1, 0x4B, 1,
+    0xFF,
+]
+const battle_kick: [u8; ] = [
+    1, 4, 1, 4, 1, 4, 1, 2, 1, 2,
+    1, 4, 1, 4, 1, 4, 1, 2, 1, 2,
+    1, 4, 1, 4, 1, 4, 1, 2, 1, 2,
+    1, 4, 1, 4, 1, 3, 1, 3, 1, 2, 0xFF,
+]
+const battle_snare: [u8; ] = [
+    0, 4, 1, 8, 1, 4,
+    0, 4, 1, 8, 1, 4,
+    0, 4, 1, 8, 1, 4,
+    0, 4, 1, 6, 1, 2, 1, 2, 1, 1, 1, 1, 0xFF,
+]
+const battle_hat: [u8; ] = [
+    1, 1, 1, 1, 1, 2, 1, 2, 1, 2, 0xFF,
+]
+const title_kick: [u8; ] = [
+    1, 8, 1, 8, 1, 8, 1, 6, 1, 2, 0xFF,
+]
+const title_snare: [u8; ] = [
+    0, 8, 1, 8, 0xFF,
+]
+const title_hat: [u8; ] = [
+    0, 2, 1, 2, 0xFF,
+]
+
+// Each song's eight tracks: the bass, two notes of the chords, the lead, the arpeggio and the drums
+const TRACKS: u32 = 8
+const battle_tracks: [*u8; 8] = [
+    &battle_bass[0], &battle_low[0], &battle_high[0], &battle_lead[0], &battle_arp[0], &battle_kick[0], &battle_snare[0], &battle_hat[0],
+]
+const title_tracks: [*u8; 8] = [
+    &title_bass[0], &battle_low[0], &battle_high[0], &title_lead[0], &battle_arp[0], &title_kick[0], &title_snare[0], &title_hat[0],
+]
+
+struct Track { start: *u8, next: *u8, left: u8 }
+
+let tracks: [Track; 8]
+let song_on: bool
+let step_length: u32                    // in the timer's ticks
+let step_left: u32
+let new_voices: u32                     // those to start, a bit each
+let next_effect: u32
+
+// Sounds wait here for the handler
+let sounds: [u8; 8]
+let sounds_in: u32
+let sounds_out: u32
+
+fn sound(command: u8) {
+    sounds[sounds_in & 7] = command
+    sounds_in += 1
+}
+
+// --- at the start ----------------------------------------------------------------------------------
+
+fn start_sound() {
+    *SPU_CNT = 0
+    *SPU_MAIN_VOL_L = 0
+    *SPU_MAIN_VOL_R = 0
+    *KEY_OFF = 0x00FFFFFF
+    *SPU_MODULATION = 0
+    *SPU_NOISE = 0
+    *SPU_HOW = 4
+    *SPU_TO = (SAMPLES_AT / 8) as u16
+    *SPU_CNT = 0xC000                   // on
+    // by hand: 32 words, and the chip takes them
+    let at = &samples[0] as *u16
+    for block in 0..sizeof(samples) as u32 / 64 {
+        for i in 0..32 { *SPU_DATA = at[i] }
+        at = &at[32]
+        *SPU_CNT = 0xC010
+        for i in 0..100 {}
+        while *SPU_STAT & 0x400 != 0 {}
+        *SPU_CNT = 0xC000
+        for i in 0..20 {}
+    }
+    for i in 0..32 { SPU_REVERB[i] = room[i] }
+    *SPU_REVERB_AT = (REVERB_AT / 8) as u16
+    SPU_REVERB_VOL[0] = 0x2C00
+    SPU_REVERB_VOL[1] = 0x2C00
+    *SPU_REVERB_ON = 0x1E3E             // all but the bass and the drums
+    for v in 0..13 as u32 {
+        let voice = &VOICES[v * 8]
+        if v < DRUMS {
+            let it = &song_voices[v]
+            let place = (SAMPLES_AT / 8) as u16 + sample_places[it->wave]
+            voice[0] = it->left
+            voice[1] = it->right
+            voice[SAMPLE] = place
+            voice[LOOP] = place
+            voice[ENVELOPE] = it->attack
+            voice[ENVELOPE + 1] = it->release
+        } else {                        // as it is, to its end
+            voice[PITCH] = OWN_PITCH
+            voice[ENVELOPE] = 0x000F
+            voice[ENVELOPE + 1] = 0x1FC0
+        }
+    }
+    *SPU_CNT = 0xC080                   // with the reverb
+    *SPU_MAIN_VOL_L = 0x2A00
+    *SPU_MAIN_VOL_R = 0x2A00
+}
+
+// --- the timer's handler calls these -----------------------------------------------------------------
+
+fn play_sample(voice: u32, n: u32) {
+    let v = &VOICES[voice * 8]
+    v[0] = loudness[n]
+    v[1] = loudness[n]
+    v[SAMPLE] = (SAMPLES_AT / 8) as u16 + sample_places[WAVES + n]
+    new_voices |= 1 << voice
+}
+
+fn play_note(voice: u32, note: u32, out: u32) {
+    VOICES[voice * 8 + PITCH] = ((pitches[note & 15] as u32 >> (5 - (note >> 4))) + out) as u16
+    new_voices |= 1 << voice
+}
+
+fn start_song(from: *u8, length: u32) {
+    let list = from as *addr as **u8
+    for i in 0..TRACKS {
+        tracks[i].start = list[i]
+        tracks[i].next = list[i]
+        tracks[i].left = 1
+    }
+    step_length = length
+    step_left = 1
+    song_on = true
+}
+
+fn obey(command: u8) {
+    if command >= 0x20 {
+        play_sample(EFFECTS + next_effect, (command & 7) as u32)
+        next_effect = next_effect + 1 & 3
+    }
+    else if command == TITLE_SONG { start_song(&title_tracks[0] as *u8, 9) }
+    else if command == MATCH_SONG { start_song(&battle_tracks[0] as *u8, 7) }
+    else if command == FASTER { step_length = 5 }
+    else if command == QUIET {
+        song_on = false
+        *KEY_OFF = 0x3F                 // the notes fade
+    }
+}
+
+fn play_step() {
+    for i in 0..TRACKS {
+        let t = &tracks[i]
+        t->left -= 1
+        if t->left != 0 { continue }
+        if t->next[0] == 0xFF { t->next = t->start }
+        let note = t->next[0] as u32
+        t->left = t->next[1]
+        t->next = &t->next[2]
+        if note == 0 { continue }
+        if i > 4 { play_sample(DRUMS + i - 5, i - 5) }
+        else if i == 4 { play_note(ARP, note, 0) }
+        else {
+            play_note(i, note, 0)
+            if i == LEAD { play_note(LEAD + 1, note, 24) }
+        }
+    }
+}
+
+// A tick of the timer
+fn play_sounds() {
+    new_voices = 0
+    while sounds_out != sounds_in {
+        obey(sounds[sounds_out & 7])
+        sounds_out += 1
+    }
+    if song_on {
+        step_left -= 1
+        if step_left == 0 {
+            step_left = step_length
+            play_step()
+        }
+    }
+    if new_voices != 0 { *KEY_ON = new_voices }
+}

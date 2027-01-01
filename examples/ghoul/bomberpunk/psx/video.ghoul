@@ -1,0 +1,500 @@
+// Bomberpunk's video on the PlayStation. All of it is drawn again for each frame, from the back to the front, in the
+// half of a tall picture that isn't on the screen: the arena, then row by row what is in its cells and who walks there.
+// The fire, the lights and the rain are added to what is behind them.
+//
+// At the start the program unpacks its pictures and sends them to video memory, which is 1024 words by 512 lines:
+//
+//   x    0   320   512             896  960
+//   y 0  the |     | the players'  |    |
+//        two | the |               |    | text
+//   256  pic-| fx  | portraits     |
+//        tures                            and the palettes under the two pictures, from line 480
+
+const CELL: i32 = 22                    // pixels
+const TOP_EDGE: i32 = 64                // the first row's line on the screen
+const UNIT: u16 = 352                   // a cell, in sixteenths of a pixel
+const PACE: u16 = 20                    // a player's speeds, in sixteenths a frame
+const FASTER_BY: u16 = 4
+const TOP_PACE: u16 = 37
+
+// The pages of textures, as a drawing command has them: x / 64, and 16 for the lower ones
+const ARENA_PAGE: u32 = 0x85            // 0x80: with 256 colours
+const PLAYERS_PAGE: u32 = 8
+const BLOCKS_PAGE: u32 = 14
+const TEXT_PAGE: u32 = 15
+const FX_PAGE: u32 = 0x15
+const PORTRAITS_PAGE: u32 = 0x98
+const ADDED: u32 = 0x20                 // how what is blended is: added, taken away, or if neither, half of each
+
+const PALETTES: u32 = 480               // the line of the arena's; the portraits' come after it
+const SMALL_PALETTES: u32 = 493         // those of 16 colours, 20 a line
+const FX_COLOURS: u32 = 20
+const BLOCK_COLOURS: u32 = 28
+const TEXT_COLOURS: u32 = 51
+
+const LIGHT: u32 = 21                   // pictures of the blocks' page
+const SHADOW: u32 = 22
+const POWER_UPS: u32 = 18
+
+// A drawing command with its colour: 0x80 leaves a texture as it is
+const AS_IS: u32 = 0x64808080
+const BLENDED: u32 = 0x66808080
+
+const white: u32 = 0x808080             // blue, green and red
+const tints: [u32; 6] = [0x808080, 0x807028, 0x642D80, 0x195A80, 0x28804B, 0x55413C]
+
+const hud_places: [i32; 4] = [8, 68, 216, 276]
+
+let arena: u32                          // 0 the rooftop, 1 the alley
+let left_edge: i32                      // where the grid is on the screen
+let half: u32 = 240                      // the half being drawn: from line 0 or 240
+let page_now: u32                       // the page that the GPU has
+let fade: u32                           // how much is taken from the whole picture, less each frame
+let buffer: [u32; 19200]                // for a picture that is unpacked
+
+// --- pictures to video memory ---------------------------------------------------------------------
+
+fn gpu_ready() { while *GPUSTAT & 0x04000000 == 0 {} }
+
+// Starts a command of the GPU: its other words go to GP0 after it
+fn gpu(word: u32) {
+    gpu_ready()
+    *GP0 = word
+}
+
+fn point(x: i32, y: i32) -> u32 { return (y as u32 << 16) | (x as u32 & 0xFFFF) }
+
+// Pairs of bytes as they are and bytes that were there before. tools/bomberpunk_psx_assets.py tells how
+fn unpack(from: *u8) {
+    let to = &buffer[0] as *u8
+    while true {
+        let counts = *from as u32
+        from = &from[1]
+        let n = counts >> 4
+        if n == 15 {
+            let more: u32 = 255
+            while more == 255 {
+                more = *from as u32
+                from = &from[1]
+                n += more
+            }
+        }
+        while n != 0 {
+            *to = *from
+            from = &from[1]
+            to = &to[1]
+            n -= 1
+        }
+        let back = from[0] as u32 | from[1] as u32 << 8
+        from = &from[2]
+        if back == 0 { return }
+        n = counts & 15
+        if n == 15 {
+            let more: u32 = 255
+            while more == 255 {
+                more = *from as u32
+                from = &from[1]
+                n += more
+            }
+        }
+        n += 4
+        let old = (to as u32 - back) as *u8
+        while n != 0 {
+            *to = *old
+            old = &old[1]
+            to = &to[1]
+            n -= 1
+        }
+    }
+}
+
+// Some words of 16 bits to a rectangle of video memory. By DMA, in blocks of 16 words of 32
+fn upload(from: *u32, x: u32, y: u32, wide: u32, high: u32) {
+    gpu(0xA0000000)
+    *GP0 = y << 16 | x
+    *GP0 = high << 16 | wide
+    *GP1 = 0x04000002                   // the DMA is to the GPU
+    *D2_MADR = from
+    *D2_BCR = (wide * high / 32) << 16 | 16
+    *D2_CHCR = 0x01000201
+    while *D2_CHCR & 0x01000000 != 0 {}
+    *GP1 = 0x04000000
+    gpu(0x01000000)                 // the textures it remembers are old
+}
+
+fn picture(from: *u8, x: u32, y: u32, wide: u32, high: u32) {
+    unpack(from)
+    upload(&buffer[0], x, y, wide, high)
+}
+
+// Palettes of 16 colours, from a number on
+fn palettes(from: *u16, first: u32, count: u32) {
+    for p in 0..count {
+        gpu(0xA0000000)
+        let n = first + p
+        *GP0 = (SMALL_PALETTES + n / 20) << 16 | (n % 20) * 16
+        *GP0 = 1 << 16 | 16
+        for i in 0..8 as u32 { *GP0 = from[p * 16 + i * 2] as u32 | from[p * 16 + i * 2 + 1] as u32 << 16 }
+    }
+}
+
+// One of 256, each in its line
+fn large_palette(from: *u16, line: u32) {
+    for i in 0..128 as u32 { buffer[i] = from[i * 2] as u32 | from[i * 2 + 1] as u32 << 16 }
+    upload(&buffer[0], 0, line, 256, 1)
+}
+
+fn start_video() {
+    *GP1 = 0                            // reset
+    *GP1 = 0x06C60260                   // where the picture is on the screen
+    *GP1 = 0x07040010
+    *GP1 = 0x08000001                   // 320x240
+    *DPCR = *DPCR | 0x0800              // the GPU's DMA
+    gpu(0x02000000)                 // black
+    *GP0 = 0
+    *GP0 = point(320, 480)
+    picture(&players1_art[0], 512, 0, 64, 252)
+    picture(&players2_art[0], 576, 0, 64, 252)
+    picture(&players3_art[0], 640, 0, 64, 252)
+    picture(&players4_art[0], 704, 0, 64, 252)
+    picture(&players5_art[0], 768, 0, 64, 252)
+    picture(&players6_art[0], 832, 0, 64, 144)
+    picture(&blocks1_art[0], 896, 0, 64, 144)
+    picture(&text_art[0], 960, 0, 64, 96)
+    picture(&fx1_art[0], 320, 256, 64, 252)
+    picture(&fx2_art[0], 384, 256, 64, 252)
+    picture(&fx3_art[0], 448, 256, 64, 180)
+    picture(&portraits1_art[0], 512, 256, 128, 256)
+    picture(&portraits2_art[0], 640, 256, 128, 256)
+    palettes(&player_colours[0], 0, 20)
+    palettes(&fx_colours[0], FX_COLOURS, 8)
+    palettes(&block_colours[0], BLOCK_COLOURS, 23)
+    palettes(&text_colours[0], TEXT_COLOURS, 9)
+    for i in 0..12 as u32 { large_palette(&portrait_colours[i * 256], PALETTES + 1 + i) }
+}
+
+fn load_arena(which: u32) {
+    arena = which
+    if which == 0 {
+        columns = 13
+        left_edge = 17
+        picture(&rooftop_art[0], 320, 0, 160, 240)
+        large_palette(&rooftop_colours[0], PALETTES)
+    } else {
+        columns = 9
+        left_edge = 61
+        picture(&alley_art[0], 320, 0, 160, 240)
+        large_palette(&alley_colours[0], PALETTES)
+    }
+    fade = 0xF0
+}
+
+// --- drawing ------------------------------------------------------------------------------------------
+
+// Begins a frame, in the half that isn't shown
+fn start_picture() {
+    gpu(0xE3000000 | half << 10)
+    *GP0 = 0xE4000000 | (half + 239) << 10 | 319
+    *GP0 = 0xE5000000 | half << 11
+    page_now = 0xFFFF
+}
+
+fn set_page(page: u32) {
+    if page != page_now {
+        page_now = page
+        gpu(0xE1000400 | page)
+    }
+}
+
+// A piece of a texture: its place on the screen and in its page, and its palette, as a line of 256 colours
+fn piece(page: u32, line: u32, x: i32, y: i32, u: u32, v: u32, wide: u32, high: u32, colour: u32) {
+    set_page(page)
+    gpu(colour)
+    *GP0 = point(x, y)
+    *GP0 = line << 22 | v << 8 | u
+    *GP0 = high << 16 | wide
+}
+
+fn small_palette(n: u32) -> u32 { return ((SMALL_PALETTES + n / 20) << 6 | n % 20) << 16 }
+
+// A picture of 36x36, of the pages from one on
+fn small(page: u32, n: u32, palette: u32, x: i32, y: i32, colour: u32) {
+    set_page(page + n / 49)
+    n %= 49
+    gpu(colour)
+    *GP0 = point(x, y)
+    *GP0 = small_palette(palette) | (n / 7 * 36) << 8 | n % 7 * 36
+    *GP0 = 36 << 16 | 36
+}
+
+// A light of any size around a place
+fn light(x: i32, y: i32, far: i32, colour: u32) {
+    set_page(BLOCKS_PAGE | ADDED)
+    gpu(0x2E000000 | colour)
+    *GP0 = point(x - far, y - far)
+    *GP0 = small_palette(BLOCK_COLOURS + LIGHT) | 108 << 8
+    *GP0 = point(x + far, y - far)
+    *GP0 = (BLOCKS_PAGE | ADDED) << 16 | 108 << 8 | 35
+    *GP0 = point(x - far, y + far)
+    *GP0 = 143 << 8
+    *GP0 = point(x + far, y + far)
+    *GP0 = 143 << 8 | 35
+}
+
+// Half of a colour
+fn dim(tint: u32) -> u32 { return tint >> 1 & 0x7F7F7F }
+
+fn shadow(x: i32, y: i32) { small(BLOCKS_PAGE, SHADOW, BLOCK_COLOURS + SHADOW, x, y, BLENDED) }
+
+fn box(x: i32, y: i32, wide: i32, high: i32, page: u32, colour: u32) {
+    set_page(page)
+    gpu(0x62000000 | colour)
+    *GP0 = point(x, y)
+    *GP0 = point(wide, high)
+}
+
+fn draw_arena(colour: u32) {
+    piece(ARENA_PAGE, PALETTES, 0, 0, 0, 0, 256, 240, 0x64000000 | colour)
+    piece(ARENA_PAGE + 2, PALETTES, 256, 0, 0, 0, 64, 240, 0x64000000 | colour)
+}
+
+fn cell_x(cell: u32) -> i32 { return left_edge + ((cell & 15) as i32 - 1) * CELL }
+fn cell_y(cell: u32) -> i32 { return TOP_EDGE + ((cell >> 4) as i32 - 1) * CELL }
+
+fn draw_block(n: u32, x: i32, y: i32) {
+    n += arena * 9
+    small(BLOCKS_PAGE, n, BLOCK_COLOURS + n, x - 7, y - 12, AS_IS)
+}
+
+fn draw_cell(cell: u32) {
+    let what = board[cell]
+    if what == FLOOR && burn[cell] == 0 { return }
+    let x = cell_x(cell)
+    let y = cell_y(cell)
+    if what == BOMB {
+        let b = &bombs[slot[cell]]
+        let owner = b->owner as u32
+        shadow(x - 7, y - 1)
+        small(FX_PAGE, owner * 32 + (b->fuse as u32 >> 3 & 3), FX_COLOURS + owner * 2, x - 7, y - 9, AS_IS)
+    } else if what >= POWER {
+        let n = POWER_UPS + (what - POWER) as u32
+        // they float
+        let up = (frames + cell * 5 >> 3 & 7) as i32
+        if up > 3 { up = 7 - up }
+        shadow(x - 7, y)
+        small(BLOCKS_PAGE, n, BLOCK_COLOURS + n, x - 7, y - 7 - up, AS_IS)
+    }
+    if burn[cell] > 0 {
+        let owner = (fire[cell] >> 4) as u32
+        let n = 4 + (fire[cell] & 15) as u32 * 4 + fire_moments[burn[cell] >> 2] as u32
+        small(FX_PAGE | ADDED, owner * 32 + n, FX_COLOURS + 1 + owner * 2, x - 7, y - 7, BLENDED)
+    }
+    if what >= SOLID && what <= BLOCK { draw_block((what - SOLID) as u32, x, y) }
+    else if what == BREAKING {          // cracked, bursting, debris
+        let n: u32 = 6
+        if timer[cell] < 24 { n = 7 }
+        if timer[cell] < 12 { n = 8 }
+        draw_block(n, x, y)
+    }
+}
+
+// The number of a player's picture: twelve steps each way, four poses, then four of standing each way
+fn player_look(who: *Player) -> u32 {
+    if !who->alive { return 51 }
+    if who->cheers { return 50 }
+    if who->dropping > 0 { return 48 }
+    if who->moving { return who->facing as u32 * 12 + who->walked as u32 * 12 / UNIT as u32 }
+    return 52 + who->facing as u32 * 4 + (frames >> 4 & 3)
+}
+
+fn draw_player(p: u32) {
+    let who = &players[p]
+    let n = player_look(who)
+    let palette: u32 = 4
+    if n < 48 { palette = n / 12 }
+    if n > 51 { palette = (n - 52) / 4 }
+    let x = left_edge + (who->x >> 4) as i32 - CELL - 18
+    let y = TOP_EDGE + (who->y >> 4) as i32 - CELL - 26
+    if who->alive { shadow(x, y + 14) }
+    small(PLAYERS_PAGE, p * 68 + n, p * 5 + palette, x, y, AS_IS)
+}
+
+// A row of cells, and then who is in it, so that whoever stands in front of a block covers it
+fn draw_row(row: u32) {
+    for column in 1..columns as u32 + 1 { draw_cell(row * 16 + column) }
+    for p in 0..4 as u32 {
+        let who = &players[p]
+        if (who->y / UNIT) as u32 != row { continue }
+        if !who->alive && (who->gone > 90 || who->gone > 50 && who->gone & 4 != 0) { continue }
+        draw_player(p)
+    }
+}
+
+fn draw_falling() {
+    if falling == 0 { return }
+    let to = fall_order[fallen] as u32
+    let x = cell_x(to)
+    let y = cell_y(to)
+    shadow(x - 7, y)
+    draw_block(to % 5, x, y - falling as i32 * 8)
+}
+
+// Each bomb lights the floor around it, more and more, and each blast lights what is near
+fn draw_lights() {
+    for b in bombs {
+        if b->fuse == 0 { continue }
+        let c = b->cell as u32
+        let beat = (b->fuse & 31) as i32
+        if beat > 15 { beat = 31 - beat }
+        light(cell_x(c) + 11, cell_y(c) + 11, 26 + beat, dim(tints[b->owner + 1]))
+    }
+    for row in 1..ROWS as u32 + 1 {
+        for column in 1..columns as u32 + 1 {
+            let c = row * 16 + column
+            if burn[c] == 0 || fire[c] & 15 != 0 { continue }
+            let tint = dim(tints[(fire[c] >> 4) as u32 + 1])
+            if burn[c] < 12 { tint = dim(tint) }
+            light(cell_x(c) + 11, cell_y(c) + 11, 30 + burn[c] as i32, tint)
+        }
+    }
+}
+
+fn draw_rain() {
+    set_page(ADDED)
+    for i in 0..28 as u32 {
+        let fell = i * 53 + frames * (7 + (i & 3))
+        let y = (fell % 256) as i32 - 8
+        let x = (i * 97 + fell / 256 * 61) % 336
+        gpu(0x42382418)
+        *GP0 = point(x as i32 - y / 4, y)
+        *GP0 = point(x as i32 - y / 4 - 3, y + 11)
+    }
+}
+
+fn draw_game() {
+    start_picture()
+    draw_arena(white)
+    for row in 1..ROWS as u32 + 1 { draw_row(row) }
+    draw_falling()
+    draw_lights()
+    if arena == 0 { draw_rain() }
+}
+
+// --- the title and the end ------------------------------------------------------------------------------
+
+// Somebody standing, 84x124, or cheering, 120x132
+fn draw_standing(p: u32, x: i32, y: i32) {
+    piece(PORTRAITS_PAGE + (p >> 1) * 2, PALETTES + 5 + p, x, y, (p & 1) * 84, 132, 84, 124, AS_IS)
+}
+
+fn draw_cheering(p: u32, x: i32, y: i32) {
+    piece(PORTRAITS_PAGE + (p >> 1) * 2, PALETTES + 1 + p, x, y, (p & 1) * 120, 0, 120, 132, AS_IS)
+}
+
+// The title comes down, in its four pieces
+fn draw_logo(y: i32) {
+    for side in 0..2 as u32 {
+        let x = 17 + side as i32 * 144
+        piece(PORTRAITS_PAGE + side * 2, PALETTES + 9 + side * 2, x, y, 168, 132, 88, 64, AS_IS)
+        piece(PORTRAITS_PAGE + side * 2, PALETTES + 10 + side * 2, x + 88, y, 168, 196, 56, 60, AS_IS)
+    }
+}
+
+struct Burst { x: i32, y: i32, who: u32 }
+let bursts: [Burst; 12]
+
+// Bursts all over, each somewhere else when it ends. Of one colour, or of all
+fn fireworks(who: u32, time: u32) {
+    for i in 0..12 as u32 {
+        let b = &bursts[i]
+        let age = (time + i * 7) % 40
+        if age == 0 {
+            b->x = (random() % 300) as i32 + 10
+            b->y = (random() % 160) as i32 + 20
+            b->who = who
+            if who > 3 { b->who = (random() & 3) as u32 }
+        }
+        if age < 32 && b->y != 0 {
+            let n = b->who * 32 + 4 + fire_moments[7 - (age >> 2)] as u32
+            small(FX_PAGE | ADDED, n, FX_COLOURS + 1 + b->who * 2, b->x - 18, b->y - 18, BLENDED)
+            light(b->x, b->y, 20 + age as i32, dim(tints[b->who + 1]))
+        }
+    }
+}
+
+fn clear_fireworks() { for b in bursts { b->y = 0 } }
+
+// --- text ------------------------------------------------------------------------------------------------
+
+const SPACE: u32 = 0xFF
+
+fn letter_of(c: u8) -> u32 {
+    if c >= 'A' && c <= 'Z' { return (c - 'A') as u32 }
+    if c >= '0' && c <= '9' { return (c - '0') as u32 + 26 }
+    if c == '!' { return 36 }
+    if c == ':' { return 40 }
+    return SPACE
+}
+
+// Draws a letter, and gives how far the next one is
+fn letter(x: i32, y: i32, tint: u32, c: u8) -> i32 {
+    let n = letter_of(c)
+    if n == SPACE { return 8 }
+    set_page(TEXT_PAGE)
+    gpu(0x64000000 | tint)
+    *GP0 = point(x, y)
+    *GP0 = small_palette(TEXT_COLOURS) | (n >> 4) << 12 | (n & 15) << 4
+    *GP0 = 16 << 16 | 16
+    return letter_widths[n] as i32
+}
+
+fn width(text: *u8) -> i32 {
+    let w: i32 = 0
+    while *text != 0 {
+        let n = letter_of(*text)
+        if n == SPACE { w += 8 }
+        else { w += letter_widths[n] as i32 }
+        text = &text[1]
+    }
+    return w
+}
+
+// In the middle of a line. Its letters drop in one after the other, as `age` grows
+fn middle_text(y: i32, tint: u32, text: *u8, age: i32) {
+    let x = 160 - width(text) / 2
+    while *text != 0 && age >= 0 {
+        let up: i32 = 0
+        if age < 6 { up = (6 - age) * 4 }
+        x += letter(x, y - up, tint, *text)
+        text = &text[1]
+        age -= 2
+    }
+}
+
+fn draw_head(p: u32, x: i32, y: i32, alive: bool) {
+    let palette = TEXT_COLOURS + 1 + p * 2
+    if !alive { palette += 1 }
+    set_page(TEXT_PAGE)
+    gpu(AS_IS)
+    *GP0 = point(x, y)
+    *GP0 = small_palette(palette) | 48 << 8 | p * 20
+    *GP0 = 20 << 16 | 20
+}
+
+fn draw_hud() {
+    box(0, 0, 320, 25, 0, 0)            // half as light
+    for p in 0..4 as u32 {
+        draw_head(p, hud_places[p], 3, players[p].alive)
+        let next = letter(hud_places[p] + 23, 5, tints[p + 1], '0' + players[p].wins)
+    }
+    let second = clock / 60
+    let tint = white
+    if clock < SUDDEN_DEATH {
+        tint = tints[3]
+        if clock % 60 > 40 { tint = 0x4040FF }
+    }
+    let x = 136 + letter(136, 5, tint, '0' + (second / 60) as u8)
+    x += letter(x, 5, tint, ':')
+    x += letter(x, 5, tint, '0' + (second % 60 / 10) as u8)
+    let next = letter(x, 5, tint, '0' + (second % 10) as u8)
+}
