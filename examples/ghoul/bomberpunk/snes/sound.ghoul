@@ -1,0 +1,57 @@
+// The sound chip's program and its samples, which the console's CPU gives it at the start
+const DRIVER_SIZE: u16 = 0x7800
+const driver: [u8; DRIVER_SIZE] in far = asm { .include "sound.s" }
+
+const TITLE_SONG: u8 = 0x10             // the sound program's commands
+const MATCH_SONG: u8 = 0x11
+const QUIET: u8 = 0x12
+const FASTER: u8 = 0x13
+
+// Gives the sound chip its program, through the one in its own ROM
+fn start_sound() {
+    asm {
+        rep #$30
+    .ready_loop:
+        lda APUIO0
+        cmp #$BBAA
+        bne .ready_loop
+        lda #$0200                      ; where it goes
+        sta APUIO2
+        sep #$20
+        lda #1
+        sta APUIO1
+        lda #$CC
+        sta APUIO0
+    .kick:
+        cmp APUIO0
+        bne .kick
+        ldx #0
+    .byte:
+        lda f:driver,x
+        sta APUIO1
+        txa
+        sta APUIO0                      ; the low half of its number
+    .taken:
+        cmp APUIO0
+        bne .taken
+        inx
+        cpx #DRIVER_SIZE
+        bne .byte
+        rep #$20
+        lda #$0200                      ; and where it starts
+        sta APUIO2
+        sep #$20
+        stz APUIO1
+        txa
+        clc
+        adc #2
+        ora #1
+        sta APUIO0
+    .runs:
+        cmp APUIO0
+        bne .runs
+        rep #$30
+    }
+    while *APUIO0 != 0 {}               // it is ready
+    *APUIO0 = 0
+}

@@ -367,7 +367,7 @@ def glyph(font, metrics, c):
     return font.crop((g["x"], g["y"], g["x"] + g["w"], g["y"] + g["h"]))
 
 
-def logo():
+def logo_picture():
     font = Image.open(ART / "font.png").convert("RGBA")
     metrics = json.loads((ART / "font.json").read_text(encoding="utf-8"))
     letters = [glyph(font, metrics, c) for c in "BOMBERPUNK"]
@@ -398,7 +398,11 @@ def logo():
     ring = near & ~edge
     tint = np.broadcast_to(np.concatenate([np.zeros((1, 3, 3)) + tint[:, :1], tint, np.zeros((1, 3, 3)) + tint[:, -1:]], 1), (64, 288, 3))
     big[ring], cover[ring] = tint[ring] * 0.42, 1
-    return painting("logo", big, cover, 24, "the title, 288x64")
+    return big, cover
+
+
+def logo():
+    return painting("logo", *logo_picture(), 24, "the title, 288x64")
 
 
 def fix(player_colours, player_pixels):
@@ -542,4 +546,5 @@ def main():
     print(f"wrote {OUT}: {sum(f.stat().st_size for f in OUT.iterdir()) // 1024} KB")
 
 
-main()
+if __name__ == "__main__":
+    main()

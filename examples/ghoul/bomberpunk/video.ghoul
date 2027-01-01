@@ -10,6 +10,13 @@ const SCB3: u16 = 0x8200                // the lines and the heights
 const SCB4: u16 = 0x8400                // the columns
 const CHAINED: u16 = 0x40               // in SCB3: at the right of the sprite before
 
+const CELL: i16 = 20                    // pixels
+const TOP_EDGE: i16 = 52                // the first row's line on the screen
+const UNIT: u16 = 320                   // a cell, in sixteenths of a pixel
+const PACE: u16 = 18                    // a player's speeds, in sixteenths a frame
+const FASTER_BY: u16 = 4
+const TOP_PACE: u16 = 34
+
 const PAL_PLAYERS: u16 = 16
 const PAL_FX: u16 = 20
 const PAL_POWER: u16 = 24

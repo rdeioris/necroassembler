@@ -254,4 +254,6 @@ test("ghoul: an example's target is in its name, and its title in its comment", 
 test("ghoul: an example's files come along, those of its used files by their path from the program", () => {
   const files = Object.keys(examples().find((e) => e.name === "bomberpunk.neogeo").files);
   for (const f of ["art.ghoul", "bots.ghoul", "sound.s", "samples.inc", "p1.png", "boom.wav"]) assert(files.includes("bomberpunk/" + f), f);
+  const snes = Object.keys(examples().find((e) => e.name === "bomberpunk.snes").files);
+  for (const f of ["bots.ghoul", "snes/art.ghoul", "snes/sound.s", "snes/samples.inc", "snes/samples.brr", "snes/p1.bin"]) assert(snes.includes("bomberpunk/" + f), f);
 });

@@ -1,20 +1,40 @@
-// Bomberpunk's bots. Each thinks seven times a second, in two frames of its own: in the first it works out when every
-// cell will burn, and walks in its mind to all that it can reach without being there at that time; in the second it
-// chooses the one worth most.
-// It only drops a bomb if it then still has somewhere to run.
+// Bomberpunk's bots, the same on every console. They think one at a time, each call of `think_some` a little: a bot
+// first works out when every cell will burn, and walks in its mind to all that it can reach without being there at
+// that time; then it chooses the one worth most. It keeps the way there, and `follow` walks it, frame by frame, while
+// the others think. It only drops a bomb if it then still has somewhere to run.
+//
+// How many calls fit in a frame is up to the console, whose program also says who `is_bot`.
 
 const SAFE: u16 = 0xFFFF
 const UNSEEN: u8 = 0xFF
+const LONGEST: u16 = 64                 // cells of a route
+
+// What the bot that is thinking does next
+const LOOK: u8 = 0
+const WARN: u8 = 1
+const SEARCH: u8 = 2
+const CHOOSE: u8 = 3
 
 let level: u8                           // how good they are: matches won by the players
-let turn: u16                           // eight frames: two for each bot
+let thinker: u16
+let stage: u8
+let escaping: bool                      // the search is for a way out of its own bomb
+let looked_at: u16                      // cells of `queue` that this stage is done with
+let best: u16                           // the best cell so far, and its worth
+let most: i16
 let stands: [u16; 4]                    // the cell each player is in, 0 if it isn't alive
 let goals: [u16; 4]                     // the cell each is going to, 0 for none
 let danger: [u16; 144]                  // frames until each cell burns
 let queue: [u8; 128]                    // the cells a search reached, the nearest first
 let reached: u16
 let steps: [u8; 144]                    // cells walked to get there
-let first_way: [u8; 144]                // and the first step of the way
+let came: [u8; 144]                     // the way each was entered
+let pace: u16                           // frames that the thinker takes for a cell
+
+// Each bot's route: the ways to go, the last one first, how many are left, and the cell where the next one starts
+let route: [[u8; 64]; 4]
+let route_left: [u16; 4]
+let route_cell: [u16; 4]
 
 fn warn(cell: u16, time: u16) { if time < danger[cell] { danger[cell] = time } }
 
@@ -34,10 +54,6 @@ fn foresee(from: u16, range: u8, time: u16) {
 }
 
 fn look_ahead() {
-    for cell in 17..128 as u16 {
-        danger[cell] = SAFE
-        if burn[cell] > 0 { danger[cell] = 0 }
-    }
     for b in bombs { if b->fuse > 0 { foresee(b->cell, b->range, b->fuse) } }
     // those that another will set off sooner
     for b in bombs { if b->fuse > danger[b->cell] { foresee(b->cell, b->range, danger[b->cell]) } }
@@ -52,56 +68,53 @@ fn look_ahead() {
     }
 }
 
-// Reaches every cell it can, each at a time when it doesn't burn
-fn search(i: u16, from: u16) {
+fn start_search(from: u16) {
     for s in steps { *s = UNSEEN }
-    let pace = UNIT / players[i].speed + 1                  // frames for a cell
     queue[0] = from as u8
     reached = 1
     steps[from] = 0
-    first_way[from] = NOWHERE
-    let n: u16 = 0
-    while n < reached {
-        let cell = queue[n] as u16
-        n += 1
-        let taken = steps[cell] + 1
-        let arrives = (taken as u16 - 1) * pace
-        for way in 0..4 as u8 {
-            let to = next_cell(cell, way)
-            if steps[to] != UNSEEN || !can_enter(to, i) { continue }
-            let burns = danger[to]
-            if burns != SAFE && arrives + pace * 2 + 4 > burns && arrives < burns + 36 { continue }
-            steps[to] = taken
-            first_way[to] = way
-            if cell != from { first_way[to] = first_way[cell] }
-            queue[reached] = to as u8
-            reached += 1
-        }
+    looked_at = 0
+    stage = SEARCH
+}
+
+// The cells next to one that it reached, if it can be there when they don't burn
+fn search_from(cell: u16) {
+    let taken = steps[cell] + 1
+    let arrives = (taken as u16 - 1) * pace
+    for way in 0..4 as u8 {
+        let to = next_cell(cell, way)
+        if steps[to] != UNSEEN || !can_enter(to, thinker) { continue }
+        let burns = danger[to]
+        if burns != SAFE && arrives + pace * 2 + 4 > burns && arrives < burns + 36 { continue }
+        steps[to] = taken
+        came[to] = way
+        queue[reached] = to as u8
+        reached += 1
     }
 }
 
 // What a bomb would do there: blocks broken, and others in its way
-fn bomb_value(i: u16, from: u16) -> i16 {
+fn bomb_value(from: u16) -> i16 {
     let value: i16 = 0
     for way in 0..4 as u8 {
         let cell = from
-        for k in 0..players[i].range {
+        for k in 0..players[thinker].range {
             cell = next_cell(cell, way)
             let what = board[cell]
             if what == BLOCK { value += 12 }
             if what != FLOOR { break }
-            for p in 0..4 as u16 { if stands[p] == cell && p != i { value += 26 } }
+            for p in 0..4 as u16 { if stands[p] == cell && p != thinker { value += 26 } }
         }
     }
     return value
 }
 
 // How far the nearest other player is, in cells
-fn nearest(i: u16, cell: u16) -> i16 {
+fn nearest(cell: u16) -> i16 {
     let least: i16 = 30
     for p in 0..4 as u16 {
         let at = stands[p]
-        if p == i || at == 0 { continue }
+        if p == thinker || at == 0 { continue }
         let x = (at & 15) as i16 - (cell & 15) as i16
         let y = (at >> 4) as i16 - (cell >> 4) as i16
         if x < 0 { x = -x }
@@ -111,71 +124,161 @@ fn nearest(i: u16, cell: u16) -> i16 {
     return least
 }
 
-fn think(i: u16) {
-    let who = &players[i]
-    who->drop = false
-    if !who->alive || left_standing() < 2 {
-        who->want = NOWHERE
-        return
-    }
-    if turn >> 1 != i { return }
-    if turn & 1 == 0 {
-        for p in 0..4 as u16 {
-            stands[p] = 0
-            if players[p].alive { stands[p] = cell_of(&players[p]) }
-        }
-        look_ahead()
-        search(i, stands[i])
-        return
-    }
+// Keeps the way to a cell that the search reached, from where the bot has got to while it was thinking
+fn go_to(goal: u16) {
     let here = queue[0] as u16          // where the search began
-    let best = here
+    let now = cell_of(&players[thinker])
+    let cell = goal
+    let n: u16 = 0
+    while cell != now && cell != here && n < LONGEST - 1 {
+        let way = came[cell]
+        route[thinker][n] = way
+        n += 1
+        cell = next_cell(cell, way ^ 1)                     // back: the opposite way
+    }
+    if cell == here && now != here {    // it is off the way: first back to where that begins
+        for way in 0..4 as u8 {
+            if next_cell(now, way) == here {
+                route[thinker][n] = way
+                n += 1
+            }
+        }
+    }
+    route_left[thinker] = n
+    route_cell[thinker] = now
+    goals[thinker] = goal
+}
+
+// Chooses nothing to go to, or runs, if it has to; otherwise the choice begins
+fn start_choice() {
+    let here = queue[0] as u16
+    stage = LOOK
+    best = here
     if danger[here] != SAFE {
         // to the nearest cell that won't burn, or to the one that burns last
-        let n: u16 = 0
-        while n < reached {
-            if danger[queue[n]] > danger[best] { best = queue[n] as u16 }
-            if danger[queue[n]] == SAFE {
-                best = queue[n] as u16
-                break
-            }
-            n += 1
+        for n in 0..reached {
+            let cell = queue[n] as u16
+            if danger[cell] > danger[best] { best = cell }
+            if danger[cell] == SAFE { break }
         }
-        goals[i] = 0
-        who->want = first_way[best]
+        go_to(best)
+        goals[thinker] = 0
         return
     }
     // a slip, which the better ones don't make
     if level < 3 && random() & 15 < (3 - level) as u16 {
-        who->want = NOWHERE
+        route_left[thinker] = 0
         return
     }
-    let most: i16 = -1000
-    for n in 0..reached {
-        let cell = queue[n] as u16
-        if danger[cell] != SAFE { continue }
-        let value: i16 = -2 * nearest(i, cell)
-        if board[cell] >= POWER { value += 50 }
-        else if n < 14 && who->placed < who->bombs { value += bomb_value(i, cell) }
-        value -= steps[cell] as i16 * 4
-        if cell == goals[i] { value += 9 }                  // it doesn't change its mind for little
-        if value > most {
-            most = value
-            best = cell
-        }
+    most = -1000
+    looked_at = 0
+    stage = CHOOSE
+}
+
+fn weigh(cell: u16) {
+    if danger[cell] != SAFE { return }
+    let who = &players[thinker]
+    let value: i16 = -2 * nearest(cell)
+    if board[cell] >= POWER { value += 50 }
+    else if looked_at < 14 && who->placed < who->bombs { value += bomb_value(cell) }
+    value -= steps[cell] as i16 * 4
+    if cell == goals[thinker] { value += 9 }                // it doesn't change its mind for little
+    if value > most {
+        most = value
+        best = cell
     }
-    goals[i] = best
-    who->want = first_way[best]
-    if best != here || board[here] != FLOOR || who->placed >= who->bombs || bomb_value(i, here) < 12 { return }
+}
+
+fn end_choice() {
+    let here = queue[0] as u16
+    let who = &players[thinker]
+    stage = LOOK
+    go_to(best)
+    if best != here || board[here] != FLOOR || who->placed >= who->bombs || bomb_value(here) < 12 { return }
     // a bomb here, if there is a way out of it
     foresee(here, who->range, FUSE)
-    search(i, here)
+    escaping = true
+    start_search(here)
+}
+
+fn end_escape() {
+    escaping = false
+    stage = LOOK
+    if cell_of(&players[thinker]) != queue[0] as u16 { return }
     for n in 1..reached {
         if danger[queue[n]] == SAFE {
-            who->drop = true
-            who->want = first_way[queue[n]]
-            goals[i] = 0
+            players[thinker].drop = true
+            go_to(queue[n] as u16)
+            goals[thinker] = 0
             return
         }
     }
+}
+
+// A few cells' worth of thinking
+fn think_some() {
+    if stage == LOOK {
+        thinker = thinker + 1 & 3
+        let who = &players[thinker]
+        if !who->alive || !is_bot(thinker) { return }
+        if left_standing() < 2 {
+            route_left[thinker] = 0
+            return
+        }
+        for p in 0..4 as u16 {
+            stands[p] = 0
+            if players[p].alive { stands[p] = cell_of(&players[p]) }
+        }
+        for cell in 17..128 as u16 {
+            danger[cell] = SAFE
+            if burn[cell] > 0 { danger[cell] = 0 }
+        }
+        pace = UNIT / who->speed + 1
+        escaping = false
+        stage = WARN
+    } else if stage == WARN {
+        look_ahead()
+        start_search(stands[thinker])
+    } else {
+        for i in 0..4 {
+            if looked_at == reached {
+                if stage == CHOOSE { end_choice() }
+                else if escaping { end_escape() }
+                else { start_choice() }
+                return
+            }
+            let cell = queue[looked_at] as u16
+            if stage == SEARCH { search_from(cell) }
+            else { weigh(cell) }
+            looked_at += 1
+        }
+    }
+}
+
+// A frame of a bot's walk. It waits for a fire in its way to go out
+fn follow(i: u16) {
+    let who = &players[i]
+    if !who->alive { return }
+    let now = cell_of(who)
+    if route_left[i] != 0 && now != route_cell[i] {         // in the next one
+        route_left[i] -= 1
+        route_cell[i] = now
+    }
+    if route_left[i] == 0 {
+        if who->want != NOWHERE && past_middle(who, now) { who->want = NOWHERE }
+        return
+    }
+    let way = route[i][route_left[i] - 1]
+    who->want = way
+    if burn[next_cell(now, way)] != 0 && burn[now] == 0 { who->want = NOWHERE }
+}
+
+// True if the player has got to the middle of its cell, the way it goes
+fn past_middle(who: *Player, cell: u16) -> bool {
+    let x = who->x - ((cell & 15) * UNIT + UNIT / 2)
+    let y = who->y - ((cell >> 4) * UNIT + UNIT / 2)
+    if who->want == DOWN { return y as i16 >= 0 }
+    if who->want == UP { return y as i16 <= 0 }
+    if who->want == LEFT { return x as i16 <= 0 }
+    return x as i16 >= 0
 }

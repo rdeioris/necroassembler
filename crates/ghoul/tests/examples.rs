@@ -13,6 +13,8 @@
 //! - bomberpunk.neogeo (2027-01-01; MAME's picture, VRAM and instructions agree, in the title and in a round): the
 //!   logo from cyan to magenta and the four characters in the alley; then the blocks of the rooftop, with a
 //!   character in each corner, their heads and wins above with 2:00 between them, and GO!;
+//! - bomberpunk.snes (2027-01-01, in MAME: the title, rounds of one and two players and of bots, the falling
+//!   blocks, both arenas and a won match): the same, in cells of 16 pixels. What it puts in video memory is pinned;
 //! - caves.snes (2027-01-01, in MAME, as necro-vm has only its CPU): the blue ship in a brown cave with lighter
 //!   edges, grey stars on dark blue behind it, 0000 at the top right. What it puts in video memory is pinned.
 
@@ -36,8 +38,9 @@ use necro_vm::psx::Psx;
 use necro_vm::{fnv64, Machine, Trace, FNV_START};
 use necroassembler::Output;
 
-const GAMES: [&str; 9] = [
+const GAMES: [&str; 10] = [
     "bomberpunk.neogeo",
+    "bomberpunk.snes",
     "bricks.nes",
     "caves.snes",
     "hurdles.c64",
@@ -352,4 +355,49 @@ fn bomberpunk() {
     assert_eq!((cell(&m, 1, 1), cell(&m, 3, 1), cell(&m, 4, 1)), (0, 8, 7), "the first block breaks");
     assert_eq!(m.sys.ram.read8(players + 12), 0, "the player has burnt");
     assert_eq!(m.sys.ram.read8(players + 20 + 12), 1, "the others haven't");
+}
+
+/// The same on the Super Nintendo, whose program also loads the sound chip's.
+#[test]
+fn bomberpunk_snes() {
+    let o = game("bomberpunk.snes");
+    let at = |name: &str| o.symbols.iter().find(|s| s.0 == name).unwrap().1 as u32;
+    let (board, players) = (at("board"), at("players"));
+    let mut m = console::Snes::new(&o.bytes);
+    let until = |m: &mut console::Snes, what: &str, ready: &dyn Fn(&console::Snes) -> bool| {
+        let end = m.frames + 200;
+        while !ready(m) {
+            assert!(m.frames < end, "no {what}");
+            m.run(m.frames + 1);
+        }
+    };
+    let shows = |m: &console::Snes| {
+        let b = &m.board;
+        [&b.vram[..], &b.colours, &b.sprites].iter().fold(FNV_START, |h, part| fnv64(h, part))
+    };
+    until(&mut m, "title", &|m| m.board.reg(0x2100) == 15);
+    assert_eq!(m.board.sound.len(), 0x7800);
+    m.run(m.frames + 10);
+    let title = shows(&m);
+    m.board.pad = 0x1000; // Start
+    m.run(m.frames + 4);
+    m.board.pad = 0;
+    until(&mut m, "round", &|m| m.word(at("clock")) == 7199);
+    let round = shows(&m);
+    assert_eq!((title, round), (10241036885659164742, 14131881166196696243));
+    assert_eq!(m.board.commands, [0x10, 0x11], "the songs");
+    let cell = |m: &console::Snes, row: u32, column: u32| m.bytes(board + row * 16 + column, 1)[0];
+    assert_eq!([(1, 1), (1, 2), (2, 1), (2, 2)].map(|(r, c)| cell(&m, r, c) >= 2), [false, false, false, true]);
+    for (row, column) in [(3, 1), (3, 2), (4, 1)] {
+        m.set(board + row * 16 + column, 7);
+    }
+    m.board.pad = 0x8000; // B
+    m.run(m.frames + 3);
+    m.board.pad = 0;
+    assert_eq!(cell(&m, 1, 1), 9, "a bomb");
+    m.set(at("bombs"), 2); // its fuse
+    m.run(m.frames + 8);
+    assert_eq!((cell(&m, 1, 1), cell(&m, 3, 1), cell(&m, 4, 1)), (0, 8, 7), "the first block breaks");
+    assert_eq!(m.bytes(players + 12, 1)[0], 0, "the player has burnt");
+    assert_eq!(m.bytes(players + 20 + 12, 1)[0], 1, "the others haven't");
 }

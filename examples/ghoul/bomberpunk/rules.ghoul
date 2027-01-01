@@ -1,12 +1,11 @@
-// Bomberpunk's rules, a frame at a time. They know nothing of sprites: video.ghoul draws what is here.
+// Bomberpunk's rules, a frame at a time, the same on every console. They know nothing of sprites: each console's
+// video.ghoul draws what is here, and says how long a cell's side is, UNIT, and a player's first, added and top
+// speeds: PACE, FASTER_BY and TOP_PACE.
 //
 // The board has a wall all around, so that nothing has to check its edges, and 16 cells a row: a cell's number is its
 // row * 16 + its column, both from 1. Players are measured in sixteenths of a pixel.
 
 const ROWS: u16 = 7
-const CELL: i16 = 20                    // pixels
-const UNIT: u16 = 320                   // a cell, in sixteenths
-const TOP_EDGE: i16 = 52                // the first row's line on the screen
 
 // What a cell holds
 const FLOOR: u8 = 0
@@ -116,7 +115,7 @@ fn start_round() {
         if i & 1 != 0 { p->x += (columns - 1) * UNIT }
         if i & 2 != 0 { p->y += (ROWS - 1) * UNIT }
         p->walked = 0
-        p->speed = 18
+        p->speed = PACE
         p->want = NOWHERE
         p->facing = DOWN
         p->drop = false
@@ -129,7 +128,9 @@ fn start_round() {
         p->dropping = 0
         p->gone = 0
         goals[i] = 0
+        route_left[i] = 0
     }
+    stage = LOOK
     clock = ROUND
     fallen = 0
     falling = 0
@@ -244,11 +245,13 @@ fn walk(i: u16) {
     who->y = y
 }
 
+const TOUCH: i16 = (UNIT * 27 / 32) as i16      // how near two things are that overlap
+
 // True if the player is still on some part of a cell
 fn overlaps(who: *Player, cell: u16) -> bool {
     let x = who->x as i16 - ((cell & 15) * UNIT + UNIT / 2) as i16
     let y = who->y as i16 - ((cell >> 4) * UNIT + UNIT / 2) as i16
-    return x > -270 && x < 270 && y > -270 && y < 270
+    return x > -TOUCH && x < TOUCH && y > -TOUCH && y < TOUCH
 }
 
 // --- bombs -------------------------------------------------------------------------------------------
@@ -385,7 +388,10 @@ fn step() {
             continue
         }
         if who->dropping > 0 { who->dropping -= 1 }
-        if who->drop { place_bomb(i) }
+        if who->drop {
+            who->drop = false
+            place_bomb(i)
+        }
         walk(i)
     }
     run_cells()
@@ -404,7 +410,7 @@ fn step() {
         sound(SOUND_PICKUP)
         if what == POWER { if p->bombs < 8 { p->bombs += 1 } }
         else if what == POWER + 1 { if p->range < 8 { p->range += 1 } }
-        else if p->speed < 34 { p->speed += 4 }
+        else if p->speed < TOP_PACE { p->speed += FASTER_BY }
     }
     if clock > 0 { clock -= 1 }
 }

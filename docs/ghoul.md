@@ -973,6 +973,12 @@ fn main() {
 - **Widths.** A, X and Y are 16 bits wide at every call, return and `asm` block.
 - **The data bank** and the direct page register are 0. A block that changes the bank puts it back, and never touches the
   other, as handlers rely on it.
+- **Speed.** With a 1 in `MEMSEL`, banks `$80` up run faster than the same ones from `$00`. The program goes on there once it
+  jumps, and so does a handler: `jml .fast|$800000` and the label `.fast:` in a block.
+
+[Bomberpunk](../examples/ghoul/bomberpunk.snes.ghoul) has the same rules and bots as on the Neo Geo, and its own video. It
+sends only what changed in each vertical blank, and gives the sound chip its program, an `in far` constant with `.spc700`
+source.
 - **The console's own multiplication and division** registers are the program's. The compiler uses routines, as a
   handler could come between the steps.
 - **The sound CPU** runs programs of its own, which Ghoul doesn't compile.

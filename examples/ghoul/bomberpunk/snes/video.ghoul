@@ -1,0 +1,460 @@
+// Bomberpunk's video on the Super Nintendo. The arena is background 2 and the text background 3. The blocks are
+// tiles of background 1, and the players, bombs and fire sprites. The top of a block covers who is in the cell behind
+// it: those tiles have priority over the sprites, and the rest of a block hasn't.
+//
+// Video memory is only written in the vertical blank. The game draws to copies of the sprites and of the maps, and
+// the blank's interrupt sends what changed.
+
+// Registers that take 16 bits at once
+const VMADD: *u16 = $2116
+const A1T0: *u16 = $4302
+const DAS0: *u16 = $4305
+const VMDATA: *u16 = $2118
+
+// Places in video memory, in words
+const SPRITE_TILES: u16 = 0x0000
+const ARENA_TILES: u16 = 0x2000
+const CELL_TILES: u16 = 0x6000
+const TEXT_TILES: u16 = 0x5800          // the tiles of background 3 are counted from $5000
+const CELL_MAP: u16 = 0x7400
+const ARENA_MAP: u16 = 0x7800
+const TEXT_MAP: u16 = 0x7C00
+
+const UNIT: u16 = 256                   // a cell, in sixteenths of a pixel
+const PACE: u16 = 14                    // a player's speeds, in sixteenths a frame
+const FASTER_BY: u16 = 3
+const TOP_PACE: u16 = 27
+
+const GRID_Y: u16 = 56                  // the line where the row before the first would be
+const MAP_TOP: u16 = 3                  // the first row of tiles of `cells`
+
+const CELL_COLOURS: u16 = 0x1C00        // in a map: palette 7
+const IN_FRONT: u16 = 0x2000            // and over the sprites
+
+// The sprites' tiles: the players' pictures, the heads, and each player's bombs and fire
+const HEADS: u16 = 64
+const FX: u16 = 96
+const FX_EACH: u16 = 96
+
+const SPACE: u16 = 46                   // letters' numbers
+const DEAD_HEAD: u16 = 47
+const TEXT_ATTR: u16 = 0x2100           // over everything, from tile 256
+const NO_TEXT: u16 = TEXT_ATTR + SPACE * 4
+
+const hud_places: [u16; 4] = [1, 6, 22, 27]
+
+// The first picture of each shape of the fire, and how it is turned round: 0x40 left to right, 0x80 upside down
+const fire_first: [u8; 7] = [4, 8, 12, 20, 20, 16, 16]
+const fire_flip: [u8; 7] = [0, 0, 0, 0x80, 0, 0x40, 0]
+
+let left_edge: u16                      // where the grid is on the screen
+let sprites: [u16; 272]                 // two words each, and then their sizes
+let sprite: u16                         // the next word free
+let used: u16                           // those of the frame before
+let cells: [u16; 640] in far            // 20 rows of background 1's map
+let text: [u16; 896] in far             // all the rows that show of background 3's
+let cells_changed: bool
+let text_changed: bool
+let hud_row_changed: bool
+let cells_went: bool                    // the last blank sent them
+
+let shown: [u8; 160]                    // what each cell shows: nothing, a block or a power-up
+let seen: [u8; 160]                     // what was in it then
+let was_falling: u16                    // the cell a block is falling to, 0 for none
+
+let pictures: [u16; 4]                  // the picture each player shows, and the one in video memory
+let sent: [u16; 4]
+let picture_low: [u16; 4]               // where each player's are in the ROM
+let picture_bank: [u8; 4]
+
+// --- with the screen off ------------------------------------------------------------------------
+
+fn screen_off() {
+    *NMITIMEN = 0
+    *INIDISP = 0x80
+}
+
+fn screen_on() {
+    used = 256
+    sprite = 0
+    end_sprites()
+    cells_changed = true
+    text_changed = true
+    hud_row_changed = true
+    for p in 0..4 { sent[p] = 0xFFFF }
+    *NMITIMEN = 0x81                    // an interrupt each vertical blank, and the pads read
+    wait_frame()
+    wait_frame()
+    wait_frame()
+    *INIDISP = 0x0F
+}
+
+fn upload(from: *far u8, to: u16, len: u16) {
+    *VMADD = to
+    *DMAP0 = 1                          // two registers in turn
+    *BBAD0 = 0x18                       // VMDATAL and VMDATAH
+    *A1T0 = from as u32 as u16
+    *A1B0 = (from as u32 >> 16) as u8
+    *DAS0 = len
+    *MDMAEN = 1
+}
+
+fn colours(first: u8, from: *u16, count: u16) {
+    *CGADD = first
+    for i in 0..count {
+        *CGDATA = from[i] as u8
+        *CGDATA = (from[i] >> 8) as u8
+    }
+}
+
+fn start_video() {
+    let ppu: *u8 = $2101
+    for i in 0..0x33 {                  // the PPU's registers start with anything in them
+        ppu[i] = 0
+        ppu[i] = 0
+    }
+    *VMAIN = 0x80                       // a word on after each write
+    *OBSEL = 0x60                       // sprites of 16x16 and 32x32, with their tiles at 0
+    *BGMODE = 9                         // two backgrounds of 16 colours, and one of 4 over all
+    *BG1SC = (CELL_MAP >> 8) as u8
+    *BG2SC = (ARENA_MAP >> 8) as u8
+    *BG3SC = (TEXT_MAP >> 8) as u8
+    *BG12NBA = 0x26
+    *BG34NBA = 0x05
+    *BG1VOFS = 0xFF                     // line 0 of the backgrounds isn't shown
+    *BG1VOFS = 0xFF
+    *BG2VOFS = 0xFF
+    *BG2VOFS = 0xFF
+    *BG3VOFS = 0xFB                     // and the text is four more down
+    *BG3VOFS = 0xFF
+    *TM = 0x17
+    upload(&fx_tiles[0], SPRITE_TILES + HEADS * 16, sizeof(fx_tiles))
+    upload(&text_tiles[0], TEXT_TILES, sizeof(text_tiles))
+    colours(0, &text_colours[0], 32)
+    colours(128, &sprite_colours[0], 128)
+    *VMADD = TEXT_MAP
+    for i in 0..1024 { *VMDATA = NO_TEXT }
+    *VMADD = CELL_MAP
+    for i in 0..1024 { *VMDATA = 0 }
+    *VMADD = CELL_TILES                 // an empty tile
+    for i in 0..16 { *VMDATA = 0 }
+    for i in 256..272 { sprites[i] = 0 }
+    sprites[256] = 0xAA                 // the first four, the players, are the larger ones
+    let places: [u32; 4] = [&p1_tiles[0] as u32, &p2_tiles[0] as u32, &p3_tiles[0] as u32, &p4_tiles[0] as u32]
+    for p in 0..4 {
+        picture_low[p] = places[p] as u16
+        picture_bank[p] = (places[p] >> 16) as u8
+    }
+}
+
+// Background 2: tiles one after the other, from a row on
+fn show_picture(palettes: *far u8, count: u16, row: u16) {
+    *VMADD = ARENA_MAP
+    for i in 0..row * 32 { *VMDATA = 800 }
+    for i in 0..count { *VMDATA = (palettes[i] as u16) << 10 | i }
+    // the last row again, upside down, as the top of another may show
+    for i in count - 32..count { *VMDATA = 0x8000 | (palettes[i] as u16) << 10 | i }
+}
+
+fn show_title() {
+    screen_off()
+    upload(&title_tiles[0], ARENA_TILES, sizeof(title_tiles))
+    show_picture(&title_palettes[0], 896, 0)
+    colours(32, &title_colours[0], 96)
+    clear_cells()
+    clear_text()
+    screen_on()
+}
+
+fn load_arena(which: u16) {
+    screen_off()
+    if which == 0 {
+        columns = 13
+        left_edge = 24
+        upload(&rooftop_tiles[0], ARENA_TILES, sizeof(rooftop_tiles))
+        upload(&rooftop_blocks_tiles[0], CELL_TILES, sizeof(rooftop_blocks_tiles))
+        show_picture(&rooftop_palettes[0], 800, 3)
+        colours(32, &rooftop_colours[0], 80)
+        colours(112, &rooftop_block_colours[0], 16)
+    } else {
+        columns = 9
+        left_edge = 56
+        upload(&alley_tiles[0], ARENA_TILES, sizeof(alley_tiles))
+        upload(&alley_blocks_tiles[0], CELL_TILES, sizeof(alley_blocks_tiles))
+        show_picture(&alley_palettes[0], 800, 3)
+        colours(32, &alley_colours[0], 80)
+        colours(112, &alley_block_colours[0], 16)
+    }
+    *VMADD = ARENA_TILES + 800 * 16     // an empty tile, for the rows over the arena
+    for i in 0..16 { *VMDATA = 0 }
+    clear_cells()
+    clear_text()
+    screen_on()
+}
+
+// The winner, in place of the blocks
+fn show_winner(who: u16) {
+    screen_off()
+    let from = &win1_tiles[0]
+    if who == 1 { from = &win2_tiles[0] }
+    if who == 2 { from = &win3_tiles[0] }
+    if who == 3 { from = &win4_tiles[0] }
+    upload(from, CELL_TILES, sizeof(win1_tiles))
+    colours(112, &win_colours[who * 16], 16)
+    clear_cells()
+    clear_text()
+    let n: u16 = 1
+    for row in 7..21 as u16 {
+        for column in 11..21 as u16 {
+            cells[row * 32 - 32 + column] = CELL_COLOURS | n
+            n += 1
+        }
+    }
+    screen_on()
+}
+
+// --- the cells ------------------------------------------------------------------------------------
+
+fn clear_cells() {
+    for i in 0..640 as u16 { cells[i] = 0 }
+    for i in 0..160 as u16 {
+        shown[i] = 0
+        seen[i] = 0
+    }
+    was_falling = 0
+    cells_changed = true
+}
+
+// Where a cell's upper left tile is in `cells`
+fn cell_place(cell: u16) -> u16 {
+    return (cell >> 4) * 64 + 128 + (left_edge >> 3) - 2 + (cell & 15) * 2
+}
+
+// What a cell shows: the five blocks that stay, the one that breaks, its three moments of breaking, the power-ups
+fn kind_of(cell: u16) -> u8 {
+    let what = board[cell]
+    if what >= SOLID && what <= BLOCK { return what - 1 }
+    if what >= POWER { return what }
+    if what != BREAKING { return 0 }
+    if timer[cell] >= 24 { return 7 }
+    if timer[cell] >= 12 { return 8 }
+    return 9
+}
+
+fn put_pair(place: u16, tile: u16) {
+    cells[place] = tile
+    cells[place + 1] = tile + 1
+    cells_changed = true
+}
+
+// A cell's upper tiles have only what is in it
+fn draw_upper(cell: u16) {
+    let kind = shown[cell] as u16
+    put_pair(cell_place(cell), CELL_COLOURS + 1 + kind * 2)
+}
+
+// The lower ones also have the top of the block in front
+fn draw_lower(cell: u16) {
+    let tile = CELL_COLOURS + 27 + shown[cell] as u16 * 20
+    let front = shown[cell + 16] as u16
+    if front > 0 && front < 10 { tile = (tile | IN_FRONT) + front * 2 }
+    put_pair(cell_place(cell) + 32, tile)
+}
+
+fn refresh(cell: u16) {
+    let kind = kind_of(cell)
+    seen[cell] = board[cell]
+    if kind == shown[cell] { return }
+    shown[cell] = kind
+    draw_upper(cell)
+    draw_lower(cell)
+    draw_lower(cell - 16)
+}
+
+// The block that falls, eight pixels a frame, over whatever is there
+fn draw_falling() {
+    if was_falling != 0 {               // what it covered comes back
+        let place = cell_place(was_falling & 15)            // of the row before the first
+        while place >= 32 {
+            place -= 32
+            put_empty(place)
+        }
+        for row in 0..8 as u16 {
+            let cell = row * 16 + (was_falling & 15)
+            if row > 0 { draw_upper(cell) }
+            else { put_empty(cell_place(cell)) }
+            draw_lower(cell)
+        }
+        was_falling = 0
+    }
+    if falling == 0 { return }
+    let to = fall_order[fallen] as u16
+    let place = cell_place(to)
+    let up = falling * 32
+    let tile = CELL_COLOURS + IN_FRONT + 1
+    let kind = (to % 5) as u16 + 1
+    was_falling = to
+    if place >= up + 32 { put_pair(place - up - 32, tile + 26 + kind * 2) }
+    if place >= up { put_pair(place - up, tile + kind * 2) }
+    if place + 32 >= up { put_pair(place + 32 - up, tile + 26 + kind * 20) }
+}
+
+fn put_empty(place: u16) {
+    cells[place] = 0
+    cells[place + 1] = 0
+    cells_changed = true
+}
+
+// --- the sprites ----------------------------------------------------------------------------------
+
+fn add_sprite(x: u16, y: u16, tile: u16, attributes: u8) {
+    if sprite >= 256 { return }
+    sprites[sprite] = y << 8 | x
+    sprites[sprite + 1] = (attributes as u16) << 8 | tile
+    sprite += 2
+}
+
+// Those of the frame before that this one doesn't have go below the screen
+fn end_sprites() {
+    let now = sprite
+    while sprite < used {
+        sprites[sprite] = 0xE000
+        sprite += 2
+    }
+    used = now
+}
+
+// A picture of a player's bombs and fire
+fn add_fx(x: u16, y: u16, owner: u16, n: u16, flip: u8) {
+    add_sprite(x, y, FX + owner * FX_EACH + (n & 24) * 4 + (n & 7) * 2, 0x28 + owner as u8 * 2 | flip)
+}
+
+// The number of a player's picture: twelve steps each way, three poses, then three of standing each way
+fn player_look(who: *Player) -> u16 {
+    if !who->alive { return 50 }
+    if who->cheers { return 49 }
+    if who->dropping > 0 { return 48 }
+    if who->moving { return who->facing as u16 * 12 + (who->walked * 6 >> 8) * 2 }
+    let moment = frames >> 4 & 3
+    if moment == 3 { moment = 1 }
+    return 51 + who->facing as u16 * 3 + moment
+}
+
+// The four players, the nearest first, as the first sprites cover the others
+fn draw_players() {
+    let order: [u16; 4] = [0, 1, 2, 3]
+    for i in 1..4 as u16 {
+        let k = i
+        while k > 0 && players[order[k]].y > players[order[k - 1]].y {
+            let other = order[k]
+            order[k] = order[k - 1]
+            order[k - 1] = other
+            k -= 1
+        }
+    }
+    sprite = 0
+    for i in 0..4 as u16 {
+        let p = order[i]
+        let who = &players[p]
+        let y: u16 = 224
+        if who->alive || who->gone < 50 || who->gone < 90 && who->gone & 4 == 0 { y = GRID_Y + (who->y >> 4) - 24 }
+        pictures[p] = player_look(who)
+        add_sprite(left_edge + (who->x >> 4) - 32, y, p * 4, 0x20 + p as u8 * 2)
+    }
+}
+
+fn draw_heads() {
+    for p in 0..4 as u16 {
+        let y: u16 = 224
+        if players[p].alive { y = 4 }
+        add_sprite(hud_places[p] * 8, y, HEADS + p * 2, 0x30 + p as u8 * 2)
+    }
+}
+
+fn draw_game() {
+    draw_players()
+    draw_heads()
+    for b in bombs {
+        if b->fuse == 0 { continue }
+        let x = left_edge + (b->cell & 15) * 16 - 16
+        add_fx(x, GRID_Y + (b->cell >> 4) * 16, b->owner as u16, b->fuse >> 3 & 3, 0)
+    }
+    let cell: u16 = 17
+    for row in 1..ROWS + 1 {
+        for column in 1..columns + 1 {
+            let what = board[cell]
+            if what != seen[cell] || what == BREAKING { refresh(cell) }
+            if burn[cell] != 0 && what != BREAKING {
+                let shape = fire[cell] & 15
+                let moment = fire_moments[burn[cell] >> 2]
+                let x = left_edge + column * 16 - 16
+                add_fx(x, GRID_Y + row * 16, (fire[cell] >> 4) as u16, (fire_first[shape] + moment) as u16, fire_flip[shape])
+            }
+            cell += 1
+        }
+        cell += 16 - columns
+    }
+    if falling != 0 || was_falling != 0 { draw_falling() }
+    end_sprites()
+}
+
+// Twelve bursts at a time, each somewhere else when it ends
+let burst_x: [u16; 12]
+let burst_y: [u16; 12]
+
+fn fireworks(who: u16, time: u16) {
+    sprite = 8                          // the players stay hidden
+    for i in 0..12 as u16 {
+        let age = (time + i * 7) % 40
+        if age == 0 {
+            burst_x[i] = random() % 240
+            burst_y[i] = random() % 150 + 24
+        }
+        if age < 32 && burst_y[i] != 0 { add_fx(burst_x[i], burst_y[i], who, 4 + fire_moments[7 - (age >> 2)] as u16, 0) }
+    }
+    end_sprites()
+}
+
+// --- text -------------------------------------------------------------------------------------------
+
+fn clear_text() {
+    for i in 0..896 as u16 { text[i] = NO_TEXT }
+    for b in burst_y { *b = 0 }
+    text_changed = true
+    hud_row_changed = true
+}
+
+// Two rows, a letter's height
+fn clear_line(y: u16) {
+    for i in y * 32..y * 32 + 64 { text[i] = NO_TEXT }
+    text_changed = true
+}
+
+// Four tiles for a letter of 16x16
+fn glyph(x: u16, y: u16, colour: u8, n: u16) {
+    let tile = TEXT_ATTR + (colour as u16 << 10) + n * 4
+    let at = y * 32 + x
+    text[at] = tile
+    text[at + 1] = tile + 1
+    text[at + 32] = tile + 2
+    text[at + 33] = tile + 3
+    if y < 3 { hud_row_changed = true }
+    else { text_changed = true }
+}
+
+fn big_char(x: u16, y: u16, colour: u8, c: u8) {
+    let n = SPACE
+    if c >= 'A' && c <= 'Z' { n = (c - 'A') as u16 }
+    else if c >= '0' && c <= '9' { n = (c - '0') as u16 + 26 }
+    else if c == '!' { n = 36 }
+    else if c == ':' { n = 40 }
+    glyph(x, y, colour, n)
+}
+
+fn big_text(x: u16, y: u16, colour: u8, from: *u8) {
+    while *from != 0 {
+        big_char(x, y, colour, *from)
+        from = &from[1]
+        x += 2
+    }
+}

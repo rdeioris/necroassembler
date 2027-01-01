@@ -1,6 +1,7 @@
 //! What a Ghoul program for the Super Nintendo needs to run without the console: the 65816, its memory and
 //! cartridge, and of the PPU, DMA and the pads only what the programs here use. It keeps what a program
-//! writes to video memory, and draws nothing.
+//! writes to video memory, and draws nothing. The sound chip only takes its program, as the one in its own ROM
+//! does, and then answers each command with its number.
 
 use necro_vm::w65816::{Bus, Cpu, Interrupt};
 
@@ -21,6 +22,11 @@ pub struct Board {
     colour_at: usize,
     sprite_at: usize,
     pub pad: u16,
+    /// The sound chip's program, and the commands that it got since.
+    pub sound: Vec<u8>,
+    pub commands: Vec<u8>,
+    sound_port: u8,
+    sound_runs: bool,
     blank: bool,
     wild: Option<u32>,
 }
@@ -55,6 +61,7 @@ impl Board {
                 self.colours[self.colour_at % 512] = v;
                 self.colour_at += 1;
             }
+            0x2140 => self.sound_port(v),
             0x420B => (0..8).filter(|n| v >> n & 1 != 0).for_each(|n| self.transfer(0x4300 + 16 * n)),
             _ => {}
         }
@@ -76,6 +83,23 @@ impl Board {
         }
     }
 
+    /// A write to the first port: the number of a byte or of a command, which is in the second.
+    fn sound_port(&mut self, v: u8) {
+        let (next, data) = (self.sound_port.wrapping_add(1), self.reg(0x2141));
+        self.sound_port = v;
+        if self.sound_runs {
+            if v != 0 {
+                self.commands.push(data);
+            }
+        } else if v == 0xCC && self.sound.is_empty() {
+            // where it goes
+        } else if v as usize == self.sound.len() & 0xFF && (v == next || v == 0) {
+            self.sound.push(data);
+        } else {
+            self.sound_runs = true;
+        }
+    }
+
     fn ram(at: u32) -> Option<usize> {
         match at {
             0..0x2000 => Some(at as usize),
@@ -87,15 +111,23 @@ impl Board {
 
 impl Bus for Board {
     fn read(&mut self, at: u32) -> u8 {
+        let at = at & 0x7F_FFFF; // the faster banks are the same
         if let Some(i) = Board::ram(at) {
             return self.ram[i];
         }
         match at {
             _ if at & 0x8000 != 0 => *self.rom.get((at >> 16 << 15 | at & 0x7FFF) as usize).unwrap_or(&0),
+            0x2140 if self.sound_runs && self.commands.is_empty() => {
+                // once the number that starts the program, and then its 0
+                std::mem::replace(&mut self.sound_port, 0)
+            }
+            0x2140 => self.sound_port,
+            0x2141 => 0xBB,
             0x4210 => (std::mem::take(&mut self.blank) as u8) << 7 | 2,
             0x4212 => 0,
             0x4218 => self.pad as u8,
             0x4219 => (self.pad >> 8) as u8,
+            0x421A | 0x421B => 0,
             _ => {
                 self.wild.get_or_insert(at);
                 0
@@ -104,9 +136,10 @@ impl Bus for Board {
     }
 
     fn write(&mut self, at: u32, v: u8) {
+        let at = at & 0x7F_FFFF;
         match (Board::ram(at), at) {
             (Some(i), _) => self.ram[i] = v,
-            (_, 0x2100..0x2134 | 0x4200..0x420E | 0x4300..0x4380) => self.register(at as u16, v),
+            (_, 0x2100..0x2134 | 0x2140..0x2144 | 0x4200..0x420E | 0x4300..0x4380) => self.register(at as u16, v),
             _ => {
                 self.wild.get_or_insert(at);
             }
@@ -134,6 +167,10 @@ impl Snes {
             colour_at: 0,
             sprite_at: 0,
             pad: 0,
+            sound: vec![],
+            commands: vec![],
+            sound_port: 0xAA,
+            sound_runs: false,
             blank: false,
             wild: None,
         };
@@ -165,5 +202,11 @@ impl Snes {
 
     pub fn word(&self, at: u32) -> u16 {
         u16::from_le_bytes(self.bytes(at, 2).try_into().unwrap())
+    }
+
+    /// Changes a byte of the program's memory.
+    #[allow(dead_code)] // not every test does
+    pub fn set(&mut self, at: u32, v: u8) {
+        self.board.ram[Board::ram(at).expect("an address in RAM")] = v;
     }
 }

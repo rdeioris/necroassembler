@@ -175,6 +175,8 @@ fn steer(p: u16) {
     who->drop = pressed[p] & 0x10 != 0
 }
 
+fn is_bot(p: u16) -> bool { return !playing || p > 1 || !human[p] }
+
 // Plays a round and gives its winner, or NOBODY
 fn play_round(round: u8) -> u8 {
     start_round()
@@ -220,11 +222,11 @@ fn play_round(round: u8) -> u8 {
             big_text(14, 13, 3, &HURRY_TEXT[0])
         }
         if clock == SUDDEN_DEATH - 90 && over == 0 { big_text(14, 13, 0, &BLANK_TEXT[8]) }
-        turn = turn + 1 & 7
         for p in 0..4 as u16 {
-            if playing && p < 2 && human[p] { steer(p) }
-            else { think(p) }
+            if is_bot(p) { follow(p) }
+            else { steer(p) }
         }
+        for i in 0..5 { think_some() }
         pressed[0] = 0
         pressed[1] = 0
         step()

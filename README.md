@@ -125,7 +125,8 @@ necro -t nes --asm bricks.s -o bricks.nes examples/ghoul/bricks.nes.ghoul
 ```
 
 [docs/ghoul.md](docs/ghoul.md) is its guide, and [examples/ghoul](examples/ghoul) has a small game for each machine, and a
-bigger one for the Neo Geo: [Bomberpunk](examples/ghoul/bomberpunk.neogeo.ghoul), for one or two players against bots.
+bigger one, for one or two players against bots: Bomberpunk, for the [Neo Geo](examples/ghoul/bomberpunk.neogeo.ghoul) and
+the [Super Nintendo](examples/ghoul/bomberpunk.snes.ghoul).
 The playground and the VS Code extension build Ghoul too, and debug it by its own lines, with the assembly beside it.
 For the Super Nintendo both only build it, as VS Code does for the Amiga.
 
