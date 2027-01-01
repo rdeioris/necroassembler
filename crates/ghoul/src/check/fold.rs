@@ -18,6 +18,7 @@ pub fn wrap_to(v: i64, ty: &Ty, pointer: u32) -> i64 {
     match ty {
         Ty::Int { bytes, signed } => wrap(v, *bytes, *signed),
         Ty::Bool => v & 1,
+        Ty::Far(_) => wrap(v, 4, false),
         _ => wrap(v, pointer, false),
     }
 }

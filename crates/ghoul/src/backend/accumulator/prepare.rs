@@ -128,9 +128,11 @@ pub fn prepare(p: &Program, f: Function, unit: u32) -> Prepared {
     let pins = f.temps.iter().map(|t| local(t).and_then(|l| l.pin.as_deref()).map(Reg::parse)).collect();
     let zero_page = f.temps.iter().map(|t| local(t).is_some_and(|l| l.zero_page)).collect();
     let n = f.temps.len();
-    let mut out = Prepared { f, folded: vec![None; n], narrow: vec![None; n], sunk: vec![None; n], pins, zero_page, unit };
+    let mut out =
+        Prepared { f, folded: vec![None; n], narrow: vec![None; n], sunk: vec![None; n], pins, zero_page, unit };
     let count = count(&out.f);
     ranges(&mut out.f, &count);
+    let count = if unit > 1 { indexes(&mut out.f, count) } else { count };
     for b in 0..out.f.blocks.len() {
         fold(&mut out, b, &count);
         narrow(&mut out, b, &count);
@@ -341,6 +343,33 @@ fn fold(p: &mut Prepared, block: usize, count: &[(u32, u32)]) {
     p.f.blocks[block].ins.retain(|_| !gone.next().unwrap());
 }
 
+/// Uses a byte as an index itself, and not a copy with zeros above it, where the byte stays anyway.
+fn indexes(f: &mut Function, before: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    for b in &mut f.blocks {
+        for i in 0..b.ins.len() {
+            let Op::Widen { from: Width::B1, to: Width::B2, signed: false, dst, a: Value::Temp(a) } = b.ins[i].op
+            else {
+                continue;
+            };
+            let (defs, uses) = before[dst.0 as usize];
+            if defs != 1 || before[a.0 as usize].1 < 2 || f.temps[dst.0 as usize].kept {
+                continue;
+            }
+            // as long as the byte is the same
+            let end = b.ins[i + 1..].iter().position(|x| x.op.defs().contains(&a)).map_or(b.ins.len(), |n| i + n + 2);
+            let mut list: Vec<Op> = b.ins[i + 1..end].iter().map(|x| x.op.clone()).collect();
+            let places = list.iter_mut().flat_map(|op| op.places_mut());
+            let indexes = places.filter_map(|p| p.index.as_mut()).filter(|x| x.0 == dst);
+            if indexes.map(|x| *x = (a, Width::B1)).count() as u32 == uses {
+                b.ins[i + 1..end].iter_mut().zip(list).for_each(|(x, op)| x.op = op);
+                b.ins[i].op = Op::Fresh { dst };
+            }
+        }
+        b.ins.retain(|i| !matches!(i.op, Op::Fresh { dst } if f.temps[dst.0 as usize].local.is_none()));
+    }
+    count(f)
+}
+
 /// Lets sums and comparisons read a value without a sign as it was before it got zeros above it.
 fn narrow(p: &mut Prepared, block: usize, count: &[(u32, u32)]) {
     let mut i = 0;
@@ -349,7 +378,12 @@ fn narrow(p: &mut Prepared, block: usize, count: &[(u32, u32)]) {
         let list = &p.f.blocks[block].ins;
         let Op::Widen { from, to, signed: false, dst, a } = &list[i - 1].op else { continue };
         let (from, to, dst, a) = (*from, *to, *dst, *a);
-        if count[dst.0 as usize] != (1, 1) || p.f.temps[dst.0 as usize].kept || a.temp().is_none() {
+        // a part of what one instruction works on has no zeros of its own
+        if from.bytes() < p.unit
+            || count[dst.0 as usize] != (1, 1)
+            || p.f.temps[dst.0 as usize].kept
+            || a.temp().is_none()
+        {
             continue;
         }
         let place = p.is_folded(a);
@@ -436,6 +470,12 @@ pub fn own(place: &Place) -> bool {
 
 // --- values that share a place ---------------------------------------------------------------------
 
+/// Every place, with those that moved into an operation.
+fn all_places(p: &Prepared) -> Vec<Place> {
+    let own = p.f.blocks.iter().flat_map(|b| &b.ins).flat_map(|i| i.op.places());
+    own.chain(p.folded.iter().chain(&p.sunk).flatten().copied()).collect()
+}
+
 /// Gives values that are copies or changed forms of one another the same number, where both are never
 /// needed at once.
 fn share(p: &mut Prepared) {
@@ -505,15 +545,26 @@ fn share(p: &mut Prepared) {
             || p.narrow[t].is_some()
             || p.sunk[t].is_some()
     };
+    // where a pointer's width says what it is, it keeps that, and so does a value that leaves room above it
+    let mut pointers = vec![false; n];
+    for place in all_places(p).iter().filter(|_| p.unit > 1) {
+        if let Base::Pointer(t) = place.base {
+            pointers[t.0 as usize] = true;
+        }
+    }
     for (_, a, b) in pairs {
         if alone(p, a) || alone(p, b) {
             continue;
         }
         let (a, b) = (find(&now, a), find(&now, b));
-        if a == b || apart[a].has(b) {
+        let widths = [a, b].map(|t| p.f.temps[t].width);
+        let part = widths.iter().any(|w| w.bytes() < p.unit);
+        let differ = widths[0] != widths[1] && (pointers[a] || pointers[b] || part);
+        if a == b || apart[a].has(b) || differ {
             continue;
         }
         now[b] = a;
+        pointers[a] |= pointers[b];
         let other = apart[b].clone();
         for t in other.iter() {
             apart[t].add(a);

@@ -1,13 +1,15 @@
 //! Chooses R3000 instructions for three-address code, on registers without a number yet.
 
 use super::ins::*;
-use super::widths::{self, number, within, Widths};
 use super::{signature, Arrives, Layout};
 use crate::ast::BinOp;
+use crate::backend::widths::{within, Rules, Widths};
 use crate::hir::{Program, Symbol};
 use crate::ir::{self, Function, Op, Place, Temp, Value, Width};
 use necroassembler::Span;
 use std::collections::HashMap;
+
+pub const RULES: Rules = Rules { word: Width::B4, loads_extend: true, narrow_work: false };
 
 /// An array or struct of up to this many parts is copied without a loop.
 const STRAIGHT: i64 = 8;
@@ -15,7 +17,7 @@ const STRAIGHT: i64 = 8;
 const TURN: i64 = 4;
 
 pub fn select(p: &Program, f: &Function, layout: &Layout) -> Code {
-    let widths = Widths::new(p, f);
+    let widths = Widths::new(p, f, RULES, &[]);
     let calls = f.blocks.iter().flat_map(|b| &b.ins).any(|i| matches!(i.op, Op::Call { .. } | Op::Asm { .. }));
     let (_, made) = Select::new(p, f, layout, &widths, Vec::new()).function();
     // what would be worked out again and again is kept in a register. With calls around that is one that
@@ -59,7 +61,7 @@ fn small(n: i64) -> bool {
 
 /// The high half of an address, to add the low one to as a signed number.
 fn high(n: i64) -> i64 {
-    number((n + 0x8000) & !0xFFFF, Width::B4, true)
+    RULES.number((n + 0x8000) & !0xFFFF, Width::B4, true)
 }
 
 fn low(n: i64) -> i64 {
@@ -223,14 +225,14 @@ impl<'a> Select<'a> {
     fn raw(&mut self, v: Value, width: Width, signed: bool) -> Reg {
         match v {
             Value::Temp(t) => reg(t),
-            Value::Const(n) => self.constant(Kind::Number(number(n, width, signed))),
+            Value::Const(n) => self.constant(Kind::Number(RULES.number(n, width, signed))),
             Value::Addr(s, n) => self.constant(Kind::Address(s, n)),
         }
     }
 
     fn is_clean(&self, v: Value, width: Width, signed: bool) -> bool {
         match v {
-            Value::Temp(t) => width == Width::B4 || within(self.widths.range(t), widths::of(width, signed)),
+            Value::Temp(t) => width == Width::B4 || within(self.widths.range(t), RULES.of(width, signed)),
             Value::Const(_) => true,
             Value::Addr(..) => width == Width::B4,
         }
@@ -261,7 +263,7 @@ impl<'a> Select<'a> {
     /// The value, extended, in a register of its own.
     fn extended_into(&mut self, v: Value, width: Width, signed: bool, to: Reg) {
         match v {
-            Value::Const(n) => self.constant_into(Kind::Number(number(n, width, signed)), to),
+            Value::Const(n) => self.constant_into(Kind::Number(RULES.number(n, width, signed)), to),
             Value::Addr(s, n) if width == Width::B4 => self.constant_into(Kind::Address(s, n), to),
             _ if self.is_clean(v, width, signed) => {
                 let r = self.raw(v, width, signed);
@@ -288,7 +290,7 @@ impl<'a> Select<'a> {
 
     /// Something at an offset from a register.
     fn from(&mut self, r: Reg, offset: i64, index: Option<Reg>) -> Mem {
-        let offset = number(offset, Width::B4, true);
+        let offset = RULES.number(offset, Width::B4, true);
         let mut r = index.map_or(r, |i| self.sum(r, i));
         if !small(offset) {
             let far = self.constant(Kind::Number(high(offset)));
@@ -331,7 +333,7 @@ impl<'a> Select<'a> {
         let index = place.index.map(|(t, w)| self.extended(Value::Temp(t), w, false));
         let known = match place.base {
             ir::Base::Symbol(s) => Kind::Address(s, place.offset),
-            ir::Base::Fixed => Kind::Number(number(place.offset, Width::B4, true)),
+            ir::Base::Fixed => Kind::Number(RULES.number(place.offset, Width::B4, true)),
             ir::Base::Slot(s) => Kind::Local(s, place.offset),
             ir::Base::Pointer(t) => {
                 let m = self.from(reg(t), place.offset, index);
@@ -396,7 +398,7 @@ impl<'a> Select<'a> {
         }
         // extended once here, rather than wherever it is used
         let info = &self.f.temps[i];
-        let clean = widths::of(info.width, self.widths.signed[i]);
+        let clean = RULES.of(info.width, self.widths.signed[i]);
         let dirty =
             self.widths.extended[i] && self.widths.result(self.p, self.f, op).is_some_and(|r| !within(r, clean));
         if !dirty {
@@ -427,7 +429,7 @@ impl<'a> Select<'a> {
             Op::Widen { from, signed, a, .. } => self.extended_into(*a, *from, *signed, to),
             Op::Copy { width, a, .. } => match a {
                 Value::Const(n) => {
-                    self.constant_into(Kind::Number(number(*n, *width, self.widths.signed[t.0 as usize])), to)
+                    self.constant_into(Kind::Number(RULES.number(*n, *width, self.widths.signed[t.0 as usize])), to)
                 }
                 Value::Addr(s, n) => self.constant_into(Kind::Address(*s, *n), to),
                 Value::Temp(a) => self.mv(reg(*a), to),
@@ -499,7 +501,7 @@ impl<'a> Select<'a> {
                 };
                 let x = self.raw(a, width, true);
                 if let Value::Const(n) = b {
-                    let n = number(n, width, true);
+                    let n = RULES.number(n, width, true);
                     let n = if op == BinOp::Add { n } else { -n };
                     if small(n) {
                         return self.alu(Alu::Add, x, Opnd::Imm(n), to);
@@ -521,8 +523,8 @@ impl<'a> Select<'a> {
                 let (a, b) = if matches!(a, Value::Const(_)) { (b, a) } else { (a, b) };
                 let a = self.raw(a, width, false);
                 let b = match b {
-                    Value::Const(n) if (0..0x1_0000).contains(&number(n, width, false)) => {
-                        Opnd::Imm(number(n, width, false))
+                    Value::Const(n) if (0..0x1_0000).contains(&RULES.number(n, width, false)) => {
+                        Opnd::Imm(RULES.number(n, width, false))
                     }
                     b => Opnd::Reg(self.raw(b, width, false)),
                 };
@@ -573,7 +575,7 @@ impl<'a> Select<'a> {
         if clean || is_number {
             let a = self.extended(a, width, signed);
             return match b {
-                Value::Const(n) => (a, Value::Const(number(n, width, signed))),
+                Value::Const(n) => (a, Value::Const(RULES.number(n, width, signed))),
                 b => (a, b),
             };
         }
@@ -625,7 +627,7 @@ impl<'a> Select<'a> {
     fn less(&mut self, op: BinOp, width: Width, signed: bool, a: Value, b: Value, to: Reg) -> bool {
         let less = if signed { Alu::Less } else { Alu::LessUnsigned };
         if let Value::Const(n) = b {
-            let n = number(n, width, signed);
+            let n = RULES.number(n, width, signed);
             // `a <= n` is `a < n + 1`, if there is one
             let (n, opposite) = match op {
                 BinOp::Lt => (n, false),

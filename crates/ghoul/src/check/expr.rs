@@ -14,6 +14,9 @@ pub(super) struct Val {
 
 const RUNS_LATER: &str = "a function runs on the machine, so its result can't be part of a constant";
 
+/// Why a far pointer can't be a near one.
+const NO_BANK: &str = ": it has no room for the bank, which 'as u32' gives with the rest";
+
 /// What a name in an expression stands for.
 enum Named {
     Local(usize),
@@ -95,7 +98,7 @@ impl Checker<'_> {
             Ast::AddrOf(inner) => {
                 let place = self.place(inner)?;
                 self.take_address(&place)?;
-                let ty = Ty::Ptr(Box::new(place.ty.clone()));
+                let ty = self.pointer_to(&place, place.ty.clone())?;
                 match place.kind {
                     PlaceKind::Deref(p, _) => typed(Expr { ty, span, ..p }),
                     _ => typed(Expr { kind: ExprKind::AddrOf(Box::new(place)), ty, span }),
@@ -163,7 +166,9 @@ impl Checker<'_> {
 
     fn value_of_address(&mut self, i: usize, span: Span) -> Result<Val> {
         let Constant::Address(Value::Address(s, offset), ty) = self.constant(i)? else { return Err(silent()) };
-        let whole = Expr { kind: ExprKind::Address(s), ty: Ty::Ptr(Box::new(Ty::U8)), span };
+        let bytes = Box::new(Ty::U8);
+        let bytes = if matches!(ty, Ty::Far(_)) { Ty::Far(bytes) } else { Ty::Ptr(bytes) };
+        let whole = Expr { kind: ExprKind::Address(s), ty: bytes, span };
         let index = num(offset, Ty::U32, span);
         let place = Place { kind: PlaceKind::Offset(whole, index), ty: Ty::U8, span };
         Ok(typed(Expr { kind: ExprKind::AddrOf(Box::new(place)), ty, span }))
@@ -212,20 +217,19 @@ impl Checker<'_> {
                 }
                 e.kind = ExprKind::Num(fold::wrap(*n, *bytes, *signed));
             }
-            (Bare::Number | Bare::Mask, Ty::Addr | Ty::Ptr(_), _) => {
-                return err(
-                    e.span,
-                    format!("expected {0}, found a number: convert it with 'as {0}'", self.show(ty)),
-                );
+            (Bare::Number | Bare::Mask, Ty::Addr | Ty::Ptr(_) | Ty::Far(_), _) => {
+                return err(e.span, format!("expected {0}, found a number: convert it with 'as {0}'", self.show(ty)));
             }
             (Bare::Number | Bare::Mask, _, _) => {
                 return err(e.span, format!("expected {}, found a number", self.show(ty)));
             }
             _ if e.ty == *ty => {}
-            (_, Ty::Addr, _) if e.ty.is_address() => {}
+            (_, Ty::Addr, _) if matches!(e.ty, Ty::Ptr(_)) => {}
             _ => {
                 let hint = match (&e.ty, ty) {
-                    (Ty::Int { .. }, Ty::Int { .. }) | (Ty::Addr, Ty::Ptr(_)) | (Ty::Ptr(_), Ty::Ptr(_)) => {
+                    (Ty::Far(_), Ty::Addr | Ty::Ptr(_)) => NO_BANK.to_string(),
+                    (Ty::Int { .. }, Ty::Int { .. })
+                    | (Ty::Addr | Ty::Ptr(_) | Ty::Far(_), Ty::Ptr(_) | Ty::Far(_)) => {
                         format!(": convert it with 'as {}'", self.show(ty))
                     }
                     (Ty::Struct(_), Ty::Ptr(to)) if **to == e.ty => ": take its address with '&'".into(),
@@ -238,7 +242,7 @@ impl Checker<'_> {
         Ok(e)
     }
 
-    fn convert(&mut self, v: Val, ty: Ty, span: Span) -> Result<Expr> {
+    pub(super) fn convert(&mut self, v: Val, ty: Ty, span: Span) -> Result<Expr> {
         if ty == Ty::Bool && v.e.ty != Ty::Bool {
             return err(span, "a number becomes a bool by comparing it: '!= 0'");
         }
@@ -246,19 +250,34 @@ impl Checker<'_> {
             let from = if v.bare != Bare::No { "a number".into() } else { self.show(&v.e.ty) };
             return err(span, format!("can't convert {from} to {}", self.show(&ty)));
         }
+        if matches!((&v.e.ty, &ty), (Ty::Far(_), Ty::Addr | Ty::Ptr(_))) {
+            let (from, to) = (self.show(&v.e.ty), self.show(&ty));
+            return err(span, format!("can't convert {from} to {to}{NO_BANK}"));
+        }
         if let ExprKind::Num(n) = v.e.kind {
             if v.bare != Bare::No && ty.is_address() {
                 if n < 0 {
                     return err(v.e.span, "an address can't be negative");
                 }
-                if n > fold::range(self.pointer(), false).1 {
+                let (most, near) = match ty {
+                    Ty::Far(_) => (0xFF_FFFF, false),
+                    _ => (fold::range(self.pointer(), false).1, self.target.cpu.has_far()),
+                };
+                if near && (most + 1..=0xFF_FFFF).contains(&n) {
+                    return err(v.e.span, format!("${n:X} is not in the first bank: only a '*far' pointer reaches it"));
+                }
+                if n > most {
                     return err(v.e.span, format!("${n:X} is past the end of the machine's memory"));
                 }
             }
             return Ok(num(fold::wrap_to(n, &ty, self.pointer()), ty, span));
         }
-        if v.e.ty == ty || v.e.ty.is_address() && ty.is_address() {
-            return Ok(Expr { ty, span, ..v.e });
+        match (&v.e.ty, &ty) {
+            (Ty::Far(_), Ty::Far(_)) | (Ty::Addr | Ty::Ptr(_), Ty::Addr | Ty::Ptr(_)) => {
+                return Ok(Expr { ty, span, ..v.e });
+            }
+            (from, to) if from == to => return Ok(Expr { ty, span, ..v.e }),
+            _ => {}
         }
         Ok(Expr { kind: ExprKind::Convert(Box::new(v.e)), ty, span })
     }
@@ -328,7 +347,8 @@ impl Checker<'_> {
             }
             _ => (a.e, b.e),
         };
-        let either = a.ty == Ty::Addr && b.ty.is_address() || b.ty == Ty::Addr && a.ty.is_address();
+        let near = |ty: &Ty| matches!(ty, Ty::Addr | Ty::Ptr(_));
+        let either = a.ty == Ty::Addr && near(&b.ty) || b.ty == Ty::Addr && near(&a.ty);
         if a.ty != b.ty && !either {
             let (x, y) = (self.show(&a.ty), self.show(&b.ty));
             return err(span, format!("the two sides have different types, {x} and {y}: convert one with 'as'"));
@@ -358,7 +378,7 @@ impl Checker<'_> {
         };
         if !works {
             let hint = match ty {
-                Ty::Addr | Ty::Ptr(_) => ": '&p[n]' is the address n elements on, and 'as' makes a number",
+                Ty::Addr | Ty::Ptr(_) | Ty::Far(_) => ": '&p[n]' is the address n elements on, and 'as' makes a number",
                 Ty::Bool if !op.compares() => ": use '&&', '||' or '!='",
                 _ => "",
             };
@@ -467,18 +487,18 @@ impl Checker<'_> {
             },
             Ast::Deref(p) => {
                 let (p, register) = self.pointer_value(p)?;
-                let Ty::Ptr(to) = p.ty.clone() else {
+                let Some(to) = p.ty.target().cloned() else {
                     let hint = if p.ty == Ty::Addr { ": give it a type with 'as', as in '*(p as *u8)'" } else { "" };
                     return err(span, format!("'*' needs a pointer, not {}{hint}", self.show(&p.ty)));
                 };
                 match p.kind {
-                    ExprKind::AddrOf(place) if place.ty == *to => return Ok(*place),
-                    _ => (PlaceKind::Deref(p, register), *to),
+                    ExprKind::AddrOf(place) if place.ty == to => return Ok(*place),
+                    _ => (PlaceKind::Deref(p, register), to),
                 }
             }
             Ast::Field(inner, name) => {
                 let inner = self.place(inner)?;
-                if matches!(&inner.ty, Ty::Ptr(to) if matches!(**to, Ty::Struct(_))) {
+                if matches!(inner.ty.target(), Some(Ty::Struct(_))) {
                     return err(name.span, format!("this is a pointer: its field is '->{}'", name.text));
                 }
                 let i = self.field(&inner.ty, name)?;
@@ -490,12 +510,12 @@ impl Checker<'_> {
                 if matches!(p.ty, Ty::Struct(_)) {
                     return err(name.span, format!("this is not a pointer: its field is '.{}'", name.text));
                 }
-                let Ty::Ptr(to) = p.ty.clone() else {
+                let Some(to) = p.ty.target().cloned() else {
                     return err(name.span, format!("'->' needs a pointer to a struct, not {}", self.show(&p.ty)));
                 };
                 let i = self.field(&to, name)?;
-                let Ty::Struct(s) = *to else { return Err(silent()) };
-                let inner = Place { span: p.span, kind: PlaceKind::Deref(p, None), ty: *to };
+                let Ty::Struct(s) = to else { return Err(silent()) };
+                let inner = Place { span: p.span, kind: PlaceKind::Deref(p, None), ty: to };
                 (PlaceKind::Field(Box::new(inner), i), self.structs[s].fields[i].ty.clone())
             }
             Ast::Index(inner, index) => {
@@ -519,11 +539,11 @@ impl Checker<'_> {
                     }
                     _ => {
                         let p = self.value(inner, None)?.e;
-                        let Ty::Ptr(to) = p.ty.clone() else {
+                        let Some(to) = p.ty.target().cloned() else {
                             return err(inner.span, format!("{} has no elements", self.show(&p.ty)));
                         };
                         self.size(&to)?;
-                        (PlaceKind::Offset(p, self.index(index)?), *to)
+                        (PlaceKind::Offset(p, self.index(index)?), to)
                     }
                 }
             }
@@ -619,6 +639,8 @@ impl Checker<'_> {
             }
             ExprKind::AddrOf(place) => self.constant_address(place),
             ExprKind::Load(place) => self.constant_load(place),
+            // a near address is the same with a bank
+            ExprKind::Convert(near) if near.ty.is_address() && e.ty.is_address() => self.constant_value(near),
             _ => err(blame(e).0, blame(e).1),
         }
     }

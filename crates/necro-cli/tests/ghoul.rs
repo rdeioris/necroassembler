@@ -81,7 +81,7 @@ fn wrong_uses() {
     let e = errors(&necro(&dir, &["-t", "z80", "game.ghoul"]));
     assert_eq!(
         e,
-        "necro: Ghoul does not compile for 'z80': it does for genesis, amiga, nes, c64, atari2600, psx, apple2\n"
+        "necro: Ghoul does not compile for 'z80': it does for genesis, amiga, nes, c64, atari2600, psx, apple2, snes\n"
     );
     let e = errors(&necro(&dir, &["-t", "genesis", "--asm", "x.s", "game.s"]));
     assert!(e.contains("--asm is for .ghoul programs"), "{e}");
@@ -95,4 +95,17 @@ fn a_program_for_the_playstation() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(std::fs::read(dir.join("game.exe")).unwrap().starts_with(b"PS-X EXE"));
     assert!(std::fs::read_to_string(dir.join("game.s")).unwrap().contains("n-gp($gp)"));
+}
+
+#[test]
+fn a_program_for_the_super_nintendo() {
+    let dir = folder("snes");
+    let source = "const T: [u8; 2] in far = [1, 2]\nlet n: u8\nfn main() {\n    n = T[1]\n    while true {}\n}\n";
+    std::fs::write(dir.join("game.ghoul"), source).unwrap();
+    let o = necro(&dir, &["--target", "snes", "--asm", "game.s", "-o", "game.sfc", "game.ghoul"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // two banks, with the header at the end of the first
+    let rom = std::fs::read(dir.join("game.sfc")).unwrap();
+    assert_eq!((rom.len(), rom[0x7FD5], &rom[0x8000..0x8002]), (0x10000, 0x20, &[1, 2][..]));
+    assert!(std::fs::read_to_string(dir.join("game.s")).unwrap().contains("f:T+1"));
 }

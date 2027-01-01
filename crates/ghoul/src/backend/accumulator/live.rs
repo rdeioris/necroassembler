@@ -126,11 +126,14 @@ pub fn blocks<I: Step>(code: &mut Code<I>) -> bool {
     let n = code.blocks.len();
     let mut changed = false;
     let target = |code: &Code<I>, mut b: usize| {
-        for _ in 0..n {
-            match (&code.blocks[b].end, code.blocks[b].ins.is_empty()) {
-                (End::Jump(to), true) if *to != b => b = *to,
-                _ => break,
+        let mut way = vec![b];
+        while let (End::Jump(to), true) = (&code.blocks[b].end, code.blocks[b].ins.is_empty()) {
+            b = *to;
+            // blocks that only go round are as good as the first of them
+            if let Some(from) = way.iter().position(|x| *x == b) {
+                return *way[from..].iter().min().expect("one at least");
             }
+            way.push(b);
         }
         b
     };

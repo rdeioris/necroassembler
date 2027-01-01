@@ -227,7 +227,10 @@ impl<'a> Checker<'a> {
             Ast::ForEach(name, items, body) => {
                 let items = self.elements(items);
                 let (l, items) = match items {
-                    Ok((place, item)) => (Some(local(name, Ty::Ptr(Box::new(item)), None)), Ok(place)),
+                    Ok((place, item)) => match self.pointer_to(&place, item) {
+                        Ok(ty) => (Some(local(name, ty, None)), Ok(place)),
+                        Err(e) => (None, Err(e)),
+                    },
                     Err(e) => (None, Err(e)),
                 };
                 let (i, body) = self.for_body(name, l, body);

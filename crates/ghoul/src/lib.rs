@@ -69,7 +69,7 @@ pub fn compile(
     let code = (0..p.funcs.len()).map(|i| {
         p.funcs[i].used.then(|| {
             let mut f = lower::lower(&p, i);
-            opt::optimise(&mut f, p.target.cpu);
+            opt::optimise(&mut f, &p);
             f
         })
     });
@@ -77,6 +77,7 @@ pub fn compile(
         target::Cpu::M68000 => backend::m68k::program(&p, &code.collect::<Vec<_>>(), &mut e),
         target::Cpu::Mos6502 => backend::mos6502::program(&p, &code.collect::<Vec<_>>(), &mut e),
         target::Cpu::Mips => backend::mips::program(&p, &code.collect::<Vec<_>>(), &mut e),
+        target::Cpu::W65816 => backend::w65816::program(&p, &code.collect::<Vec<_>>(), &mut e),
     };
     match done {
         Ok(()) => Ok(Compiled { asm: e.finish(), warnings: p.warnings.clone(), files: p.files.clone() }),

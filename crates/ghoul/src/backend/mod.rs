@@ -5,6 +5,8 @@ mod color;
 pub mod m68k;
 pub mod mips;
 pub mod mos6502;
+pub mod w65816;
+mod widths;
 
 use crate::hir::{Program, Ty, Value};
 

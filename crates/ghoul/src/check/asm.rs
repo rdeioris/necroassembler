@@ -60,6 +60,8 @@ impl Checker<'_> {
         let mut saved = [false; 32];
         // the last instruction
         let mut last: Option<(String, Span)> = None;
+        // on the 65816, which of A and of X and Y are 8 bits wide, and what made them so
+        let mut narrow: [Option<Span>; 2] = [None; 2];
         for line in tokens.split(|t| t.tok == necroassembler::lexer::Tok::Newline) {
             let mut line = line;
             while let [label, colon, rest @ ..] = line {
@@ -110,11 +112,15 @@ impl Checker<'_> {
                     check_mips_registers(&base, operands, handler, &mut saved)?;
                     last = Some((base, first.span));
                 }
+                Cpu::W65816 => follow_widths(&base, word, first.span, operands, &mut narrow)?,
                 _ => {}
             }
         }
         if let Some((word, span)) = last.filter(|l| is_jump(&l.0)) {
             return err(span, format!("the CPU also runs the instruction after '{word}': write it too, or a 'nop'"));
+        }
+        if let Some(span) = narrow.into_iter().flatten().next() {
+            return err(span, "an asm block has to end with A, X and Y 16 bits wide again, as after 'REP #$30'");
         }
         self.asms.push(Asm { text: text.clone(), names });
         Ok(self.asms.len() - 1)
@@ -146,7 +152,7 @@ impl Checker<'_> {
         if let Some((_, local)) = local {
             let i = local.ok_or_else(silent)?;
             let b = self.body.as_mut().unwrap();
-            if let (Cpu::Mos6502, Some(pin)) = (self.target.cpu, &b.locals[i].pin) {
+            if let (Cpu::Mos6502 | Cpu::W65816, Some(pin)) = (self.target.cpu, &b.locals[i].pin) {
                 let pin = pin.to_ascii_uppercase();
                 return err(span, format!("'{name}' is in {pin} and not in memory: write {pin} here"));
             }
@@ -174,6 +180,32 @@ impl Checker<'_> {
         };
         Ok(Some(AsmName::Value(value)))
     }
+}
+
+/// Follows the instructions that change how wide the 65816's registers are, and the directives that say it.
+fn follow_widths(base: &str, word: &str, span: Span, operands: &[Token], narrow: &mut [Option<Span>; 2]) -> Result<()> {
+    let (bits, to) = match (base, word.to_ascii_lowercase().as_str()) {
+        ("rep" | "sep", _) => {
+            let [hash, Token { tok: necroassembler::lexer::Tok::Num(n), .. }] = operands else {
+                return err(span, format!("'{word}' needs its number written out here, so that the widths are known"));
+            };
+            if !hash.is_punct("#") {
+                return Ok(());
+            }
+            (*n, (base == "sep").then_some(span))
+        }
+        (_, ".a8") => (0x20, Some(span)),
+        (_, ".a16") => (0x20, None),
+        (_, ".i8") => (0x10, Some(span)),
+        (_, ".i16") => (0x10, None),
+        _ => return Ok(()),
+    };
+    for (i, bit) in [0x20, 0x10].into_iter().enumerate() {
+        if bits & bit != 0 {
+            narrow[i] = to;
+        }
+    }
+    Ok(())
 }
 
 /// Finds writes to 68000 registers that the code around the block relies on, d2-d7 and a2-a6. One that

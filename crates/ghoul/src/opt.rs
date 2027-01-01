@@ -3,14 +3,14 @@
 
 use crate::ast::BinOp;
 use crate::check::fold;
+use crate::hir::Program;
 use crate::ir::*;
-use crate::target::Cpu;
 use std::collections::HashMap;
 
-pub fn optimise(f: &mut Function, cpu: Cpu) {
+pub fn optimise(f: &mut Function, p: &Program) {
     // each round can uncover something for the next; a few are enough for any real function
     for _ in 0..12 {
-        let mut o = Pass::new(f, cpu);
+        let mut o = Pass::new(f, p);
         o.blocks(f);
         let mut changed = o.changed;
         changed |= remove_unused(f);
@@ -45,8 +45,11 @@ impl Known {
     }
 }
 
-struct Pass {
+struct Pass<'a> {
+    p: &'a Program,
     pointer: Width,
+    /// Of each temporary. On a CPU with banks, one of 32 bits that is an address has a bank.
+    widths: Vec<Width>,
     /// True for temporaries given a value in one place only, which nothing else can change.
     once: Vec<bool>,
     /// Holds everywhere.
@@ -125,16 +128,18 @@ fn compute(op: BinOp, a: i64, b: i64, width: Width, signed: bool) -> Option<i64>
     }
 }
 
-impl Pass {
-    fn new(f: &Function, cpu: Cpu) -> Pass {
+impl<'a> Pass<'a> {
+    fn new(f: &Function, p: &'a Program) -> Pass<'a> {
         let mut count = vec![0; f.temps.len()];
         f.params.iter().for_each(|t| count[t.0 as usize] += 1);
         for ins in f.blocks.iter().flat_map(|b| &b.ins) {
             ins.op.defs().iter().for_each(|t| count[t.0 as usize] += 1);
         }
         let once: Vec<bool> = count.iter().zip(&f.temps).map(|(n, t)| *n == 1 && !t.kept).collect();
-        let pointer = Width::of(cpu.pointer_size());
-        let mut pass = Pass { pointer, once, global: Known::default(), local: Known::default(), changed: false };
+        let pointer = Width::of(p.target.cpu.pointer_size());
+        let widths = f.temps.iter().map(|t| t.width).collect();
+        let (global, local) = (Known::default(), Known::default());
+        let mut pass = Pass { p, pointer, widths, once, global, local, changed: false };
         // the only value of a temporary reaches all its uses, as none comes before it
         let fixed = |t: Temp| pass.once[t.0 as usize];
         let mut global = Known::default();
@@ -166,11 +171,47 @@ impl Pass {
     fn value(&mut self, v: &mut Value, width: Width) {
         while let Some(new) = v.temp().and_then(|t| self.known(t)) {
             // part of an address is not known until the program is assembled
-            if matches!(new, Value::Addr(..)) && width != self.pointer {
+            if matches!(new, Value::Addr(..)) && width != self.pointer && !(self.far() && width == Width::B4) {
                 break;
             }
             *v = new;
             self.changed = true;
+        }
+    }
+
+    fn far(&self) -> bool {
+        self.p.target.cpu.has_far()
+    }
+
+    fn width(&self, t: Temp) -> Width {
+        self.widths[t.0 as usize]
+    }
+
+    /// The width of an address that goes in a temporary.
+    fn address(&self, t: Temp) -> Width {
+        if self.far() && self.width(t) == Width::B4 {
+            Width::B4
+        } else {
+            self.pointer
+        }
+    }
+
+    /// True if a place is the same with another base: with the same bank, or none.
+    fn same_bank(&self, t: Temp, base: Base) -> bool {
+        match base {
+            _ if !self.far() => true,
+            Base::Pointer(new) => self.width(new) == self.width(t),
+            Base::Symbol(s) => self.width(t) == Width::B4 || !self.p.is_far(s),
+            Base::Fixed | Base::Slot(_) => true,
+        }
+    }
+
+    /// A known address and more, in the same bank if there are any.
+    fn fixed(&self, at: i64, more: i64) -> i64 {
+        if self.far() {
+            at & 0xFF_0000 | (at + more) & 0xFFFF
+        } else {
+            unsigned(at + more, self.pointer)
         }
     }
 
@@ -183,19 +224,28 @@ impl Pass {
                     _ => break,
                 },
             };
+            if !self.same_bank(t, new.base) {
+                break;
+            }
             p.base = new.base;
-            p.offset += new.offset;
+            p.offset = match new.base {
+                Base::Fixed => self.fixed(unsigned(new.offset, self.address(t)), p.offset),
+                _ => p.offset + new.offset,
+            };
             self.changed = true;
         }
         if p.base == Base::Fixed {
-            p.offset = unsigned(p.offset, self.pointer);
+            p.offset = self.fixed(p.offset, 0);
         }
         while let Some((t, w)) = p.index {
             match self.known(t) {
                 Some(Value::Temp(new)) => p.index = Some((new, w)),
                 Some(Value::Const(n)) => {
                     p.index = None;
-                    p.offset += unsigned(n, w);
+                    p.offset = match p.base {
+                        Base::Fixed if self.far() => self.fixed(p.offset, unsigned(n, w)),
+                        _ => p.offset + unsigned(n, w),
+                    };
                 }
                 _ => break,
             }
@@ -241,7 +291,7 @@ impl Pass {
                         Op::Bin { width, .. } | Op::Neg { width, .. } | Op::Not { width, .. } => *width,
                         Op::Widen { to, .. } => *to,
                         Op::MulWide { .. } => Width::B4,
-                        _ => self.pointer,
+                        _ => self.address(dst),
                     };
                     *op = Op::Copy { width, dst, a: Value::Temp(*t) };
                     self.changed = true;
@@ -264,7 +314,7 @@ impl Pass {
                     op: o @ (BinOp::Add | BinOp::Sub), width, a: Value::Temp(a), b: Value::Const(n), ..
                 } = op
                 {
-                    if *width == self.pointer {
+                    if *width == self.pointer && self.same_bank(dst, Base::Pointer(*a)) {
                         let n = fold::wrap(*n, width.bytes(), true);
                         let offset = if *o == BinOp::Add { n } else { -n };
                         self.local.places.insert(dst, Place::at(Value::Temp(*a)).plus(offset));
@@ -366,9 +416,21 @@ impl Pass {
                 let n = unsigned(fold::wrap(n, from.bytes(), signed), to);
                 out(Op::Copy { width: to, dst, a: Value::Const(n) });
             }
+            Op::Widen { to: Width::B4, signed: false, dst, a: a @ Value::Addr(s, _), .. }
+                if self.far() && !self.p.is_far(s) =>
+            {
+                self.changed = true;
+                out(Op::Copy { width: Width::B4, dst, a });
+            }
+            // the bank stays when a far pointer moves, so it is no addition
+            op @ Op::AddressOf { dst, place: Place { base: Base::Pointer(_), index: None, offset, .. } }
+                if self.address(dst) != self.pointer && offset != 0 =>
+            {
+                out(op)
+            }
             Op::AddressOf { dst, place } if place.index.is_none() && !matches!(place.base, Base::Slot(_)) => {
                 self.changed = true;
-                let width = self.pointer;
+                let width = self.address(dst);
                 out(match place.base {
                     Base::Symbol(s) => Op::Copy { width, dst, a: Value::Addr(s, place.offset) },
                     Base::Fixed => Op::Copy { width, dst, a: Value::Const(place.offset) },
@@ -420,7 +482,7 @@ impl Pass {
             }
         }
         if let (Value::Addr(s, o), Value::Const(n), Add | Sub) = (a, b, op) {
-            if width == self.pointer {
+            if width == self.pointer || self.far() && width == Width::B4 {
                 let n = fold::wrap(n, width.bytes(), true);
                 return out(copy(Value::Addr(s, if op == Add { o + n } else { o - n })));
             }
@@ -508,6 +570,7 @@ impl Pass {
 
     fn temp(&mut self, f: &mut Function, width: Width) -> Temp {
         self.once.push(false);
+        self.widths.push(width);
         f.new_temp(width, false)
     }
 

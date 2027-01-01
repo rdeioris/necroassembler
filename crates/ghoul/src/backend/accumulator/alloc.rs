@@ -5,7 +5,7 @@ use super::code::*;
 use super::live::{self, Units};
 use super::prepare::Prepared;
 use crate::backend::largest;
-use crate::hir::{AsmName, Program};
+use crate::hir::{AsmName, Program, Var};
 use crate::opt::Set;
 use crate::target::Region;
 use necroassembler::Diagnostic;
@@ -99,7 +99,7 @@ impl<I: Step> Input<'_, I> {
                 if let Some(info) = pre.f.temps.get(t as usize) {
                     // `asm` may use all of it, and follow it
                     if info.kept {
-                        (o.size, o.pointer) = (info.width.bytes(), info.address);
+                        (o.size, o.pointer) = (info.width.bytes().max(I::UNIT), info.address);
                     }
                     o.asked = pre.zero_page[t as usize];
                 }
@@ -268,6 +268,44 @@ fn named<I: Step>(input: &Input<I>, home: Home) -> String {
     }
 }
 
+/// Places what is `in far`, with each in one bank.
+fn place_far(p: &Program, placed: &mut Placed, vars: &mut [Spot]) -> Result<(), Vec<Diagnostic>> {
+    let Some((_, region)) = p.target.far else { return Ok(()) };
+    let list: Vec<usize> = (0..p.vars.len()).filter(|i| p.vars[*i].at.is_none() && p.vars[*i].far).collect();
+    let mut missing = 0;
+    for i in &list {
+        let size = p.size(&p.vars[*i].ty);
+        let mut rest = region;
+        let found = loop {
+            let Some(at) = placed.find(rest, size, |_| true) else { break None };
+            let bank = at >> 16;
+            if size == 0 || (at + size - 1) >> 16 == bank {
+                break Some(at);
+            }
+            rest.start = (bank + 1) << 16;
+        };
+        match found {
+            Some(at) => {
+                vars[*i] = Spot::At(at);
+                placed.0.push((at, at + size, None));
+            }
+            None => missing += size,
+        }
+    }
+    if missing == 0 {
+        return Ok(());
+    }
+    let sizes: Vec<_> = list.iter().map(|i| (format!("'{}'", p.vars[*i].name), p.size(&p.vars[*i].ty))).collect();
+    let first = list.iter().max_by_key(|i| p.size(&p.vars[**i].ty)).expect("one that did not fit");
+    let message = format!(
+        "there is no room for {missing} bytes of the variables in far on {}, each of which stays in one bank: the \
+         largest are {}",
+        p.target.name,
+        largest(sizes)
+    );
+    Err(vec![Diagnostic::error(p.vars[*first].span, message)])
+}
+
 pub fn allocate<I: Step>(input: &Input<I>) -> Result<Layout, Vec<Diagnostic>> {
     let p = input.p;
     let name = p.target.name;
@@ -285,6 +323,8 @@ pub fn allocate<I: Step>(input: &Input<I>) -> Result<Layout, Vec<Diagnostic>> {
     let deep = input.stack.min(region.end - region.start);
     if shared {
         placed.0.push((region.end - deep, region.end, None));
+    } else {
+        region.end -= deep;
     }
     let mut vars = vec![Spot::At(0); p.vars.len()];
     // the top-level variables in zero page
@@ -304,7 +344,7 @@ pub fn allocate<I: Step>(input: &Input<I>) -> Result<Layout, Vec<Diagnostic>> {
         }
     }
     let sizes = |zero_page: bool| -> Vec<(String, u32)> {
-        let own = p.vars.iter().filter(|v| v.at.is_none() && (!zero_page || v.zero_page));
+        let own = p.vars.iter().filter(|v| v.at.is_none() && !v.far && (!zero_page || v.zero_page));
         own.map(|v| (format!("'{}'", v.name), p.size(&v.ty))).collect()
     };
     if missing > 0 {
@@ -315,7 +355,9 @@ pub fn allocate<I: Step>(input: &Input<I>) -> Result<Layout, Vec<Diagnostic>> {
         );
         return error(first.span, message);
     }
-    let own: Vec<usize> = (0..p.vars.len()).filter(|i| p.vars[*i].at.is_none() && !p.vars[*i].zero_page).collect();
+    place_far(p, &mut placed, &mut vars)?;
+    let is_own = |v: &Var| v.at.is_none() && !v.zero_page && !v.far;
+    let own: Vec<usize> = (0..p.vars.len()).filter(|i| is_own(&p.vars[*i])).collect();
     let taken = own.iter().fold(0u32, |n, i| n.saturating_add(p.size(&p.vars[*i].ty)));
 
     let (mut list, number) = input.objects();

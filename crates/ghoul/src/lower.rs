@@ -1,6 +1,7 @@
 //! Turns a checked function into three-address code. Things happen in the order `eval` gives them.
 
 use crate::ast::{BinOp, UnOp};
+use crate::check::fold;
 use crate::hir::*;
 use crate::ir::{self, Base, Block, Cond, End, Function, Ins, Op, Temp, TempInfo, Width};
 use crate::target::Cpu;
@@ -379,15 +380,19 @@ impl Lower<'_> {
         let At::Memory(place) = self.place(items) else { return };
         let Ty::Array(item, _) = &items.ty else { return };
         let (size, len) = (self.p.size(item) as i64, self.p.size(&items.ty) as i64);
-        let first = self.address(place, None);
+        let first = self.address(place, &self.f.locals[i].ty, None);
         let (n, shown) = self.counter(i);
         let width = self.out.temps[n.0 as usize].width;
+        // a far pointer stays in its bank, so only its other half changes
+        let far = matches!(self.f.locals[i].ty, Ty::Far(_));
+        let counted = if far { Width::B2 } else { width };
         let last = match first {
             ir::Value::Addr(s, o) => ir::Value::Addr(s, o + len),
             ir::Value::Const(n) => ir::Value::Const(n + len),
             ir::Value::Temp(_) => {
-                let t = self.out.new_temp(width, true);
-                self.emit(Op::Bin { op: BinOp::Add, width, signed: false, dst: t, a: first, b: ir::Value::Const(len) });
+                let t = self.out.new_temp(counted, true);
+                let b = ir::Value::Const(len);
+                self.emit(Op::Bin { op: BinOp::Add, width: counted, signed: false, dst: t, a: first, b });
                 ir::Value::Temp(t)
             }
         };
@@ -404,8 +409,12 @@ impl Lower<'_> {
         self.jump(next);
         self.start(next);
         let a = ir::Value::Temp(n);
-        self.emit(Op::Bin { op: BinOp::Add, width, signed: false, dst: n, a, b: ir::Value::Const(size) });
-        let cond = Cond { op: BinOp::Ne, width, signed: false, a, b: last };
+        if far {
+            self.emit(Op::AddressOf { dst: n, place: ir::Place::at(a).plus(size) });
+        } else {
+            self.emit(Op::Bin { op: BinOp::Add, width, signed: false, dst: n, a, b: ir::Value::Const(size) });
+        }
+        let cond = Cond { op: BinOp::Ne, width: counted, signed: false, a, b: last };
         self.finish(End::Branch { cond, yes: start, no: end });
         self.depth -= 1;
         self.start(end);
@@ -434,7 +443,7 @@ impl Lower<'_> {
                 At::Memory(from) => self.load(from, &e.ty, into),
             },
             ExprKind::AddrOf(place) => match self.place(place) {
-                At::Memory(place) => self.address(place, into),
+                At::Memory(place) => self.address(place, &e.ty, into),
                 At::Temp(_) => unreachable!("a register has no address"),
             },
             ExprKind::Unary(UnOp::Not, _) | ExprKind::Binary(BinOp::Both | BinOp::Either, ..) => {
@@ -512,13 +521,14 @@ impl Lower<'_> {
         ir::Value::Temp(dst)
     }
 
-    fn address(&mut self, place: ir::Place, into: Option<Temp>) -> ir::Value {
+    /// The address of a place, as a pointer of type `ty`.
+    fn address(&mut self, place: ir::Place, ty: &Ty, into: Option<Temp>) -> ir::Value {
         match (place.base, place.index, place.offset) {
             (Base::Symbol(s), None, n) => ir::Value::Addr(s, n),
             (Base::Fixed, None, n) => ir::Value::Const(n),
             (Base::Pointer(t), None, 0) => ir::Value::Temp(t),
             _ => {
-                let dst = into.unwrap_or_else(|| self.temp(&Ty::Addr));
+                let dst = into.unwrap_or_else(|| self.temp(ty));
                 self.emit(Op::AddressOf { dst, place });
                 ir::Value::Temp(dst)
             }
@@ -567,13 +577,10 @@ impl Lower<'_> {
                 _ => ir::Place::at(ir::Value::Addr(Symbol::Var(*i), 0)),
             },
             PlaceKind::Data(i) => ir::Place::at(ir::Value::Addr(Symbol::Data(*i), 0)),
-            PlaceKind::Deref(p, _) => {
-                let p = self.value(p);
-                ir::Place::at(p)
-            }
+            PlaceKind::Deref(p, _) => self.pointed(p),
             PlaceKind::Offset(p, i) => {
-                let p = self.value(p);
-                self.indexed(ir::Place::at(p), i, &place.ty, 1 << 32, None)
+                let at = self.pointed(p);
+                self.indexed(at, i, &place.ty, 1 << 32, None)
             }
             PlaceKind::Index(inner, i) => {
                 let At::Memory(at) = self.place(inner) else { unreachable!("an array in a register") };
@@ -586,6 +593,15 @@ impl Lower<'_> {
                 at.plus(self.p.structs[s].fields[*i].offset as i64)
             }
         })
+    }
+
+    /// What a pointer points to.
+    fn pointed(&mut self, p: &Expr) -> ir::Place {
+        match self.value(p) {
+            // without what is above its width, which would be a bank
+            ir::Value::Const(n) => ir::Place::at(ir::Value::Const(fold::wrap(n, self.p.size(&p.ty), false))),
+            v => ir::Place::at(v),
+        }
     }
 
     /// The size of what an array is part of, which holds every index into it.
@@ -616,6 +632,7 @@ impl Lower<'_> {
             Cpu::M68000 if last > 0x7FFF => Width::B4,
             Cpu::M68000 => Width::B2,
             Cpu::Mips => Width::B4,
+            Cpu::W65816 => Width::B2,
         };
         let i = self.widened(i, from, width);
         let mut index = self.out.new_temp(width, false);

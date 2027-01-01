@@ -12,6 +12,7 @@ pub enum Cpu {
     Mos6502,
     /// The R3000A.
     Mips,
+    W65816,
 }
 
 impl Cpu {
@@ -19,7 +20,7 @@ impl Cpu {
     pub fn pointer_size(self) -> u32 {
         match self {
             Cpu::M68000 | Cpu::Mips => 4,
-            Cpu::Mos6502 => 2,
+            Cpu::Mos6502 | Cpu::W65816 => 2,
         }
     }
 
@@ -31,7 +32,7 @@ impl Cpu {
     pub fn align(self) -> u32 {
         match self {
             Cpu::M68000 => 2,
-            Cpu::Mos6502 => 1,
+            Cpu::Mos6502 | Cpu::W65816 => 1,
             Cpu::Mips => 4,
         }
     }
@@ -39,7 +40,12 @@ impl Cpu {
     /// True if a function's locals have addresses of their own, so that it can't start while it is
     /// running.
     pub fn fixed_locals(self) -> bool {
-        self == Cpu::Mos6502
+        matches!(self, Cpu::Mos6502 | Cpu::W65816)
+    }
+
+    /// True if there is memory that only a `*far` pointer reaches.
+    pub fn has_far(self) -> bool {
+        self == Cpu::W65816
     }
 
     /// As errors call it.
@@ -48,6 +54,7 @@ impl Cpu {
             Cpu::M68000 => "68000",
             Cpu::Mos6502 => "6502",
             Cpu::Mips => "R3000",
+            Cpu::W65816 => "65816",
         }
     }
 
@@ -56,6 +63,7 @@ impl Cpu {
         let name = name.to_ascii_lowercase();
         match self {
             Cpu::Mos6502 => matches!(name.as_str(), "a" | "x" | "y"),
+            Cpu::W65816 => matches!(name.as_str(), "a" | "x" | "y" | "s"),
             Cpu::M68000 => {
                 matches!(name.as_str(), "sp" | "usp" | "ssp" | "sr" | "ccr" | "pc")
                     || matches!(name.as_bytes(), [b'a' | b'd', b'0'..=b'7'])
@@ -68,7 +76,7 @@ impl Cpu {
     /// True for a register that a local can be pinned to.
     pub fn can_pin(self, name: &str) -> bool {
         match self {
-            Cpu::Mos6502 => matches!(name, "a" | "x" | "y"),
+            Cpu::Mos6502 | Cpu::W65816 => matches!(name, "a" | "x" | "y"),
             Cpu::M68000 => matches!(name.as_bytes(), [b'd', b'0'..=b'7'] | [b'a', b'0'..=b'6']),
             Cpu::Mips => {
                 matches!(name.as_bytes(), [b'v', b'0' | b'1'] | [b'a', b'0'..=b'3'])
@@ -80,7 +88,7 @@ impl Cpu {
     /// Those registers, for an error.
     pub fn pins(self) -> &'static str {
         match self {
-            Cpu::Mos6502 => "a, x and y",
+            Cpu::Mos6502 | Cpu::W65816 => "a, x and y",
             Cpu::M68000 => "d0 to d7 and a0 to a6",
             Cpu::Mips => "v0, v1, a0 to a3, t0 to t9, s0 to s7 and fp",
         }
@@ -151,6 +159,8 @@ pub struct Target {
     /// RAM for variables. Where `start` is 0 it follows the program.
     pub variables: Region,
     pub zero_page: Option<Region>,
+    /// Where `in far` puts constants and variables.
+    pub far: Option<(Region, Region)>,
     /// The fields `cartridge { ... }` accepts; none where there is no header.
     pub cartridge: &'static [&'static str],
     describe: Describe,
@@ -185,6 +195,7 @@ pub static TARGETS: &[Target] = &[
         program: region(0x200, 0x40_0000),
         variables: region(0xFF_0000, 0x100_0000),
         zero_page: None,
+        far: None,
         cartridge: &[
             "title",
             "system",
@@ -207,6 +218,7 @@ pub static TARGETS: &[Target] = &[
         program: region(0, 0x20_0000),
         variables: region(0, 0x20_0000),
         zero_page: None,
+        far: None,
         cartridge: &[],
         describe: amiga,
     },
@@ -217,6 +229,7 @@ pub static TARGETS: &[Target] = &[
         program: region(0xC000, 0xFFFA),
         variables: region(0x200, 0x800),
         zero_page: Some(region(0, 0x100)),
+        far: None,
         cartridge: &["prg_roms", "chr_roms", "mapper", "mirroring", "battery"],
         describe: nes,
     },
@@ -232,6 +245,7 @@ pub static TARGETS: &[Target] = &[
         program: region(0x801, 0xA000),
         variables: region(0, 0xA000),
         zero_page: Some(region(0x02, 0x90)),
+        far: None,
         cartridge: &[],
         describe: c64,
     },
@@ -242,6 +256,7 @@ pub static TARGETS: &[Target] = &[
         program: region(0xF000, 0xFFFA),
         variables: region(0x80, 0x100),
         zero_page: Some(region(0x80, 0x100)),
+        far: None,
         cartridge: &[],
         describe: atari2600,
     },
@@ -252,6 +267,7 @@ pub static TARGETS: &[Target] = &[
         program: region(0x8001_0000, 0x801F_FFF0),
         variables: region(0, 0x801F_FFF0),
         zero_page: None,
+        far: None,
         cartridge: &[],
         describe: psx,
     },
@@ -262,8 +278,20 @@ pub static TARGETS: &[Target] = &[
         program: region(0x803, 0x6000),
         variables: region(0x6000, 0x9600),
         zero_page: Some(region(0, 0x100)),
+        far: None,
         cartridge: &[],
         describe: apple2,
+    },
+    Target {
+        name: "snes",
+        cpu: Cpu::W65816,
+        vectors: &[vector(0xFFEA, true, 7), vector(0xFFEE, true, 1)],
+        program: region(0x8000, 0xFFC0),
+        variables: region(0x100, 0x2000),
+        zero_page: Some(region(0, 0x100)),
+        far: Some((region(0x01_8000, 0x70_0000), region(0x7E_2000, 0x80_0000))),
+        cartridge: &["title", "region", "version", "sram"],
+        describe: snes,
     },
 ];
 
@@ -377,6 +405,17 @@ fn apple2(name: &str, at: i64) -> Option<(i64, Holds, Access)> {
     Some((at, U8, if read { Read } else { Both }))
 }
 
+fn snes(name: &str, at: i64) -> Option<(i64, Holds, Access)> {
+    let access = match at {
+        // the work RAM, a whole area
+        _ if name == "WRAM" => return None,
+        0x2134..=0x213F | 0x4210..=0x421F => Read,
+        0x2100..=0x2133 | 0x2181..=0x2183 | 0x4200..=0x420F => Write,
+        _ => Both,
+    };
+    Some((at, U8, access))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,7 +454,7 @@ mod tests {
             .collect();
         let amiga = ["amiga CUSTOM", "amiga CIAA", "amiga CIAB", "amiga BLTDDAT", "amiga DSKDATR"];
         let psx = ["psx RAM", "psx RAM_UNCACHED", "psx SCRATCHPAD", "psx IO", "psx BIOS"];
-        assert_eq!(left, [&["genesis RAM"], &amiga[..], &psx].concat());
+        assert_eq!(left, [&["genesis RAM"], &amiga[..], &psx, &["snes WRAM"]].concat());
     }
 
     #[test]
@@ -450,6 +489,12 @@ mod tests {
         assert_eq!(with("amiga", Both), "CIAAPRA CIABPRA");
         assert_eq!(with("psx", Read), "JOY_STAT GPUREAD GPUSTAT SPU_STAT");
         assert_eq!(with("psx", Write), "GP0 GP1");
+        assert_eq!(
+            with("snes", Read),
+            "MPYL MPYM MPYH SLHV RDOAM RDVRAML RDVRAMH RDCGRAM OPHCT OPVCT STAT77 STAT78 RDNMI TIMEUP HVBJOY RDIO \
+             RDDIVL RDDIVH RDMPYL RDMPYH JOY1L JOY1H JOY2L JOY2H"
+        );
+        assert!(with("snes", Both).starts_with("APUIO0 APUIO1 APUIO2 APUIO3 WMDATA JOYSER0 JOYSER1 DMAP0"));
     }
 
     #[test]
@@ -479,8 +524,8 @@ mod tests {
     fn the_assembler_knows_every_cartridge_field() {
         for t in TARGETS {
             for field in t.cartridge {
-                let start = if t.name == "nes" { ".cartridge" } else { ".goto $100\n.cartridge" };
-                let value = if t.name == "nes" { "1" } else { "\"U\"" };
+                let start = if t.name == "genesis" { ".goto $100\n.cartridge" } else { ".cartridge" };
+                let value = if t.name == "genesis" || *field == "title" { "\"U\"" } else { "1" };
                 let source = format!("{start}\n.cartridge_{field} {value}\n");
                 let r = necroassembler::assemble_str(&source, t.name, &necroassembler::source::NoFs);
                 assert!(r.is_ok(), "{} {field}: {:?}", t.name, r.err().map(|e| e.diagnostics));
@@ -496,6 +541,7 @@ mod tests {
         assert_eq!(at("nes"), [(0xFFFA, 7), (0xFFFE, 1)]);
         assert_eq!(at("c64"), [(0x314, 1), (0x318, 7), (0xFFFA, 7), (0xFFFE, 1)]);
         assert_eq!(at("psx"), [(0x8000_0080, 1)]);
+        assert_eq!(at("snes"), [(0xFFEA, 7), (0xFFEE, 1)]);
         assert!(at("atari2600").is_empty() && at("apple2").is_empty());
     }
 }

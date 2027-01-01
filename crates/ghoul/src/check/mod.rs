@@ -242,6 +242,12 @@ impl<'a> Checker<'a> {
     fn ty(&mut self, t: &ast::Type) -> Result<Ty> {
         Ok(match &t.kind {
             ast::TypeKind::Ptr(to) => Ty::Ptr(Box::new(self.ty(to)?)),
+            ast::TypeKind::Far(to) => {
+                if !self.target.cpu.has_far() {
+                    return err(t.span, "only the Super Nintendo has memory that needs a '*far' pointer");
+                }
+                Ty::Far(Box::new(self.ty(to)?))
+            }
             ast::TypeKind::Array(item, n) => {
                 let item = self.ty(item)?;
                 let v = self.value(n, None)?;
@@ -278,6 +284,7 @@ impl<'a> Checker<'a> {
             Ty::Int { bytes, signed } => format!("{}{}", if *signed { 'i' } else { 'u' }, bytes * 8),
             Ty::Addr => "addr".into(),
             Ty::Ptr(to) => format!("*{}", self.show(to)),
+            Ty::Far(to) => format!("*far {}", self.show(to)),
             Ty::Array(item, n) => format!("[{}; {n}]", self.show(item)),
             Ty::Struct(s) => self.structs[*s].name.clone(),
         }
@@ -411,23 +418,91 @@ impl<'a> Checker<'a> {
         };
         self.size(&ty)?;
         let at = self.fixed_address(&item.at)?;
-        let chr = match &item.place {
-            None => false,
-            Some(p) if p.text == "chr" && self.target.name == "nes" => true,
+        let (mut chr, mut far) = (false, at.is_some_and(|at| at > 0xFFFF) && self.target.cpu.has_far());
+        match &item.place {
+            None => {}
+            Some(p) if p.text == "chr" && self.target.name == "nes" => chr = true,
             Some(p) if p.text == "chr" => return err(p.span, "only the NES has a tile ROM for 'chr' to name"),
+            Some(p) if p.text == "far" => far = self.in_far(p)?,
             Some(p) => return err(p.span, format!("data can't be placed in '{}'", p.text)),
         };
-        self.data.push(Data { name: name.text.clone(), span: name.span, ty, at, chr, value });
+        if far {
+            self.one_bank(name, &ty, at, 0x8000)?;
+        }
+        self.data.push(Data { name: name.text.clone(), span: name.span, ty, at, chr, far, value });
         Ok(Constant::Data(self.data.len() - 1))
     }
 
     fn fixed_address(&mut self, at: &Option<ast::Expr>) -> Result<Option<i64>> {
         let Some(at) = at else { return Ok(None) };
-        let e = self.expect_declared(at, &Ty::Addr)?;
+        let e = if self.target.cpu.has_far() {
+            // past the first bank too
+            self.declared = true;
+            let v = self.value(at, None)?;
+            match v.bare {
+                Bare::No if v.e.ty.is_address() => v.e,
+                Bare::No => self.fit(v, &Ty::Addr)?,
+                _ => self.convert(v, Ty::Far(Box::new(Ty::U8)), at.span)?,
+            }
+        } else {
+            self.expect_declared(at, &Ty::Addr)?
+        };
         match self.constant_value(&e)? {
             Value::Num(n) => Ok(Some(n)),
             _ => err(at.span, "this address is not known until the program is assembled"),
         }
+    }
+
+    /// Checks `in far`.
+    fn in_far(&self, place: &ast::Name) -> Result<bool> {
+        if self.target.cpu.has_far() {
+            Ok(true)
+        } else {
+            err(place.span, "only the Super Nintendo has memory for 'far' to name")
+        }
+    }
+
+    /// Checks that something far stays in a bank, of which `most` bytes are memory of its kind.
+    fn one_bank(&mut self, name: &ast::Name, ty: &Ty, at: Option<i64>, most: i64) -> Result<()> {
+        let size = self.size(ty)? as i64;
+        if size > most {
+            let text = format!("'{}' takes {size} bytes, and what is far has to fit in a bank: {most}", name.text);
+            return err(name.span, text);
+        }
+        if at.is_some_and(|at| at % 0x1_0000 + size > 0x1_0000) {
+            return err(name.span, format!("'{}' would go past the end of its bank", name.text));
+        }
+        Ok(())
+    }
+
+    /// True if a top-level variable is out of reach of a `*T`.
+    fn var_is_far(&mut self, i: usize) -> Result<bool> {
+        let item = self.var_items[i];
+        if !self.target.cpu.has_far() {
+            return Ok(false);
+        }
+        if item.place.as_ref().is_some_and(|p| p.text == "far") {
+            return Ok(true);
+        }
+        // `variable` reports what is wrong with it
+        let at = self.fixed_address(&item.at).map_err(|_| silent())?;
+        Ok(at.is_some_and(|at| at > 0xFFFF))
+    }
+
+    /// True if only a `*far` pointer reaches a place.
+    fn is_far(&mut self, place: &Place) -> Result<bool> {
+        Ok(match &place.kind {
+            PlaceKind::Local(_) => false,
+            PlaceKind::Var(i) => self.var_is_far(*i)?,
+            PlaceKind::Data(i) => self.data[*i].far,
+            PlaceKind::Deref(p, _) | PlaceKind::Offset(p, _) => matches!(p.ty, Ty::Far(_)),
+            PlaceKind::Index(inner, _) | PlaceKind::Field(inner, _) => self.is_far(inner)?,
+        })
+    }
+
+    /// The type of the address of a place that holds `ty`.
+    fn pointer_to(&mut self, place: &Place, ty: Ty) -> Result<Ty> {
+        Ok(if self.is_far(place)? { Ty::Far(Box::new(ty)) } else { Ty::Ptr(Box::new(ty)) })
     }
 
     fn var_type(&mut self, i: usize) -> Result<Ty> {
@@ -474,7 +549,14 @@ impl<'a> Checker<'a> {
         let var = (|| {
             let ty = self.var_type(i)?;
             let at = self.fixed_address(&item.at)?;
-            let zero_page = self.zero_page(&item.place)?;
+            let zero_page = match &item.place {
+                Some(p) if p.text == "far" => !self.in_far(p)?,
+                place => self.zero_page(place)?,
+            };
+            let far = self.var_is_far(i)?;
+            if far {
+                self.one_bank(&item.name, &ty, at, 0x1_0000)?;
+            }
             if let (Some(p), Some(_)) = (&item.place, at) {
                 return err(p.span, "'@' already says where this is");
             }
@@ -485,7 +567,7 @@ impl<'a> Checker<'a> {
                 }
                 None => None,
             };
-            Ok(Var { name: item.name.text.clone(), span: item.name.span, ty, at, zero_page, value })
+            Ok(Var { name: item.name.text.clone(), span: item.name.span, ty, at, zero_page, far, value })
         })();
         var.map_err(|e| self.report(e)).ok()
     }
@@ -510,6 +592,7 @@ impl<'a> Checker<'a> {
         }
         let fits = match self.target.cpu {
             Cpu::Mos6502 => matches!(ty, Ty::Bool | Ty::Int { bytes: 1, .. }),
+            Cpu::W65816 => size(ty, self.pointer(), &self.structs) <= 2,
             Cpu::M68000 => pin.text.starts_with('d') || ty.is_address() || matches!(ty, Ty::Int { bytes: 4, .. }),
             Cpu::Mips => true,
         };

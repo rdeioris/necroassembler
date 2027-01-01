@@ -248,7 +248,7 @@ impl Start<'_, '_> {
                 self.e.ins("la", &format!("$t0, {name}"));
             }
             Value::Num(n) => {
-                let n = super::decimal(self.e, super::widths::number(*n, crate::ir::Width::of(size), true));
+                let n = super::decimal(self.e, super::select::RULES.number(*n, crate::ir::Width::of(size), true));
                 self.e.ins("li", &format!("$t0, {n}"));
             }
             _ => unreachable!("lists are taken apart"),

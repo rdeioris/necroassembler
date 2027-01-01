@@ -14,6 +14,8 @@ pub enum Ty {
     },
     Addr,
     Ptr(Box<Ty>),
+    /// A pointer with a bank, where the CPU has them.
+    Far(Box<Ty>),
     Array(Box<Ty>, u32),
     /// An index in `Program::structs`.
     Struct(usize),
@@ -29,7 +31,15 @@ impl Ty {
     }
 
     pub fn is_address(&self) -> bool {
-        matches!(self, Ty::Addr | Ty::Ptr(_))
+        matches!(self, Ty::Addr | Ty::Ptr(_) | Ty::Far(_))
+    }
+
+    /// What a pointer points to.
+    pub fn target(&self) -> Option<&Ty> {
+        match self {
+            Ty::Ptr(to) | Ty::Far(to) => Some(to),
+            _ => None,
+        }
     }
 
     /// True for what fits a register: everything but arrays and structs.
@@ -85,6 +95,8 @@ pub struct Var {
     pub ty: Ty,
     pub at: Option<i64>,
     pub zero_page: bool,
+    /// Out of reach of a `*T`.
+    pub far: bool,
     /// None starts at zero.
     pub value: Option<Value>,
 }
@@ -98,6 +110,8 @@ pub struct Data {
     pub at: Option<i64>,
     /// In the NES's tile ROM, out of the CPU's reach.
     pub chr: bool,
+    /// Out of reach of a `*T`.
+    pub far: bool,
     pub value: Value,
 }
 
@@ -250,6 +264,15 @@ impl Program {
         size(ty, self.target.cpu.pointer_size(), &self.structs)
     }
 
+    /// True for what only a `*far` pointer reaches.
+    pub fn is_far(&self, s: Symbol) -> bool {
+        match s {
+            Symbol::Var(i) => self.vars[i].far,
+            Symbol::Data(i) => self.data[i].far,
+            Symbol::Func(_) => false,
+        }
+    }
+
     /// What the address of a type's values is a multiple of.
     pub fn align(&self, ty: &Ty) -> u32 {
         match ty {
@@ -266,6 +289,8 @@ pub fn size(ty: &Ty, pointer: u32, structs: &[Struct]) -> u32 {
         Ty::Bool => 1,
         Ty::Int { bytes, .. } => *bytes,
         Ty::Addr | Ty::Ptr(_) => pointer,
+        // three are used, and two moves of 16 bits are quicker than three of 8
+        Ty::Far(_) => 4,
         Ty::Array(item, n) => size(item, pointer, structs).saturating_mul(*n),
         Ty::Struct(s) => structs[*s].size,
     }

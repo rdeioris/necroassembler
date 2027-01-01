@@ -176,7 +176,7 @@ fn compare(target: &str, source: &str) -> bool {
     for optimised in [false, true] {
         let mut code: Vec<Function> = (0..p.funcs.len()).map(|i| lower::lower(&p, i)).collect();
         if optimised {
-            code.iter_mut().for_each(|f| opt::optimise(f, p.target.cpu));
+            code.iter_mut().for_each(|f| opt::optimise(f, &p));
         }
         let text: String = code.iter().map(|f| format!("{}:\n{f}", p.funcs[f.func].name)).collect();
         let (memory, data) = expected.start.clone();
@@ -203,10 +203,11 @@ fn compare(target: &str, source: &str) -> bool {
 
 fn both(top: &str, body: &str) {
     let source = format!("{top}\nfn main() {{\n{body}\nwhile true {{ }} }}");
-    assert!(compare("genesis", &source) && compare("nes", &source));
+    assert!(compare("genesis", &source) && compare("nes", &source) && compare("snes", &source));
     crate::backend::m68k::tests::same(&source);
     crate::backend::mos6502::tests::same(&source);
     crate::backend::mips::tests::same(&source);
+    crate::backend::w65816::tests::same(&source);
 }
 
 /// The optimised code of `f`.
@@ -215,7 +216,7 @@ fn text(target: &str, source: &str) -> String {
     let p = crate::check("t.ghoul", &source, target, &[], &NoFs).unwrap_or_else(|f| panic!("{:?}", f.diagnostics));
     let i = p.funcs.iter().position(|f| f.name == "f").unwrap();
     let mut f = lower::lower(&p, i);
-    opt::optimise(&mut f, p.target.cpu);
+    opt::optimise(&mut f, &p);
     f.to_string()
 }
 
@@ -336,11 +337,11 @@ fn random_programs() {
     let mut run = 0;
     for seed in 0..400 {
         let source = random::program(seed);
-        for target in ["genesis", "nes"] {
+        for target in ["genesis", "nes", "snes"] {
             run += compare(target, &source) as u32;
         }
     }
-    assert!(run > 600, "{run}");
+    assert!(run > 900, "{run}");
 }
 
 /// Takes lines and blocks out of a program for as long as it is still `wrong`.

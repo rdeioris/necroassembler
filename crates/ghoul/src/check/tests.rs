@@ -416,6 +416,69 @@ fn places_and_pins() {
 }
 
 #[test]
+fn far_memory() {
+    let top = "let near: [u8; 4]\nlet map: [u16; 2048] in far\nconst L: [u8; 9] in far = [0, 1, 2, 3, 4, 5, 6, 7, 8]\n\
+               struct P { x: u8, far: *far P }\nconst SAVE: *far u8 = $700000\nlet raw: [u8; 16] @ $7F0000\n";
+    let p = ok(
+        "snes",
+        &format!(
+            "{top}let start: *far u8 = &L[2]\nlet other: *far u8 = &near[1] as *far u8\nlet ps: [P; 2] in far\n\
+             fn t(p: *far u8, q: *u8) -> *far u16 {{ p = &L[1]\np = q as *far u8\np = &p[3]\n*SAVE = p[2]\np = &raw[1]\n\
+             let n = p as u32\np = n as *far u8\nlet w = &ps[1]\nw->far = w\nlet v = &w->x\nv = p\n\
+             for m in map {{ *m = 2 }}\nfor k in 0..4 {{ raw[k] = L[k] }}\nif p == v {{ }}\nmap[3] = near[1] as u16\nreturn &map[2] }}"
+        ),
+    );
+    assert!(p.vars[1].far && p.vars[2].far && !p.vars[0].far && p.data[0].far);
+    let each: Vec<(String, &str)> = [
+        (
+            "fn t(p: *u8) { p = &L[1] }",
+            "expected *u8, found *far u8: it has no room for the bank, which 'as u32' gives with the rest",
+        ),
+        (
+            "fn t(p: *u8) { p = &L[1] as *u8 }",
+            "can't convert *far u8 to *u8: it has no room for the bank, which 'as u32' gives with the rest",
+        ),
+        (
+            "fn t(a: addr) { a = &map[1] }",
+            "expected addr, found *far u16: it has no room for the bank, which 'as u32' gives with the rest",
+        ),
+        ("fn t(p: *far u8) { p = &near[1] }", "expected *far u8, found *u8: convert it with 'as *far u8'"),
+        (
+            "fn t(p: *far u8, q: *u8) { if p == q { } }",
+            "the two sides have different types, *far u8 and *u8: convert one with 'as'",
+        ),
+        ("const Q: *u8 = $7E0000", "$7E0000 is not in the first bank: only a '*far' pointer reaches it"),
+        ("const Q: *far u8 = $1000000", "$1000000 is past the end of the machine's memory"),
+        ("let big: [u8; 65537] in far", "'big' takes 65537 bytes, and what is far has to fit in a bank: 65536"),
+        ("let big: [u8; 300] @ $7EFF00", "'big' would go past the end of its bank"),
+        ("fn t() { let n: u8 in far }", "'far' is not a register a value can be in: they are a, x and y"),
+        ("fn t(a: u32 in x) { }", "a value of type u32 can't be in x"),
+        (
+            "fn t() { asm { SEP #$20\nLDA #1\n} }",
+            "an asm block has to end with A, X and Y 16 bits wide again, as after 'REP #$30'",
+        ),
+        (
+            "const W: u8 = $20\nfn t() { asm { SEP #W\n} }",
+            "'SEP' needs its number written out here, so that the widths are known",
+        ),
+    ]
+    .iter()
+    .map(|(s, e)| (format!("{top}{s}"), *e))
+    .collect();
+    for (source, e) in &each {
+        let found = check("snes", &format!("{source}{MAIN}")).err().unwrap_or_else(|| panic!("no error in {source}"));
+        assert!(found.len() == 1 && found[0].ends_with(e), "{source}\n{found:?}");
+    }
+    ok("snes", "fn t(a: u16 in a, x: bool in x) { asm { SEP #$30\nLDA #1\nREP #$20\n.i16\n} }");
+    each_fails(&[
+        ("let a: u8 in far", "1:14: only the Super Nintendo has memory for 'far' to name"),
+        ("const A: [u8; 1] in far = [1]", "1:21: only the Super Nintendo has memory for 'far' to name"),
+        ("fn t(p: *far u8) { }", "1:9: only the Super Nintendo has memory that needs a '*far' pointer"),
+    ]);
+    ok("nes", "struct far { x: u8 }\nfn t(p: *far) -> u8 { return p->x }");
+}
+
+#[test]
 fn cartridges() {
     each_fails_on("c64", &[("cartridge { title: \"A\" }", "1:1: a program for c64 has no cartridge header")]);
     each_fails_on(

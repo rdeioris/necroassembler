@@ -338,7 +338,7 @@ impl Parser {
 
     fn place(&mut self) -> Result<Option<Name>> {
         if self.eat_word("in") {
-            Ok(Some(self.name("a register, 'zp' or 'chr'")?))
+            Ok(Some(self.name("a register, 'zp', 'far' or 'chr'")?))
         } else {
             Ok(None)
         }
@@ -384,7 +384,12 @@ impl Parser {
     fn ty_inside(&mut self) -> Result<Type> {
         let start = self.span();
         let kind = if self.eat("*") {
-            TypeKind::Ptr(Box::new(self.ty()?))
+            if self.is_far() {
+                self.next();
+                TypeKind::Far(Box::new(self.ty()?))
+            } else {
+                TypeKind::Ptr(Box::new(self.ty()?))
+            }
         } else if self.eat("[") {
             let item = self.ty()?;
             if !self.eat(";") {
@@ -397,6 +402,15 @@ impl Parser {
             TypeKind::Name(self.name("a type")?.text)
         };
         Ok(Type { kind, span: start.to(self.last_span()) })
+    }
+
+    /// True at the `far` of `*far T`, rather than at a struct of that name.
+    fn is_far(&self) -> bool {
+        self.is_word("far")
+            && match self.peek_at(1) {
+                Tok::Name(n) => !KEYWORDS.contains(&n.as_str()),
+                next => matches!(next, Tok::Op("*" | "[")),
+            }
     }
 
     // --- statements -----------------------------------------------------------------------------
@@ -734,6 +748,7 @@ mod tests {
         match &t.kind {
             TypeKind::Name(n) => n.clone(),
             TypeKind::Ptr(t) => format!("*{}", ty(t)),
+            TypeKind::Far(t) => format!("*far {}", ty(t)),
             TypeKind::Array(t, n) => format!("[{}; {}]", ty(t), dump(n)),
         }
     }

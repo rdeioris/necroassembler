@@ -7,7 +7,6 @@ mod schedule;
 mod select;
 #[cfg(test)]
 pub mod tests;
-mod widths;
 
 pub use program::program;
 

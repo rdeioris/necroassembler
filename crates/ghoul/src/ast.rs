@@ -109,6 +109,8 @@ pub struct Type {
 pub enum TypeKind {
     Name(String),
     Ptr(Box<Type>),
+    /// `*far T`.
+    Far(Box<Type>),
     Array(Box<Type>, Box<Expr>),
 }
 

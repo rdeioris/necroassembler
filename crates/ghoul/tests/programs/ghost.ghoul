@@ -1,0 +1,77 @@
+// A sprite that the pad moves, as in the design of the SNES target.
+
+cartridge { title: "MOVING SPRITE" }
+
+const PPU: *u8 = $2101
+const VMADD: *u16 = $2116               // VMADDL and VMADDH as one
+const A1T0: *u16 = $4302
+const DAS0: *u16 = $4305
+const PAD: *u16 = $4218                 // JOY1L and JOY1H
+
+struct Sprite { x: u8, y: u8, tile: u8, flags: u8 }
+
+const colours: [u16; 4] = [0, 0x7FFF, 0x001F, 0x03E0]
+const tiles: [u8; 32] in far = asm {    // in a bank after the first
+    .db $3C,$00,$7E,$00,$DB,$24,$DB,$24,$FF,$00,$FF,$00,$FF,$00,$DB,$00
+    .fill 16
+}
+
+let ghost: Sprite = Sprite { x: 120, y: 100, tile: 0, flags: 0x30 }
+let frames: u16
+
+interrupt vblank @ $FFEA {
+    let ignored = *RDNMI                // acknowledges it
+    frames += 1
+}
+
+fn upload(from: *far u8, to: u16, len: u16) {
+    *VMADD = to
+    *DMAP0 = 1                          // two registers in turn
+    *BBAD0 = 0x18                       // VMDATAL and VMDATAH
+    *A1T0 = from as u32 as u16
+    *A1B0 = (from as u32 >> 16) as u8   // the bank
+    *DAS0 = len
+    *MDMAEN = 1
+}
+
+fn main() {
+    *INIDISP = 0x80                     // the screen off
+    *NMITIMEN = 0
+    for i in 0..0x33 {                  // the PPU's registers start with anything in them
+        PPU[i] = 0
+        PPU[i] = 0
+    }
+    *OAMADDL = 0
+    *OAMADDH = 0
+    for i in 0..128 {                   // every sprite below the screen
+        *OAMDATA = 0
+        *OAMDATA = 224
+        *OAMDATA = 0
+        *OAMDATA = 0
+    }
+    for i in 0..32 { *OAMDATA = 0 }
+    *VMAIN = 0x80
+    *CGADD = 128
+    for c in colours {
+        *CGDATA = *c as u8
+        *CGDATA = (*c >> 8) as u8
+    }
+    upload(&tiles[0], 0, 32)
+    *TM = 0x10                          // sprites only
+    *NMITIMEN = 0x81                    // an NMI each vblank, and the pads read
+    *INIDISP = 0x0F
+    while true {
+        let now = frames
+        while frames == now {}
+        *OAMADDL = 0
+        *OAMADDH = 0
+        *OAMDATA = ghost.x
+        *OAMDATA = ghost.y
+        *OAMDATA = ghost.tile
+        *OAMDATA = ghost.flags
+        while *HVBJOY & 1 != 0 {}       // the pads are being read
+        let pad = *PAD
+        if pad & 0x0100 != 0 { ghost.x += 1 }
+        if pad & 0x0200 != 0 { ghost.x -= 1 }
+    }
+}

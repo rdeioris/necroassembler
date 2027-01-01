@@ -80,6 +80,8 @@ struct Machine<'a> {
     /// The first free address for locals in memory.
     free: u32,
     calls: u32,
+    /// The function that runs.
+    now: usize,
 }
 
 type Out<T> = Result<T, Stop>;
@@ -102,17 +104,31 @@ pub fn run_with(p: &Program, steps: u64, places: Option<&[u32]>) -> Out<Run> {
         steps,
         free: if wide { 0x80_0000 } else { 0x9000 },
         calls: 0,
+        now: p.main,
     };
     let mut next = match p.target.variables.start {
         0 if wide => 0x1_0000,
         0 => 0x4000,
         start => start,
     };
-    for v in &p.vars {
-        let address = v.at.map_or(next, |at| at as u32);
-        if v.at.is_none() {
-            next = after(next, p.size(&v.ty), align);
+    let mut far = p.target.far.map_or((0, 0), |f| (f.0.start, f.1.start));
+    // the next address in far memory for so many bytes, which stay in a bank
+    let in_bank = |next: &mut u32, size: u32, first: u32| {
+        if *next % 0x1_0000 + size > 0x1_0000 {
+            *next = next.next_multiple_of(0x1_0000) + first;
         }
+        std::mem::replace(next, *next + size)
+    };
+    for v in &p.vars {
+        let address = match v.at {
+            Some(at) => at as u32,
+            None if v.far => in_bank(&mut far.1, p.size(&v.ty), 0),
+            None => {
+                let here = next;
+                next = after(here, p.size(&v.ty), align);
+                here
+            }
+        };
         m.vars.push(address);
     }
     if let Some(places) = places {
@@ -120,10 +136,15 @@ pub fn run_with(p: &Program, steps: u64, places: Option<&[u32]>) -> Out<Run> {
     }
     let mut next = if wide { 0x1000 } else { 0xC000 };
     for d in &p.data {
-        let address = d.at.map_or(next, |at| at as u32);
-        if d.at.is_none() {
-            next = after(next, p.size(&d.ty), align);
-        }
+        let address = match d.at {
+            Some(at) => at as u32,
+            None if d.far => in_bank(&mut far.0, p.size(&d.ty), 0x8000),
+            None => {
+                let here = next;
+                next = after(here, p.size(&d.ty), align);
+                here
+            }
+        };
         m.data.push(address);
     }
     for (i, d) in p.data.iter().enumerate() {
@@ -323,8 +344,10 @@ impl Machine<'_> {
         let p = self.p;
         let free = self.free;
         self.calls += 1;
+        let from = std::mem::replace(&mut self.now, f);
         let mut frame = self.frame(&p.funcs[f], args);
         let next = self.block(&p.funcs[f].body, &mut frame)?;
+        self.now = from;
         self.calls -= 1;
         self.free = free;
         Ok(if let Next::Return(n) = next { n } else { None })
@@ -401,7 +424,7 @@ impl Machine<'_> {
             StmtKind::ForEach(i, items, body) => {
                 let At::Memory { address, .. } = self.place(items, frame)? else { return Err("not in memory".into()) };
                 let Ty::Array(item, n) = &items.ty else { return Err("not an array".into()) };
-                let pointer = Ty::Ptr(item.clone());
+                let pointer = self.p.funcs[self.now].locals[*i].ty.clone();
                 for k in 0..*n {
                     let at = address + k * self.p.size(item);
                     self.write(self.local(*i, frame), &pointer, Val::Num(at as i64), frame)?;
@@ -515,7 +538,9 @@ impl Machine<'_> {
         let further = |at: At, by: i64, p: &Program| match at {
             At::Memory { address, seen } => {
                 let n = fold::wrap_to(address as i64 + by, &Ty::Addr, p.target.cpu.pointer_size());
-                At::Memory { address: n as u32, seen }
+                // the bank stays
+                let bank = if p.target.cpu.has_far() { address & 0xFFFF_0000 } else { 0 };
+                At::Memory { address: bank | n as u32, seen }
             }
             at => at,
         };
