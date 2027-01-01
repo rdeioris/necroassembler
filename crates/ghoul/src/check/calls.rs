@@ -43,7 +43,7 @@ impl Checker<'_> {
                 self.funcs[f].used = true;
             }
         }
-        if self.target.cpu == Cpu::Mos6502 {
+        if self.target.cpu.fixed_locals() {
             self.recursion();
             self.shared(main);
         }
@@ -93,7 +93,7 @@ impl Checker<'_> {
         found
     }
 
-    /// Locals have fixed addresses on the 6502, so no function can start while it is running.
+    /// Where locals have fixed addresses, no function can start while it is running.
     fn recursion(&mut self) {
         let mut seen: Vec<usize> = Vec::new();
         for i in 0..self.funcs.len() {
@@ -109,8 +109,9 @@ impl Checker<'_> {
             seen.push(i);
             let name = &self.funcs[i].name;
             let through = if through == i { String::new() } else { format!(" through '{}'", self.funcs[through].name) };
+            let cpu = self.target.cpu.name();
             let message =
-                format!("'{name}' calls itself{through}: on the 6502 the variables of a function have fixed places");
+                format!("'{name}' calls itself{through}: on the {cpu} the variables of a function have fixed places");
             self.error(self.funcs[i].span, message);
         }
     }
@@ -141,10 +142,11 @@ impl Checker<'_> {
                         }
                     };
                     let message = format!(
-                        "'{}' is called by {} and by {}, and one can interrupt the other: on the 6502 the variables of a function have fixed places",
+                        "'{}' is called by {} and by {}, and one can interrupt the other: on the {} the variables of a function have fixed places",
                         name(f),
                         way(a, first[&f]),
-                        way(b, second[&f])
+                        way(b, second[&f]),
+                        self.target.cpu.name()
                     );
                     self.error(self.funcs[f].span, message);
                 }

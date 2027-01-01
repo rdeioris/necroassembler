@@ -10,16 +10,6 @@ const PLAIN: &[&str] = &["dc", "ds", "dcb", "even", "cnop", "incbin", "rept", "e
 /// 68000 instructions whose last operand is not written.
 const READ_ONLY: &[&str] = &["cmp", "cmpa", "cmpi", "cmpm", "tst", "btst", "jmp", "jsr", "pea", "chk", "trap", "stop"];
 
-fn is_register(cpu: Cpu, name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    match cpu {
-        Cpu::Mos6502 => matches!(name.as_str(), "a" | "x" | "y"),
-        Cpu::M68000 => {
-            matches!(name.as_str(), "sp" | "usp" | "ssp" | "sr" | "ccr" | "pc")
-                || matches!(name.as_bytes(), [b'a' | b'd', b'0'..=b'7'])
-        }
-    }
-}
 
 /// The number of a data (0 to 7) or address (8 to 15) register.
 fn register_number(t: &Token) -> Option<usize> {
@@ -77,7 +67,7 @@ impl Checker<'_> {
             let comment = |i: usize| i > 0 && operands[i].space_before && operands[i - 1].ends_value();
             let end = match self.target.cpu {
                 Cpu::M68000 => (0..operands.len()).find(|i| operands[*i].ident().is_some() && comment(*i)),
-                Cpu::Mos6502 => None,
+                _ => None,
             };
             let operands = &operands[..end.unwrap_or(operands.len())];
             for t in operands {
@@ -106,7 +96,7 @@ impl Checker<'_> {
         if local.is_none() && global.is_none() {
             return Ok(None);
         }
-        let what = if is_register(self.target.cpu, name) {
+        let what = if self.target.cpu.is_register(name) {
             Some("a register")
         } else if is_mnemonic {
             Some("an instruction")

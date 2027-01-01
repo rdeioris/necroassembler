@@ -86,7 +86,8 @@ type Out<T> = Result<T, Stop>;
 
 /// Runs `main` up to its last loop, for at most `steps` statements and loop turns.
 pub fn run(p: &Program, steps: u64) -> Out<Run> {
-    let big = p.target.cpu == Cpu::M68000;
+    let wide = p.target.cpu.pointer_size() == 4;
+    let align = p.target.cpu.align();
     let mut m = Machine {
         p,
         memory: HashMap::new(),
@@ -94,26 +95,26 @@ pub fn run(p: &Program, steps: u64) -> Out<Run> {
         data: Vec::new(),
         accesses: Vec::new(),
         steps,
-        free: if big { 0x80_0000 } else { 0x9000 },
+        free: if wide { 0x80_0000 } else { 0x9000 },
         calls: 0,
     };
     let mut next = match p.target.variables.start {
-        0 if big => 0x1_0000,
+        0 if wide => 0x1_0000,
         0 => 0x4000,
         start => start,
     };
     for v in &p.vars {
         let address = v.at.map_or(next, |at| at as u32);
         if v.at.is_none() {
-            next = after(next, p.size(&v.ty), big);
+            next = after(next, p.size(&v.ty), align);
         }
         m.vars.push(address);
     }
-    let mut next = if big { 0x1000 } else { 0xC000 };
+    let mut next = if wide { 0x1000 } else { 0xC000 };
     for d in &p.data {
         let address = d.at.map_or(next, |at| at as u32);
         if d.at.is_none() {
-            next = after(next, p.size(&d.ty), big);
+            next = after(next, p.size(&d.ty), align);
         }
         m.data.push(address);
     }
@@ -132,8 +133,8 @@ pub fn run(p: &Program, steps: u64) -> Out<Run> {
     Ok(Run { vars, accesses: m.accesses, addresses: m.vars, start })
 }
 
-fn after(at: u32, size: u32, even: bool) -> u32 {
-    (at + size).next_multiple_of(if even { 2 } else { 1 })
+fn after(at: u32, size: u32, align: u32) -> u32 {
+    (at + size).next_multiple_of(align)
 }
 
 impl Machine<'_> {
@@ -204,8 +205,12 @@ impl Machine<'_> {
     }
 
     fn note(&mut self, write: bool, address: u32, bytes: u32, value: Option<i64>) -> Out<()> {
-        if bytes > 1 && address % 2 == 1 && self.p.target.cpu == Cpu::M68000 {
-            return Err(format!("${address:X} is odd"));
+        match self.p.target.cpu {
+            Cpu::M68000 if bytes > 1 && address % 2 == 1 => return Err(format!("${address:X} is odd")),
+            Cpu::Mips if value.is_some() && !address.is_multiple_of(bytes) => {
+                return Err(format!("${address:X} is not a multiple of {bytes}"));
+            }
+            _ => {}
         }
         self.accesses.push(Access { write, address, bytes, value: value.unwrap_or(0) as u32, copy: value.is_none() });
         Ok(())
@@ -288,7 +293,7 @@ impl Machine<'_> {
                 continue;
             }
             let address = self.free;
-            self.free = after(self.free, self.p.size(&l.ty), true);
+            self.free = after(self.free, self.p.size(&l.ty), self.p.target.cpu.align().max(2));
             for a in address..self.free {
                 self.memory.remove(&a);
             }

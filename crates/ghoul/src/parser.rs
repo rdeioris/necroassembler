@@ -15,16 +15,16 @@ pub struct Parsed {
     pub errors: Vec<Diagnostic>,
 }
 
-/// Parses `source` and every file it uses, each once.
-pub fn parse(name: &str, source: &str, fs: &dyn FileProvider) -> Parsed {
+/// Parses `source` and every file it uses, each once. `comment` starts a comment in `asm` blocks.
+pub fn parse(name: &str, source: &str, comment: char, fs: &dyn FileProvider) -> Parsed {
     let (files, texts) = (vec![name.to_string()], vec![source.to_string()]);
     let mut parsed = Parsed { items: Vec::new(), files, texts, errors: Vec::new() };
-    file(source, 0, fs, &mut parsed);
+    file(source, 0, comment, fs, &mut parsed);
     parsed
 }
 
-fn file(source: &str, id: u32, fs: &dyn FileProvider, parsed: &mut Parsed) {
-    let toks = match tokenize(source, id) {
+fn file(source: &str, id: u32, comment: char, fs: &dyn FileProvider, parsed: &mut Parsed) {
+    let toks = match tokenize(source, id, comment) {
         Ok(toks) => toks,
         Err(e) => return parsed.errors.push(e),
     };
@@ -42,7 +42,7 @@ fn file(source: &str, id: u32, fs: &dyn FileProvider, parsed: &mut Parsed) {
                         let id = parsed.files.len() as u32 - 1;
                         let text = String::from_utf8_lossy(&data).into_owned();
                         parsed.texts.push(text.clone());
-                        file(&text, id, fs, parsed);
+                        file(&text, id, comment, fs, parsed);
                     }
                     Err(e) => p.errors.push(Diagnostic::error(span, e)),
                 },
@@ -774,7 +774,7 @@ mod tests {
     }
 
     fn body(src: &str) -> String {
-        let p = parse("t.ghoul", &format!("fn f() {{\n{src}\n}}"), &NoFs);
+        let p = parse("t.ghoul", &format!("fn f() {{\n{src}\n}}"), ';', &NoFs);
         assert!(p.errors.is_empty(), "{src}: {:?}", p.errors);
         let Item::Fn(f) = &p.items[0] else { panic!() };
         f.body.stmts.iter().map(|s| stmt(&s.kind)).collect::<Vec<_>>().join("\n")
@@ -785,7 +785,7 @@ mod tests {
     }
 
     fn errors(src: &str) -> Vec<String> {
-        parse("t.ghoul", src, &NoFs).errors.iter().map(|e| e.to_string()).collect()
+        parse("t.ghoul", src, ';', &NoFs).errors.iter().map(|e| e.to_string()).collect()
     }
 
     #[test]
@@ -838,7 +838,7 @@ mod tests {
         let src = "cartridge {\n  title: \"X\",\n  prg_roms: 1\n}\nstruct P { x: i16, y: i16 }\n\
                    const T: [u8; 64] @ $2000 = asm { .incbin \"t\" }\nconst F: [u8; 16] in chr = [0]\nlet o: [u8; 256] @ $0200\n\
                    fn put(t: u8 in a, col: u8 in x) -> u8 in a { return t }\ninterrupt nmi @ $FFFA { f() }";
-        let p = parse("t.ghoul", src, &NoFs);
+        let p = parse("t.ghoul", src, ';', &NoFs);
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert_eq!(p.items.len(), 7);
         let Item::Fn(f) = &p.items[5] else { panic!() };
@@ -853,7 +853,7 @@ mod tests {
         let mut fs = MemoryFs::new();
         fs.insert("a.ghoul", "use \"b.ghoul\"\nlet a: u8");
         fs.insert("b.ghoul", "use \"a.ghoul\"\nlet b: u8 =");
-        let p = parse("main.ghoul", "use \"a.ghoul\"\nuse \"b.ghoul\"\nuse \"c.ghoul\"\nlet m: u8", &fs);
+        let p = parse("main.ghoul", "use \"a.ghoul\"\nuse \"b.ghoul\"\nuse \"c.ghoul\"\nlet m: u8", ';', &fs);
         assert_eq!(p.files, ["main.ghoul", "a.ghoul", "b.ghoul"]);
         let e: Vec<String> = p.errors.iter().map(|e| e.render(&p.files)).collect();
         assert_eq!(

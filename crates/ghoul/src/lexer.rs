@@ -72,13 +72,17 @@ struct Lexer<'a> {
     file: u32,
     line: u32,
     line_start: usize,
+    /// What starts a comment in `asm` blocks.
+    comment: u8,
     /// The brackets that are open, innermost last.
     open: Vec<u8>,
     out: Vec<Token>,
 }
 
-pub fn tokenize(src: &str, file: u32) -> Result<Vec<Token>> {
-    let mut lx = Lexer { src: src.as_bytes(), pos: 0, file, line: 1, line_start: 0, open: Vec::new(), out: Vec::new() };
+/// The tokens of a file. `comment` starts a comment in its `asm` blocks.
+pub fn tokenize(src: &str, file: u32, comment: char) -> Result<Vec<Token>> {
+    let (src, comment) = (src.as_bytes(), comment as u8);
+    let mut lx = Lexer { src, pos: 0, file, line: 1, line_start: 0, comment, open: Vec::new(), out: Vec::new() };
     lx.run()?;
     Ok(lx.out)
 }
@@ -288,6 +292,12 @@ impl Lexer<'_> {
         }
     }
 
+    /// True if nothing comes before this on its line, or in the block that starts at `from`: the
+    /// assembler takes a `;` there for a comment even where it separates instructions.
+    fn starts_line(&self, from: usize) -> bool {
+        self.src[self.line_start.max(from)..self.pos].iter().all(u8::is_ascii_whitespace)
+    }
+
     /// `asm { ... }`, from after the keyword.
     fn asm(&mut self, start: usize) -> Result<()> {
         let mut span = self.span(start);
@@ -311,7 +321,7 @@ impl Lexer<'_> {
                     self.new_line();
                     continue;
                 }
-                b';' => {
+                c if c == self.comment || c == b';' && self.starts_line(from) => {
                     self.skip_line();
                     continue;
                 }
@@ -359,11 +369,11 @@ mod tests {
     use super::*;
 
     fn toks(src: &str) -> Vec<Tok> {
-        tokenize(src, 0).unwrap().into_iter().map(|t| t.tok).collect()
+        tokenize(src, 0, ';').unwrap().into_iter().map(|t| t.tok).collect()
     }
 
     fn error(src: &str) -> String {
-        tokenize(src, 0).unwrap_err().to_string()
+        tokenize(src, 0, ';').unwrap_err().to_string()
     }
 
     fn name(s: &str) -> Tok {
@@ -433,11 +443,23 @@ mod tests {
     #[test]
     fn asm_is_kept_as_text() {
         let src = "x\n  asm { LDA #'}' ; }\n    STA \"}\"\n  { don't }\n} y";
-        let t = tokenize(src, 3).unwrap();
+        let t = tokenize(src, 3, ';').unwrap();
         let Tok::Asm(a) = &t[2].tok else { panic!("{t:?}") };
         assert_eq!(a.text, "        LDA #'}' ; }\n    STA \"}\"\n  { don't }\n");
         assert_eq!((a.file, a.line), (3, 2));
         assert_eq!((t[3].tok.clone(), t[3].span.line), (name("y"), 5));
+    }
+
+    /// On MIPS a `#` starts a comment, and a `;` only does as the first thing on a line.
+    #[test]
+    fn asm_of_mips() {
+        let block = |src: &str| match &tokenize(src, 0, '#').unwrap()[0].tok {
+            Tok::Asm(a) => a.text.trim().to_string(),
+            t => panic!("{t:?}"),
+        };
+        assert_eq!(block("asm { nop # don't }\n }"), "nop # don't }");
+        assert_eq!(block("asm { nop; nop }"), "nop; nop");
+        assert_eq!(block("asm {\n ; }\n nop }"), "; }\n nop");
     }
 
     #[test]

@@ -106,7 +106,7 @@ impl<'a> Checker<'a> {
             let message = format!("'{}' can end without returning a {}", self.funcs[i].name, self.show(ty));
             self.error(body.end, message);
         }
-        if self.target.cpu == Cpu::M68000 {
+        if !self.target.cpu.fixed_locals() {
             for (l, span) in &b.in_asm {
                 let l = &b.locals[*l];
                 if l.addressed || !l.ty.is_scalar() {
@@ -356,7 +356,7 @@ impl<'a> Checker<'a> {
         self.size(&ty)?;
         let mut new = local(&l.name, ty, None);
         match &l.place {
-            Some(p) if self.register(&p.text) => new.pin = Some(self.pin(p, &new.ty)?),
+            Some(p) if self.target.cpu.can_pin(&p.text) => new.pin = Some(self.pin(p, &new.ty)?),
             Some(p) if p.text == "zp" => new.zero_page = self.zero_page(&l.place)?,
             Some(p) => {
                 self.pin(p, &new.ty)?;

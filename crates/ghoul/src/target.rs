@@ -10,19 +10,88 @@ use necroassembler::platform;
 pub enum Cpu {
     M68000,
     Mos6502,
+    /// The R3000A.
+    Mips,
 }
 
 impl Cpu {
     /// Bytes in a pointer or an `addr`.
     pub fn pointer_size(self) -> u32 {
         match self {
-            Cpu::M68000 => 4,
+            Cpu::M68000 | Cpu::Mips => 4,
             Cpu::Mos6502 => 2,
         }
     }
 
     pub fn big_endian(self) -> bool {
         self == Cpu::M68000
+    }
+
+    /// Numbers start at a multiple of their size, up to this.
+    pub fn align(self) -> u32 {
+        match self {
+            Cpu::M68000 => 2,
+            Cpu::Mos6502 => 1,
+            Cpu::Mips => 4,
+        }
+    }
+
+    /// True if a function's locals have addresses of their own, so that it can't start while it is
+    /// running.
+    pub fn fixed_locals(self) -> bool {
+        self == Cpu::Mos6502
+    }
+
+    /// As errors call it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Cpu::M68000 => "68000",
+            Cpu::Mos6502 => "6502",
+            Cpu::Mips => "R3000",
+        }
+    }
+
+    /// Registers that `asm` names and that the program's own names can't be, in lower case.
+    pub fn is_register(self, name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        match self {
+            Cpu::Mos6502 => matches!(name.as_str(), "a" | "x" | "y"),
+            Cpu::M68000 => {
+                matches!(name.as_str(), "sp" | "usp" | "ssp" | "sr" | "ccr" | "pc")
+                    || matches!(name.as_bytes(), [b'a' | b'd', b'0'..=b'7'])
+            }
+            // they start with `$` there
+            Cpu::Mips => false,
+        }
+    }
+
+    /// True for a register that a local can be pinned to.
+    pub fn can_pin(self, name: &str) -> bool {
+        match self {
+            Cpu::Mos6502 => matches!(name, "a" | "x" | "y"),
+            Cpu::M68000 => matches!(name.as_bytes(), [b'd', b'0'..=b'7'] | [b'a', b'0'..=b'6']),
+            Cpu::Mips => {
+                matches!(name.as_bytes(), [b'v', b'0' | b'1'] | [b'a', b'0'..=b'3'])
+                    || matches!(name.as_bytes(), [b't', b'0'..=b'9'] | [b's', b'0'..=b'7'] | b"fp")
+            }
+        }
+    }
+
+    /// Those registers, for an error.
+    pub fn pins(self) -> &'static str {
+        match self {
+            Cpu::Mos6502 => "a, x and y",
+            Cpu::M68000 => "d0 to d7 and a0 to a6",
+            Cpu::Mips => "v0, v1, a0 to a3, t0 to t9, s0 to s7 and fp",
+        }
+    }
+
+    /// What starts a comment in the assembler's syntax.
+    pub fn comment(self) -> char {
+        match self {
+            Cpu::Mips => '#',
+            _ => ';',
+        }
     }
 }
 

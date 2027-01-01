@@ -37,8 +37,9 @@ pub fn check(
     defines: &[(String, i64)],
     fs: &dyn FileProvider,
 ) -> Result<hir::Program, Failure> {
-    let parsed = parser::parse(name, source, fs);
-    let Some(target) = target::by_name(target) else {
+    let known = target::by_name(target);
+    let parsed = parser::parse(name, source, known.map_or(';', |t| t.cpu.comment()), fs);
+    let Some(target) = known else {
         let diagnostics = vec![necroassembler::Diagnostic::error(Default::default(), unsupported(target))];
         return Err(Failure { diagnostics, files: parsed.files });
     };
@@ -75,6 +76,7 @@ pub fn compile(
     let done = match p.target.cpu {
         target::Cpu::M68000 => backend::m68k::program(&p, &code.collect::<Vec<_>>(), &mut e),
         target::Cpu::Mos6502 => backend::mos6502::program(&p, &code.collect::<Vec<_>>(), &mut e),
+        target::Cpu::Mips => unreachable!(),
     };
     match done {
         Ok(()) => Ok(Compiled { asm: e.finish(), warnings: p.warnings.clone(), files: p.files.clone() }),

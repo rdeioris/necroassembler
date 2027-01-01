@@ -249,6 +249,15 @@ impl Program {
     pub fn size(&self, ty: &Ty) -> u32 {
         size(ty, self.target.cpu.pointer_size(), &self.structs)
     }
+
+    /// What the address of a type's values is a multiple of.
+    pub fn align(&self, ty: &Ty) -> u32 {
+        match ty {
+            Ty::Array(item, _) => self.align(item),
+            Ty::Struct(s) => self.structs[*s].align,
+            ty => self.size(ty).min(self.target.cpu.align()),
+        }
+    }
 }
 
 /// The bytes a type takes. The structs in it must have their layout.

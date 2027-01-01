@@ -300,10 +300,9 @@ impl<'a> Checker<'a> {
 
     fn align(&self, ty: &Ty) -> u32 {
         match ty {
-            _ if self.target.cpu == Cpu::Mos6502 => 1,
             Ty::Array(item, _) => self.align(item),
             Ty::Struct(s) => self.structs[*s].align,
-            _ => size(ty, self.pointer(), &self.structs).min(2),
+            _ => size(ty, self.pointer(), &self.structs).min(self.target.cpu.align()),
         }
     }
 
@@ -496,32 +495,23 @@ impl<'a> Checker<'a> {
         match place {
             None => Ok(false),
             Some(p) if p.text == "zp" && self.target.zero_page.is_some() => Ok(true),
-            Some(p) if p.text == "zp" => err(p.span, "the 68000 has no zero page"),
-            Some(p) if self.register(&p.text) => err(p.span, "only a function's own variables can be in a register"),
+            Some(p) if p.text == "zp" => err(p.span, format!("the {} has no zero page", self.target.cpu.name())),
+            Some(p) if self.target.cpu.can_pin(&p.text) => err(p.span, "only a function's own variables can be in a register"),
             Some(p) => err(p.span, format!("a variable can't be placed in '{}'", p.text)),
         }
     }
 
-    /// True for a register that can be pinned.
-    fn register(&self, name: &str) -> bool {
-        match self.target.cpu {
-            Cpu::Mos6502 => matches!(name, "a" | "x" | "y"),
-            Cpu::M68000 => matches!(name.as_bytes(), [b'd', b'0'..=b'7'] | [b'a', b'0'..=b'6']),
-        }
-    }
 
     /// Checks `in register` for a value of type `ty`.
     fn pin(&self, pin: &ast::Name, ty: &Ty) -> Result<String> {
-        if !self.register(&pin.text) {
-            let list = match self.target.cpu {
-                Cpu::Mos6502 => "a, x and y",
-                Cpu::M68000 => "d0 to d7 and a0 to a6",
-            };
+        if !self.target.cpu.can_pin(&pin.text) {
+            let list = self.target.cpu.pins();
             return err(pin.span, format!("'{}' is not a register a value can be in: they are {list}", pin.text));
         }
         let fits = match self.target.cpu {
             Cpu::Mos6502 => matches!(ty, Ty::Bool | Ty::Int { bytes: 1, .. }),
             Cpu::M68000 => pin.text.starts_with('d') || ty.is_address() || matches!(ty, Ty::Int { bytes: 4, .. }),
+            Cpu::Mips => true,
         };
         if !ty.is_scalar() || !fits {
             return err(pin.span, format!("a value of type {} can't be in {}", self.show(ty), pin.text));

@@ -153,12 +153,12 @@ pub enum Op {
         to: Place,
         a: Value,
     },
-    /// Copies an array or a struct. If `even`, both addresses are even.
+    /// Copies an array or a struct. Both addresses are multiples of `align`.
     CopyMemory {
         to: Place,
         from: Place,
         len: u32,
-        even: bool,
+        align: u32,
     },
     Call {
         func: usize,

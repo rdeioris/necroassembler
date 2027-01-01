@@ -448,7 +448,7 @@ impl Select<'_> {
                 self.emit(Kind::Move, *width, a, Ea::Mem(m));
             }
             Op::Fresh { dst } => self.special(Kind::Fresh, Vec::new(), vec![reg(*dst)]),
-            Op::CopyMemory { to, from, len, even } => self.copy(to, from, *len as i64, *even),
+            Op::CopyMemory { to, from, len, align } => self.copy(to, from, *len as i64, *align > 1),
             Op::Call { func, args, dst } => self.call(*func, args, *dst),
             Op::Asm { block, locals } => {
                 let locals: Vec<(usize, Reg)> = locals.iter().map(|(l, t)| (*l, reg(*t))).collect();

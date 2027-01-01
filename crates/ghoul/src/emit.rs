@@ -96,6 +96,7 @@ impl<'a> Emitter<'a> {
                 taken.extend(["sp", "usp", "ssp", "sr", "ccr", "pc"].map(str::to_string));
             }
             Cpu::Mos6502 => taken.extend(["a", "x", "y"].map(str::to_string)),
+            Cpu::Mips => {}
         }
         let mut e = Emitter {
             p,
@@ -185,7 +186,15 @@ impl<'a> Emitter<'a> {
         }
         match self.p.target.cpu {
             Cpu::Mos6502 if address >= 0x100 => format!("${address:04X}"),
-            _ => format!("${address:X}"),
+            _ => self.hex(address, 1),
+        }
+    }
+
+    /// A hexadecimal number of at least `digits` digits, as the assembler writes it.
+    pub fn hex(&self, n: i64, digits: usize) -> String {
+        match self.p.target.cpu {
+            Cpu::Mips => format!("0x{n:0digits$X}"),
+            _ => format!("${n:0digits$X}"),
         }
     }
 
@@ -206,7 +215,7 @@ impl<'a> Emitter<'a> {
     }
 
     pub fn comment(&mut self, text: &str) {
-        self.line(&format!("; {text}"));
+        self.line(&format!("{} {text}", self.p.target.cpu.comment()));
     }
 
     /// Starts something that no line of the program gives.
@@ -279,7 +288,7 @@ impl<'a> Emitter<'a> {
         for (span, name) in &asm.names {
             let text = match name {
                 AsmName::Local(l) => local(*l),
-                AsmName::Value(Value::Num(n)) if *n >= 1024 => format!("${n:X}"),
+                AsmName::Value(Value::Num(n)) if *n >= 1024 => self.hex(*n, 1),
                 AsmName::Value(Value::Num(n)) => n.to_string(),
                 AsmName::Value(Value::Address(s, offset)) => self.symbol(*s, *offset),
                 AsmName::Value(_) => unreachable!("only numbers and addresses have names in asm"),
@@ -322,8 +331,9 @@ impl<'a> Emitter<'a> {
     pub fn data(&mut self, d: &Data, name: &str) {
         let p = self.p;
         self.at(d.span);
-        if p.target.cpu == Cpu::M68000 && d.at.is_none() {
-            self.ins("even", "");
+        if d.at.is_none() {
+            // all of it, as copies go four bytes at a time
+            self.align(p.target.cpu.align());
         }
         self.label(name);
         self.value(&d.ty, &d.value);
@@ -333,6 +343,16 @@ impl<'a> Emitter<'a> {
             let message = format!("this asm block does not give the {size} bytes of '{}'", d.name);
             // no spaces: an operand of Motorola syntax ends at the first
             self.ins(".assert", &format!("*-{name}=={size},\"{message}\""));
+        }
+    }
+
+    /// Goes on at a multiple of what a type needs.
+    pub fn align(&mut self, to: u32) {
+        match self.p.target.cpu {
+            // code after data must start at an even address too
+            Cpu::M68000 => self.ins("even", ""),
+            Cpu::Mips if to > 1 => self.ins(".balign", &to.to_string()),
+            _ => {}
         }
     }
 
@@ -369,7 +389,7 @@ impl<'a> Emitter<'a> {
                 let size = p.size(ty);
                 let text = match (ty, *n) {
                     (Ty::Bool | Ty::Int { signed: true, .. }, n) => n.to_string(),
-                    (_, n) => format!("${n:0width$X}", width = 2 * size as usize),
+                    (_, n) => self.hex(n, 2 * size as usize),
                 };
                 self.item(size, text, line, width);
             }
@@ -397,6 +417,9 @@ impl<'a> Emitter<'a> {
             (Cpu::Mos6502, 1) => ".db",
             (Cpu::Mos6502, 2) => ".dw",
             (Cpu::Mos6502, _) => ".dd",
+            (Cpu::Mips, 1) => ".byte",
+            (Cpu::Mips, 2) => ".half",
+            (Cpu::Mips, _) => ".word",
         };
         self.ins(word, &line.join(", "));
         line.clear();

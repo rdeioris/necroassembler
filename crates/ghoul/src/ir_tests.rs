@@ -52,7 +52,7 @@ impl Machine<'_> {
         // named ones first, where `eval` has them
         for s in &f.slots {
             slots.push(self.free);
-            self.free = (self.free + s.size).next_multiple_of(2);
+            self.free = (self.free + s.size).next_multiple_of(self.p.target.cpu.align().max(2));
         }
         f.params.iter().zip(args).for_each(|(t, v)| temps[t.0 as usize] = *v);
         let mut b = 0;
@@ -186,7 +186,7 @@ fn compare(target: &str, source: &str) -> bool {
             memory,
             vars: expected.addresses.clone(),
             data,
-            free: if p.target.cpu.big_endian() { 0x80_0000 } else { 0x9000 },
+            free: if p.target.cpu.pointer_size() == 4 { 0x80_0000 } else { 0x9000 },
             accesses: Vec::new(),
             steps: 0,
         };

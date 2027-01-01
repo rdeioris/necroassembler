@@ -613,6 +613,7 @@ impl Lower<'_> {
             Cpu::Mos6502 => Width::B1,
             Cpu::M68000 if last > 0x7FFF => Width::B4,
             Cpu::M68000 => Width::B2,
+            Cpu::Mips => Width::B4,
         };
         let i = self.widened(i, from, width);
         let mut index = self.out.new_temp(width, false);
@@ -668,27 +669,24 @@ impl Lower<'_> {
 
     fn copy(&mut self, to: ir::Place, from: ir::Place, ty: &Ty) {
         let len = self.p.size(ty);
-        let even = self.aligned(ty) || self.even(&to) && self.even(&from);
-        self.emit(Op::CopyMemory { to, from, len, even });
+        let align = self.p.align(ty).max(self.aligned(&to).min(self.aligned(&from)));
+        self.emit(Op::CopyMemory { to, from, len, align });
     }
 
-    /// True if the 68000 keeps every value of this type at an even address.
-    fn aligned(&self, ty: &Ty) -> bool {
-        match ty {
-            Ty::Array(item, _) => self.aligned(item),
-            Ty::Struct(s) => self.p.structs[*s].align > 1,
-            ty => self.p.size(ty) > 1,
-        }
-    }
-
-    fn even(&self, p: &ir::Place) -> bool {
-        let base = match p.base {
-            Base::Symbol(Symbol::Var(v)) => self.p.vars[v].at.unwrap_or(0) % 2 == 0,
-            Base::Symbol(Symbol::Data(d)) => self.p.data[d].at.unwrap_or(0) % 2 == 0,
-            Base::Symbol(Symbol::Func(_)) | Base::Pointer(_) => false,
-            Base::Fixed | Base::Slot(_) => true,
+    /// The most, up to what the CPU asks for, that a place is known to be a multiple of. Every variable,
+    /// constant and local starts at a multiple of that.
+    fn aligned(&self, p: &ir::Place) -> u32 {
+        let at = match p.base {
+            Base::Symbol(Symbol::Var(v)) => self.p.vars[v].at.unwrap_or(0),
+            Base::Symbol(Symbol::Data(d)) => self.p.data[d].at.unwrap_or(0),
+            Base::Symbol(Symbol::Func(_)) | Base::Pointer(_) => return 1,
+            Base::Fixed | Base::Slot(_) => 0,
         };
-        base && p.index.is_none() && p.offset % 2 == 0
+        let most = self.p.target.cpu.align();
+        if p.index.is_some() {
+            return 1;
+        }
+        1 << (at + p.offset).trailing_zeros().min(most.trailing_zeros())
     }
 
     /// Works out the parts of an array or struct value, in the order written.

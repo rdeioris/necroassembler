@@ -1,5 +1,6 @@
 //! One backend for each CPU, from three-address code to assembly.
 
+mod color;
 pub mod m68k;
 pub mod mos6502;
 
