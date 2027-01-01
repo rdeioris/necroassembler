@@ -14,6 +14,8 @@ itself is short, the same on every machine and listed under "What the compiler a
 
 The first version generates code for the 68000 and the 6502, on the six machines necro-vm runs with
 them. The language itself names no CPU or machine, so each later CPU is one more backend.
+The PlayStation and the Super Nintendo came next, with `far` pointers for the latter: what they add is in
+[their own design](2026-12-31-ghoul-psx-snes-design.md).
 
 ## Scope
 
@@ -206,6 +208,8 @@ interrupt tick @ $FFFA { frames += 1 }
 | `nes` | `$FFFA` NMI, `$FFFE` IRQ | ROM |
 | `c64` | `$0314` (`CINV`) IRQ and `$0318` (`NMINV`) NMI through the KERNAL; `$FFFE` and `$FFFA` with the KERNAL switched out | RAM |
 | `atari2600`, `apple2` | none: nothing on these machines raises an interrupt | |
+| `psx` | `$80000080`, for every interrupt | RAM, as code: a jump to the handler |
+| `snes` | `$FFEA` NMI, `$FFEE` IRQ | ROM |
 
 - The address can be any constant expression. One that is not a vector on the target, or that has two
   handlers, is an error; the first lists the valid addresses.
@@ -230,6 +234,10 @@ interrupt tick @ $FFFA { frames += 1 }
   the reset vector and the other vectors, those without a handler pointing at an endless loop.
 - In handlers: the saving, restoring and return described above.
 - Multiply, divide and shift routines, when the CPU has no instruction for the operation.
+- On the PlayStation: `$gp`, through the program's header; instructions moved within their line, or a `nop`, for the CPU's
+  delays; and in handlers, a step over an interrupted GTE command.
+- On the Super Nintendo: the change to native mode at the start; `REP` and `SEP` where the width of A changes; and in
+  handlers, 16-bit registers and data bank 0.
 
 The code before `main` runs straight into it, so `main` has nowhere to return to. It must have no `return`
 and finish with a `while true` that has no `break`; anything else is an error.
@@ -254,6 +262,8 @@ The examples show each of these to copy.
 | `c64` | from `$0801`, with a BASIC `SYS` line | after the program, up to `$9FFF` | `$02`-`$8F`, BASIC's own, as the program never returns to it |
 | `atari2600` | `$F000`-`$FFFF` | `$80`-`$FF`, shared with the stack | the same |
 | `apple2` | from `$0803` | from `$6000` | `$00`-`$FF`, as the program never returns to the Monitor |
+| `psx` | from `$80010000` | after the program; the stack comes down from `$801FFFF0` | |
+| `snes` | bank 0, `$8000`-`$FFBF`; `in far` constants from `$018000` | from `$0100`, with the stack from `$1FFF`; `in far` ones in `$7E2000`-`$7FFFFF` | `$00`-`$FF`, the direct page |
 
 - Running out of any region is an error that says by how much and lists the largest users.
 - On the 6502 recursion is an error, as locals have fixed addresses, so the compiler knows the deepest stack `main` and the handlers

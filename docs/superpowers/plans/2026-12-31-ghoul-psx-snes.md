@@ -120,4 +120,17 @@ As Task 9, without running or debugging in the playground and VS Code. The pictu
 
 ## As built
 
-What turned out different is written here as the tasks are done.
+What turned out different:
+
+- **Widths.** What a narrow value leaves above its bits is worked out once for the R3000 and the 65816, in `backend/widths.rs`.
+  On the 65816 a byte's home is two bytes, and the upper one holds something only where a use needs it (`w65816/demand.rs`).
+- **Reads of variables.** The 65816 may read the byte after an 8-bit variable with it, in 16-bit mode. Accesses through pointers and
+  to registers and `@` variables are exact.
+- **Testing whole SNES programs.** Besides MAME, `crates/ghoul/tests/common/snes.rs` has what the sample and the example use of the
+  console (video memory, sprites, DMA, the NMI and the pad) around the 65816, so that they run in `cargo test`. It draws nothing:
+  the picture was checked in MAME.
+- **Random programs** found two mistakes that the chosen ones missed: 128 taken from a byte whose upper half counts, and blocks
+  that only go round one another. The second was also in the 6502's output, as an endless loop that took a few bytes
+  more than it had to.
+- **The pad's pair** is `PAD` and not `JOY1` in the examples, as `JOY1` is a register of the NES and VS Code colours Ghoul the same for
+  every machine.

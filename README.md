@@ -77,7 +77,7 @@ Every CPU of the legacy Python version is now ported (x86 as the 16-bit 8086 onl
 * **The debuggers' machines** (PlayStation, Mega Drive, Neo Geo, Master System and Game Gear): unit tests
   per component, test programs, and an instruction-by-instruction comparison with MAME, and BlastEm
   for the Sega machines (tools/vm/compare.py)
-* **Ghoul**: random programs are compiled for the 68000, the 6502 and the R3000 and compared with an evaluator of the source,
+* **Ghoul**: random programs are compiled for the 68000, the 6502, the 65816 and the R3000 and compared with an evaluator of the source,
   every program of its guide is compiled, and its examples' pictures are pinned. The Mega Drive, Amiga, NES and Atari
   2600 ones were compared with MAME, BlastEm, vAmiga and FS-UAE (`tools/vm/compare.py` takes `.ghoul` files).
 
@@ -101,7 +101,7 @@ necro --targets
 [Ghoul](docs/ghoul.md) is a small structured language that compiles to necroassembler source: typed variables,
 structs, functions, loops, interrupt handlers and direct access to the hardware's registers, with `asm` blocks
 where they are needed. It has no hidden machinery: what the compiler adds by itself is a short list. It builds for the
-Mega Drive, the Amiga, the PlayStation, the NES, the Commodore 64, the Atari 2600 and the Apple II+.
+Mega Drive, the Amiga, the PlayStation, the Super Nintendo, the NES, the Commodore 64, the Atari 2600 and the Apple II+.
 
 ```
 struct Ball { x: i16, y: i16, dx: i16, dy: i16 }
@@ -125,8 +125,8 @@ necro -t nes --asm bricks.s -o bricks.nes examples/ghoul/bricks.nes.ghoul
 ```
 
 [docs/ghoul.md](docs/ghoul.md) is its guide, and [examples/ghoul](examples/ghoul) has a small game for each machine.
-The playground and the VS Code extension build Ghoul too, and debug it by its own lines, with the assembly beside it
-(VS Code only builds it for the Amiga).
+The playground and the VS Code extension build Ghoul too, and debug it by its own lines, with the assembly beside it.
+For the Super Nintendo both only build it, as VS Code does for the Amiga.
 
 ## Python
 
@@ -333,6 +333,11 @@ audio and the pads. [The Master System reference](docs/reference/sms.md) describ
 emulated, the options, every breakpoint, the timings still estimated, and the comparison with MAME
 and BlastEm 1.0 (`tools/vm/compare.py --target sms`), which every program in `tests/vm/sms` passes
 on every model; the YM2413's built-in instruments are not yet checked against the chip's own ROM.
+
+`necro-vm` also has a 65816, without a console around it: it runs the tests of what Ghoul compiles for the Super
+Nintendo. `python3 tools/vm/fetch-65816-tests.py` downloads SingleStepTests' vectors for it into `target/65816-tests`,
+and `cargo test -p necro-vm --release --test w65816_vectors -- --ignored` runs them
+(`W65816_ONLY=a9,ad` runs only those opcodes).
 
 The NES (`nes`), the Atari 2600 (`atari2600`), the Apple II+ (`apple2`) and the PAL Commodore 64
 (`c64`) run on one 6502 core that is exact to the bus cycle, dummy reads and writes included, with

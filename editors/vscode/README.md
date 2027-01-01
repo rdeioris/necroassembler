@@ -50,9 +50,9 @@ in your settings, and set the target:
 ## Ghoul
 
 [Ghoul](https://github.com/rdeioris/necroassembler/blob/master/docs/ghoul.md) is a small structured language for the
-Mega Drive, the Amiga, the PlayStation, the NES, the Commodore 64, the Atari 2600 and the Apple II+. Name the file after its target,
-`game.nes.ghoul` (`genesis`, `amiga`, `psx`, `c64`, `atari2600`, `apple2`), or set `necro.target`: a program without one has a
-warning and isn't checked. Everything above works on it: building, errors as you type, and each line's address, bytes
+Mega Drive, the Amiga, the PlayStation, the Super Nintendo, the NES, the Commodore 64, the Atari 2600 and the
+Apple II+. Name the file after its target, `game.nes.ghoul` (`genesis`, `amiga`, `psx`, `snes`, `c64`, `atari2600`,
+`apple2`), or set `necro.target`: a program without one has a warning and isn't checked. Everything above works on it: building, errors as you type, and each line's address, bytes
 and cycles, which are those of all the instructions it became.
 
 For a program split with `use`, set `necro.mainFile` to the file that has `main`. Otherwise each file is checked as if
@@ -61,7 +61,7 @@ it were a program of its own.
 **necroassembler: Show the Generated Assembly** opens the assembly beside the program. It is read-only, follows the
 program as you type, and tints the instructions of the line the cursor is on.
 
-F5 debugs a Ghoul program by its own lines, on every machine but the Amiga, which can only be built:
+F5 debugs a Ghoul program by its own lines, on every machine but the Amiga and the Super Nintendo, which can only be built for:
 
 * The program stops first at the first line of `main`, after the code that sets the variables.
 * A breakpoint stops where its line starts, at each place the compiler put code for it.

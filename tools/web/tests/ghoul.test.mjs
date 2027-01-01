@@ -43,11 +43,12 @@ const lineOf = (source, text) => source.split("\n").findIndex((l) => l.includes(
 
 test("ghoul: the targets that have it are the ones with a starter, and every starter builds without a warning", () => {
   const targets = necro.targets().filter((t) => t.ghoul).map((t) => t.name).sort();
-  assertEqual(targets, ["amiga", "apple2", "atari2600", "c64", "genesis", "nes", "psx"], "targets");
+  assertEqual(targets, ["amiga", "apple2", "atari2600", "c64", "genesis", "nes", "psx", "snes"], "targets");
   assertEqual(Object.keys(STARTERS).sort(), targets, "starters");
   for (const t of targets) {
     assertEqual(build(t, STARTERS[t]).warnings.map((w) => w.text), [], t);
-    assert(PANELS.assembly.modes.includes(MODE_OF[t]), `${t}: the Assembly panel opens while debugging`);
+    // the Super Nintendo's programs are built, not run
+    if (t !== "snes") assert(PANELS.assembly.modes.includes(MODE_OF[t]), `${t}: the Assembly panel opens while debugging`);
   }
 });
 
@@ -219,6 +220,9 @@ test("ghoul: the editor's colours tell addresses from data, and names of the har
     ["interrupt nmi @ $FFFA { draw(3) }", "directive:interrupt label:nmi op:@ hardware:$FFFA op:{ macro:draw op:( number:3 op:) op:}"],
     ["let c = 'A' + 0b11 /* x */ * 1_000", "directive:let ident:c op:= string:'A' op:+ number:0b11 comment:/* x */ op:* number:1_000"],
     ['cartridge { title: "A \\"B\\"" }', 'directive:cartridge op:{ ident:title op:: string:"A \\"B\\"" op:}'],
+    ["let m: [u8; 4] in far", "directive:let ident:m op:: op:[ keyword:u8 op:; number:4 op:] directive:in directive:far"],
+    ["fn f(p: *far u8) { far = a *far }", "directive:fn label:f op:( ident:p op:: op:* directive:far keyword:u8 op:) op:{ ident:far op:= ident:a op:* ident:far op:}"],
+    ["for e in far {", "directive:for ident:e directive:in ident:far op:{"],
     ["asm { LDA #$10 } x", "directive:asm op:{ mnemonic:LDA op:# number:$10 op:} ident:x"],
   ];
   for (const [line, want] of cases) assertEqual(tokens(l, line), want, line);

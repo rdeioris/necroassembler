@@ -9,11 +9,15 @@
 //! - snake.apple2: the white snake with its inverse O for a head, a star, SCORE 0000 at the bottom;
 //! - lander.amiga: the white ship on a sky from black to blue, over brown land with its pad;
 //! - rings.psx (2027-01-01): gold rings of eight sides, each lighter than the one behind it, over a sky from
-//!   dark blue to purple with stars, the white ship in the middle, 000 and three white squares above.
+//!   dark blue to purple with stars, the white ship in the middle, 000 and three white squares above;
+//! - caves.snes (2027-01-01, in MAME, as necro-vm has only its CPU): the blue ship in a brown cave with lighter
+//!   edges, grey stars on dark blue behind it, 0000 at the top right. What it puts in video memory is pinned.
 
 #[path = "../../necro-vm/tests/common/amiga.rs"]
 mod boot;
 mod common;
+#[path = "common/snes.rs"]
+mod console;
 
 use common::*;
 use necro_vm::amiga::timing::{FRAME_H, FRAME_W, TICKS_PER_FRAME};
@@ -28,8 +32,16 @@ use necro_vm::psx::Psx;
 use necro_vm::{fnv64, Machine, Trace, FNV_START};
 use necroassembler::Output;
 
-const GAMES: [&str; 7] =
-    ["bricks.nes", "hurdles.c64", "lander.amiga", "rings.psx", "rocks.atari2600", "snake.apple2", "stars.genesis"];
+const GAMES: [&str; 8] = [
+    "bricks.nes",
+    "caves.snes",
+    "hurdles.c64",
+    "lander.amiga",
+    "rings.psx",
+    "rocks.atari2600",
+    "snake.apple2",
+    "stars.genesis",
+];
 
 /// Builds an example for the machine its name ends in; none has a warning.
 fn game(name: &str) -> Output {
@@ -256,4 +268,42 @@ fn rings() {
     m.input(0, 8); // Start
     to(&mut m, frame + 4);
     assert_eq!(word(&m, "lives"), 3);
+}
+
+/// Keeping the ship in the middle of the cave gets it far, and letting it fall ends the game.
+#[test]
+fn caves() {
+    let o = game("caves.snes");
+    let at = |name: &str| o.symbols.iter().find(|s| s.0 == name).unwrap().1 as u32;
+    let mut m = console::Snes::new(&o.bytes);
+    m.run(40);
+    let maps = fnv64(FNV_START, &m.board.vram[0x800..0x2000]);
+    assert_eq!((maps, m.board.sprites[2], m.board.reg(0x2100)), (4218741869408066582, 10, 15));
+    // the rows of rock above the way where the ship is going to be
+    let way = |m: &console::Snes, ahead: u32| {
+        let column = (m.word(at("scroll")) as u32 + 56 + ahead) / 8 % 64;
+        let rows = m.bytes(at("cave") + column * 56, 56).chunks(2).position(|t| t[0] == 0);
+        rows.expect("a way through") as i32
+    };
+    for frame in 41..1400 {
+        let middle = (way(&m, 32) * 2 + m.word(at("gap")) as i32) * 4 - 8;
+        let speed = m.word(at("speed")) as i16 as i32;
+        // where it would stop, as it takes some 14 of speed away in a frame
+        let ship = (m.word(at("height")) >> 8) as i32 + speed * speed.abs() / (28 * 256);
+        m.board.pad = if ship > middle || frame < 50 { 0x8000 } else { 0 };
+        m.run(frame);
+    }
+    let score = m.word(at("score"));
+    assert!(score > 320, "{score}");
+    assert_eq!(m.word(at("gap")), 9, "as narrow as it gets");
+    let shown = [1, 2, 3, 4].map(|i| m.board.sprites[i * 4 + 2] as u16);
+    assert!(score - (shown[0] + shown[1] * 10 + shown[2] * 100) <= 1, "{shown:?}");
+    m.board.pad = 0;
+    m.run(1500);
+    let end = m.word(at("score"));
+    m.run(1510);
+    assert!(end < score + 20 && m.word(at("score")) == end, "it has crashed");
+    m.board.pad = 0x1000; // Start
+    m.run(1530);
+    assert_eq!(m.word(at("score")), 0, "a new one, which waits for B");
 }

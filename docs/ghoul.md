@@ -12,6 +12,7 @@ adds by itself is [listed below](#what-the-compiler-adds).
 | `genesis` | Mega Drive / Genesis | 68000 |
 | `amiga` | Amiga 500 | 68000 |
 | `psx` | PlayStation | R3000 (MIPS) |
+| `snes` | Super Nintendo | 65816 |
 | `nes` | NES | 6502 |
 | `c64` | Commodore 64 | 6502 |
 | `atari2600` | Atari 2600 | 6502 |
@@ -74,9 +75,10 @@ necro -t genesis --asm game.s -D LEVELS=3 --symbols game.sym --listing game.lst 
 listing shows both the assembly's line and the program's.
 
 The [playground](https://rdeioris.github.io/necroassembler/) builds, runs and debugs Ghoul for these
-machines: choose Ghoul beside the target. In VS Code, the extension takes the target from the file's name,
-such as `game.nes.ghoul`. It debugs programs by their Ghoul lines on every machine but the Amiga, where it
-only builds them.
+machines: choose Ghoul beside the target. For the Super Nintendo it builds, and shows the errors and the assembly,
+but doesn't run the program. In VS Code, the extension takes the target from the file's name,
+such as `game.nes.ghoul`. It debugs programs by their Ghoul lines on every machine but the Amiga and the Super
+Nintendo, where it only builds them.
 
 A program can be split over files. They share one set of names, and each file is read once:
 
@@ -93,6 +95,7 @@ use "level.ghoul"
 | `i8 i16 i32` | signed ones |
 | `bool` | `true` or `false` |
 | `*T` | a pointer to a `T` |
+| `*far T` | one that reaches every bank of the [Super Nintendo](#super-nintendo) |
 | `addr` | an address, with no type behind it |
 | `[T; N]` | an array of `N` values |
 | a struct's name | a [struct](#structs-arrays-and-pointers) |
@@ -122,7 +125,7 @@ fn start() {
 }
 ```
 
-A pointer or an `addr` takes 16 bits on the 6502 and 32 on the others. Values of several bytes are stored in the
+A pointer or an `addr` takes 16 bits on the 6502 and the 65816, and 32 on the others. Values of several bytes are stored in the
 CPU's own order. `sizeof(T)` and `offsetof(T, field)` are worked out by the compiler.
 
 A statement ends at the end of its line, unless a bracket is open or the line ends in an operator. Comments are
@@ -251,7 +254,7 @@ function may be used above its declaration. One that nothing calls is checked, t
 `main` is where the program starts. It has nowhere to return to, so it has no `return` and ends with a `while true`
 that has no `break`.
 
-On the 6502 locals have fixed addresses, so a function can't call itself, directly or through others.
+On the 6502 and the 65816 locals have fixed addresses, so a function can't call itself, directly or through others.
 
 ## Structs, arrays and pointers
 
@@ -286,7 +289,7 @@ parentheses around it.
 
 Fields stay in the order written. On the 68000, fields wider than a byte start at even addresses, with padding where
 needed. On the R3000 a `u16` starts at a multiple of 2, and a `u32`, a pointer or an `addr` at a multiple of 4. On the
-6502 there is no padding.
+6502 and the 65816 there is no padding.
 
 ## Hardware registers
 
@@ -336,7 +339,7 @@ cartridge { chr_roms: 1 }
 struct Sprite { y: u8, tile: u8, flags: u8, x: u8 }
 
 let sprites: [Sprite; 64] @ $0200       // a whole page, for OAMDMA
-let p: *u8 in zp                        // in zero page (6502 only)
+let p: *u8 in zp                        // in zero page (the 65816's direct page too)
 
 const tiles: [u8; 16] in chr = asm {    // in the NES's tile ROM, which the CPU can't read
     .db $3C, $7E, $FF, $FF, $FF, $FF, $7E, $3C
@@ -345,7 +348,7 @@ const tiles: [u8; 16] in chr = asm {    // in the NES's tile ROM, which the CPU 
 ```
 
 An `@` variable can be hardware, so each access to it is made whole. Without `@`, a 16-bit variable on the 6502 may
-be changed a byte at a time.
+be changed a byte at a time, and the 65816 may read the byte after an 8-bit one along with it.
 
 `in` with a register pins a local, a parameter or a result there. This is how hand-written code and Ghoul call each
 other:
@@ -390,16 +393,19 @@ the program's names directly:
 
 - A constant number is its value, so it takes `#`.
 - A top-level variable, constant data, a function or a handler is its address.
-- A local is a memory address on the 6502 and a register on the others: `addq.w #1,speed` works, and so does
+- A local is a memory address on the 6502 and the 65816, and a register on the others: `addq.w #1,speed` works, and so does
   `addiu speed,speed,1`.
 
-A block follows the rule of a function call. It may change A, X, Y and the flags on the 6502, and `d0`, `d1`, `a0`,
+A block follows the rule of a function call. It may change A, X, Y and the flags on the 6502 and the 65816, and `d0`, `d1`, `a0`,
 `a1` and the flags on the 68000. On the R3000 those are `$v0`, `$v1`, `$a0` to `$a3`, `$t0` to `$t9`, `$at`, `$ra`, `HI`
 and `LO`. It must leave the other registers as they were: saving them is up to it, and a
 write to one that the compiler recognises, with no save, is an error.
 
 Labels are local, with a colon (`.loop:`). Registers and mnemonics win over the program's names, so a variable called
 `x` can't be used in a 6502 block, nor one called `b` in a PlayStation one.
+
+On the 65816 a block starts with A, X and Y 16 bits wide, and has to end that way. It can change the widths with `REP`
+and `SEP`, and the assembler follows them.
 
 On the R3000 the program minds its own delay slots inside a block: the compiler keeps its code away from the block's
 first and last instructions, but a block can't end in a branch or a jump.
@@ -440,13 +446,13 @@ On the cartridge machines the vectors are in ROM, and the compiler writes the ha
 and the Amiga they are in RAM, and the program stores it when it is ready, with `*CINV = raster`: a handler's
 name is its address. On the PlayStation what goes there is code: [a jump to the handler](#playstation). [Each machine](#the-machines) lists its vectors. Any other address is an error that lists them.
 
-On the 6502, a function can't be used both by a handler and by the code it interrupts, as its locals have fixed
-addresses. That is an error that names both. On the other CPUs it is allowed.
+On the 6502 and the 65816, a function can't be used both by a handler and by the code it interrupts, as its locals have
+fixed addresses. That is an error that names both. On the other CPUs it is allowed.
 
 ### Values that change in several steps
 
 A handler can come between any two instructions. A `u16` on the 6502 takes two writes, so a handler can see it with
-one byte new and the other old. The same goes for two variables that only make sense together, on any CPU. The
+one byte new and the other old. So does a `u32` on the 65816. The same goes for two variables that only make sense together, on any CPU. The
 compiler can't tell which code is safe, so it says nothing.
 
 There are two ways around it. One is to keep interrupts out for a moment:
@@ -521,6 +527,13 @@ On the 6502:
 - Pointers are the slowest way to reach a variable. Pass a small number instead where you can.
 - The CPU has no multiplication or division. By a power of two they become shifts; otherwise a routine runs.
 
+On the 65816:
+
+- `u16` and `i16` are the cheapest. A `u8` costs the same to read from a variable, but work that needs exactly one byte, such
+  as storing it or reaching a register, takes a change of A's width, 3 cycles each way. Keep such work together.
+- `[T; N]` with an index, and a field through a near pointer, take one instruction. Through a far pointer they take two.
+- It has no multiplication or division either.
+
 On the R3000:
 
 - `u32` and `i32` are the cheapest. Narrower values need an instruction more where they may have grown past their width.
@@ -532,12 +545,13 @@ The listing shows what each line became. The playground and VS Code show its cyc
 
 ## What the compiler adds
 
-- Before `main`: it sets the stack, turns off the 6502's decimal mode, clears the top-level variables and stores their
+- Before `main`: it sets the stack, turns off the 6502's decimal mode, takes the 65816 out of its 6502 mode, clears the top-level variables and stores their
   initial values. In ROM it also writes the reset vector and the others. Those without a handler point at an endless
   loop.
 - In handlers: saving, restoring and returning, as described above.
 - On the PlayStation: `$gp`, through the program's header; an instruction moved within its line, or a `nop`, where the
   CPU needs one after a load, a branch or a product; and in handlers, a step over an interrupted GTE command.
+- On the Super Nintendo: `REP` and `SEP`, where the width of A changes; and in handlers, 16-bit registers and data bank 0.
 - Routines to multiply, divide and shift, where the CPU has no instruction for it and the program needs one.
 
 That is all. Everything else a machine needs is written in the program, usually at the top of `main`.
@@ -725,6 +739,131 @@ fn main() {
 - **The GTE** is used in `asm`, and is turned on with bit 30 of the status register: `li $t0,0x40000401`. An interrupt
   that arrives at a GTE command returns past it, as the command has already run.
 - **BIOS calls** work in `asm`. They expect 16 bytes free on the stack for their first four arguments.
+
+### Super Nintendo
+
+| | |
+|---|---|
+| Program and constants | bank 0, `$8000` to `$FFBF` |
+| `in far` constants | the banks after it, from `$018000`, with each in one bank: 32 KB at most |
+| Variables | the direct page, `$00` to `$FF`, then `$0100` up; the stack comes down from `$1FFF` |
+| `in far` variables | `$7E2000` to `$7FFFFF`, with each in one bank: 64 KB at most |
+| Vectors, in ROM | `$FFEA` NMI, the vertical blank, and `$FFEE` IRQ |
+
+The cartridge is a LoROM one. `cartridge` takes `title`, `region`, `version` and `sram`.
+
+The CPU has 24-bit addresses, in banks of 64 KB. A pointer has 16 bits and reaches bank 0, where the program, its
+variables and the registers are. What doesn't fit there is declared `in far`, and a `*far T` points to it:
+
+```ghoul snes
+const level: [u8; 30000] in far = asm { .fill 30000 }   // or .incbin
+let map: [u16; 2048] in far
+
+fn tile(at: u16) -> u8 { return level[at] }             // no pointer needed
+fn first(from: *far u8) -> u8 { return *from }
+
+fn start() {
+    let a = first(&level[100])
+    let b = first(&map[0] as *far u8)
+    let near: *u8 = &level[0]           // error: expected *u8, found *far u8: it has no room for the bank, which 'as u32' gives with the rest
+}
+```
+
+- `as` turns a near pointer into a far one, and not back.
+- A far pointer takes 4 bytes, of which the CPU uses 3. `as u32` gives its 24-bit address, which DMA takes in two parts.
+- An index or a step never changes the bank, as nothing is in two.
+- `@` with an address past `$FFFF` makes a variable far: `let map: [u16; 2048] @ $7F0000`. Battery memory is a pointer, as the
+  start would clear a variable: `const SAVE: *far u8 = $700000`.
+
+The registers are all `u8`, a name for each half. A pair is declared again as `*u16`. This program shows a sprite and
+moves it with the pad:
+
+```ghoul snes
+cartridge { title: "MOVING SPRITE" }
+
+const PPU: *u8 = $2101
+const VMADD: *u16 = $2116               // VMADDL and VMADDH as one
+const A1T0: *u16 = $4302
+const DAS0: *u16 = $4305
+const PAD: *u16 = $4218                 // JOY1L and JOY1H
+
+struct Sprite { x: u8, y: u8, tile: u8, flags: u8 }
+
+const colours: [u16; 4] = [0, 0x7FFF, 0x001F, 0x03E0]
+const tiles: [u8; 32] in far = asm {    // in a bank after the first
+    .db $3C,$00,$7E,$00,$DB,$24,$DB,$24,$FF,$00,$FF,$00,$FF,$00,$DB,$00
+    .fill 16
+}
+
+let ghost: Sprite = Sprite { x: 120, y: 100, tile: 0, flags: 0x30 }
+let frames: u16
+
+interrupt vblank @ $FFEA {
+    let ignored = *RDNMI                // acknowledges it
+    frames += 1
+}
+
+fn upload(from: *far u8, to: u16, len: u16) {
+    *VMADD = to
+    *DMAP0 = 1                          // two registers in turn
+    *BBAD0 = 0x18                       // VMDATAL and VMDATAH
+    *A1T0 = from as u32 as u16
+    *A1B0 = (from as u32 >> 16) as u8   // the bank
+    *DAS0 = len
+    *MDMAEN = 1
+}
+
+fn main() {
+    *INIDISP = 0x80                     // the screen off
+    *NMITIMEN = 0
+    for i in 0..0x33 {                  // the PPU's registers start with anything in them
+        PPU[i] = 0
+        PPU[i] = 0
+    }
+    *OAMADDL = 0
+    *OAMADDH = 0
+    for i in 0..128 {                   // every sprite below the screen
+        *OAMDATA = 0
+        *OAMDATA = 224
+        *OAMDATA = 0
+        *OAMDATA = 0
+    }
+    for i in 0..32 { *OAMDATA = 0 }
+    *VMAIN = 0x80
+    *CGADD = 128
+    for c in colours {
+        *CGDATA = *c as u8
+        *CGDATA = (*c >> 8) as u8
+    }
+    upload(&tiles[0], 0, 32)
+    *TM = 0x10                          // sprites only
+    *NMITIMEN = 0x81                    // an NMI each vblank, and the pads read
+    *INIDISP = 0x0F
+    while true {
+        let now = frames
+        while frames == now {}
+        *OAMADDL = 0
+        *OAMADDH = 0
+        *OAMDATA = ghost.x
+        *OAMDATA = ghost.y
+        *OAMDATA = ghost.tile
+        *OAMDATA = ghost.flags
+        while *HVBJOY & 1 != 0 {}       // the pads are being read
+        let pad = *PAD
+        if pad & 0x0100 != 0 { ghost.x += 1 }
+        if pad & 0x0200 != 0 { ghost.x -= 1 }
+    }
+}
+```
+
+- **Registers.** The first value passed that takes up to 16 bits is in A and the second in X. The others go in the function's
+  locals. The result is in A, with the high half of a 32-bit one in X. A `u8` is extended to 16 bits.
+- **Widths.** A, X and Y are 16 bits wide at every call, return and `asm` block.
+- **The data bank** and the direct page register are 0. A block that changes the bank puts it back, and never touches the
+  other, as handlers rely on it.
+- **The console's own multiplication and division** registers are the program's. The compiler uses routines, as a
+  handler could come between the steps.
+- **The sound CPU** runs programs of its own, which Ghoul doesn't compile.
 
 ### NES
 

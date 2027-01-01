@@ -305,7 +305,9 @@ function tokenizeGhoul(line, lang, state) {
     else if ((m = /^[A-Za-z_]\w*/.exec(rest))) {
       const word = m[0], before = /(\w+)\s+$/.exec(line.slice(0, i))?.[1];
       if (word === "asm") asm = 0;
-      if (lang.keywords.has(word)) push("directive", word);
+      // `far` is a word of the language only in a type or a place, and a name elsewhere
+      const far = word === "far" && (before === "in" ? /^far\b(?!\s*[.{[])/ : line[i - 1] === "*" ? /^far\s+(?!as\b)[\w*[]/ : /^$/).test(rest);
+      if (lang.keywords.has(word) || far) push("directive", word);
       else if (lang.types.has(word)) push("keyword", word);
       else if (["fn", "interrupt", "struct"].includes(before)) push("label", word);
       else if (lang.asm?.symbols.has(word)) push("hardware", word);

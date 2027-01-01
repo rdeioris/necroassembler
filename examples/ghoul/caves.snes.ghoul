@@ -1,0 +1,298 @@
+// Caves: fly the ship through a cave that gets narrower.
+// B starts the game and lifts the ship, and letting go lets it fall. The score is how far it gets,
+// and Start begins again. The cave is a background layer 64 tiles wide that goes round: while the
+// ship moves on, the columns that left the screen get new rock. All of the cave is in the second part
+// of the memory, where only far pointers reach, and DMA takes a column of it to the video memory each
+// time.
+//
+//   necro -t snes -o caves.sfc examples/ghoul/caves.snes.ghoul
+
+cartridge { title: "CAVES" }
+
+// Pairs of registers that take 16 bits at once.
+const VMADD: *u16 = $2116
+const A1T0: *u16 = $4302
+const DAS0: *u16 = $4305
+const PAD: *u16 = $4218                 // JOY1L and JOY1H
+
+const B: u16 = 0x8000                   // the pad's buttons
+const START: u16 = 0x1000
+
+const ROWS: u16 = 28                    // of tiles on the screen
+const COLUMNS: u16 = 64                 // of the cave, twice what is on the screen
+const SHIP_X: u16 = 56
+
+// Where things are in the video memory, which counts in words.
+const SPRITE_TILES: u16 = 0
+const STARS_MAP: u16 = 0x0400
+const CAVE_MAP: u16 = 0x0800
+const TILES: u16 = 0x1000
+
+// The pictures, in the next bank. A tile has 16 colours: two bits of each pixel, eight rows of
+// them, and then the other two bits, which are 0 in all of these.
+const digits: [u8; 320] in far = asm {
+    .db $FC,$00,$CC,$00,$CC,$00,$CC,$00,$CC,$00,$CC,$00,$FC,$00,$00,$00
+    .fill 16
+    .db $30,$00,$F0,$00,$F0,$00,$30,$00,$30,$00,$30,$00,$FC,$00,$00,$00
+    .fill 16
+    .db $FC,$00,$0C,$00,$0C,$00,$FC,$00,$C0,$00,$C0,$00,$FC,$00,$00,$00
+    .fill 16
+    .db $FC,$00,$0C,$00,$0C,$00,$3C,$00,$0C,$00,$0C,$00,$FC,$00,$00,$00
+    .fill 16
+    .db $CC,$00,$CC,$00,$CC,$00,$FC,$00,$0C,$00,$0C,$00,$0C,$00,$00,$00
+    .fill 16
+    .db $FC,$00,$C0,$00,$C0,$00,$FC,$00,$0C,$00,$0C,$00,$FC,$00,$00,$00
+    .fill 16
+    .db $FC,$00,$C0,$00,$C0,$00,$FC,$00,$CC,$00,$CC,$00,$FC,$00,$00,$00
+    .fill 16
+    .db $FC,$00,$0C,$00,$0C,$00,$30,$00,$30,$00,$30,$00,$30,$00,$00,$00
+    .fill 16
+    .db $FC,$00,$CC,$00,$CC,$00,$FC,$00,$CC,$00,$CC,$00,$FC,$00,$00,$00
+    .fill 16
+    .db $FC,$00,$CC,$00,$CC,$00,$FC,$00,$0C,$00,$0C,$00,$FC,$00,$00,$00
+    .fill 16
+}
+const ship_top: [u8; 64] in far = asm {
+    .db $00,$00,$00,$00,$F0,$00,$90,$60,$48,$30,$47,$38,$20,$1F,$E0,$DF
+    .fill 16
+    .db $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$80,$00,$70,$80,$30,$F8
+    .fill 16
+}
+const ship_bottom: [u8; 64] in far = asm {
+    .db $E0,$DF,$3E,$01,$08,$07,$11,$0E,$22,$1C,$3C,$00,$00,$00,$00,$00
+    .fill 16
+    .db $18,$FC,$03,$FC,$1C,$E0,$E0,$00,$00,$00,$00,$00,$00,$00,$00,$00
+    .fill 16
+}
+const cave_tiles: [u8; 192] in far = asm {
+    .db $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00  ; 0: nothing
+    .fill 16
+    .db $90,$6F,$02,$FD,$20,$DF,$01,$FE,$80,$7F,$08,$F7,$00,$FF,$42,$BD  ; 1 and 2: rock
+    .fill 16
+    .db $04,$FB,$40,$BF,$00,$FF,$11,$EE,$00,$FF,$84,$7B,$20,$DF,$00,$FF
+    .fill 16
+    .db $08,$F7,$00,$FF,$40,$BF,$02,$FD,$81,$FF,$C3,$FF,$7E,$7E,$18,$18  ; 3: the end of the ceiling
+    .fill 16
+    .db $18,$18,$7E,$7E,$C3,$FF,$81,$FF,$00,$FF,$20,$DF,$02,$FD,$80,$7F  ; 4: the end of the floor
+    .fill 16
+    .db $00,$00,$00,$00,$08,$00,$00,$00,$00,$00,$00,$00,$00,$40,$00,$00  ; 5: a star
+    .fill 16
+}
+
+// Red, green and blue have 5 bits each, from the lowest.
+const colours: [u16; 32] = [
+    0x1400, 0x1932, 0x0CAA, 0x2A3A, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,      // the cave
+    0, 0x4A52, 0x318C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,               // the stars
+]
+const sprite_colours: [u16; 32] = [
+    0, 0x7FFF, 0x7E88, 0x02DF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,          // the ship
+    0, 0x001F, 0x023F, 0x03FF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,          // and after a crash
+]
+
+struct Sprite { x: u8, y: u8, tile: u8, flags: u8 }
+
+let sprites: [Sprite; 128]
+let more: [u8; 32]                      // the size of each sprite, and bit 8 of its x
+let cave: [[u16; 28]; 64] in far        // a column after the other
+
+let frames: u16
+let scroll: u16                         // how far the ship is, in pixels
+let fresh: u16 = COLUMNS                // the column that changed; COLUMNS for none
+let top: u16                            // rows of rock above the way through
+let gap: u16                            // rows of the way
+let height: u16                         // the ship's place from the top, in 1/256 of a pixel
+let speed: i16
+let score: u16
+let seed: u16 = 1
+
+interrupt vblank @ $FFEA {
+    let ignored = *RDNMI                // acknowledges it
+    *OAMADDL = 0
+    *OAMADDH = 0
+    *DMAP0 = 0                          // the sprites: one register, over and over
+    *BBAD0 = 0x04                       // OAMDATA
+    *A1T0 = &sprites[0] as u16
+    *A1B0 = 0
+    *DAS0 = 544                         // `more` comes right after them
+    *MDMAEN = 1
+    if fresh < COLUMNS {
+        let from = &cave[fresh][0] as u32
+        *VMAIN = 0x81                   // down a column
+        *VMADD = CAVE_MAP + ((fresh & 32) << 5) + (fresh & 31)
+        *DMAP0 = 1                      // two registers in turn
+        *BBAD0 = 0x18                   // VMDATAL and VMDATAH
+        *A1T0 = from as u16
+        *A1B0 = (from >> 16) as u8
+        *DAS0 = ROWS * 2
+        *MDMAEN = 1
+        fresh = COLUMNS
+    }
+    *BG1HOFS = scroll as u8
+    *BG1HOFS = (scroll >> 8) as u8
+    *BG2HOFS = (scroll >> 2) as u8      // the stars are further away
+    *BG2HOFS = (scroll >> 10) as u8
+    frames += 1
+}
+
+fn wait() {
+    let now = frames
+    while frames == now {}
+}
+
+// The pad's buttons, once the console has finished reading them.
+fn buttons() -> u16 {
+    while *HVBJOY & 1 != 0 {}
+    return *PAD
+}
+
+fn random() -> u16 {
+    seed = seed * 25173 + 13849
+    return seed >> 8                    // the low bits repeat too soon
+}
+
+// Copies to the video memory, while the screen is off.
+fn upload(from: *far u8, to: u16, len: u16) {
+    *VMAIN = 0x80
+    *VMADD = to
+    *DMAP0 = 1
+    *BBAD0 = 0x18
+    *A1T0 = from as u32 as u16
+    *A1B0 = (from as u32 >> 16) as u8
+    *DAS0 = len
+    *MDMAEN = 1
+}
+
+fn set_colours(from: *u16, first: u8) {
+    *CGADD = first
+    for i in 0..32 {
+        *CGDATA = from[i] as u8
+        *CGDATA = (from[i] >> 8) as u8
+    }
+}
+
+fn start_screen() {
+    *INIDISP = 0x80                     // the screen off
+    *NMITIMEN = 0
+    let ppu: *u8 = $2101
+    for i in 0..0x33 {                  // the PPU's registers start with anything in them
+        ppu[i] = 0
+        ppu[i] = 0
+    }
+    upload(&digits[0], SPRITE_TILES, 320)
+    upload(&ship_top[0], SPRITE_TILES + 10 * 16, 64)
+    upload(&ship_bottom[0], SPRITE_TILES + 26 * 16, 64)
+    upload(&cave_tiles[0], TILES, 192)
+    set_colours(&colours[0], 0)
+    set_colours(&sprite_colours[0], 128)
+    *VMAIN = 0x80
+    *VMADD = STARS_MAP
+    let data: *u16 = $2118              // VMDATAL and VMDATAH
+    for i in 0..1024 { *data = if_star() }
+    *BGMODE = 1
+    *BG1SC = (CAVE_MAP >> 8) as u8 | 1  // 64 by 32 tiles
+    *BG2SC = (STARS_MAP >> 8) as u8
+    *BG12NBA = 0x11                     // the tiles of both are at TILES
+    for s in sprites { s->y = 224 }     // below the screen
+    more[0] = 2                         // the first is the ship, of 16 by 16 pixels
+    *TM = 0x13                          // both layers and the sprites
+}
+
+// A star for one in sixteen places, with the second of the background's palettes.
+fn if_star() -> u16 {
+    if random() & 15 == 0 { return 5 | 1 << 10 }
+    return 0
+}
+
+// Makes the next column of the cave.
+fn dig(column: u16) {
+    let turn = random() & 3
+    if turn == 0 && top > 1 { top -= 1 }
+    if turn == 1 && top + gap < ROWS - 1 { top += 1 }
+    for row in 0..ROWS {
+        let tile: u16 = 0
+        if row < top || row >= top + gap { tile = 1 + (random() & 1) }
+        if row == top - 1 { tile = 3 }
+        if row == top + gap { tile = 4 }
+        cave[column][row] = tile
+    }
+}
+
+// True if there is rock at a place on the screen.
+fn is_rock(x: u16, y: u16) -> bool {
+    return cave[((scroll + x) >> 3) & (COLUMNS - 1)][y >> 3] != 0
+}
+
+fn is_hit() -> bool {
+    let y = height >> 8
+    return is_rock(SHIP_X + 2, y + 3) || is_rock(SHIP_X + 2, y + 12) || is_rock(SHIP_X + 14, y + 8)
+}
+
+fn show() {
+    sprites[0] = Sprite { x: SHIP_X as u8, y: (height >> 8) as u8, tile: 10, flags: 0x30 }
+    let rest = score
+    for i in 1..5 {
+        sprites[i] = Sprite { x: 244 - i * 8, y: 8, tile: (rest % 10) as u8, flags: 0x30 }
+        rest /= 10
+    }
+}
+
+fn new_game() {
+    *NMITIMEN = 0
+    *INIDISP = 0x80
+    scroll = 0
+    score = 0
+    speed = 0
+    height = 90 << 8
+    top = 4
+    gap = 19
+    for c in 0..COLUMNS {
+        dig(c)
+        let from = &cave[c][0]
+        *VMAIN = 0x81
+        *VMADD = CAVE_MAP + ((c & 32) << 5) + (c & 31)
+        *DMAP0 = 1
+        *BBAD0 = 0x18
+        *A1T0 = from as u32 as u16
+        *A1B0 = (from as u32 >> 16) as u8
+        *DAS0 = ROWS * 2
+        *MDMAEN = 1
+    }
+    show()
+    *NMITIMEN = 0x81                    // an NMI each vertical blank, and the pads read
+    wait()
+    *INIDISP = 0x0F
+}
+
+fn fly() {
+    let lift: i16 = 12
+    if buttons() & B != 0 { lift = -16 }
+    speed += lift
+    if speed > 512 { speed = 512 }
+    if speed < -512 { speed = -512 }
+    height += speed as u16
+    scroll += 2
+    if scroll & 7 == 0 {                // a column has left the screen
+        let column = ((scroll >> 3) - 2) & (COLUMNS - 1)
+        dig(column)
+        fresh = column
+        score += 1
+        if score & 31 == 0 && gap > 9 { gap -= 1 }
+    }
+}
+
+fn main() {
+    start_screen()
+    while true {
+        new_game()
+        while buttons() & B == 0 { wait() }
+        while !is_hit() {
+            wait()
+            fly()
+            show()
+        }
+        while buttons() & START == 0 {
+            wait()
+            sprites[0].flags = 0x30 | ((frames >> 2) as u8 & 1) << 1
+        }
+    }
+}

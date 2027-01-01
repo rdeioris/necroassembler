@@ -123,6 +123,8 @@ test("vscode: Ghoul's errors are at their lines, those of an asm block and of a 
   assert(sms.problems[0].message.includes("sms"), sms.problems[0].message);
   const psx = core.assemble("fn main() {\n    asm {\n        li $s0,1\n    }\n    while true {}\n}\n", "psx", main);
   assertEqual([psx.ok, psx.problems[0].line], [false, 3]);
+  const snes = core.assemble("let map: [u8; 4] in far\nfn main() {\n    let p: *u8 = &map[0]\n    while true {}\n}\n", "snes", main);
+  assertEqual([snes.ok, snes.problems[0].line], [false, 3]);
 });
 
 test("vscode: necro.defines are a Ghoul program's constants", () => {
