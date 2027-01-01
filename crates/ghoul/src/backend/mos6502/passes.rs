@@ -2,8 +2,9 @@
 //! needed. It drops no read that the program asks for, and no write to anything but homes.
 
 use super::ins::*;
+use crate::backend::accumulator::live::*;
 use crate::opt::Set;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 /// A value that something is known to hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -34,7 +35,7 @@ fn known(ins: &Ins) -> Option<Src> {
     match ins.arg {
         _ if ins.keep => None,
         Arg::Imm(n) => Some(Src::Imm(n)),
-        _ => ins.byte().map(|(h, b)| Src::Byte(h, b)),
+        _ => ins.unit().map(|(h, b)| Src::Byte(h, b)),
     }
 }
 
@@ -86,7 +87,7 @@ impl State {
 
     /// Takes in what an instruction does.
     fn after(&mut self, ins: &Ins, func: usize) {
-        if let Some(b) = ins.byte().filter(|_| ins.writes_byte()) {
+        if let Some(b) = ins.unit().filter(|_| ins.writes_unit()) {
             self.numbers.remove(&b);
         }
         match &ins.word {
@@ -96,7 +97,7 @@ impl State {
                 self.flags = loaded;
             }
             Word::Store(r) => {
-                let Some((h, b)) = ins.byte() else { return };
+                let Some((h, b)) = ins.unit() else { return };
                 let told = meets(&self.flags, self.reg(*r));
                 let src = Src::Byte(h, b);
                 if let Some(n) = self.number(*r) {
@@ -147,7 +148,7 @@ impl State {
                     let made = vec![self.fresh(ins)];
                     self.regs[0] = made.clone();
                     self.flags = made;
-                } else if let Some((h, b)) = ins.byte() {
+                } else if let Some((h, b)) = ins.unit() {
                     let src = Src::Byte(h, b);
                     self.forget(|x| *x == src);
                     self.flags = vec![src];
@@ -188,7 +189,7 @@ struct Same {
 }
 
 fn look(s: &State, ins: &mut Ins) -> Same {
-    if let Some(n) = ins.byte().filter(|_| !ins.writes_byte()).and_then(|b| s.numbers.get(&b)) {
+    if let Some(n) = ins.unit().filter(|_| !ins.writes_unit()).and_then(|b| s.numbers.get(&b)) {
         ins.arg = Arg::num(*n);
     }
     match ins.word {
@@ -219,7 +220,7 @@ fn look(s: &State, ins: &mut Ins) -> Same {
             Same { value, flags }
         }
         Word::Store(r) => {
-            let value = ins.byte().is_some_and(|(h, b)| s.reg(r).contains(&Src::Byte(h, b)));
+            let value = ins.unit().is_some_and(|(h, b)| s.reg(r).contains(&Src::Byte(h, b)));
             Same { value, flags: true }
         }
         Word::Move(from, to) => Same { value: meets(s.reg(from), s.reg(to)), flags: meets(&s.flags, s.reg(from)) },
@@ -275,126 +276,10 @@ fn forward(code: &mut Code) -> Vec<Vec<Same>> {
 
 // --- what is needed --------------------------------------------------------------------------------
 
-/// Numbers for the bytes of homes, after those of the registers and flags.
-pub struct Bytes(HashMap<(Home, u32), usize>, Vec<(Home, u32)>);
-
-pub const FIRST: usize = 6;
-
-impl Bytes {
-    pub fn of(code: &Code) -> Bytes {
-        let mut b = Bytes(HashMap::new(), Vec::new());
-        for ins in code.blocks.iter().flat_map(|b| &b.ins) {
-            ins.byte().into_iter().for_each(|x| b.add(x));
-            ins.pointer().into_iter().for_each(|h| (0..2).for_each(|n| b.add((h, n))));
-            if let Word::Call(c) = &ins.word {
-                c.reads.iter().chain(&c.writes).for_each(|(h, len)| (0..*len).for_each(|n| b.add((*h, n))));
-            }
-        }
-        (0..code.result).for_each(|n| b.add((Home::Result(code.func), n)));
-        b
-    }
-
-    fn add(&mut self, x: (Home, u32)) {
-        if !self.0.contains_key(&x) {
-            self.0.insert(x, FIRST + self.1.len());
-            self.1.push(x);
-        }
-    }
-
-    pub fn len(&self) -> usize {
-        FIRST + self.1.len()
-    }
-
-    pub fn number(&self, x: (Home, u32)) -> usize {
-        self.0[&x]
-    }
-
-    pub fn home(&self, n: usize) -> Home {
-        self.1[n - FIRST].0
-    }
-}
-
-pub fn flags_of(live: &Set) -> u8 {
-    (0..FIRST).filter(|i| live.has(*i)).fold(0, |m, i| m | 1 << i)
-}
-
-/// Goes back over an instruction.
-pub fn step_back(live: &mut Set, ins: &Ins, bytes: &Bytes) {
-    let (reads, writes) = (ins.reads(), ins.writes());
-    (0..FIRST).filter(|i| writes >> i & 1 != 0).for_each(|i| live.remove(i));
-    if let Word::Call(c) = &ins.word {
-        for (h, len) in &c.writes {
-            (0..*len).for_each(|n| live.remove(bytes.number((*h, n))));
-        }
-        for (h, len) in &c.reads {
-            (0..*len).for_each(|n| live.add(bytes.number((*h, n))));
-        }
-    }
-    if let Some(x) = ins.byte() {
-        if ins.writes_byte() {
-            live.remove(bytes.number(x));
-        }
-        if ins.reads_byte() {
-            live.add(bytes.number(x));
-        }
-    }
-    if let Some(h) = ins.pointer() {
-        (0..2).for_each(|n| live.add(bytes.number((h, n))));
-    }
-    (0..FIRST).filter(|i| reads >> i & 1 != 0).for_each(|i| live.add(i));
-}
-
-/// Adds what the end of a block needs.
-pub fn end_needs(live: &mut Set, code: &Code, end: &End, bytes: &Bytes) {
-    match end {
-        End::Jump(_) => {}
-        End::Branch { cc, .. } => (0..FIRST).filter(|i| cc.reads() >> i & 1 != 0).for_each(|i| live.add(i)),
-        End::Return => {
-            (0..3).filter(|i| code.gives >> i & 1 != 0).for_each(|i| live.add(i));
-            (0..code.result).for_each(|n| live.add(bytes.number((Home::Result(code.func), n))));
-        }
-    }
-}
-
-/// What is needed where each block starts, with the instructions that `same` shows to be unneeded gone:
-/// without one that gives what is there already, that has to come from before it.
-fn needed(code: &Code, bytes: &Bytes, same: Option<&[Vec<Same>]>) -> Vec<Set> {
-    let mut before = vec![Set::new(bytes.len()); code.blocks.len()];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for i in (0..code.blocks.len()).rev() {
-            let mut live = after(code, i, &before, bytes);
-            for (n, ins) in code.blocks[i].ins.iter().enumerate().rev() {
-                if !same.is_some_and(|s| unneeded(ins, s[i][n], &live, bytes)) {
-                    step_back(&mut live, ins, bytes);
-                }
-            }
-            changed |= before[i].join(&live);
-        }
-    }
-    before
-}
-
-/// What is needed where each block starts, of the code as it is.
-pub fn needed_before(code: &Code, bytes: &Bytes) -> Vec<Set> {
-    needed(code, bytes, None)
-}
-
-/// What is needed after the last instruction of a block.
-pub fn after(code: &Code, block: usize, before: &[Set], bytes: &Bytes) -> Set {
-    let mut live = Set::new(bytes.len());
-    for next in code.blocks[block].end.next() {
-        live.join(&before[next]);
-    }
-    end_needs(&mut live, code, &code.blocks[block].end, bytes);
-    live
-}
-
-fn unneeded(ins: &Ins, same: Same, live: &Set, bytes: &Bytes) -> bool {
+fn unneeded(ins: &Ins, same: Same, live: &Set, bytes: &Units) -> bool {
     let dead = |mask: u8| flags_of(live) & mask == 0;
     let flags = dead(NZ) || same.flags;
-    let own = ins.byte();
+    let own = ins.unit();
     let byte = |x| !live.has(bytes.number(x));
     match &ins.word {
         _ if ins.keep => false,
@@ -415,8 +300,14 @@ fn unneeded(ins: &Ins, same: Same, live: &Set, bytes: &Bytes) -> bool {
 
 /// Drops what nothing needs, and joins instructions that one can do. True if it did anything.
 fn backward(code: &mut Code, same: Vec<Vec<Same>>) -> bool {
-    let bytes = Bytes::of(code);
-    let before = needed(code, &bytes, Some(&same));
+    let bytes = Units::of(code);
+    // without an instruction that gives what is there already, that has to come from before it
+    let before = needed(code, &bytes, |live, b, n| {
+        let ins = &code.blocks[b].ins[n];
+        if !unneeded(ins, same[b][n], live, &bytes) {
+            step_back(live, ins, &bytes);
+        }
+    });
     let mut changed = false;
     for i in 0..code.blocks.len() {
         let mut live = after(code, i, &before, &bytes);
@@ -492,76 +383,6 @@ fn join(list: &mut Vec<(Ins, u8)>, end: &mut End) -> bool {
             *cc = if *cc == Cc::Eq { Cc::Pl } else { Cc::Mi };
             list.pop();
             changed = true;
-        }
-    }
-    changed
-}
-
-/// Leads jumps past empty blocks, joins blocks that follow each other, and drops those out of reach.
-fn blocks(code: &mut Code) -> bool {
-    let n = code.blocks.len();
-    let mut changed = false;
-    let target = |code: &Code, mut b: usize| {
-        for _ in 0..n {
-            match (&code.blocks[b].end, code.blocks[b].ins.is_empty()) {
-                (End::Jump(to), true) if *to != b => b = *to,
-                _ => break,
-            }
-        }
-        b
-    };
-    for i in 0..n {
-        let mut end = code.blocks[i].end;
-        match &mut end {
-            End::Jump(to) => *to = target(code, *to),
-            End::Branch { yes, no, .. } => {
-                (*yes, *no) = (target(code, *yes), target(code, *no));
-                if yes == no {
-                    end = End::Jump(*yes);
-                }
-            }
-            End::Return => {}
-        }
-        changed |= end != code.blocks[i].end;
-        code.blocks[i].end = end;
-    }
-    let mut ways = vec![0; n];
-    let mut todo = vec![0];
-    ways[0] = 1;
-    while let Some(b) = todo.pop() {
-        for next in code.blocks[b].end.next() {
-            ways[next] += 1;
-            if ways[next] == 1 {
-                todo.push(next);
-            }
-        }
-    }
-    for i in 0..n {
-        while let End::Jump(next) = code.blocks[i].end {
-            if ways[i] == 0 || ways[next] != 1 || next == i || next == 0 {
-                break;
-            }
-            let ins = std::mem::take(&mut code.blocks[next].ins);
-            code.blocks[i].ins.extend(ins);
-            (code.blocks[i].end, code.blocks[i].end_span) = (code.blocks[next].end, code.blocks[next].end_span);
-            ways[next] = 0;
-            changed = true;
-        }
-    }
-    if ways.contains(&0) {
-        changed = true;
-        let mut number = vec![usize::MAX; n];
-        for (count, i) in (0..n).filter(|i| ways[*i] > 0).enumerate() {
-            number[i] = count;
-        }
-        let mut w = ways.iter();
-        code.blocks.retain(|_| *w.next().unwrap() > 0);
-        for b in &mut code.blocks {
-            match &mut b.end {
-                End::Jump(to) => *to = number[*to],
-                End::Branch { yes, no, .. } => (*yes, *no) = (number[*yes], number[*no]),
-                End::Return => {}
-            }
         }
     }
     changed

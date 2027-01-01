@@ -2,8 +2,8 @@
 //! out to be there already.
 
 use super::ins::{self, *};
-use super::prepare::{own, plan, Prepared};
 use crate::ast::BinOp;
+use crate::backend::accumulator::prepare::{own, plan, Prepared};
 use crate::hir::Program;
 use crate::ir::{self, Cond, Op, Place, Temp, Value, Width};
 use necroassembler::Span;

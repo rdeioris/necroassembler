@@ -1,9 +1,7 @@
 //! The 6502: instructions on one byte at a time, then registers and addresses, then text.
 
-mod alloc;
 mod ins;
 mod passes;
-mod prepare;
 mod program;
 mod runtime;
 mod select;
@@ -12,92 +10,19 @@ pub mod tests;
 
 pub use program::program;
 
-use self::alloc::{Input, Layout, Spot};
 use self::ins::*;
-use self::prepare::Prepared;
+use super::accumulator::alloc::{self, Input, Layout, Spot};
+use super::accumulator::prepare::{self, Prepared};
+use super::accumulator::{after_level, changes, clash, explain, levels};
 use crate::emit::Emitter;
 use crate::hir::{Program, Symbol};
-use crate::ir::{Temp, Width};
-use crate::opt::Set;
+use crate::ir::Width;
 use crate::target::{Access, Entry};
-use necroassembler::{Diagnostic, Span};
+use necroassembler::Diagnostic;
 use std::collections::{BTreeSet, HashMap};
 
 /// How many values are tried in X and Y, in each function.
 const TRIED: usize = 10;
-
-/// Two values that must have the same register at the same time.
-struct Clash {
-    span: Span,
-    /// The value that is there, and the one that needs its register, if that is a local too.
-    holds: Temp,
-    other: Option<Temp>,
-    reg: Reg,
-}
-
-/// Finds where something changes a register that holds a pinned value which is needed later.
-fn clash(code: &Code, pins: &[Option<Reg>]) -> Option<Clash> {
-    let n = pins.len();
-    let step = |live: &mut Set, ins: &Ins| {
-        ins.pins.iter().filter(|x| x.1).for_each(|x| live.remove(x.0 .0 as usize));
-        ins.pins.iter().filter(|x| !x.1).for_each(|x| live.add(x.0 .0 as usize));
-    };
-    let mut before = vec![Set::new(n); code.blocks.len()];
-    let after = |before: &[Set], b: &Block| {
-        let mut live = Set::new(n);
-        b.end.next().for_each(|next| {
-            live.join(&before[next]);
-        });
-        live
-    };
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (i, b) in code.blocks.iter().enumerate().rev() {
-            let mut live = after(&before, b);
-            b.ins.iter().rev().for_each(|ins| step(&mut live, ins));
-            changed |= before[i].join(&live);
-        }
-    }
-    for b in &code.blocks {
-        let mut live = after(&before, b);
-        for ins in b.ins.iter().rev() {
-            let gives = |t: usize| ins.pins.iter().any(|x| x.1 && x.0 .0 as usize == t);
-            for t in live.iter().filter(|t| !gives(*t)) {
-                let reg = pins[t].expect("only pinned values are marked");
-                let other = ins.pins.iter().find(|x| x.1 && pins[x.0 .0 as usize] == Some(reg)).map(|x| x.0);
-                if other.is_some() || ins.writes() & reg.bit() != 0 {
-                    return Some(Clash { span: ins.span, holds: Temp(t as u32), other, reg });
-                }
-            }
-            step(&mut live, ins);
-        }
-    }
-    None
-}
-
-fn explain(p: &Program, pre: &Prepared, c: &Clash) -> Diagnostic {
-    let local = |t: Temp| {
-        let l = pre.f.temps[t.0 as usize].local.expect("only locals are pinned");
-        let l = &p.funcs[pre.f.func].locals[l];
-        (&l.name, format!("{}:{}", p.files[l.span.file as usize], l.span.line))
-    };
-    let (holds, at) = local(c.holds);
-    let reg = c.reg.text().to_ascii_lowercase();
-    let message = match c.other.map(local) {
-        Some((name, place)) => format!(
-            "'{name}' (declared at {place}) and '{holds}' (declared at {at}) are both in {reg}, and needed at the \
-             same time here"
-        ),
-        None => format!("this needs {reg}, which holds '{holds}' (declared at {at})"),
-    };
-    Diagnostic::error(c.span, message)
-}
-
-/// The registers a function changes.
-fn changes(code: &Code) -> u8 {
-    code.blocks.iter().flat_map(|b| &b.ins).fold(0, |m, i| m | i.writes()) & ALL_REGS
-}
 
 /// Roughly what running a function takes, and then what it takes up.
 fn cost(p: &Program, code: &Code) -> (u64, usize) {
@@ -125,7 +50,7 @@ fn function(cx: &select::Context, func: usize) -> Result<Code, Diagnostic> {
     let mut weights = vec![0u64; pre.f.temps.len()];
     for b in &best.blocks {
         for ins in &b.ins {
-            if let Some((Home::Temp(f, t), 0)) = ins.byte().filter(|x| matches!(x.0, Home::Temp(..))) {
+            if let Some((Home::Temp(f, t), 0)) = ins.unit().filter(|x| matches!(x.0, Home::Temp(..))) {
                 if f == func && (t as usize) < weights.len() {
                     weights[t as usize] += 8u64.pow(b.depth.min(8));
                 }
@@ -169,6 +94,20 @@ struct Built<'a> {
     routine_names: HashMap<(u8, Routine), String>,
 }
 
+/// The deepest the stack gets below `f`, in bytes, `asm` blocks aside.
+fn stack(code: &[Option<Code>], f: usize) -> u32 {
+    let Some(c) = &code[f] else { return 0 };
+    let deep = |ins: &Ins| match &ins.word {
+        Word::Call(c) => match c.runs {
+            Runs::Routine(_, Routine::DivideSigned(_)) => 4,
+            Runs::Routine(..) => 2,
+            _ => c.funcs.iter().map(|g| 2 + stack(code, *g)).max().unwrap_or(0),
+        },
+        _ => 0,
+    };
+    c.blocks.iter().flat_map(|b| &b.ins).map(deep).max().unwrap_or(0)
+}
+
 /// Compiles every function and gives everything its address.
 fn build<'a>(
     p: &'a Program,
@@ -176,7 +115,7 @@ fn build<'a>(
     e: &mut Emitter,
 ) -> Result<Built<'a>, Vec<Diagnostic>> {
     let prepared: Vec<Option<Prepared>> =
-        code.iter().map(|f| f.as_ref().map(|f| prepare::prepare(p, f.clone()))).collect();
+        code.iter().map(|f| f.as_ref().map(|f| prepare::prepare(p, f.clone(), Ins::UNIT))).collect();
     let levels = levels(p);
     let mut changed = vec![0; p.funcs.len()];
     let mut done: Vec<Option<Code>> = vec![None; p.funcs.len()];
@@ -195,7 +134,9 @@ fn build<'a>(
         errors.sort_by_key(|e| (e.span.file, e.span.line, e.span.col));
         return Err(errors);
     }
-    let layout = alloc::allocate(&Input { p, prepared: &prepared, code: &done, levels: &levels })?;
+    // where the stack shares the memory of the variables, it needs its part
+    let stack = if p.target.zero_page == Some(p.target.variables) { stack(&done, p.main) } else { 0 };
+    let layout = alloc::allocate(&Input { p, prepared: &prepared, code: &done, levels: &levels, stack })?;
     let mut routines = BTreeSet::new();
     for ins in done.iter().flatten().flat_map(|c| &c.blocks).flat_map(|b| &b.ins) {
         if let Word::Call(c) = &ins.word {
@@ -211,27 +152,6 @@ fn build<'a>(
         Built { p, prepared, code: done, layout, names: HashMap::new(), routines, routine_names: HashMap::new() };
     b.name(e);
     Ok(b)
-}
-
-/// The level of interrupt each function runs at; 0 for `main` and what it calls.
-fn levels(p: &Program) -> Vec<u8> {
-    let mut levels: Vec<u8> = p.funcs.iter().map(|f| f.vector.map_or(0, |v| v.level)).collect();
-    for f in alloc::order(p).into_iter().rev() {
-        for g in &p.funcs[f].calls {
-            if p.funcs[*g].vector.is_none() {
-                levels[*g] = levels[*g].max(levels[f]);
-            }
-        }
-    }
-    levels
-}
-
-fn after_level(level: u8) -> &'static str {
-    match level {
-        0 => "",
-        7 => "_nmi",
-        _ => "_irq",
-    }
 }
 
 impl Built<'_> {

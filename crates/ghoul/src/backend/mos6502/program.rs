@@ -1,8 +1,8 @@
 //! A whole program for a machine with a 6502: its start, functions, data, vectors and variables.
 
-use super::alloc::Spot;
 use super::ins::Routine;
 use super::{runtime, Built};
+use crate::backend::accumulator::alloc::Spot;
 use crate::backend::{largest, numbers};
 use crate::emit::Emitter;
 use crate::hir::*;

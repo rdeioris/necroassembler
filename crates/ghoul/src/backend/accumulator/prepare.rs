@@ -1,7 +1,7 @@
 //! Three-address code made ready for a CPU with few registers: reads that go straight into the operation
 //! that uses them, results that go straight to memory, and values that can share a place.
 
-use super::ins::Reg;
+use super::code::Reg;
 use crate::ast::BinOp;
 use crate::hir::{Program, Symbol};
 use crate::ir::*;
@@ -21,6 +21,8 @@ pub struct Prepared {
     pub pins: Vec<Option<Reg>>,
     /// By temporary: the program asks for zero page.
     pub zero_page: Vec<bool>,
+    /// The bytes that one instruction works on.
+    unit: u32,
 }
 
 /// How a comparison is done, which decides the order its sides are read in.
@@ -52,6 +54,11 @@ pub fn plan(op: BinOp, width: Width, signed: bool, b: Value) -> Plan {
 impl Prepared {
     pub fn seen(&self, p: &Place) -> bool {
         self.f.seen(p)
+    }
+
+    /// True for what takes more than one instruction to read.
+    fn wide(&self, width: Width) -> bool {
+        width.bytes() > self.unit
     }
 
     /// The value that is read for this one.
@@ -115,13 +122,13 @@ impl Prepared {
     }
 }
 
-pub fn prepare(p: &Program, f: Function) -> Prepared {
+pub fn prepare(p: &Program, f: Function, unit: u32) -> Prepared {
     let locals = &p.funcs[f.func].locals;
     let local = |t: &TempInfo| t.local.map(|l| &locals[l]);
     let pins = f.temps.iter().map(|t| local(t).and_then(|l| l.pin.as_deref()).map(Reg::parse)).collect();
     let zero_page = f.temps.iter().map(|t| local(t).is_some_and(|l| l.zero_page)).collect();
     let n = f.temps.len();
-    let mut out = Prepared { f, folded: vec![None; n], narrow: vec![None; n], sunk: vec![None; n], pins, zero_page };
+    let mut out = Prepared { f, folded: vec![None; n], narrow: vec![None; n], sunk: vec![None; n], pins, zero_page, unit };
     let count = count(&out.f);
     ranges(&mut out.f, &count);
     for b in 0..out.f.blocks.len() {
@@ -213,7 +220,7 @@ impl Prepared {
         let plan = plan(op, width, signed, b);
         let first = a == Value::Temp(t);
         let other = if first { b } else { a };
-        if width != Width::B1 {
+        if self.wide(width) {
             let equal = matches!(plan.op, BinOp::Eq | BinOp::Ne);
             let known = plan.number == Some(0);
             return !self.reads(other) && !(signed && known) && if equal { first && known } else { true };
@@ -242,13 +249,13 @@ impl Prepared {
                     if !turns {
                         return false;
                     }
-                    if *width != Width::B1 && *op != BinOp::Mul {
+                    if self.wide(*width) && *op != BinOp::Mul {
                         return false;
                     }
                     std::mem::swap(a, b);
                     return true;
                 }
-                let wide = *width != Width::B1;
+                let wide = self.wide(*width);
                 // the result must not go over what is still to be read
                 if wide && from.temps().any(|x| x == *dst) {
                     return false;
@@ -261,13 +268,13 @@ impl Prepared {
             }
             Op::MulWide { a, b, .. } => a != b && (*a == t || !self.reads(*a)),
             Op::Neg { width, dst, .. } | Op::Not { width, dst, .. } | Op::Copy { width, dst, .. } => {
-                *width == Width::B1 || from.temps().all(|x| x != *dst)
+                !self.wide(*width) || from.temps().all(|x| x != *dst)
             }
             Op::Widen { dst, .. } => from.temps().all(|x| x != *dst),
-            Op::Store { width, to, .. } => match width {
-                Width::B1 => true,
-                Width::B2 => direct(to) && direct(from),
-                Width::B4 => false,
+            Op::Store { width, to, .. } => match width.bytes() / self.unit {
+                0 | 1 => true,
+                2 => direct(to) && direct(from),
+                _ => false,
             },
             _ => false,
         }
@@ -276,7 +283,7 @@ impl Prepared {
     fn ends_with(&self, end: &End, t: Temp, from: &Place) -> bool {
         match end {
             End::Branch { cond: c, .. } => c.a != c.b && self.compares(c.op, c.width, c.signed, c.a, c.b, t),
-            End::Return(Some((_, w))) => *w != Width::B2 || direct(from),
+            End::Return(Some((_, w))) => w.bytes() != 2 * self.unit || direct(from),
             _ => false,
         }
     }
@@ -394,7 +401,7 @@ fn sink(p: &mut Prepared, block: usize, count: &[(u32, u32)]) {
         if op.dst() != Some(t) || !once || p.folded[t.0 as usize].is_some() {
             continue;
         }
-        let wide = width != Width::B1;
+        let wide = p.wide(width);
         let wide_read = op.values().iter().any(|v| p.reads(*v) && wide);
         let fits = match op {
             Op::Bin { op, .. } if op.compares() => !wide,
@@ -451,7 +458,7 @@ fn share(p: &mut Prepared) {
             }
             // a wide value must not go over the address it is read from
             if let Op::Load { width, dst, from } = &ins.op {
-                if *width != Width::B1 {
+                if p.wide(*width) {
                     from.temps().for_each(|t| keep_apart(dst.0 as usize, t.0 as usize));
                 }
             }

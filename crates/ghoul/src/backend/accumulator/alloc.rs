@@ -1,8 +1,8 @@
 //! Gives every variable, and what functions keep in memory, an address. Functions that are never active
 //! together share theirs, and zero page goes to what is used most.
 
-use super::ins::*;
-use super::passes::{self, Bytes};
+use super::code::*;
+use super::live::{self, Units};
 use super::prepare::Prepared;
 use crate::backend::largest;
 use crate::hir::{AsmName, Program};
@@ -27,11 +27,13 @@ pub struct Layout {
 }
 
 /// All that is known of the functions, by number.
-pub struct Input<'a> {
+pub struct Input<'a, I> {
     pub p: &'a Program,
     pub prepared: &'a [Option<Prepared>],
-    pub code: &'a [Option<Code>],
+    pub code: &'a [Option<Code<I>>],
     pub levels: &'a [u8],
+    /// The bytes that the stack takes of the variables' memory, from its end.
+    pub stack: u32,
 }
 
 struct Object {
@@ -46,23 +48,7 @@ struct Object {
     apart: Set,
 }
 
-/// Every home that an instruction names, with the bytes up to the last it uses.
-fn homes(ins: &Ins) -> Vec<(Home, u32)> {
-    let mut out = Vec::new();
-    if let Arg::Mem(Mem { base: Base::Home(h), offset, .. }) = ins.arg {
-        out.push((h, offset as u32 + 1));
-    }
-    if let Arg::Imm(Imm::Low(Address::Home(h, _)) | Imm::High(Address::Home(h, _))) = ins.arg {
-        out.push((h, 1));
-    }
-    out.extend(ins.pointer().map(|h| (h, 2)));
-    if let Word::Call(c) = &ins.word {
-        out.extend(c.reads.iter().chain(&c.writes));
-    }
-    out
-}
-
-impl Input<'_> {
+impl<I: Step> Input<'_, I> {
     /// The slot of a local that `asm` names, if it has one.
     fn asm_slots(&self, func: usize, block: usize) -> Vec<Home> {
         let slots = &self.prepared[func].as_ref().expect("a function that is used").f.slots;
@@ -81,8 +67,8 @@ impl Input<'_> {
             for b in &code.blocks {
                 let weight = weights[code.func] * 8f64.powi(b.depth.min(8) as i32);
                 for ins in &b.ins {
-                    let mut all = homes(ins);
-                    if let Word::Call(c) = &ins.word {
+                    let mut all = ins.homes();
+                    if let Some(c) = ins.call() {
                         if let Runs::Asm(block) = c.runs {
                             all.extend(self.asm_slots(code.func, block).into_iter().map(|h| (h, 1)));
                         }
@@ -94,7 +80,7 @@ impl Input<'_> {
                         });
                         list[i].size = list[i].size.max(size);
                         list[i].weight += weight;
-                        list[i].pointer |= ins.pointer() == Some(home);
+                        list[i].pointer |= ins.pointer().is_some_and(|p| p.0 == home);
                     }
                 }
             }
@@ -157,11 +143,11 @@ impl Input<'_> {
             let Some(code) = &self.code[f] else { continue };
             let mut own = Set::new(n);
             for ins in code.blocks.iter().flat_map(|b| &b.ins) {
-                homes(ins).iter().for_each(|h| own.add(number[&h.0]));
+                ins.homes().iter().for_each(|h| own.add(number[&h.0]));
                 called(ins).for_each(|g| {
                     own.join(&reach[g]);
                 });
-                if let Word::Call(c) = &ins.word {
+                if let Some(c) = ins.call() {
                     if let Runs::Asm(block) = c.runs {
                         self.asm_slots(f, block).iter().for_each(|h| own.add(number[h]));
                     }
@@ -170,29 +156,29 @@ impl Input<'_> {
             reach[f] = own;
         }
         for code in self.code.iter().flatten() {
-            let bytes = Bytes::of(code);
-            let before = passes::needed_before(code, &bytes);
+            let bytes = Units::of(code);
+            let before = live::needed_before(code, &bytes);
             let objects = |live: &Set| {
                 let mut out = Set::new(n);
-                live.iter().filter(|i| *i >= passes::FIRST).for_each(|i| out.add(number[&bytes.home(i)]));
+                live.iter().filter(|i| *i >= live::FIRST).for_each(|i| out.add(number[&bytes.home(i)]));
                 out
             };
             for i in 0..code.blocks.len() {
-                let mut live = passes::after(code, i, &before, &bytes);
+                let mut live = live::after(code, i, &before, &bytes);
                 for ins in code.blocks[i].ins.iter().rev() {
                     let after = objects(&live);
                     let mut written: Vec<usize> = Vec::new();
-                    if let Some((h, _)) = ins.byte().filter(|_| ins.writes_byte()) {
+                    if let Some((h, _)) = ins.unit().filter(|_| ins.writes_unit()) {
                         written.push(number[&h]);
                     }
-                    if let Word::Call(c) = &ins.word {
+                    if let Some(c) = ins.call() {
                         written.extend(c.writes.iter().map(|h| number[&h.0]));
                     }
                     for w in written {
                         list[w].apart.join(&after);
                     }
-                    passes::step_back(&mut live, ins, &bytes);
-                    let Word::Call(c) = &ins.word else { continue };
+                    live::step_back(&mut live, ins, &bytes);
+                    let Some(c) = ins.call() else { continue };
                     // what is needed after it was there before, or it gives it
                     let mut across = after;
                     if let Runs::Asm(_) = c.runs {
@@ -231,8 +217,8 @@ impl Input<'_> {
 }
 
 /// The functions that an instruction starts.
-pub fn called(ins: &Ins) -> impl Iterator<Item = usize> + '_ {
-    let list = if let Word::Call(c) = &ins.word { &c.funcs[..] } else { &[] };
+pub fn called<I: Step>(ins: &I) -> impl Iterator<Item = usize> + '_ {
+    let list = if let Some(c) = ins.call() { &c.funcs[..] } else { &[] };
     list.iter().copied()
 }
 
@@ -248,20 +234,6 @@ pub fn order(p: &Program) -> Vec<usize> {
     let mut seen = vec![false; p.funcs.len()];
     (0..p.funcs.len()).for_each(|f| visit(p, f, &mut seen, &mut out));
     out
-}
-
-/// The deepest the stack gets below `f`, in bytes, `asm` blocks aside.
-fn stack(code: &[Option<Code>], f: usize) -> u32 {
-    let Some(c) = &code[f] else { return 0 };
-    let deep = |ins: &Ins| match &ins.word {
-        Word::Call(c) => match c.runs {
-            Runs::Routine(_, Routine::DivideSigned(_)) => 4,
-            Runs::Routine(..) => 2,
-            _ => c.funcs.iter().map(|g| 2 + stack(code, *g)).max().unwrap_or(0),
-        },
-        _ => 0,
-    };
-    c.blocks.iter().flat_map(|b| &b.ins).map(deep).max().unwrap_or(0)
 }
 
 /// Memory with things in it, each with its first and its last address and one.
@@ -280,7 +252,7 @@ impl Placed {
 }
 
 /// The name of an object for an error.
-fn named(input: &Input, home: Home) -> String {
+fn named<I: Step>(input: &Input<I>, home: Home) -> String {
     let local = |f: usize, l: Option<usize>| {
         let f = &input.p.funcs[f];
         l.map_or(format!("a value of '{}'", f.name), |l| format!("'{}' of '{}'", f.locals[l].name, f.name))
@@ -296,7 +268,7 @@ fn named(input: &Input, home: Home) -> String {
     }
 }
 
-pub fn allocate(input: &Input) -> Result<Layout, Vec<Diagnostic>> {
+pub fn allocate<I: Step>(input: &Input<I>) -> Result<Layout, Vec<Diagnostic>> {
     let p = input.p;
     let name = p.target.name;
     let error = |span, message: String| Err(vec![Diagnostic::error(span, message)]);
@@ -307,10 +279,10 @@ pub fn allocate(input: &Input) -> Result<Layout, Vec<Diagnostic>> {
         vars.chain(data).collect()
     };
     let mut placed = Placed(fixed.iter().map(|(a, b)| (*a, *b, None)).collect());
-    let zero = p.target.zero_page.expect("the 6502 has one");
+    let zero = p.target.zero_page.expect("these CPUs have one");
     let mut region = p.target.variables;
     let shared = region == zero;
-    let deep = if shared { stack(input.code, p.main).min(region.end - region.start) } else { 0 };
+    let deep = input.stack.min(region.end - region.start);
     if shared {
         placed.0.push((region.end - deep, region.end, None));
     }
