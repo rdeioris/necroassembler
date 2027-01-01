@@ -31,7 +31,7 @@ fn a_program_runs() {
         "let result: u16 @ $C000\nconst table: [u16; 3] @ $3000 = [3, 2, 1]\nlet w: [u16; 4] = [1, 2, 3, 4]\n\
          let last: *u16 = &w[3]\n\
          fn main() { result = 0\nlet a1 = &table[0] as addr\n\
-         if table[1] == 2 && a1 == $3000 && *last == 4 { result = 0x600D } else { result = 1 }\nwhile true {} }",
+         if table[1] == 2 && a1 == $3000 as addr && *last == 4 { result = 0x600D } else { result = 1 }\nwhile true {} }",
     );
 }
 

@@ -170,7 +170,6 @@ impl Parser {
         match self.peek() {
             Tok::Name(n) => format!("'{n}'"),
             Tok::Num(n) => format!("'{n}'"),
-            Tok::Addr(n) => format!("'${n:X}'"),
             Tok::Str(s) => format!("\"{s}\""),
             Tok::Op(o) => format!("'{o}'"),
             Tok::Asm(_) => "an asm block".into(),
@@ -641,10 +640,6 @@ impl Parser {
                 self.next();
                 ExprKind::Num(n)
             }
-            Tok::Addr(n) => {
-                self.next();
-                ExprKind::Addr(n)
-            }
             Tok::Str(s) => {
                 self.next();
                 ExprKind::Str(s)
@@ -712,7 +707,6 @@ mod tests {
         let list = |l: &[Expr]| l.iter().map(dump).collect::<Vec<_>>().join(", ");
         match &e.kind {
             ExprKind::Num(n) => n.to_string(),
-            ExprKind::Addr(n) => format!("${n:X}"),
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Str(s) => format!("{s:?}"),
             ExprKind::Name(n) => n.clone(),
@@ -816,7 +810,7 @@ mod tests {
         assert_eq!(expr("f(1, [2, 3,], g())"), "f(1, [2, 3], g())");
         assert_eq!(expr("Ball { x: 1, y: Q { a: 2 }, }"), "Ball { x: 1, y: Q { a: 2 } }");
         assert_eq!(expr("sizeof([*u8; 4]) + offsetof(Ball, y)"), "(sizeof([*u8; 4]) + offsetof(Ball, y))");
-        assert_eq!(expr("$FFFA as *addr"), "($FFFA as *addr)");
+        assert_eq!(expr("$FFFA as *addr"), "(65530 as *addr)");
     }
 
     #[test]
@@ -851,7 +845,7 @@ mod tests {
         assert_eq!(f.params[1].pin.as_ref().unwrap().text, "x");
         assert_eq!(f.ret.as_ref().unwrap().1.as_ref().unwrap().text, "a");
         let Item::Interrupt(i) = &p.items[6] else { panic!() };
-        assert_eq!((i.name.text.as_str(), dump(&i.at)), ("nmi", "$FFFA".into()));
+        assert_eq!((i.name.text.as_str(), dump(&i.at)), ("nmi", "65530".into()));
     }
 
     #[test]

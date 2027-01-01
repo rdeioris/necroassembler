@@ -75,10 +75,10 @@ fn main() {
   however often it is named.
 - A statement ends at the end of its line, unless a bracket is open or the line ends in an operator.
   There are no semicolons.
-- Comments are `//` and `/* */`. Numbers are `123`, `0x7F` and `0b1010`, with `_` allowed between
+- Comments are `//` and `/* */`. Numbers are `123`, `0x7F`, `$7F` and `0b1010`, with `_` allowed between
   digits; `'A'` is a character's code.
-- `$C00004` is an address, and only an address: `0x` numbers are data. Using one where the other belongs
-  is an error. Inside `asm` blocks `$` keeps necroassembler's meaning, any hexadecimal number.
+- `$7F` and `0x7F` are the same number, as they are in assembly. How a number is written never says what it
+  is: its type does.
 - Names may be used before they are declared at the top level. Functions that nothing calls are
   checked but left out of the output.
 
@@ -87,6 +87,10 @@ fn main() {
 - `u8 i8 u16 i16 u32 i32 bool`, pointers `*T`, `addr`, arrays `[T; N]` and structs.
 - `addr` is an address with no type behind it. Any pointer fits it. Going back to a pointer, or between
   an address and a number, takes `as`.
+- A bare number becomes an address in three places only: as the value of a `const` or `let` declared with
+  a pointer type or `addr` (inside its array and struct values too), after `@`, and with `as`. Anywhere
+  else, such as in an assignment, a comparison or a call, a number where an address belongs is an error.
+  So is one past the end of the machine's memory.
 - A pointer or `addr` is 16 bits on the 6502 and 32 on the 68000.
 - Values of more than one byte are stored in the CPU's own byte order.
 - Struct fields stay in the order written. On the 68000, fields wider than a byte (and structs that

@@ -34,7 +34,7 @@ fn each_fails_on(target: &str, cases: &[(&str, &str)]) {
 
 /// Statements in a function, with a few names around it to use.
 fn in_function(cases: &[(&str, &str)]) {
-    let names = "struct P { x: i16, y: u8 } let g: u8 let w: u16 let s: P let l: [u8; 4] const K: u8 = 9 const T: [u8; 2] = [1, 2] fn f(a: u8) -> u8 { return a } fn n() {} ";
+    let names = "struct P { x: i16, y: u8 } let g: u8 let w: u16 let s: P let l: [u8; 4] const K: u8 = 9 const T: [u8; 2] = [1, 2] fn f(a: u8) -> u8 { return a } fn n() {} fn at(a: *u8) -> addr { return a } ";
     let names = names.replace(" let ", "\nlet ").replace(" const ", "\nconst ").replace(" fn ", "\nfn ");
     let line = names.lines().count();
     let cases: Vec<(String, String)> = cases
@@ -147,17 +147,22 @@ fn types() {
 #[test]
 fn addresses_and_data() {
     in_function(&[
-        ("g = $10", "5: expected u8, found an address: data is written with '0x'"),
-        ("a = 0x200", "5: expected addr, found a number: addresses are written with '$'"),
+        ("a = 0x200", "5: expected addr, found a number: convert it with 'as addr'"),
+        ("a = $200", "5: expected addr, found a number: convert it with 'as addr'"),
         ("p = a", "5: expected *u8, found addr: convert it with 'as *u8'"),
         ("p = q", "5: expected *u8, found *P: convert it with 'as *u8'"),
-        ("p = 1", "5: expected *u8, found a number: addresses are written with '$'"),
-        ("a = $200 + 1", "5: an address and a number can't be combined: '$' is for addresses, '0x' for data"),
-        ("a = a + 1", "9: expected addr, found a number: addresses are written with '$'"),
+        ("p = 1", "5: expected *u8, found a number: convert it with 'as *u8'"),
+        ("at($10)", "4: expected *u8, found a number: convert it with 'as *u8'"),
+        ("let b = p == $10", "14: expected *u8, found a number: convert it with 'as *u8'"),
+        ("let b: addr = at($10)", "18: expected *u8, found a number: convert it with 'as *u8'"),
+        ("let b: addr = -1", "15: an address can't be negative"),
+        ("a = $200 + 1", "5: expected addr, found a number: convert it with 'as addr'"),
+        ("a = a + 1", "5: '+' does not work on addr: '&p[n]' is the address n elements on, and 'as' makes a number"),
         ("a = a + a", "5: '+' does not work on addr: '&p[n]' is the address n elements on, and 'as' makes a number"),
         ("g = *a", "5: '*' needs a pointer, not addr: give it a type with 'as', as in '*(p as *u8)'"),
         ("g = *g", "5: '*' needs a pointer, not u8"),
-        ("g = *0x200", "6: a number is not a pointer: addresses are written with '$'"),
+        ("g = *0x200", "6: a number is not a pointer: give it a type with 'as', as in '*(0x200 as *u8)'"),
+        ("g = *$200", "6: a number is not a pointer: give it a type with 'as', as in '*(0x200 as *u8)'"),
         ("g = q.y", "7: this is a pointer: its field is '->y'"),
         ("g = s->y", "8: this is not a pointer: its field is '.y'"),
         ("g = p->y", "8: u8 has no fields"),
@@ -165,12 +170,12 @@ fn addresses_and_data() {
         ("g = g.x", "7: u8 has no fields"),
         ("p = &K", "6: 'K' is a constant, not a variable"),
         ("p = &1", "6: this is a value, not a variable"),
-        ("p = &g + 1", "10: expected *u8, found a number: addresses are written with '$'"),
+        ("p = &g + 1", "5: '+' does not work on *u8: '&p[n]' is the address n elements on, and 'as' makes a number"),
         ("q = s", "5: expected *P, found P: take its address with '&'"),
     ]);
     ok(
         "genesis",
-        "fn t(p: *u8, a: addr) { p = &p[1]\na = p\np = a as *u8\nif p == a { }\nif p == $0 { }\np = $1234\n}",
+        "fn t(p: *u8, a: addr) { p = &p[1]\na = p\np = a as *u8\nif p == a { }\nif p == 0 as *u8 { }\np = $1234 as *u8\nlet b = *($1234 as *u8)\n}",
     );
     ok("nes", "const PORT: *u8 = $4020\nlet x: u8\nlet p: *u8 = &x\nfn t() { *PORT = *p }");
     each_fails_on("nes", &[("let a: addr = $12345", "1:15: $12345 is past the end of the machine's memory")]);
@@ -252,9 +257,40 @@ fn constants() {
             "2:15: what an asm block gives is not known until the program is assembled",
         ),
         ("const A: u8 @ $200 = 1", "1:15: only an array or a struct is data that '@' can place"),
-        ("let a: u8 @ 0x200", "1:13: expected addr, found a number: addresses are written with '$'"),
         ("const T: [u8; 1] in zp = [1]", "1:21: data can't be placed in 'zp'"),
     ]);
+}
+
+/// `$` and `0x` are one number written two ways: what it is, its declaration says.
+#[test]
+fn dollar_and_0x() {
+    let source = |d: &str| {
+        format!(
+            "struct Pair {{ at: addr, n: u16 }}
+const PORT: *u8 = {d}4016
+const BASE = {d}0200
+const SCREEN: addr = BASE + 40 * 3
+const COLOUR: u8 = {d}3F
+const PAIR: Pair = Pair {{ at: {d}2006, n: {d}2006 }}
+let list: [*u8; 2] = [{d}0300, SCREEN as *u8]
+let oam: [u8; 256] @ {d}0400
+fn t() {{ let p: *u8 = {d}0500\n*p = {d}10 + COLOUR\n*PORT = 1\n*({d}0600 as *u8) = 2 }}"
+        )
+    };
+    let one = ok("nes", &source("$"));
+    let other = ok("nes", &source("0x"));
+    assert_eq!(one.vars[1].at, Some(0x400));
+    let shape = |p: &Program| format!("{:?} {:?}", p.vars.iter().map(|v| (v.at, &v.value)).collect::<Vec<_>>(), p.data.iter().map(|d| &d.value).collect::<Vec<_>>());
+    assert_eq!(shape(&one), shape(&other));
+    each_fails_on(
+        "nes",
+        &[
+            ("let a: u8 @ $1_0000", "1:13: $10000 is past the end of the machine's memory"),
+            ("const P: *u8 = 0x1_0000", "1:16: $10000 is past the end of the machine's memory"),
+            ("const P: addr = $1_0000 as addr", "1:17: $10000 is past the end of the machine's memory"),
+        ],
+    );
+    ok("genesis", "const P: *u8 = $FF_0000");
 }
 
 #[test]
@@ -388,7 +424,6 @@ fn cartridges() {
                 "cartridge { mapper: 1 }\ncartridge { mapper: 1 }",
                 "2:1: there is already a cartridge block at t.ghoul:1",
             ),
-            ("cartridge { mapper: $1 }", "1:21: a cartridge field is a number or text"),
         ],
     );
 }
@@ -435,7 +470,7 @@ fn handlers() {
         &[
             ("interrupt i @ $FFFC { }", "1:15: $FFFC is not an interrupt vector on nes: they are $FFFA, $FFFE"),
             ("interrupt i @ $FFFE { }\ninterrupt j @ $FFFE { }", "2:15: 'i' already handles $FFFE"),
-            ("interrupt i @ 6 { }", "1:15: expected addr, found a number: addresses are written with '$'"),
+            ("interrupt i @ true { }", "1:15: expected addr, found bool"),
             ("interrupt i @ $FFFE { }\nfn t() { i() }", "2:10: 'i' is an interrupt handler: only the machine calls it"),
             ("interrupt i @ $FFFE { return 1 }", "1:30: 'i' returns nothing"),
         ],

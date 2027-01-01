@@ -195,7 +195,6 @@ pub struct Expr {
 #[derive(Clone, Debug)]
 pub enum ExprKind {
     Num(i64),
-    Addr(i64),
     Bool(bool),
     Str(String),
     Name(String),

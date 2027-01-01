@@ -57,7 +57,7 @@ fn a_data_file_and_a_placed_table() {
     passes(
         "let result: u16\nconst text: [u8; 6] = asm { dc.b \"GHOUL\",0 }\n\
          const table: [u16; 3] @ $1000 = [3, 2, 1]\nlet far: u16 @ $FF8000 = 5\n\
-         fn main() { let a = &table[0] as addr\nif text[4] == 76 && table[2] == 1 && far == 5 && a == $1000 {\n\
+         fn main() { let a = &table[0] as addr\nif text[4] == 76 && table[2] == 1 && far == 5 && a == $1000 as addr {\n\
          result = 0x600D } else { result = 1 }\nwhile true {} }",
     );
 }

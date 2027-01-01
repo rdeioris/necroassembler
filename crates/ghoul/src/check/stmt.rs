@@ -345,7 +345,7 @@ impl<'a> Checker<'a> {
             return err(at.span, "only a top-level variable can be placed with '@'");
         }
         let value = match (&l.value, &ty) {
-            (Some(e), Some(ty)) => Some(self.expect(e, ty)?),
+            (Some(e), Some(ty)) => Some(self.expect_declared(e, ty)?),
             (Some(e), None) => {
                 let v = self.value(e, None)?;
                 Some(self.settled(v, &l.name)?)
