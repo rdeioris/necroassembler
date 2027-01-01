@@ -207,7 +207,7 @@ mod tests {
         assert_eq!((o.bytes.len(), &o.bytes[0x10..0x13]), (0x40, &[0xED, 0x4D, 1][..]));
         let e = files(".z80 \"sound.s\"", " .org 0,1\n .fill 3").unwrap_err().render();
         assert!(e.contains("overflows the .org region"), "{e}");
-        assert!(files(".z80 \"sound.s\"", " .org $FFFFFFFFFF").unwrap_err().render().contains("is the address right?"));
+        assert!(files(".z80 \"sound.s\"", " .org $FFFFFFFFFF").unwrap_err().render().contains("is the number right?"));
     }
 
     #[test]

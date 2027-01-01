@@ -649,8 +649,7 @@ fn cnop(args: &[Operand], span: Span, ctx: &mut Ctx) -> Result<()> {
         return Err(ctx.error(align.span, "the alignment must be positive"));
     }
     let pad = (off - ctx.cursor()).rem_euclid(a.v);
-    ctx.emit(&vec![0; pad as usize]);
-    Ok(())
+    ctx.pad(pad, 0, span)
 }
 
 /// `ds.w 4` (4 zero words) and `dcb.w 4,$FFFF` (4 copies of a value).

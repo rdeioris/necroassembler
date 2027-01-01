@@ -386,7 +386,7 @@ fn flush_pool(ctx: &mut Ctx, span: Span) -> Result<()> {
     let longs: Vec<_> = ours.iter().filter(|(n, _)| n.starts_with("__sh2_l")).collect();
     let words: Vec<_> = ours.iter().filter(|(n, _)| n.starts_with("__sh2_w")).collect();
     if !longs.is_empty() {
-        align(ctx, 4);
+        align(ctx, 4, span)?;
     } else if ctx.cursor() % 2 != 0 {
         ctx.emit_u8(0);
     }
@@ -409,8 +409,9 @@ fn flush_pool(ctx: &mut Ctx, span: Span) -> Result<()> {
 }
 
 /// Pads to a multiple of `n` with `nop`s (and a zero byte at an odd address).
-fn align(ctx: &mut Ctx, n: i64) {
+fn align(ctx: &mut Ctx, n: i64, span: Span) -> Result<()> {
     let mut pad = (n - ctx.cursor().rem_euclid(n)) % n;
+    ctx.check_fill(pad, span)?;
     if pad % 2 == 1 {
         ctx.emit_u8(0);
         pad -= 1;
@@ -418,6 +419,7 @@ fn align(ctx: &mut Ctx, n: i64) {
     for _ in 0..pad / 2 {
         ctx.emit_u16(0x0009);
     }
+    Ok(())
 }
 
 fn encode(mnemonic: &str, ops: &[Operand], span: Span, ctx: &mut Ctx) -> Result<()> {
@@ -627,8 +629,7 @@ impl Cpu for Sh2 {
                     return Some(Err(ctx.error(a.span, "invalid alignment")));
                 }
                 let n = if name == "balign" { v.v.max(1) } else { 1 << v.v };
-                align(ctx, n);
-                Ok(())
+                align(ctx, n, span)
             }
             "globl" | "global" | "type" | "size" | "text" | "data" | "bss" | "file" | "ident" | "weak" | "hidden" | "local" | "extern" | "section"
             | "previous" | "little" | "big" => Ok(()),
@@ -653,6 +654,11 @@ mod tests {
             Ok(o) => o.bytes,
             Err(f) => panic!("{}", f.render()),
         }
+    }
+
+    #[test]
+    fn alignment_is_filled_with_nops() {
+        assert_eq!(sh(".byte 1\n.balign 8"), [1, 0, 0, 9, 0, 9, 0, 9]);
     }
 
     #[test]

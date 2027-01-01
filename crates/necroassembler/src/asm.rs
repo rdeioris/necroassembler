@@ -111,6 +111,19 @@ struct Cond {
     parent_active: bool,
 }
 
+/// An open `.logical` block, or `.z80` file.
+struct Logical {
+    /// Where the bytes really go, and the address they are assembled for there. An `.org` in the block moves
+    /// both to where it is written: it changes the second only.
+    real: i64,
+    address: i64,
+    /// The address the block began at.
+    start: i64,
+    /// The `.org` region around the block, whose addresses are the real ones, and where it began.
+    region: Option<(i64, i64)>,
+    region_start: i64,
+}
+
 /// State of one pass. CPU encoders and platform hooks receive it as their context.
 pub struct Ctx<'a> {
     pub final_pass: bool,
@@ -121,10 +134,8 @@ pub struct Ctx<'a> {
     stmt_pc: i64,
     region: Option<(i64, i64)>,
     region_start: i64,
-    /// Open `.logical` blocks: (address where the bytes really go, logical start).
-    logical: Vec<(i64, i64)>,
-    /// The `.org` region the main CPU's code was in while a `.z80` file is assembled, and where it began.
-    outer_region: Option<(Option<(i64, i64)>, i64)>,
+    /// Open `.logical` blocks, the innermost last.
+    logical: Vec<Logical>,
     symbols: HashMap<String, i64>,
     prev: &'a HashMap<String, i64>,
     vars: &'a std::collections::HashSet<String>,
@@ -394,22 +405,28 @@ impl<'a> Ctx<'a> {
 
     pub(crate) fn finish_region(&mut self, span: Span) -> Result<()> {
         if let Some((_, end)) = self.region.take() {
-            if self.pc > end + 1 {
+            if self.pc > end.saturating_add(1) {
                 return Err(self.error(span, format!("code overflows the .org region (ends at ${:X}, reached ${:X})", end, self.pc - 1)));
             }
             let fill = self.flags.get("fill").copied().unwrap_or(0) as u8;
-            self.pad(end + 1 - self.pc, fill, span)?;
+            self.pad(end.saturating_add(1).saturating_sub(self.pc), fill, span)?;
         }
         Ok(())
     }
 
-    /// `n` bytes of `fill` up to an `.org`'s address, or an error when no ROM is that big: a mistyped address
-    /// must not take all the memory there is.
-    pub(crate) fn pad(&mut self, n: i64, fill: u8, span: Span) -> Result<()> {
+    /// An error when no ROM is as big as `n` bytes of filling: a mistyped size or address must not take all the
+    /// memory there is.
+    pub(crate) fn check_fill(&self, n: i64, span: Span) -> Result<()> {
         const MOST: i64 = 256 << 20;
         if n > MOST {
-            return Err(self.error(span, format!("'.org' would fill ${n:X} bytes: is the address right?")));
+            return Err(self.error(span, format!("this would fill ${n:X} bytes: is the number right?")));
         }
+        Ok(())
+    }
+
+    /// `n` bytes of `fill`, if they are not too many.
+    pub(crate) fn pad(&mut self, n: i64, fill: u8, span: Span) -> Result<()> {
+        self.check_fill(n, span)?;
         self.emit(&vec![fill; n as usize]);
         Ok(())
     }
@@ -664,7 +681,6 @@ impl<'a> Assembler<'a> {
             region: None,
             region_start: base,
             logical: Vec::new(),
-            outer_region: None,
             symbols: HashMap::new(),
             prev,
             vars,
@@ -841,8 +857,6 @@ impl<'a> Assembler<'a> {
             Err(e) => (0, Some(e)),
         };
         ctx.begin_logical(at);
-        // the regions of the two CPUs' addresses are apart
-        ctx.outer_region = Some((ctx.region.take(), ctx.region_start));
         ctx.region_start = at;
         err.map_or(Ok(()), Err)
     }
@@ -851,12 +865,9 @@ impl<'a> Assembler<'a> {
         let p = self.platform.expect("only a platform has '.z80'");
         ctx.cpu = p.cpu();
         ctx.big_endian = p.cpu().big_endian();
-        let start = ctx.logical.last().map_or(0, |l| l.1);
+        let start = ctx.logical.last().map_or(0, |l| l.start);
         let region = ctx.finish_region(span);
         let end = ctx.pc;
-        if let Some((outer, at)) = ctx.outer_region.take() {
-            (ctx.region, ctx.region_start) = (outer, at);
-        }
         ctx.end_logical(span)?;
         region?;
         p.z80_check(start, end - start).map_err(|m| ctx.error(span, m))
@@ -892,6 +903,9 @@ impl Ctx<'_> {
     pub(crate) fn set_org(&mut self, start: i64, end: Option<i64>, span: Span) -> Result<()> {
         self.finish_region(span)?;
         self.here.clear();
+        if let Some(l) = self.logical.last_mut() {
+            (l.real, l.address) = (l.real + (self.pc - l.address), start);
+        }
         self.pc = start;
         self.stmt_pc = start;
         self.region_start = start;
@@ -905,23 +919,34 @@ impl Ctx<'_> {
     }
 
     /// `.logical addr`: the code that follows is assembled for `addr`, while its bytes still go
-    /// where they were going (code copied elsewhere before it runs).
+    /// where they were going (code copied elsewhere before it runs). An `.org` region around the block waits
+    /// for its end, as its addresses are the real ones.
     pub(crate) fn begin_logical(&mut self, addr: i64) {
         self.here.clear();
-        self.logical.push((self.pc, addr));
+        self.logical.push(Logical {
+            real: self.pc,
+            address: addr,
+            start: addr,
+            region: self.region.take(),
+            region_start: self.region_start,
+        });
         self.pc = addr;
         self.stmt_pc = addr;
     }
 
-    /// `.endlogical`: back to the real address, past the bytes of the block.
+    /// `.endlogical`: back to the real address, past the bytes of the block, and to the region around it. A
+    /// region open in the block ends with it.
     pub(crate) fn end_logical(&mut self, span: Span) -> Result<()> {
-        let Some((real, start)) = self.logical.pop() else {
+        if self.logical.is_empty() {
             return Err(self.error(span, "'.endlogical' without '.logical'"));
-        };
+        }
+        let inner = self.finish_region(span);
+        let l = self.logical.pop().expect("a block is open");
         self.here.clear();
-        self.pc = real + (self.pc - start);
+        self.pc = l.real + (self.pc - l.address);
         self.stmt_pc = self.pc;
-        Ok(())
+        (self.region, self.region_start) = (l.region, l.region_start);
+        inner
     }
 
     /// Whether the code being assembled is a `.z80` file's.

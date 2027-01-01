@@ -191,8 +191,7 @@ pub fn core_directive(name: &str, args: &[Operand], span: Span, ctx: &mut Ctx) -
                 return Err(ctx.error(args[0].span, "the size cannot be negative"));
             }
             let v = fill_value(ctx, args.get(1))?;
-            ctx.emit(&vec![v; n as usize]);
-            Ok(())
+            ctx.pad(n, v, span)
         }
         "ram" | "rs" => {
             want_args(args, 1, 1, name, span, ctx)?;
@@ -213,26 +212,24 @@ pub fn core_directive(name: &str, args: &[Operand], span: Span, ctx: &mut Ctx) -
             }
             let v = fill_value(ctx, args.get(1))?;
             let pad = (n - ctx.cursor().rem_euclid(n)) % n;
-            ctx.emit(&vec![v; pad as usize]);
-            Ok(())
+            ctx.pad(pad, v, span)
         }
         "goto" | "pad" | "upto" => {
             want_args(args, 1, 2, name, span, ctx)?;
             let t = ctx.value(&args[0])?;
             let mut target = known(ctx, t, args[0].span, "the address")?;
             if name == "upto" {
-                target += ctx.region_start();
+                target = target.saturating_add(ctx.region_start());
             }
             let v = fill_value(ctx, args.get(1))?;
-            let gap = target - ctx.cursor();
+            let gap = target.saturating_sub(ctx.cursor());
             if gap < 0 {
                 if ctx.final_pass {
                     return Err(ctx.error(span, format!("already past ${:X} (at ${:X})", target, ctx.cursor())));
                 }
                 return Ok(());
             }
-            ctx.emit(&vec![v; gap as usize]);
-            Ok(())
+            ctx.pad(gap, v, span)
         }
         "incbin" => {
             want_args(args, 1, 3, name, span, ctx)?;

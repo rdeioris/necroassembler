@@ -541,7 +541,7 @@ debugs PlayStation, Mega Drive, Neo Geo, Master System, Game Gear, NES, Atari 26
 | `.ascii` / `.asciiz` | strings, with `\n \t \0 \xHH` escapes |
 | `.fill n [,v]` / `.ds` | `n` bytes of `v` (default `.fillvalue`, 0) |
 | `.ram n` | reserve address space without emitting bytes |
-| `.logical addr` … `.endlogical` (`.phase` / `.dephase`) | assemble for the address the code will be copied to, while the bytes stay where they are |
+| `.logical addr` … `.endlogical` (`.phase` / `.dephase`) | assemble for the address the code will be copied to, while the bytes stay where they are; an `.org` region around the block goes on after it, and an `.org` inside changes only the address the code is assembled for |
 | `.include "f"` / `.incbin "f" [,offset [,length]]` | source / binary inclusion |
 | `.inccsv`, `.inccsv_le16`, `.incjson` | numbers from CSV or JSON |
 | `.macro NAME a, b` … `.endmacro` | macros (`.endm` also closes one); the parameters are used as `a` or, as in GNU as, `\a`; `\@` makes labels unique per expansion |

@@ -481,8 +481,7 @@ fn encode(m: &str, ops: &[Operand], span: Span, ctx: &mut Ctx) -> Result<()> {
                 return Err(ctx.error(a.span, "align needs a power of 2"));
             }
             let pad = (v.v - ctx.cursor().rem_euclid(v.v)) % v.v;
-            ctx.emit(&vec![0x90; pad as usize]); // NOPs, as NASM pads code
-            return Ok(());
+            return ctx.pad(pad, 0x90, span); // NOPs, as NASM pads code
         }
         "INCBIN" => return crate::directives::core_directive("incbin", ops, span, ctx),
         _ => {}

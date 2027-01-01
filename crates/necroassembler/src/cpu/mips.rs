@@ -970,8 +970,7 @@ impl Cpu for Mips {
                 }
                 let n = if name == "balign" { v.v.max(1) } else { 1 << v.v };
                 let pad = (n - ctx.cursor().rem_euclid(n)) % n;
-                ctx.emit(&vec![0; pad as usize]);
-                Ok(())
+                ctx.pad(pad, 0, span)
             }
             "set" if args.len() == 1 && args[0].tokens.len() == 1 && args[0].tokens[0].ident().is_some() => {
                 match args[0].tokens[0].ident().unwrap().to_ascii_lowercase().as_str() {

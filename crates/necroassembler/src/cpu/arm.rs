@@ -1529,8 +1529,7 @@ impl Cpu for Arm {
                 }
                 let n = if name == "balign" { v.v.max(1) } else { 1 << v.v };
                 let pad = (n - ctx.cursor().rem_euclid(n)) % n;
-                ctx.emit(&vec![0; pad as usize]);
-                Ok(())
+                ctx.pad(pad, 0, span)
             }
             // GNU as housekeeping with no effect on a flat binary
             "global" | "globl" | "syntax" | "cpu" | "arch" | "fpu" | "type" | "size" | "func" | "endfunc" | "text" | "data" | "bss"

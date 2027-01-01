@@ -477,4 +477,49 @@ mod tests {
         assert_eq!(asm(".org $0 $7\nNOP\nNOP"), [0xEA, 0xEA, 0, 0, 0, 0, 0, 0]);
         assert!(assemble_str(".org $0 $1\nNOP\nNOP\nNOP", "6502", &NoFs).is_err());
     }
+
+    #[test]
+    fn org_regions_and_logical_blocks() {
+        // a region around a block waits for it: its addresses are the real ones
+        let src = ".org $8000,$8007\nNOP\n.logical $200\na: JMP a\n.endlogical\nb: JMP b";
+        assert_eq!(asm(src), [0xEA, 0x4C, 0, 2, 0x4C, 4, 0x80, 0]);
+        // one in the block is filled at its end, and the region around goes on
+        let src = ".org $8000,$800B\nNOP\n.logical $200\nNOP\n.org $210,$213\na: JMP a\n.endlogical\nb: JMP b";
+        assert_eq!(asm(src), [0xEA, 0xEA, 0x4C, 0x10, 2, 0, 0x4C, 6, 0x80, 0, 0, 0]);
+        // an .org in a block changes only the address its code is assembled for
+        let src = ".org $8000\n.logical $200\nNOP\n.org $210\na: JMP a\n.endlogical\nb: JMP b";
+        assert_eq!(asm(src), [0xEA, 0x4C, 0x10, 2, 0x4C, 4, 0x80]);
+        // blocks in blocks
+        let src = ".org $8000,$800B\n.logical $200\n.org $300,$305\nNOP\n.logical $400\n.org $500,$501\nNOP\n.endlogical\n\
+                   c: JMP c\n.endlogical\nb: JMP b";
+        assert_eq!(asm(src), [0xEA, 0xEA, 0, 0x4C, 3, 3, 0x4C, 6, 0x80, 0, 0, 0]);
+        // both regions are still checked, each with its own addresses
+        let error = |src: &str| assemble_str(src, "6502", &NoFs).unwrap_err().render();
+        let e = error(".org $8000,$80FF\n.logical $200\n.org $210,$211\nJMP $1234\n.endlogical");
+        assert!(e.contains("ends at $211, reached $212"), "{e}");
+        let e = error(".org $8000,$8003\n.logical $200\n.org $210,$213\nNOP\n.endlogical\nNOP");
+        assert!(e.contains("ends at $8003, reached $8004"), "{e}");
+    }
+
+    #[test]
+    fn huge_fillings_are_errors() {
+        // a mistyped number must not take all the memory: the assembler would stop there
+        for (cpu, src) in [
+            ("6502", ".fill 0x3FFFFFFFFFFFFFFF"),
+            ("6502", "NOP\n.align 0x3FFFFFFFFFFFFFFF"),
+            ("6502", ".goto 0x3FFFFFFFFFFFFFFF"),
+            ("6502", ".org $100\n.upto 0x7FFFFFFFFFFFFFFF"),
+            ("6502", ".org 0,0x7FFFFFFFFFFFFFFF"),
+            ("arm", ".byte 1\n.balign 0x3FFFFFFFFFFFFFFF"),
+            ("mips", ".byte 1\n.balign 0x3FFFFFFFFFFFFFFF"),
+            ("ppc", ".byte 1\n.balign 0x3FFFFFFFFFFFFFFF"),
+            ("sh2", ".byte 1\n.balign 0x3FFFFFFFFFFFFFFF"),
+            ("68000", " nop\n cnop 0,$3FFFFFFFFFFFFFFF"),
+            ("8086", "nop\nalign 0x4000000000000000"),
+        ] {
+            let e = assemble_str(src, cpu, &NoFs).unwrap_err().render();
+            assert!(e.contains("is the number right?"), "{cpu} {src}: {e}");
+        }
+        assert_eq!(asm(".fill 2,1\n.align 4\n.goto 6,2"), [1, 1, 0, 0, 2, 2]);
+    }
 }

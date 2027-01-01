@@ -1242,8 +1242,7 @@ impl Cpu for Ppc {
                 }
                 let n = if name == "balign" { v.v.max(1) } else { 1 << v.v };
                 let pad = (n - ctx.cursor().rem_euclid(n)) % n;
-                ctx.emit(&vec![0; pad as usize]);
-                Ok(())
+                ctx.pad(pad, 0, span)
             }
             "set" if args.len() == 2 => match (args[0].ident(), ctx.value(&args[1])) {
                 (Some(n), Ok(v)) => {
