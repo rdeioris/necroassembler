@@ -134,7 +134,11 @@ pub fn run_with(p: &Program, steps: u64, places: Option<&[u32]>) -> Out<Run> {
     if let Some(places) = places {
         m.vars = places.to_vec();
     }
-    let mut next = if wide { 0x1000 } else { 0xC000 };
+    let mut next = match p.target.variables.start {
+        _ if wide => 0x1000,
+        0xC000 => 0x4000,
+        _ => 0xC000,
+    };
     for d in &p.data {
         let address = match d.at {
             Some(at) => at as u32,

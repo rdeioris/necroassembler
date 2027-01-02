@@ -138,13 +138,17 @@ def build_roms(necro, rompath):
              # the Saturn's CD block (an SH-1 with its firmware) and the other BIOS of the set
              ("saturn", "cdb105.bin", 65536), ("saturn", "cdb106.bin", 65536), ("saturn", "ygr022.bin", 65536),
              ("satcdb", "cdb105.bin", 65536), ("satcdb", "cdb106.bin", 65536), ("satcdb", "ygr022.bin", 65536),
-             ("saturn", "sega_100a.bin", 524288)]
+             ("saturn", "sega_100a.bin", 524288),
+             # the rest of the Game Boy Color's, over the cartridge's header: ours never gets there
+             ("gbcolor", "gbc_boot.2", 1792)]
     for d, name, size in empty:
         os.makedirs(os.path.join(rompath, d), exist_ok=True)
         with open(os.path.join(rompath, d, name), "wb") as f:
             f.write(bytes(size))
-    subprocess.run([necro, "-t", "gameboy", "-o", os.path.join(rompath, "gameboy", "dmg_boot.bin"),
-                    os.path.join(ROOT, "tests", "emulator", "support", "dmg_boot.s")], check=True)
+    os.makedirs(os.path.join(rompath, "gbcolor"), exist_ok=True)
+    for d, name in (("gameboy", "dmg_boot.bin"), ("gbcolor", "gbc_boot.1")):
+        subprocess.run([necro, "-t", "gameboy", "-o", os.path.join(rompath, d, name),
+                        os.path.join(ROOT, "tests", "emulator", "support", name.split(".")[0] + ".s")], check=True)
 
 
 def build_support(necro, target, src, dest, include=None):

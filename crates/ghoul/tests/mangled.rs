@@ -44,12 +44,13 @@ fn mangled_programs_give_errors() {
         ("genesis", include_str!("programs/sprite.ghoul")),
         ("amiga", include_str!("programs/copper.ghoul")),
         ("nes", include_str!("programs/nes_start.ghoul")),
+        ("gameboy", include_str!("programs/ghost.gameboy.ghoul")),
     ];
     let mut random = Random(0x9E37_79B9_7F4A_7C15);
     let all: Vec<&str> = programs.iter().flat_map(|p| pieces(p.1)).collect();
     let (mut failed, mut passed) = (0, 0);
-    for round in 0..6000 {
-        let (target, source) = programs[round % 3];
+    for round in 0..8000 {
+        let (target, source) = programs[round / 2 % 4];
         // half as they are typed, cut short; half with pieces changed
         let mut list = pieces(source);
         if round % 2 == 0 {

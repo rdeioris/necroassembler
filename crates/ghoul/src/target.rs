@@ -13,6 +13,8 @@ pub enum Cpu {
     /// The R3000A.
     Mips,
     W65816,
+    /// The LR35902 of the Game Boy.
+    Sm83,
 }
 
 impl Cpu {
@@ -20,7 +22,7 @@ impl Cpu {
     pub fn pointer_size(self) -> u32 {
         match self {
             Cpu::M68000 | Cpu::Mips => 4,
-            Cpu::Mos6502 | Cpu::W65816 => 2,
+            Cpu::Mos6502 | Cpu::W65816 | Cpu::Sm83 => 2,
         }
     }
 
@@ -32,7 +34,7 @@ impl Cpu {
     pub fn align(self) -> u32 {
         match self {
             Cpu::M68000 => 2,
-            Cpu::Mos6502 | Cpu::W65816 => 1,
+            Cpu::Mos6502 | Cpu::W65816 | Cpu::Sm83 => 1,
             Cpu::Mips => 4,
         }
     }
@@ -40,7 +42,7 @@ impl Cpu {
     /// True if a function's locals have addresses of their own, so that it can't start while it is
     /// running.
     pub fn fixed_locals(self) -> bool {
-        matches!(self, Cpu::Mos6502 | Cpu::W65816)
+        matches!(self, Cpu::Mos6502 | Cpu::W65816 | Cpu::Sm83)
     }
 
     /// True if there is memory that only a `*far` pointer reaches.
@@ -55,6 +57,7 @@ impl Cpu {
             Cpu::Mos6502 => "6502",
             Cpu::Mips => "R3000",
             Cpu::W65816 => "65816",
+            Cpu::Sm83 => "SM83",
         }
     }
 
@@ -68,6 +71,11 @@ impl Cpu {
                 matches!(name.as_str(), "sp" | "usp" | "ssp" | "sr" | "ccr" | "pc")
                     || matches!(name.as_bytes(), [b'a' | b'd', b'0'..=b'7'])
             }
+            // and the conditions of its jumps
+            Cpu::Sm83 => {
+                matches!(name.as_str(), "a" | "b" | "c" | "d" | "e" | "h" | "l" | "af" | "bc" | "de" | "hl" | "sp")
+                    || matches!(name.as_str(), "hli" | "hld" | "z" | "nz" | "nc")
+            }
             // they start with `$` there
             Cpu::Mips => false,
         }
@@ -77,6 +85,7 @@ impl Cpu {
     pub fn can_pin(self, name: &str) -> bool {
         match self {
             Cpu::Mos6502 | Cpu::W65816 => matches!(name, "a" | "x" | "y"),
+            Cpu::Sm83 => matches!(name, "b" | "c" | "d" | "e" | "bc" | "de"),
             Cpu::M68000 => matches!(name.as_bytes(), [b'd', b'0'..=b'7'] | [b'a', b'0'..=b'6']),
             Cpu::Mips => {
                 matches!(name.as_bytes(), [b'v', b'0' | b'1'] | [b'a', b'0'..=b'3'])
@@ -89,6 +98,7 @@ impl Cpu {
     pub fn pins(self) -> &'static str {
         match self {
             Cpu::Mos6502 | Cpu::W65816 => "a, x and y",
+            Cpu::Sm83 => "b, c, d, e, bc and de",
             Cpu::M68000 => "d0 to d7 and a0 to a6",
             Cpu::Mips => "v0, v1, a0 to a3, t0 to t9, s0 to s7 and fp",
         }
@@ -161,6 +171,8 @@ pub struct Target {
     pub zero_page: Option<Region>,
     /// Where `in far` puts constants and variables.
     pub far: Option<(Region, Region)>,
+    /// Where the banks of the cartridge that `in bank(n)` names appear, one at a time.
+    pub banks: Option<Region>,
     /// ROMs out of the CPU's reach, for constants declared `in` them.
     pub roms: &'static [&'static str],
     /// The fields `cartridge { ... }` accepts; none where there is no header.
@@ -200,6 +212,7 @@ pub static TARGETS: &[Target] = &[
         variables: region(0xFF_0000, 0x100_0000),
         zero_page: None,
         far: None,
+        banks: None,
         roms: &[],
         cartridge: &[
             "title",
@@ -225,6 +238,7 @@ pub static TARGETS: &[Target] = &[
         variables: region(0, 0x20_0000),
         zero_page: None,
         far: None,
+        banks: None,
         roms: &[],
         cartridge: &[],
         entries: &[],
@@ -238,6 +252,7 @@ pub static TARGETS: &[Target] = &[
         variables: region(0x200, 0x800),
         zero_page: Some(region(0, 0x100)),
         far: None,
+        banks: None,
         roms: &["chr"],
         cartridge: &["prg_roms", "chr_roms", "mapper", "mirroring", "battery"],
         entries: &[],
@@ -256,6 +271,7 @@ pub static TARGETS: &[Target] = &[
         variables: region(0, 0xA000),
         zero_page: Some(region(0x02, 0x90)),
         far: None,
+        banks: None,
         roms: &[],
         cartridge: &[],
         entries: &[],
@@ -269,6 +285,7 @@ pub static TARGETS: &[Target] = &[
         variables: region(0x80, 0x100),
         zero_page: Some(region(0x80, 0x100)),
         far: None,
+        banks: None,
         roms: &[],
         cartridge: &[],
         entries: &[],
@@ -282,6 +299,7 @@ pub static TARGETS: &[Target] = &[
         variables: region(0, 0x801F_FFF0),
         zero_page: None,
         far: None,
+        banks: None,
         roms: &[],
         cartridge: &[],
         entries: &[],
@@ -295,6 +313,7 @@ pub static TARGETS: &[Target] = &[
         variables: region(0x6000, 0x9600),
         zero_page: Some(region(0, 0x100)),
         far: None,
+        banks: None,
         roms: &[],
         cartridge: &[],
         entries: &[],
@@ -308,6 +327,7 @@ pub static TARGETS: &[Target] = &[
         variables: region(0x100, 0x2000),
         zero_page: Some(region(0, 0x100)),
         far: Some((region(0x01_8000, 0x70_0000), region(0x7E_2000, 0x80_0000))),
+        banks: None,
         roms: &[],
         cartridge: &["title", "region", "version", "sram"],
         entries: &[],
@@ -321,15 +341,45 @@ pub static TARGETS: &[Target] = &[
         variables: region(0x10_0000, 0x10_F300),
         zero_page: None,
         far: None,
+        banks: None,
         roms: &["srom", "mrom", "vrom", "crom"],
         cartridge: &["name", "maker", "year", "genre", "screenshot", "ngh", "eyecatcher"],
         entries: &["player_start", "demo_end", "coin_sound"],
         describe: neogeo,
     },
+    Target {
+        name: "gameboy",
+        cpu: Cpu::Sm83,
+        vectors: &GAMEBOY_VECTORS,
+        program: region(0x150, 0x8000),
+        variables: region(0xC000, 0xE000),
+        zero_page: Some(region(0xFF80, 0xFFFF)),
+        far: None,
+        banks: Some(region(0x4000, 0x8000)),
+        roms: &[],
+        cartridge: &[
+            "title",
+            "manufacturer",
+            "cgb",
+            "license",
+            "sgb",
+            "type",
+            "ram_size",
+            "destination",
+            "old_license",
+            "version",
+        ],
+        entries: &[],
+        describe: gameboy,
+    },
 ];
 
 /// The Neo Geo's vertical blank, its timer, and the interrupt after a reset.
 const NEOGEO_VECTORS: [Vector; 3] = [vector(0x64, true, 1), vector(0x68, true, 2), vector(0x6C, true, 3)];
+
+/// The Game Boy's vertical blank, its LCD, timer, serial port and buttons.
+const GAMEBOY_VECTORS: [Vector; 5] =
+    [vector(0x40, true, 1), vector(0x48, true, 1), vector(0x50, true, 1), vector(0x58, true, 1), vector(0x60, true, 1)];
 
 pub fn by_name(name: &str) -> Option<&'static Target> {
     TARGETS.iter().find(|t| t.name == name)
@@ -474,6 +524,17 @@ fn neogeo(name: &str, at: i64) -> Option<(i64, Holds, Access)> {
     Some((at, holds, access))
 }
 
+fn gameboy(name: &str, at: i64) -> Option<(i64, Holds, Access)> {
+    let access = match name {
+        "LY" => Read,
+        "NR13" | "HDMA1" | "HDMA2" | "HDMA3" | "HDMA4" => Write,
+        // whole areas
+        _ if !(0xFF00..0xFF80).contains(&at) && name != "IE" => return None,
+        _ => Both,
+    };
+    Some((at, U8, access))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,7 +588,9 @@ mod tests {
             .collect::<Vec<_>>();
         let neogeo: Vec<&str> = neogeo.iter().map(String::as_str).collect();
         let psx = ["psx RAM", "psx RAM_UNCACHED", "psx SCRATCHPAD", "psx IO", "psx BIOS"];
-        assert_eq!(left, [&["genesis RAM"], &amiga[..], &psx, &["snes WRAM"], &neogeo].concat());
+        let gameboy = ["TMAP0", "TMAP1", "WRAM", "WRAM0", "WRAM1", "OAM", "HRAM"].map(|n| format!("gameboy {n}"));
+        let gameboy: Vec<&str> = std::iter::once("gameboy VRAM").chain(gameboy.iter().map(String::as_str)).collect();
+        assert_eq!(left, [&["genesis RAM"], &amiga[..], &psx, &["snes WRAM"], &neogeo, &gameboy].concat());
     }
 
     #[test]
@@ -567,11 +630,11 @@ mod tests {
             "MPYL MPYM MPYH SLHV RDOAM RDVRAML RDVRAMH RDCGRAM OPHCT OPVCT STAT77 STAT78 RDNMI TIMEUP HVBJOY RDIO \
              RDDIVL RDDIVH RDMPYL RDMPYH JOY1L JOY1H JOY2L JOY2H"
         );
-        assert_eq!(
-            with("neogeo", Read),
-            "REG_P1CNT REG_SYSTYPE REG_STATUS_A REG_P2CNT REG_STATUS_B"
-        );
-        assert!(with("neogeo", Both).starts_with("REG_DIPSW REG_SOUND REG_VRAMADDR REG_VRAMRW REG_VRAMMOD REG_LSPCMODE PALETTES"));
+        assert_eq!(with("neogeo", Read), "REG_P1CNT REG_SYSTYPE REG_STATUS_A REG_P2CNT REG_STATUS_B");
+        assert_eq!(with("gameboy", Read), "LY");
+        assert_eq!(with("gameboy", Write), "NR13 HDMA1 HDMA2 HDMA3 HDMA4");
+        assert!(with("neogeo", Both)
+            .starts_with("REG_DIPSW REG_SOUND REG_VRAMADDR REG_VRAMRW REG_VRAMMOD REG_LSPCMODE PALETTES"));
         assert!(with("snes", Both).starts_with("APUIO0 APUIO1 APUIO2 APUIO3 WMDATA JOYSER0 JOYSER1 DMAP0"));
     }
 
@@ -612,6 +675,7 @@ mod tests {
                 let start = match t.name {
                     "genesis" => ".goto $100\n.cartridge",
                     "neogeo" => ".goto $100\n.cartridge 0",
+                    "gameboy" => ".org $0 $7FFF\n.goto $100\n.cartridge",
                     _ => ".cartridge",
                 };
                 let text = t.name == "genesis" || matches!(*field, "title" | "name" | "maker");
@@ -633,6 +697,7 @@ mod tests {
         assert_eq!(at("psx"), [(0x8000_0080, 1)]);
         assert_eq!(at("snes"), [(0xFFEA, 7), (0xFFEE, 1)]);
         assert_eq!(at("neogeo"), [(0x64, 1), (0x68, 2), (0x6C, 3)]);
+        assert_eq!(at("gameboy"), [(0x40, 1), (0x48, 1), (0x50, 1), (0x58, 1), (0x60, 1)]);
         assert!(at("atari2600").is_empty() && at("apple2").is_empty());
     }
 }

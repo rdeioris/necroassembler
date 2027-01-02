@@ -1,0 +1,214 @@
+// Bomberpunk's sound on the Game Boy: the two songs of the other versions, both in E minor, on its four channels. The
+// first pulse has the lead, the second the arpeggio, the wave the bass and the noise the drums. An effect takes the
+// channel that suits it for a moment. The vertical blank's interrupt plays all this, a step at a time.
+
+// The registers that the assembler has no names for
+const PULSE_TWO: *u8 = $FF16            // its duty, envelope, and the two halves of its pitch
+const WAVE: *u8 = $FF1A                 // on or off, length, volume and pitch
+const NOISE: *u8 = $FF20                // length, envelope, pitch and start
+const WAVE_SHAPE: *u8 = $FF30
+
+const TITLE_SONG: u8 = 0x10             // what `sound` takes, with the rules' effects
+const MATCH_SONG: u8 = 0x11
+const QUIET: u8 = 0x12
+const FASTER: u8 = 0x13
+
+// A note is 0x10 * its octave + 0 (C) to 11 (B). These are the second octave's, 131072 / frequency
+const periods: [u16; 12] = [2004, 1892, 1785, 1685, 1591, 1501, 1417, 1338, 1262, 1192, 1125, 1062]
+
+// Eight bars of 16 steps: each has a root and a chord, whose notes go round
+const roots: [u8; 8] = [0x24, 0x24, 0x20, 0x22, 0x24, 0x27, 0x20, 0x1B]
+const chords: [u8; 32] = [
+    0x44, 0x47, 0x4B, 0x54, 0x44, 0x47, 0x4B, 0x54, 0x40, 0x44, 0x47, 0x50, 0x42, 0x46, 0x49, 0x52,
+    0x44, 0x47, 0x4B, 0x54, 0x47, 0x4B, 0x52, 0x57, 0x40, 0x44, 0x47, 0x50, 0x3B, 0x43, 0x46, 0x4B,
+]
+// The bass's steps: 1 the root, 2 an octave over it; and the last bar's notes
+const bass_steps: [u8; 16] = [1, 0, 1, 2, 1, 0, 1, 2, 1, 0, 2, 0, 1, 0, 2, 0]
+const last_bass: [u8; 16] = [0x1B, 0, 0x1B, 0x2B, 0x1B, 0, 0x1B, 0x2B, 0x2B, 0, 0x2B, 0, 0x27, 0x26, 0x24, 0x22]
+// 1 a kick, 2 a snare, 3 a hat; and every fourth bar's
+const battle_drums: [u8; 16] = [1, 3, 3, 3, 2, 3, 3, 3, 1, 3, 1, 3, 2, 3, 1, 3]
+const battle_fill: [u8; 16] = [1, 3, 3, 3, 2, 3, 3, 1, 1, 3, 2, 1, 2, 3, 2, 2]
+const title_drums: [u8; 16] = [1, 0, 3, 0, 3, 0, 3, 0, 2, 0, 3, 0, 3, 0, 3, 0]
+// Pairs: a note, 0 for a rest, and how many steps it lasts. 128 in all
+const battle_lead: [u8; ] = [
+    0x54, 3, 0x52, 1, 0x4B, 2, 0x54, 2, 0x57, 4, 0x56, 2, 0x52, 2,
+    0x54, 6, 0x4B, 2, 0x49, 2, 0x4B, 2, 0x52, 4,
+    0x54, 3, 0x52, 1, 0x4B, 2, 0x54, 2, 0x57, 4, 0x59, 2, 0x57, 2,
+    0x56, 6, 0x52, 2, 0x4B, 2, 0x52, 2, 0x56, 4,
+    0x5B, 3, 0x59, 1, 0x57, 2, 0x54, 2, 0x57, 4, 0x54, 2, 0x52, 2,
+    0x57, 3, 0x56, 1, 0x52, 2, 0x4B, 2, 0x52, 8,
+    0x54, 2, 0x57, 2, 0x54, 2, 0x50, 2, 0x4B, 2, 0x50, 2, 0x54, 4,
+    0x53, 4, 0x56, 4, 0x5B, 6, 0, 2,
+]
+const title_lead: [u8; ] = [
+    0, 16, 0x4B, 4, 0x52, 4, 0x54, 8, 0x57, 8, 0x54, 8, 0x56, 12, 0x52, 4,
+    0x54, 16, 0x52, 8, 0x4B, 8, 0x50, 8, 0x54, 8, 0x53, 8, 0, 8,
+]
+const wave_shape: [u8; 16] = [0x8B, 0xDE, 0xFF, 0xFE, 0xDC, 0xBB, 0xAA, 0x99, 0x77, 0x66, 0x55, 0x43, 0x21, 0x00, 0x01, 0x24]
+
+// Commands wait here for the blank
+let sounds: [u8; 8]
+let sounds_in: u8
+let sounds_out: u8
+
+let song: u8                            // the one that plays, 0 for none
+let step_frames: u8
+let step_left: u8                       // frames to the next step
+let beat: u8                            // 0 to 127
+let lead_at: u8
+let lead_left: u8
+let held: [u8; 4]                       // frames for which an effect has each channel
+
+fn start_sound() {
+    *NR52 = 0x80
+    *NR51 = 0xFF                        // all on both sides
+    *NR50 = 0x77
+    WAVE[0] = 0
+    for i in 0..16 { WAVE_SHAPE[i] = wave_shape[i] }
+}
+
+fn sound(command: u8) {
+    sounds[sounds_in & 7] = command
+    sounds_in += 1
+}
+
+// --- what follows runs in the interrupt ------------------------------------------------------------
+
+fn pitch(note: u8) -> u16 { return 0x8800 - (periods[note & 15] >> ((note >> 4) as u16 - 2)) }     // and the start's bit
+
+fn lead(note: u8, envelope: u8) {
+    *NR10 = 8
+    *NR11 = 0x80
+    *NR12 = envelope
+    let p = pitch(note)
+    *NR13 = p as u8
+    *NR14 = (p >> 8) as u8
+}
+
+fn blip(note: u8, duty: u8, envelope: u8) {
+    PULSE_TWO[0] = duty
+    PULSE_TWO[1] = envelope
+    let p = pitch(note)
+    PULSE_TWO[2] = p as u8
+    PULSE_TWO[3] = (p >> 8) as u8
+}
+
+fn bass(note: u8) {
+    WAVE[0] = 0x80
+    WAVE[2] = 0x20
+    let p = pitch(note + 0x10)          // this channel goes an octave lower
+    WAVE[3] = p as u8
+    WAVE[4] = (p >> 8) as u8
+}
+
+fn hit(envelope: u8, colour: u8) {
+    NOISE[0] = 0
+    NOISE[1] = envelope
+    NOISE[2] = colour
+    NOISE[3] = 0x80
+}
+
+fn obey(command: u8) {
+    if command == FASTER { step_frames = 5 }
+    else if command == QUIET {
+        song = 0
+        *NR12 = 0
+        PULSE_TWO[1] = 0
+        WAVE[0] = 0
+    } else if command < 0x20 {
+        song = command
+        step_frames = 6
+        if command == TITLE_SONG { step_frames = 8 }
+        step_left = 1
+        beat = 0
+        lead_at = 0
+        lead_left = 0
+    } else if command == SOUND_BOOM {
+        hit(0xF4, 0x62)
+        held[3] = 36
+    } else if command == SOUND_THUD {
+        if held[3] == 0 {
+            hit(0xC2, 0x54)
+            held[3] = 8
+        }
+    } else if command == SOUND_PLACE { held[1] = 7 }
+    else if command == SOUND_PICKUP { held[1] = 32 }
+    else if command == SOUND_DEATH {
+        *NR10 = 0x2A                    // down and down
+        *NR11 = 0x80
+        *NR12 = 0xF4
+        *NR13 = 0x40
+        *NR14 = 0x87
+        held[0] = 40
+    }
+}
+
+// The effects that have more than one note
+fn run_effects() {
+    for h in held { if *h > 0 { *h -= 1 } }
+    let left = held[1]
+    if left == 6 { blip(0x47, 0x80, 0xC1) }
+    if left == 3 { blip(0x3B, 0x80, 0xC1) }
+    if left == 31 { blip(0x54, 0x80, 0xC2) }
+    if left == 27 { blip(0x59, 0x80, 0xC2) }
+    if left == 23 { blip(0x64, 0x80, 0xC3) }
+    if left == 17 { held[1] = 0 }
+}
+
+fn play_drum(n: u8) {
+    if n == 1 { hit(0xA1, 0x55) }
+    if n == 2 { hit(0x91, 0x33) }
+    if n == 3 { hit(0x41, 0x11) }
+}
+
+fn play_step() {
+    let bar = beat >> 4
+    let at = beat & 15
+    let battle = song == MATCH_SONG
+    if lead_left == 0 {
+        let note = title_lead[lead_at]
+        lead_left = title_lead[lead_at + 1]
+        if battle {
+            note = battle_lead[lead_at]
+            lead_left = battle_lead[lead_at + 1]
+        }
+        lead_at += 2
+        if note != 0 && held[0] == 0 {
+            if battle { lead(note, 0x93) }
+            else { lead(note, 0x85) }
+        }
+    }
+    lead_left -= 1
+    if held[1] == 0 { blip(chords[bar * 4 + (at & 3)], 0x40, 0x52) }
+    let drum = title_drums[at]
+    let root = roots[bar]
+    if battle {
+        drum = battle_drums[at]
+        if bar & 3 == 3 { drum = battle_fill[at] }
+        if bar == 7 { root = last_bass[at] }
+        else {
+            let how = bass_steps[at]
+            if how == 0 { root = 0 }
+            if how == 2 { root += 0x10 }
+        }
+    } else if at != 0 { root = 0 }
+    if root != 0 { bass(root) }
+    if held[3] == 0 { play_drum(drum) }
+    beat = beat + 1 & 127
+    if beat == 0 { lead_at = 0 }
+}
+
+// A frame of it all
+fn run_sound() {
+    while sounds_out != sounds_in {
+        obey(sounds[sounds_out & 7])
+        sounds_out += 1
+    }
+    run_effects()
+    if song == 0 { return }
+    step_left -= 1
+    if step_left == 0 {
+        step_left = step_frames
+        play_step()
+    }
+}

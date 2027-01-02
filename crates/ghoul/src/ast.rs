@@ -32,6 +32,8 @@ pub struct Const {
     pub at: Option<Expr>,
     /// `in chr`
     pub place: Option<Name>,
+    /// The number of `in bank(n)`.
+    pub bank: Option<Expr>,
     pub value: Expr,
 }
 

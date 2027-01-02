@@ -99,6 +99,10 @@ impl<'a> Emitter<'a> {
             // `a:`, `f:` and `z:` choose how an address is written
             Cpu::W65816 => taken.extend(["a", "x", "y", "s", "f", "z"].map(str::to_string)),
             Cpu::Mips => {}
+            Cpu::Sm83 => taken.extend(
+                ["a", "b", "c", "d", "e", "h", "l", "af", "bc", "de", "hl", "sp", "hli", "hld", "z", "nz", "nc"]
+                    .map(str::to_string),
+            ),
         }
         let mut e = Emitter {
             p,
@@ -187,7 +191,7 @@ impl<'a> Emitter<'a> {
             }
         }
         match self.p.target.cpu {
-            Cpu::Mos6502 | Cpu::W65816 if address >= 0x100 => format!("${address:04X}"),
+            Cpu::Mos6502 | Cpu::W65816 | Cpu::Sm83 if address >= 0x100 => format!("${address:04X}"),
             _ => self.hex(address, 1),
         }
     }
@@ -416,9 +420,9 @@ impl<'a> Emitter<'a> {
             (Cpu::M68000, 1) => "dc.b",
             (Cpu::M68000, 2) => "dc.w",
             (Cpu::M68000, _) => "dc.l",
-            (Cpu::Mos6502 | Cpu::W65816, 1) => ".db",
-            (Cpu::Mos6502 | Cpu::W65816, 2) => ".dw",
-            (Cpu::Mos6502 | Cpu::W65816, _) => ".dd",
+            (Cpu::Mos6502 | Cpu::W65816 | Cpu::Sm83, 1) => ".db",
+            (Cpu::Mos6502 | Cpu::W65816 | Cpu::Sm83, 2) => ".dw",
+            (Cpu::Mos6502 | Cpu::W65816 | Cpu::Sm83, _) => ".dd",
             (Cpu::Mips, 1) => ".byte",
             (Cpu::Mips, 2) => ".half",
             (Cpu::Mips, _) => ".word",

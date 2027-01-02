@@ -352,6 +352,53 @@ fn main() {
     }
 }
 `,
+  gameboy: `// Game Boy: a sprite that the pad moves.
+cartridge { title: "MOVING SPRITE" }
+
+struct Sprite { y: u8, x: u8, tile: u8, flags: u8 }
+
+const SPRITES: *Sprite = $FE00          // 40 of them
+const TILES: *u8 = $8000
+const MAP: *u8 = $9800
+
+const tile: [u8; 16] = [
+    0x3C, 0, 0x7E, 0, 0xDB, 0x24, 0xDB, 0x24, 0xFF, 0, 0xFF, 0, 0xFF, 0, 0xDB, 0,
+]
+
+let ghost: Sprite = Sprite { y: 80, x: 84, tile: 1, flags: 0 }      // from 16 lines over the screen, and 8 to its left
+let frames: u8
+
+interrupt vblank @ $40 { frames += 1 }
+
+fn main() {
+    while *LY != 144 {}                 // the LCD only goes off in the vertical blank
+    *LCDC = 0
+    for i in 0..16 {
+        TILES[i] = 0                    // tile 0 is empty,
+        TILES[i + 16] = tile[i]         // and 1 the ghost
+    }
+    for i in 0..1024 { MAP[i] = 0 }     // the maker's logo goes
+    for i in 0..40 { SPRITES[i].y = 0 }
+    *SCY = 0
+    *BGP = 0xE4                         // each colour's shade, 0 the lightest
+    *OBP0 = 0xE4
+    *IE = 1                             // the vertical blank's interrupt
+    *LCDC = 0x93                        // the LCD on, with the background and the sprites
+    asm { EI }
+    while true {
+        let now = frames
+        while frames == now {}
+        *SPRITES = ghost                // sprites and tiles are only open in the blank
+        *JOYP = 0x20                    // the pad, not the buttons
+        let pad = *JOYP
+        pad = *JOYP                     // it takes a moment to answer
+        if pad & 1 == 0 { ghost.x += 1 }                    // a 0 is pressed
+        if pad & 2 == 0 { ghost.x -= 1 }
+        if pad & 4 == 0 { ghost.y -= 1 }
+        if pad & 8 == 0 { ghost.y += 1 }
+    }
+}
+`,
   nes: `// NES: the background goes through the colours, one every 16 frames.
 cartridge { prg_roms: 1, chr_roms: 0 }
 

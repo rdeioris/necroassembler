@@ -17,6 +17,7 @@ pub mod neogeo;
 pub mod nes;
 pub mod psx;
 pub mod session;
+pub mod sm83;
 pub mod sms;
 pub mod timeline;
 pub mod trace;

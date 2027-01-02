@@ -110,6 +110,8 @@ pub struct Data {
     pub at: Option<i64>,
     /// The ROM it is in, where that is one out of the CPU's reach.
     pub rom: Option<&'static str>,
+    /// The bank of the cartridge it is in.
+    pub bank: Option<u32>,
     /// Out of reach of a `*T`.
     pub far: bool,
     pub value: Value,

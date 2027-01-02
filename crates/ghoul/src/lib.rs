@@ -77,6 +77,7 @@ pub fn compile(
         target::Cpu::M68000 => backend::m68k::program(&p, &code.collect::<Vec<_>>(), &mut e),
         target::Cpu::Mos6502 => backend::mos6502::program(&p, &code.collect::<Vec<_>>(), &mut e),
         target::Cpu::Mips => backend::mips::program(&p, &code.collect::<Vec<_>>(), &mut e),
+        target::Cpu::Sm83 => backend::sm83::program(&p, &code.collect::<Vec<_>>(), &mut e),
         target::Cpu::W65816 => backend::w65816::program(&p, &code.collect::<Vec<_>>(), &mut e),
     };
     match done {

@@ -113,6 +113,8 @@ pub enum Routine {
 pub enum Runs {
     Func(usize),
     Routine(u8, Routine),
+    /// A routine of a CPU that has others, by its number.
+    Own(u8, u32),
     Asm(usize),
 }
 
@@ -222,6 +224,8 @@ pub struct Code<I> {
 pub trait Step {
     /// The bytes of a unit.
     const UNIT: u32;
+    /// True if an address in memory is only followed in zero page.
+    const ZERO_PAGE_POINTERS: bool = true;
     /// The registers and flags it needs, and those it changes.
     fn reads(&self) -> u8;
     fn writes(&self) -> u8;

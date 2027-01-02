@@ -19,6 +19,8 @@ The PlayStation and the Super Nintendo came next, with `far` pointers for the la
 The Neo Geo (`neogeo`, 2027-01-01) is the 68000's backend again. It adds `in srom`, `in mrom`, `in vrom` and `in crom`, for
 data in the ROMs that the CPU can't read and of which it can only use the address; and cartridge fields that name the
 functions the system ROM calls (`player_start`, `demo_end`, `coin_sound`).
+The Game Boy and the Game Boy Color (`gameboy`, 2027-01-02) have a backend of their own and add `in bank(n)`:
+[their design](2027-01-02-ghoul-gameboy-design.md).
 
 ## Scope
 
@@ -165,6 +167,9 @@ fn main() {
 - `in` gives a place: `let p: *u8 in zp` asks for zero page (6502 only), and
   `const font: [u8; 8192] in chr = asm { .tiles "font.png" }` puts data in the NES's tile ROM, which
   the CPU can't address.
+- `const map: [u8; 9000] in bank(2)` puts data in a bank of a Game Boy cartridge. It is an ordinary array in
+  `$4000`-`$7FFF`, which the program can read while it has that bank switched in. The program switches banks itself, by
+  writing to the cartridge.
 - `in` with a register pins a local, a parameter or a result: `fn put(t: u8 in a, col: u8 in x)`.
   Pinned parameters are how hand-written code and Ghoul call each other. If code needs a register
   while a pinned variable holds it, that is an error naming both places.
@@ -219,6 +224,7 @@ interrupt tick @ $FFFA { frames += 1 }
 | `neogeo` | `$64`, `$68`, `$6C`: vblank, timer, reset | ROM |
 | `psx` | `$80000080`, for every interrupt | RAM, as code: a jump to the handler |
 | `snes` | `$FFEA` NMI, `$FFEE` IRQ | ROM |
+| `gameboy` | `$40` vblank, `$48` LCD, `$50` timer, `$58` serial, `$60` buttons | ROM, as code: a jump to the handler |
 
 - The address can be any constant expression. One that is not a vector on the target, or that has two
   handlers, is an error; the first lists the valid addresses.
@@ -247,6 +253,7 @@ interrupt tick @ $FFFA { frames += 1 }
   delays; and in handlers, a step over an interrupted GTE command.
 - On the Super Nintendo: the change to native mode at the start; `REP` and `SEP` where the width of A changes; and in
   handlers, 16-bit registers and data bank 0.
+- On the Game Boy: at each vector, a jump to its handler in place of an address; and a routine to copy arrays and structs.
 
 The code before `main` runs straight into it, so `main` has nowhere to return to. It must have no `return`
 and finish with a `while true` that has no `break`; anything else is an error.
@@ -274,9 +281,10 @@ The examples show each of these to copy.
 | `apple2` | from `$0803` | from `$6000` | `$00`-`$FF`, as the program never returns to the Monitor |
 | `psx` | from `$80010000` | after the program; the stack comes down from `$801FFFF0` | |
 | `snes` | bank 0, `$8000`-`$FFBF`; `in far` constants from `$018000` | from `$0100`, with the stack from `$1FFF`; `in far` ones in `$7E2000`-`$7FFFFF` | `$00`-`$FF`, the direct page |
+| `gameboy` | `$0150`-`$7FFF`, or `$0150`-`$3FFF` with `in bank`, whose constants are in `$4000`-`$7FFF` | `$C000`-`$DFFF`, with the stack at the end | `$FF80`-`$FFFE`, the high RAM |
 
 - Running out of any region is an error that says by how much and lists the largest users.
-- On the 6502 recursion is an error, as locals have fixed addresses, so the compiler knows the deepest stack `main` and the handlers
+- On the 6502, the 65816 and the Game Boy's CPU recursion is an error, as locals have fixed addresses, so the compiler knows the deepest stack `main` and the handlers
   can reach, `asm` blocks aside. It keeps that space free, which matters on the Atari 2600.
 - On the Apple II+, a program that grows past `$1FFF` gets a warning, as hi-res page 1 is there.
 

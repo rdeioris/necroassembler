@@ -10,6 +10,10 @@
 //! - lander.amiga: the white ship on a sky from black to blue, over brown land with its pad;
 //! - rings.psx (2027-01-01): gold rings of eight sides, each lighter than the one behind it, over a sky from
 //!   dark blue to purple with stars, the white ship in the middle, 000 and three white squares above;
+//! - bomberpunk.gameboy (2027-01-02, in MAME's Game Boy Color: the title, rounds of the player and of bots, the falling
+//!   blocks, both arenas and a won match; and on its Game Boy the words that it needs a Color): the title with the four
+//!   characters; then the rooftop's blocks, with a character in each corner, their heads and wins above with the time
+//!   between them, and ROUND 1. What it puts in video memory is pinned;
 //! - bomberpunk.neogeo (2027-01-01; MAME's picture, VRAM and instructions agree, in the title and in a round): the
 //!   logo from cyan to magenta and the four characters in the alley; then the blocks of the rooftop, with a
 //!   character in each corner, their heads and wins above with 2:00 between them, and GO!;
@@ -26,6 +30,8 @@ mod boot;
 mod common;
 #[path = "common/snes.rs"]
 mod console;
+#[path = "common/gameboy.rs"]
+mod handheld;
 
 use common::*;
 use necro_vm::amiga::timing::{FRAME_H, FRAME_W, TICKS_PER_FRAME};
@@ -41,7 +47,8 @@ use necro_vm::psx::Psx;
 use necro_vm::{fnv64, Machine, Trace, FNV_START};
 use necroassembler::Output;
 
-const GAMES: [&str; 11] = [
+const GAMES: [&str; 12] = [
+    "bomberpunk.gameboy",
     "bomberpunk.neogeo",
     "bomberpunk.psx",
     "bomberpunk.snes",
@@ -464,4 +471,55 @@ fn bomberpunk_snes() {
     assert_eq!((cell(&m, 1, 1), cell(&m, 3, 1), cell(&m, 4, 1)), (0, 8, 7), "the first block breaks");
     assert_eq!(m.bytes(players + 12, 1)[0], 0, "the player has burnt");
     assert_eq!(m.bytes(players + 20 + 12, 1)[0], 1, "the others haven't");
+}
+
+/// On the Game Boy Color, with one player. The machine of the test also sees that video memory is only written in the
+/// blank.
+#[test]
+fn bomberpunk_gameboy() {
+    let o = game("bomberpunk.gameboy");
+    let (board, players, clock) = (at(&o, "board"), at(&o, "players"), at(&o, "clock"));
+    let mut m = handheld::GameBoy::new(&o.bytes, true);
+    let until = |m: &mut handheld::GameBoy, what: &str, ready: &dyn Fn(&handheld::GameBoy) -> bool| {
+        let end = m.frames + 250;
+        while !ready(m) {
+            assert!(m.frames < end, "no {what}");
+            m.run(m.frames + 1);
+        }
+    };
+    let shows = |m: &handheld::GameBoy| {
+        [&m.board.vram[..], &m.board.colours, m.bytes(0xFE00, 160)].iter().fold(FNV_START, |h, part| fnv64(h, part))
+    };
+    m.run(30);
+    let title = shows(&m);
+    m.board.pad = 0x80; // Start
+    m.run(34);
+    m.board.pad = 0;
+    until(&mut m, "round", &|m| m.word(clock) == 7199);
+    let round = shows(&m);
+    assert_eq!((title, round), (13960327365013635260, 19334135179294840));
+    let cell = |m: &handheld::GameBoy, row: u16, column: u16| m.bytes(board + row * 16 + column, 1)[0];
+    assert_eq!([(1, 1), (1, 2), (2, 1), (2, 2)].map(|(r, c)| cell(&m, r, c) >= 2), [false, false, false, true]);
+    for (row, column) in [(3, 1), (3, 2), (4, 1)] {
+        m.set(board + row * 16 + column, 7);
+    }
+    m.board.pad = 0x10; // A
+    m.run(m.frames + 3);
+    m.board.pad = 0;
+    assert_eq!(cell(&m, 1, 1), 9, "a bomb");
+    m.set(at(&o, "bombs"), 2); // its fuse
+    m.run(m.frames + 8);
+    assert_eq!((cell(&m, 1, 1), cell(&m, 3, 1), cell(&m, 4, 1)), (0, 8, 7), "the first block breaks");
+    assert_eq!(m.bytes(players + 12, 1)[0], 0, "the player has burnt");
+    assert_eq!(m.bytes(players + 20 + 12, 1)[0], 1, "the others haven't");
+    // the bots keep up: a frame of the game in each of the screen's
+    let (from, left) = (m.frames, m.word(clock));
+    m.run(from + 300);
+    assert!(left - m.word(clock) >= 298, "{} frames of 300", left - m.word(clock));
+
+    // the first Game Boy is told that it can't
+    let mut m = handheld::GameBoy::new(&o.bytes, false);
+    m.run(20);
+    assert_eq!(m.bytes(0xFF40, 1)[0], 0x81);
+    assert!(m.board.vram[0x1800..0x1A40].iter().any(|t| *t != m.board.vram[0x1800]), "some text");
 }

@@ -1,0 +1,134 @@
+// Bomberpunk's pictures for the Game Boy Color. Made by tools/bomberpunk_gameboy_assets.py from the art of
+// Battleroom's demo: don't edit.
+
+const p1_tiles: [u8; 7552] in bank(2) = asm { .incbin "p1_tiles.bin" }    // player: 48 steps, 3 poses, 8 standing, of 16x32
+const p2_tiles: [u8; 7552] in bank(2) = asm { .incbin "p2_tiles.bin" }    // viper: 48 steps, 3 poses, 8 standing, of 16x32
+const p3_tiles: [u8; 7552] in bank(3) = asm { .incbin "p3_tiles.bin" }    // tank: 48 steps, 3 poses, 8 standing, of 16x32
+const p4_tiles: [u8; 7552] in bank(3) = asm { .incbin "p4_tiles.bin" }    // nova: 48 steps, 3 poses, 8 standing, of 16x32
+const rooftop_tiles: [u8; 2496] in bank(1) = asm { .incbin "rooftop_tiles.bin" }    // the floor, its edge, blocks, power-ups, bombs and fire
+const alley_tiles: [u8; 2496] in bank(1) = asm { .incbin "alley_tiles.bin" }    // the floor, its edge, blocks, power-ups, bombs and fire
+const text_tiles: [u8; 1504] in bank(1) = asm { .incbin "text_tiles.bin" }    // letters of 8x16, and the players' heads
+const title_tiles: [u8; 5760] in bank(1) = asm { .incbin "title_tiles.bin" }    // the title's screen, 160x144
+const win1_tiles: [u8; 2080] in bank(4) = asm { .incbin "win1_tiles.bin" }    // player cheering, 80x104
+const win2_tiles: [u8; 2080] in bank(4) = asm { .incbin "win2_tiles.bin" }    // viper cheering, 80x104
+const win3_tiles: [u8; 2080] in bank(4) = asm { .incbin "win3_tiles.bin" }    // tank cheering, 80x104
+const win4_tiles: [u8; 2080] in bank(4) = asm { .incbin "win4_tiles.bin" }    // nova cheering, 80x104
+
+// The palettes of each picture's four sprites, four bits each
+const player_palettes: [u16; ] in bank(1) = [
+    0x1100, 0x1000, 0x1100, 0x1100, 0x1100, 0x1100, 0x1100, 0x1100, 0x1100, 0x1100, 0x1100, 0x1100,
+    0x1100, 0x1000, 0x1000, 0x1100, 0x1100, 0x1100, 0x0100, 0x0100, 0x0100, 0x0100, 0x1100, 0x1100,
+    0x1100, 0x1000, 0x1100, 0x1100, 0x1100, 0x1100, 0x1100, 0x1000, 0x1000, 0x1100, 0x1100, 0x1100,
+    0x1100, 0x1100, 0x1100, 0x1100, 0x1100, 0x1100, 0x1100, 0x0100, 0x1100, 0x1100, 0x1100, 0x1100,
+    0x1000, 0x1100, 0x1000, 0x0000, 0x0000, 0x0100, 0x0100, 0x1100, 0x1100, 0x1100, 0x1100, 0x3322,
+    0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322,
+    0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322,
+    0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3222, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322,
+    0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3222,
+    0x3322, 0x3222, 0x3222, 0x3222, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x3322, 0x4444, 0x4444,
+    0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444,
+    0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444,
+    0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444,
+    0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444,
+    0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x4444, 0x5555, 0x5555, 0x5555,
+    0x5555, 0x5555, 0x5565, 0x5555, 0x5555, 0x5555, 0x5555, 0x5555, 0x5555, 0x5566, 0x5565, 0x5566,
+    0x5666, 0x5666, 0x5666, 0x5666, 0x5666, 0x6565, 0x6566, 0x6566, 0x6565, 0x6565, 0x6565, 0x6565,
+    0x6565, 0x6565, 0x6565, 0x6565, 0x6565, 0x6565, 0x6565, 0x6565, 0x6565, 0x5656, 0x5656, 0x5656,
+    0x5656, 0x5656, 0x5656, 0x5656, 0x5656, 0x5656, 0x5656, 0x5656, 0x5656, 0x5555, 0x5555, 0x5555,
+    0x5555, 0x5555, 0x5566, 0x5566, 0x6565, 0x6565, 0x5656, 0x5656,
+]
+// The sprites' first seven palettes, for the players
+const sprite_colours: [u16; ] in bank(1) = [
+    0x0000, 0x3986, 0x7FC6, 0x77BA, 0x0000, 0x20E5, 0x66C9, 0x77BB, 0x0000, 0x24C8, 0x4934, 0x7BBE,
+    0x0000, 0x1445, 0x38F1, 0x71BE, 0x0000, 0x0C65, 0x194F, 0x269C, 0x0000, 0x14C6, 0x262F, 0x637C,
+    0x0000, 0x0C84, 0x218B, 0x1395,
+]
+// The players' palettes, the floor's, the blocks', those of the blocks that break, and white
+const rooftop_colours: [u16; ] in bank(1) = [
+    0x1442, 0x2923, 0x7F69, 0x7FD9, 0x1442, 0x206A, 0x5D3F, 0x773F, 0x1442, 0x04EA, 0x12BF, 0x639F,
+    0x1442, 0x0945, 0x1FB0, 0x67FB, 0x1442, 0x2063, 0x454B, 0x7F67, 0x1442, 0x2820, 0x50C5, 0x79EF,
+    0x1442, 0x2401, 0x486A, 0x7557, 0x1442, 0x2D29, 0x62B5, 0x7FFF,
+]
+// The players' palettes, the floor's, the blocks', those of the blocks that break, and white
+const alley_colours: [u16; ] in bank(1) = [
+    0x0C63, 0x2923, 0x7F69, 0x7FD9, 0x0C63, 0x206A, 0x5D3F, 0x773F, 0x0C63, 0x04EA, 0x12BF, 0x639F,
+    0x0C63, 0x0945, 0x1FB0, 0x67FB, 0x0C63, 0x18A5, 0x214E, 0x165F, 0x0C63, 0x1CC5, 0x1974, 0x5B10,
+    0x0C63, 0x0888, 0x0938, 0x0AFF, 0x0C63, 0x2D29, 0x62B5, 0x7FFF,
+]
+// The palette of each tile, row by row
+const title_palettes: [u8; ] in bank(1) = [
+    0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 0, 0, 0, 2, 0, 0, 3, 4, 1, 1, 6, 2, 1, 1, 1, 5, 5, 5, 2,
+    2, 5, 3, 3, 3, 3, 3, 3, 6, 6, 6, 6, 6, 6, 1, 1, 1, 1, 5, 5, 5, 5, 5, 3, 3, 3, 3, 3, 6, 6, 6, 6,
+    6, 6, 1, 1, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3, 3, 6, 6, 6, 6, 1, 1, 1, 1, 5, 5, 5, 5, 5, 5, 3, 3,
+    3, 3, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 2, 2, 2, 2, 1, 0, 0, 0, 0, 1, 6, 1, 6, 6, 0, 0, 0, 4,
+    0, 6, 6, 0, 6, 0, 0, 2, 0, 4, 0, 0, 1, 6, 6, 6, 6, 4, 4, 4, 3, 0, 0, 0, 0, 0, 0, 4, 4, 0, 0, 0,
+    6, 6, 1, 1, 6, 4, 4, 4, 3, 0, 4, 2, 2, 0, 2, 4, 4, 4, 0, 0, 6, 6, 1, 4, 4, 0, 3, 3, 3, 0, 2, 2,
+    2, 2, 2, 4, 4, 4, 0, 0, 0, 4, 4, 1, 1, 3, 3, 4, 3, 3, 2, 4, 4, 2, 2, 4, 4, 0, 0, 0, 4, 4, 1, 1,
+    1, 4, 4, 4, 3, 3, 2, 2, 2, 4, 2, 4, 4, 4, 4, 2, 1, 0, 4, 4, 1, 2, 0, 0, 4, 0, 2, 4, 4, 4, 0, 4,
+    4, 4, 0, 2, 0, 1, 1, 1, 1, 1, 3, 3, 3, 3, 4, 2, 2, 2, 0, 4, 0, 4, 0, 0, 6, 1, 6, 1, 1, 5, 3, 3,
+    5, 1, 2, 2, 2, 2, 1, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+]
+// Its palettes, and the text's
+const title_colours: [u16; ] in bank(1) = [
+    0x0000, 0x0842, 0x18E7, 0x0B0F, 0x0421, 0x3167, 0x6ECB, 0x77BA, 0x0422, 0x0953, 0x296C, 0x2EFD,
+    0x0822, 0x2C8C, 0x58F8, 0x79DF, 0x0842, 0x1D08, 0x3A33, 0x739D, 0x0421, 0x34E9, 0x69F2, 0x7EFE,
+    0x0442, 0x3DA3, 0x7766, 0x7FD1, 0x0400, 0x2D29, 0x62B5, 0x7FFF,
+]
+// The palette of each tile, row by row
+const win1_palettes: [u8; ] in bank(4) = [
+    0, 2, 6, 2, 2, 2, 4, 0, 0, 0, 0, 6, 6, 2, 3, 3, 3, 2, 0, 0, 0, 4, 4, 3, 3, 5, 2, 4, 0, 0, 0, 0,
+    0, 5, 5, 5, 5, 6, 0, 0, 0, 0, 6, 6, 2, 6, 6, 0, 0, 0, 0, 0, 0, 1, 2, 4, 2, 1, 0, 0, 0, 0, 0, 6,
+    6, 6, 2, 1, 2, 0, 0, 0, 0, 2, 0, 0, 1, 4, 4, 0, 0, 0, 0, 4, 6, 0, 6, 4, 0, 0, 0, 0, 0, 6, 0, 0,
+    6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 1, 2, 0, 6, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+    0, 0,
+]
+// Its palettes, and the text's
+const win1_colours: [u16; ] in bank(4) = [
+    0x0C21, 0x2927, 0x6F46, 0x7BDA, 0x1484, 0x4A31, 0x7769, 0x7BDE, 0x0C21, 0x3DCA, 0x7FC8, 0x7BDD,
+    0x2924, 0x7300, 0x7FE8, 0x7BD2, 0x0C42, 0x3588, 0x7324, 0x56B4, 0x4181, 0x35D4, 0x7BA3, 0x77DD,
+    0x0C42, 0x2D49, 0x4E98, 0x7BDE, 0x0C21, 0x2D29, 0x62B5, 0x7FFF,
+]
+// The palette of each tile, row by row
+const win2_palettes: [u8; ] in bank(4) = [
+    0, 2, 2, 0, 4, 4, 4, 0, 0, 0, 0, 2, 2, 2, 3, 3, 2, 4, 0, 0, 0, 0, 4, 2, 1, 3, 3, 4, 0, 0, 0, 0,
+    0, 4, 6, 6, 1, 5, 0, 0, 0, 0, 0, 4, 4, 6, 4, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4, 0, 0, 0, 0, 0, 4,
+    4, 4, 5, 6, 1, 0, 0, 0, 0, 2, 4, 0, 2, 5, 1, 0, 0, 0, 0, 4, 4, 4, 4, 1, 0, 0, 0, 0, 0, 4, 4, 4,
+    2, 0, 0, 0, 0, 0, 0, 4, 2, 0, 5, 4, 0, 0, 0, 0, 4, 4, 6, 0, 0, 4, 0, 0, 0, 0, 1, 1, 1, 0, 1, 1,
+    6, 0,
+]
+// Its palettes, and the text's
+const win2_colours: [u16; ] in bank(4) = [
+    0x0420, 0x0C21, 0x20A7, 0x3C53, 0x0C22, 0x30EE, 0x70FE, 0x7B7E, 0x0C22, 0x24E9, 0x4616, 0x6F9E,
+    0x1064, 0x3570, 0x5A96, 0x7FDF, 0x0C42, 0x20C7, 0x38F1, 0x5D5B, 0x1063, 0x34EF, 0x5CFC, 0x731D,
+    0x0C22, 0x2CCD, 0x547A, 0x79BF, 0x0C21, 0x2D29, 0x62B5, 0x7FFF,
+]
+// The palette of each tile, row by row
+const win3_palettes: [u8; ] in bank(4) = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 5, 0, 5, 3, 2, 0, 0, 0, 0, 2, 5, 5, 5, 5,
+    4, 1, 2, 2, 2, 4, 3, 4, 5, 5, 5, 2, 1, 6, 4, 5, 3, 5, 0, 4, 5, 3, 1, 1, 5, 5, 1, 5, 0, 0, 5, 6,
+    6, 3, 5, 0, 4, 0, 0, 0, 5, 4, 4, 4, 5, 4, 0, 0, 0, 0, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 1, 5, 0, 1,
+    5, 0, 0, 0, 0, 0, 5, 5, 4, 5, 5, 0, 0, 0, 0, 1, 3, 4, 0, 0, 3, 0, 0, 0, 0, 4, 4, 4, 0, 4, 3, 4,
+    0, 0,
+]
+// Its palettes, and the text's
+const win3_colours: [u16; ] in bank(4) = [
+    0x0000, 0x0C21, 0x18C7, 0x0DB6, 0x0C22, 0x254B, 0x3EDC, 0x7BDE, 0x0843, 0x1572, 0x2A5B, 0x477F,
+    0x0C64, 0x2D8D, 0x0EBC, 0x633A, 0x0C22, 0x14EA, 0x09FB, 0x0F9F, 0x0C42, 0x2109, 0x0A9D, 0x4632,
+    0x0CED, 0x3214, 0x0B1F, 0x577D, 0x0C21, 0x2D29, 0x62B5, 0x7FFF,
+]
+// The palette of each tile, row by row
+const win4_palettes: [u8; ] in bank(4) = [
+    0, 6, 0, 0, 2, 1, 0, 0, 0, 0, 0, 6, 1, 3, 1, 1, 0, 4, 0, 0, 0, 3, 4, 5, 1, 0, 0, 3, 0, 0, 0, 5,
+    4, 4, 5, 5, 1, 6, 6, 0, 0, 2, 6, 4, 4, 4, 3, 6, 6, 0, 0, 2, 0, 4, 4, 2, 2, 0, 6, 0, 0, 0, 2, 3,
+    5, 4, 4, 6, 0, 0, 0, 2, 4, 4, 5, 3, 3, 1, 0, 0, 0, 2, 3, 1, 1, 3, 2, 2, 0, 0, 0, 6, 3, 0, 1, 4,
+    2, 2, 0, 0, 0, 0, 3, 1, 0, 3, 6, 0, 0, 0, 0, 4, 4, 6, 0, 3, 1, 0, 0, 0, 0, 0, 6, 0, 0, 4, 4, 0,
+    0, 0,
+]
+// Its palettes, and the text's
+const win4_colours: [u16; ] in bank(4) = [
+    0x0C21, 0x1CC6, 0x064A, 0x316B, 0x0C42, 0x2508, 0x0ECF, 0x4A95, 0x0C21, 0x1CE7, 0x15CB, 0x1711,
+    0x0C42, 0x1D8A, 0x4A73, 0x77BD, 0x0C42, 0x1D49, 0x1332, 0x675B, 0x14A5, 0x2D8C, 0x4E96, 0x77DE,
+    0x0C21, 0x1906, 0x0E2B, 0x07D4, 0x0C21, 0x2D29, 0x62B5, 0x7FFF,
+]

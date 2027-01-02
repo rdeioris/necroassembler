@@ -99,7 +99,7 @@ impl<I: Step> Input<'_, I> {
                 if let Some(info) = pre.f.temps.get(t as usize) {
                     // `asm` may use all of it, and follow it
                     if info.kept {
-                        (o.size, o.pointer) = (info.width.bytes().max(I::UNIT), info.address);
+                        (o.size, o.pointer) = (info.width.bytes().max(I::UNIT), info.address && I::ZERO_PAGE_POINTERS);
                     }
                     o.asked = pre.zero_page[t as usize];
                 }

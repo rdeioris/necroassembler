@@ -4,12 +4,12 @@
 
 - [Ghoul](https://github.com/rdeioris/necroassembler/blob/master/docs/ghoul.md), a small language for games that
   compiles to assembly: colouring, errors as you type, building, each line's bytes and cycles, and hover help for
-  registers and `asm` blocks, in files named `game.nes.ghoul` (or `genesis`, `neogeo`, `amiga`, `psx`, `snes`, `c64`,
+  registers and `asm` blocks, in files named `game.nes.ghoul` (or `genesis`, `neogeo`, `amiga`, `psx`, `snes`, `gameboy`, `c64`,
   `atari2600`, `apple2`).
 - **Show the Generated Assembly** opens what a Ghoul program compiles to beside it, and follows the cursor.
 - Debug Ghoul programs by their own lines: breakpoints, stepping, and the generated assembly beside them.
-  **Step One Instruction** (Ctrl+F11) goes by instruction. The Amiga's and the Super Nintendo's programs can be
-  built, not debugged.
+  **Step One Instruction** (Ctrl+F11) goes by instruction. The Amiga's, the Super Nintendo's and the Game Boy's programs can
+  be built, not debugged.
 - Step Out and Step Over work on Mega Drive programs whose stack starts at the very top of RAM.
 - Debug PlayStation programs in the necro-vm: breakpoints, stepping forwards and backwards,
   registers, memory and the cycle count.

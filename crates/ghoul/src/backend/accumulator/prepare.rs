@@ -52,6 +52,15 @@ pub fn plan(op: BinOp, width: Width, signed: bool, b: Value) -> Plan {
 }
 
 impl Prepared {
+    /// A function as it is, for a CPU that reads and writes memory as the operations say.
+    pub fn plain(p: &Program, f: Function) -> Prepared {
+        let n = f.temps.len();
+        let locals = &p.funcs[f.func].locals;
+        let zero_page = f.temps.iter().map(|t| t.local.is_some_and(|l| locals[l].zero_page)).collect();
+        let none = || vec![None; n];
+        Prepared { f, folded: none(), narrow: vec![None; n], sunk: none(), pins: vec![None; n], zero_page, unit: 1 }
+    }
+
     pub fn seen(&self, p: &Place) -> bool {
         self.f.seen(p)
     }

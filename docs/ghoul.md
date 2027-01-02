@@ -14,6 +14,7 @@ adds by itself is [listed below](#what-the-compiler-adds).
 | `amiga` | Amiga 500 | 68000 |
 | `psx` | PlayStation | R3000 (MIPS) |
 | `snes` | Super Nintendo | 65816 |
+| `gameboy` | Game Boy and Game Boy Color | SM83 |
 | `nes` | NES | 6502 |
 | `c64` | Commodore 64 | 6502 |
 | `atari2600` | Atari 2600 | 6502 |
@@ -76,10 +77,10 @@ necro -t genesis --asm game.s -D LEVELS=3 --symbols game.sym --listing game.lst 
 listing shows both the assembly's line and the program's.
 
 The [playground](https://rdeioris.github.io/necroassembler/) builds, runs and debugs Ghoul for these
-machines: choose Ghoul beside the target. For the Super Nintendo it builds, and shows the errors and the assembly,
-but doesn't run the program. In VS Code, the extension takes the target from the file's name,
-such as `game.nes.ghoul`. It debugs programs by their Ghoul lines on every machine but the Amiga and the Super
-Nintendo, where it only builds them.
+machines: choose Ghoul beside the target. For the Super Nintendo and the Game Boy it builds, and shows the errors and the
+assembly, but doesn't run the program. In VS Code, the extension takes the target from the file's name,
+such as `game.nes.ghoul`. It debugs programs by their Ghoul lines on every machine but the Amiga, the Super
+Nintendo and the Game Boy, where it only builds them.
 
 A program can be split over files. They share one set of names, and each file is read once:
 
@@ -563,6 +564,13 @@ On the 65816:
 - `[T; N]` with an index, and a field through a near pointer, take one instruction. Through a far pointer they take two.
 - It has no multiplication or division either.
 
+On the Game Boy's SM83:
+
+- `u8` is the cheapest, and a function's first few values are in registers. The others are in the high RAM.
+- `items[i]` with a `u8` index is quick while the array has up to 256 bytes. Structs whose size is a power of two are quicker.
+- A pointer costs the same as a variable. Several fields in the order they are declared are quicker than here and there.
+- It has no multiplication or division either.
+
 On the R3000:
 
 - `u32` and `i32` are the cheapest. Narrower values need an instruction more where they may have grown past their width.
@@ -581,6 +589,7 @@ The listing shows what each line became. The playground and VS Code show its cyc
 - On the PlayStation: `$gp`, through the program's header; an instruction moved within its line, or a `nop`, where the
   CPU needs one after a load, a branch or a product; and in handlers, a step over an interrupted GTE command.
 - On the Super Nintendo: `REP` and `SEP`, where the width of A changes; and in handlers, 16-bit registers and data bank 0.
+- On the Game Boy: in ROM, a jump to each handler in place of its address.
 - Routines to multiply, divide and shift, where the CPU has no instruction for it and the program needs one.
 
 That is all. Everything else a machine needs is written in the program, usually at the top of `main`.
@@ -986,6 +995,109 @@ source.
 - **The console's own multiplication and division** registers are the program's. The compiler uses routines, as a
   handler could come between the steps.
 - **The sound CPU** runs programs of its own, which Ghoul doesn't compile.
+
+### Game Boy and Game Boy Color
+
+| | |
+|---|---|
+| Program and constants | `$0150` to `$7FFF`, or to `$3FFF` if there are constants `in bank` |
+| `in bank(n)` constants | `$4000` to `$7FFF`, in bank n of the cartridge: 16 KB at most in each |
+| Variables | `$C000` to `$DFFF`; the stack comes down from the end |
+| `in zp` variables | the high RAM, `$FF80` to `$FFFE` |
+| Vectors, in ROM | `$40` the vertical blank, `$48` the LCD, `$50` the timer, `$58` the serial port, `$60` the buttons |
+
+`cartridge` takes `title`, `manufacturer`, `cgb`, `license`, `sgb`, `type`, `ram_size`, `destination`, `old_license` and
+`version`. With `cgb: 0x80` the program runs on both machines and may use what the Color adds, and with `0xC0` it says that
+it needs a Color. To tell them apart, `*VBK` reads `0xFF` on the first.
+
+`main` starts with the LCD on, which only goes off in the vertical blank. This program shows a sprite and moves it with the
+pad:
+
+```ghoul gameboy
+cartridge { title: "MOVING SPRITE" }
+
+struct Sprite { y: u8, x: u8, tile: u8, flags: u8 }
+
+const SPRITES: *Sprite = $FE00          // 40 of them
+const TILES: *u8 = $8000
+const MAP: *u8 = $9800
+
+const tile: [u8; 16] = [
+    0x3C, 0, 0x7E, 0, 0xDB, 0x24, 0xDB, 0x24, 0xFF, 0, 0xFF, 0, 0xFF, 0, 0xDB, 0,
+]
+
+let ghost: Sprite = Sprite { y: 80, x: 84, tile: 1, flags: 0 }      // from 16 lines over the screen, and 8 to its left
+let frames: u8
+
+interrupt vblank @ $40 { frames += 1 }
+
+fn main() {
+    while *LY != 144 {}                 // the LCD only goes off in the vertical blank
+    *LCDC = 0
+    for i in 0..16 {
+        TILES[i] = 0                    // tile 0 is empty,
+        TILES[i + 16] = tile[i]         // and 1 the ghost
+    }
+    for i in 0..1024 { MAP[i] = 0 }     // the maker's logo goes
+    for i in 0..40 { SPRITES[i].y = 0 }
+    *SCY = 0
+    *BGP = 0xE4                         // each colour's shade, 0 the lightest
+    *OBP0 = 0xE4
+    *IE = 1                             // the vertical blank's interrupt
+    *LCDC = 0x93                        // the LCD on, with the background and the sprites
+    asm { EI }
+    while true {
+        let now = frames
+        while frames == now {}
+        *SPRITES = ghost                // sprites and tiles are only open in the blank
+        *JOYP = 0x20                    // the pad, not the buttons
+        let pad = *JOYP
+        pad = *JOYP                     // it takes a moment to answer
+        if pad & 1 == 0 { ghost.x += 1 }                    // a 0 is pressed
+        if pad & 2 == 0 { ghost.x -= 1 }
+        if pad & 4 == 0 { ghost.y -= 1 }
+        if pad & 8 == 0 { ghost.y += 1 }
+    }
+}
+```
+
+A cartridge with more than 32 KB has banks, and `$4000` to `$7FFF` shows one of them at a time. A constant says which one it
+is in, and is otherwise as any other: an array, whose address is a `*u8`. The program switches the banks:
+
+```ghoul gameboy
+cartridge { type: 0x19 }                // an MBC5: a write to $2000 chooses the bank
+
+const ROM_BANK: *u8 = $2000
+
+const map1: [u8; 12000] in bank(2) = asm { .fill 12000,1 }      // or .incbin
+const map2: [u8; 12000] in bank(3) = asm { .fill 12000,2 }
+
+let map: [u8; 360]
+
+fn load(which: u8) {
+    *ROM_BANK = which                   // from here on $4000 is this bank's
+    for i in 0..360 as u16 { map[i] = map1[i] }             // map2 is at the same address
+}
+
+fn start() {
+    load(2)
+    load(3)
+}
+```
+
+- Nothing checks that the right bank is in. A handler that switches banks puts back the one it found, which the program has
+  to keep in a variable.
+- Those of one bank follow each other in the order that they are declared.
+- The program itself, and the constants without a bank, are in bank 0.
+
+- **Registers.** Arguments and locals are in B, C, D and E, or in memory; A and HL are what every operation works with. A
+  `u8` result is in A, a `u16` in HL. `in b`, `c`, `d`, `e`, `bc` and `de` pin.
+- **`asm` blocks** can change every register but those of pinned locals, and leave the stack as it was.
+- **Names** of registers are taken in `asm`: a variable called `b` or `hl` can't be used there.
+
+[Bomberpunk](../examples/ghoul/bomberpunk.gameboy.ghoul) is for the Color. Its rules and bots are the Neo Geo's, for one player.
+Blocks, bombs and fire are tiles of the background, as there can only be ten sprites on a line. Its pictures are in
+four banks, and its handler copies what changed to video memory and plays the music.
 
 ### NES
 

@@ -426,6 +426,7 @@ impl Built<'_> {
                     e.at(ins.span);
                     e.ins(call, &self.routine_names[&(level, r)]);
                 }
+                Runs::Own(..) => unreachable!("a routine of another CPU"),
                 Runs::Asm(block) => e.asm(block, &|l| self.asm_local(func, l)),
             }
             return;

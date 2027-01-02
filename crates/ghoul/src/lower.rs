@@ -627,8 +627,8 @@ impl Lower<'_> {
         let last = count.map_or(most, |n| (n as i64 - 1).min(most)) * size;
         let last = if at.index.is_some() { whole - 1 } else { last };
         let width = match self.p.target.cpu {
-            Cpu::Mos6502 if last > 0xFF => Width::B2,
-            Cpu::Mos6502 => Width::B1,
+            Cpu::Mos6502 | Cpu::Sm83 if last > 0xFF => Width::B2,
+            Cpu::Mos6502 | Cpu::Sm83 => Width::B1,
             Cpu::M68000 if last > 0x7FFF => Width::B4,
             Cpu::M68000 => Width::B2,
             Cpu::Mips => Width::B4,

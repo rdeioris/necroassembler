@@ -152,7 +152,7 @@ impl Checker<'_> {
         if let Some((_, local)) = local {
             let i = local.ok_or_else(silent)?;
             let b = self.body.as_mut().unwrap();
-            if let (Cpu::Mos6502 | Cpu::W65816, Some(pin)) = (self.target.cpu, &b.locals[i].pin) {
+            if let (Cpu::Mos6502 | Cpu::W65816 | Cpu::Sm83, Some(pin)) = (self.target.cpu, &b.locals[i].pin) {
                 let pin = pin.to_ascii_uppercase();
                 return err(span, format!("'{name}' is in {pin} and not in memory: write {pin} here"));
             }

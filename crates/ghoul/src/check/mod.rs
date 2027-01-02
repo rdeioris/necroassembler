@@ -448,23 +448,27 @@ impl<'a> Checker<'a> {
         };
         self.size(&ty)?;
         let at = self.fixed_address(&item.at)?;
-        let (mut rom, mut far) = (None, at.is_some_and(|at| at > 0xFFFF) && self.target.cpu.has_far());
+        let (mut rom, mut bank, mut far) = (None, None, at.is_some_and(|at| at > 0xFFFF) && self.target.cpu.has_far());
         match &item.place {
             None => {}
             Some(p) if self.target.roms.contains(&p.text.as_str()) => {
                 if let Some(at) = &item.at {
-                    return err(at.span, format!("what is in '{}' goes one after the other: '@' can't place it", p.text));
+                    return err(
+                        at.span,
+                        format!("what is in '{}' goes one after the other: '@' can't place it", p.text),
+                    );
                 }
                 rom = self.target.roms.iter().find(|r| **r == p.text).copied();
             }
             Some(p) if p.text == "chr" => return err(p.span, "only the NES has a tile ROM for 'chr' to name"),
+            Some(p) if p.text == "bank" => bank = Some(self.in_bank(item, p, &ty)?),
             Some(p) if p.text == "far" => far = self.in_far(p)?,
             Some(p) => return err(p.span, format!("data can't be placed in '{}'", p.text)),
         };
         if far {
             self.one_bank(name, &ty, at, 0x8000)?;
         }
-        self.data.push(Data { name: name.text.clone(), span: name.span, ty, at, rom, far, value });
+        self.data.push(Data { name: name.text.clone(), span: name.span, ty, at, rom, bank, far, value });
         Ok(Constant::Data(self.data.len() - 1))
     }
 
@@ -486,6 +490,28 @@ impl<'a> Checker<'a> {
             Value::Num(n) => Ok(Some(n)),
             _ => err(at.span, "this address is not known until the program is assembled"),
         }
+    }
+
+    /// Checks `in bank(n)`, and gives the number.
+    fn in_bank(&mut self, item: &ast::Const, place: &ast::Name, ty: &Ty) -> Result<u32> {
+        let Some(region) = self.target.banks else {
+            return err(place.span, "only the Game Boy has a cartridge with banks for 'bank' to name");
+        };
+        if let Some(at) = &item.at {
+            return err(at.span, "what is in a bank goes one after the other: '@' can't place it");
+        }
+        let number = item.bank.as_ref().expect("the parser asks for one");
+        let v = self.value(number, None)?;
+        let n = match self.constant_value(&v.e)? {
+            Value::Num(n @ 1..=511) => n as u32,
+            _ => return err(number.span, "a bank is a number from 1 to 511"),
+        };
+        let (size, most) = (self.size(ty)?, region.end - region.start);
+        if size > most {
+            let text = format!("'{}' takes {size} bytes, and a bank has {most}", item.name.text);
+            return err(item.name.span, text);
+        }
+        Ok(n)
     }
 
     /// Checks `in far`.
@@ -613,11 +639,12 @@ impl<'a> Checker<'a> {
             None => Ok(false),
             Some(p) if p.text == "zp" && self.target.zero_page.is_some() => Ok(true),
             Some(p) if p.text == "zp" => err(p.span, format!("the {} has no zero page", self.target.cpu.name())),
-            Some(p) if self.target.cpu.can_pin(&p.text) => err(p.span, "only a function's own variables can be in a register"),
+            Some(p) if self.target.cpu.can_pin(&p.text) => {
+                err(p.span, "only a function's own variables can be in a register")
+            }
             Some(p) => err(p.span, format!("a variable can't be placed in '{}'", p.text)),
         }
     }
-
 
     /// Checks `in register` for a value of type `ty`.
     fn pin(&self, pin: &ast::Name, ty: &Ty) -> Result<String> {
@@ -628,6 +655,7 @@ impl<'a> Checker<'a> {
         let fits = match self.target.cpu {
             Cpu::Mos6502 => matches!(ty, Ty::Bool | Ty::Int { bytes: 1, .. }),
             Cpu::W65816 => size(ty, self.pointer(), &self.structs) <= 2,
+            Cpu::Sm83 => size(ty, self.pointer(), &self.structs) == pin.text.len() as u32,
             Cpu::M68000 => pin.text.starts_with('d') || ty.is_address() || matches!(ty, Ty::Int { bytes: 4, .. }),
             Cpu::Mips => true,
         };

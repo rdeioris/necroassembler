@@ -44,12 +44,12 @@ const lineOf = (source, text) => source.split("\n").findIndex((l) => l.includes(
 
 test("ghoul: the targets that have it are the ones with a starter, and every starter builds without a warning", () => {
   const targets = necro.targets().filter((t) => t.ghoul).map((t) => t.name).sort();
-  assertEqual(targets, ["amiga", "apple2", "atari2600", "c64", "genesis", "neogeo", "nes", "psx", "snes"], "targets");
+  assertEqual(targets, ["amiga", "apple2", "atari2600", "c64", "gameboy", "genesis", "neogeo", "nes", "psx", "snes"], "targets");
   assertEqual(Object.keys(STARTERS).sort(), targets, "starters");
   for (const t of targets) {
     assertEqual(build(t, STARTERS[t]).warnings.map((w) => w.text), [], t);
-    // the Super Nintendo's programs are built, not run
-    if (t !== "snes") assert(PANELS.assembly.modes.includes(MODE_OF[t]), `${t}: the Assembly panel opens while debugging`);
+    // the Super Nintendo's and the Game Boy's programs are built, not run
+    if (t !== "snes" && t !== "gameboy") assert(PANELS.assembly.modes.includes(MODE_OF[t]), `${t}: the Assembly panel opens while debugging`);
   }
 });
 
@@ -258,4 +258,6 @@ test("ghoul: an example's files come along, those of its used files by their pat
   for (const f of ["bots.ghoul", "snes/art.ghoul", "snes/sound.s", "snes/samples.inc", "snes/samples.brr", "snes/p1.bin"]) assert(snes.includes("bomberpunk/" + f), f);
   const psx = Object.keys(examples().find((e) => e.name === "bomberpunk.psx").files);
   for (const f of ["bots.ghoul", "psx/art.ghoul", "psx/sound.ghoul", "psx/samples.bin", "psx/players1.bin"]) assert(psx.includes("bomberpunk/" + f), f);
+  const gameboy = Object.keys(examples().find((e) => e.name === "bomberpunk.gameboy").files);
+  for (const f of ["bots.ghoul", "gameboy/art.ghoul", "gameboy/sound.ghoul", "gameboy/p1_tiles.bin"]) assert(gameboy.includes("bomberpunk/" + f), f);
 });

@@ -283,9 +283,9 @@ impl Parser {
             "const" => {
                 self.next();
                 let name = self.name("the constant's name")?;
-                let (ty, at, place) = self.declared()?;
+                let (ty, at, place, bank) = self.declared()?;
                 self.need("=")?;
-                Item::Const(Const { name, ty, at, place, value: self.expr()? })
+                Item::Const(Const { name, ty, at, place, bank, value: self.expr()? })
             }
             "let" => Item::Let(self.let_decl()?),
             "fn" => {
@@ -328,17 +328,28 @@ impl Parser {
         }
     }
 
-    /// What may follow a declared name: `: type`, `@ address`, `in place`.
+    /// What may follow a declared name: `: type`, `@ address`, `in place`, with the number of a bank.
     #[allow(clippy::type_complexity)]
-    fn declared(&mut self) -> Result<(Option<Type>, Option<Expr>, Option<Name>)> {
+    fn declared(&mut self) -> Result<(Option<Type>, Option<Expr>, Option<Name>, Option<Expr>)> {
         let ty = if self.eat(":") { Some(self.ty()?) } else { None };
         let at = if self.eat("@") { Some(self.expr()?) } else { None };
-        Ok((ty, at, self.place()?))
+        let place = self.place()?;
+        let bank = if place.as_ref().is_some_and(|p| p.text == "bank") {
+            if !self.eat("(") {
+                return self.expected("the bank's number, as in 'in bank(2)'");
+            }
+            let bank = self.expr()?;
+            self.need(")")?;
+            Some(bank)
+        } else {
+            None
+        };
+        Ok((ty, at, place, bank))
     }
 
     fn place(&mut self) -> Result<Option<Name>> {
         if self.eat_word("in") {
-            Ok(Some(self.name("a register, 'zp', 'far' or 'chr'")?))
+            Ok(Some(self.name("a register, 'zp', 'far', 'bank' or 'chr'")?))
         } else {
             Ok(None)
         }
@@ -347,7 +358,7 @@ impl Parser {
     fn let_decl(&mut self) -> Result<Let> {
         self.next();
         let name = self.name("the variable's name")?;
-        let (ty, at, place) = self.declared()?;
+        let (ty, at, place, _) = self.declared()?;
         let value = if self.eat("=") { Some(self.expr()?) } else { None };
         if ty.is_none() && value.is_none() {
             return err(name.span, format!("'{}' needs a type or a value", name.text));
