@@ -22,7 +22,7 @@ const PAD_LEFT: u32 = 0x0080
 const START: u32 = 0x0008
 const BOMB_BUTTONS: u32 = 0xF000
 
-const VBLANK: u32 = 0x01                // the interrupts that the program takes
+const BLANKING: u32 = 0x01              // the interrupts that the program takes
 const TIMER2: u32 = 0x40
 
 const START_TEXT: [u8; ] = ["PRESS START", 0]
@@ -52,7 +52,7 @@ let playing: bool                       // a game, not the demo
 interrupt exception @ $80000080 {
     let why = *I_STAT & *I_MASK
     *I_STAT = ~why                      // a 0 acknowledges
-    if why & VBLANK != 0 { frames += 1 }
+    if why & BLANKING != 0 { frames += 1 }
     if why & TIMER2 != 0 { play_sounds() }
 }
 
@@ -327,7 +327,7 @@ fn main() {
     *T2_MODE = 0
     *T2_TARGET = 63504                  // 15 ms, in eights of the CPU's cycles
     *T2_MODE = 0x0258                   // an interrupt there, each time, and from 0 again
-    *I_MASK = VBLANK | TIMER2
+    *I_MASK = BLANKING | TIMER2
     asm {
         li   $t0,0x0401
         mtc0 $t0,$12                    // the CPU takes interrupts from here
